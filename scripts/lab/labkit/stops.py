@@ -9,8 +9,14 @@ import math
 import operator
 from pathlib import Path
 import subprocess
+import sys
 
 from .core import SpecError
+
+STUDIES = Path(__file__).resolve().parents[3] / "scripts/studies"
+# A task a band stop rule ended early: its reason starts with this (labkit/kinds/ab.py reads it).
+BAND_STOP = "band stop"
+BAND_SCALES = ("rel", "abs")
 
 
 @dataclass
@@ -166,9 +172,11 @@ def validate_rules(spec, ctx, kind):
     if not isinstance(rules, list) or any(not isinstance(rule, dict) for rule in rules):
         raise SpecError("stop must be an array of tables")
     for rule in rules:
-        if ("when" in rule) == ("hook" in rule):
-            raise SpecError("each stop rule needs exactly one of when or hook")
-        if "when" in rule:
+        if sum(key in rule for key in ("when", "hook", "band")) != 1:
+            raise SpecError("each stop rule needs exactly one of when, hook or band")
+        if "band" in rule:
+            validate_band(rule, spec, ctx)
+        elif "when" in rule:
             expression = Expression(rule["when"], spec["kind"] == "ab")
             rule.setdefault("scope", "any")
             rule.setdefault("action", "abort")
@@ -199,6 +207,103 @@ def validate_rules(spec, ctx, kind):
                        kstate="{}", out=spec.get("out", "."), reason=None), [])
         evaluate(job, kind.census_runs(job, ctx), headers_only=True)
     return spec
+
+
+def fork_read():
+    if str(STUDIES) not in sys.path:
+        sys.path.insert(0, str(STUDIES))
+    import fork_read as module
+    return module
+
+
+def finite(value, name, positive=True):
+    if type(value) not in (int, float) or not math.isfinite(value) or (value <= 0 if positive else value < 0):
+        raise SpecError(f"band stop {name} must be a {'positive' if positive else 'nonnegative'} number")
+    return value
+
+
+def validate_band(rule, spec, ctx):
+    """A band stop rule (FORK-READ): a start_library ab pair finishes once its paired delta of
+    `band` has left k x the fork noise band at `horizon_h`, or stayed inside it through the horizon.
+    The band's sigma per age is pinned into the rule at submit (`band_sigma`)."""
+    lib = spec.get("start_library")
+    if not isinstance(lib, dict) or not isinstance(lib.get("saves"), dict) or not isinstance(spec.get("arms"), dict):
+        raise SpecError("band stop rules need an ab job with start_library (pairs forked from one save)")
+    if not isinstance(rule["band"], str) or not rule["band"]:
+        raise SpecError("band names a readout (fork_read.py), e.g. band = \"founders_bellwing\"")
+    reader = fork_read()
+    rule["band"] = reader.display(rule["band"])
+    hours = finite(rule.get("horizon_h"), "horizon_h")
+    rule["k"] = finite(rule.get("k", 2), "k")
+    rule.setdefault("scale", "rel")
+    if rule["scale"] not in BAND_SCALES:
+        raise SpecError("band stop scale must be rel or abs")
+    if hours * 60 > spec["hours"] * 60 + 1e-9:
+        raise SpecError("band stop horizon_h is past the fork window (hours)")
+    arms = rule.setdefault("arms", list(spec["arms"])[:2])
+    if not isinstance(arms, list) or len(arms) != 2 or any(a not in spec["arms"] for a in arms) or arms[0] == arms[1]:
+        raise SpecError("band stop arms must name [base, tip], two existing ab arms")
+    if "reason" in rule and not isinstance(rule["reason"], str):
+        raise SpecError("stop reason must be a string")
+    if isinstance(rule.get("band_sigma"), dict):
+        return rule  # pinned at submit; a revalidation keeps it
+    path = ctx.path(spec, rule["band_file"]) if rule.get("band_file") else \
+        Path(ctx.repo) / "config/lab/bands" / f"{Path(spec['config_path']).stem}.json"
+    band = reader.load_band(path)
+    if band is None:
+        raise SpecError(f"band stop: no band file {path} (fork_read.py band from a fork noise job)")
+    horizon = round(hours * 60)
+    if str(horizon) not in {h for table in band.get("bands", {}).values() for h in table}:
+        raise SpecError(f"band stop horizon_h {hours:g}: {path} tabulates "
+                        f"{sorted({int(h) // 60 for t in band['bands'].values() for h in t})} h")
+    sigma = {}
+    for age in lib["ages"]:
+        cell = band.get("bands", {}).get(str(age), {}).get(str(horizon), {}).get(rule["band"])
+        value = reader.sigma_of(cell, rule["scale"])
+        if not value:
+            raise SpecError(f"band stop: {path} has no measured noise for {rule['band']} at +{hours:g} h, "
+                            f"age {age} ({'sigma 0' if cell else 'no cell'}; source {band.get('source_job')})")
+        sigma[str(age)] = value
+    rule.update(band_file=str(path), band_source=band.get("source_job"), band_sigma=sigma)
+    return rule
+
+
+def band_decisions(job, runs, decided):
+    """Pairs every band rule has now decided: {unit: dict(reason, verdicts)}. `decided` holds the
+    pairs already stopped. A pair waits while any rule still waits."""
+    rules = [(i, r) for i, r in enumerate(job.spec.get("stop", [])) if "band" in r]
+    if not rules:
+        return {}
+    reader = fork_read()
+    saves = job.spec["start_library"]["saves"]
+    by = {(r.arm, str(r.seed)): r for r in runs}
+    found = {}
+    for unit, save in saves.items():
+        if unit in decided:
+            continue
+        verdicts = []
+        for index, rule in rules:
+            base, tip = (by.get((arm, unit)) for arm in rule["arms"])
+            if not base or not tip:
+                break
+            sigma = rule["band_sigma"][str(save["age"])]
+            verdict = reader.band_verdict(reader.Run([Path(p).parent for p in base.paths]),
+                                          reader.Run([Path(p).parent for p in tip.paths]), rule["band"],
+                                          float(save["minute"]), rule["horizon_h"] * 60, rule["k"], sigma,
+                                          rule["scale"])
+            if verdict is None:
+                break
+            change = verdict["delta"][rule["scale"]]
+            shown = (f"{change:+.1%} vs {rule['k'] * sigma:.1%}" if rule["scale"] == "rel"
+                     else f"{change:+.4g} vs {rule['k'] * sigma:.4g}")
+            text = (f"{rule['band']} {'left' if verdict['verdict'] == 'left' else 'stayed inside'} "
+                    f"{rule['k']:g}x band at +{(verdict['minute'] - float(save['minute'])) / 60:.2f} h ({shown})")
+            verdicts.append(dict(rule=index, verdict=verdict["verdict"], minute=verdict["minute"],
+                                 delta=verdict["delta"], text=text + (f": {rule['reason']}" if rule.get("reason") else "")))
+        else:
+            found[unit] = dict(reason=f"{BAND_STOP}: pair {unit}: " + "; ".join(v["text"] for v in verdicts),
+                               verdicts=verdicts)
+    return found
 
 
 def evaluate(job, runs, headers_only=False):
@@ -255,5 +360,9 @@ def rule_labels(spec):
             arms = ",".join(rule["arms"]) if rule.get("arms") else "all arms"
             yield (f"stop {rule.get('scope', 'any')} {arms} after {rule.get('after_minute', 0)}m: "
                    f"{rule['when']} -> {rule.get('action', 'abort')} ({rule.get('reason', '')})")
+        elif "band" in rule:
+            yield (f"stop band {rule['band']} k={rule.get('k', 2):g} by +{rule.get('horizon_h')} h "
+                   f"({'/'.join(rule.get('arms', [])) or 'first two arms'}, {rule.get('scale', 'rel')}): each pair "
+                   f"finishes once it leaves or stays inside the band ({rule.get('reason', '')})")
         else:
             yield f"stop hook {rule['hook']} every {rule.get('every_min', 10)} wall min"
