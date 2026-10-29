@@ -164,6 +164,11 @@ pub(super) fn observe_and_decide<'s>(
                         let _intent = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaIntent);
                         prep = Some(crate::subjects::decision_prep(fauna, i, founder));
                     }
+                    #[cfg(feature = "profile")]
+                    let drive_timer = crate::act_profile::start(
+                        if brain { crate::act_profile::Stage::DriveBrain } else { crate::act_profile::Stage::DriveHeuristic },
+                        Some(founder),
+                    );
                     let response = match prep.as_ref() {
                         Some(p) if brain => {
                             let (r, d) = c.decide(seen, &p.input());
@@ -172,6 +177,8 @@ pub(super) fn observe_and_decide<'s>(
                         }
                         _ => c.drive(seen),
                     };
+                    #[cfg(feature = "profile")]
+                    drop(drive_timer);
                     {
                         let body_controlled = match response {
                             crate::Response::Body(_, _) => true,
@@ -324,6 +331,12 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
     fauna.warm_routes(view, &walking);
     crate::light::warm_beacons(fauna, view, fv, &seen);
+    if Founder::ALL.iter().any(|&f| {
+        let t = fauna.config.founder(f).senses;
+        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0)
+    }) {
+        fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
+    }
     for f in Founder::ALL {
         if !seen[f.index()] {
             continue;
@@ -556,8 +569,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // SP-FOLLOW (`crate::nurse::mother_goal`): a dependent young goes to its mother as to
     // food, over its own heuristic, the fruit walk, the herd and the roost (it roosts where
     // she does), and holds still beside her to nurse; flight wins, as do the reflexes
-    // below (deep water, thirst, a trapped body's way out), but not its catch.
-    if driven && prey && !fled && fauna.config.founder(founder).glider.is_some() {
+    // below (deep water, thirst, a trapped body's way out), but not its catch. LS-NURSE: any
+    // nursing lineage, a ground one (the loftstrider calf) by the ground walk alone.
+    if driven && prey && !fled && fauna.config.founder(founder).nursing.on() {
         let go = timed!(Nurse, match crate::nurse::mother_goal_own(fauna, view) {
             Some(crate::nurse::MotherGoal::Hold) => Some(Actions { forward: 0.0, turn: 0.0, feed: 1.0 }),
             Some(crate::nurse::MotherGoal::Go { x, z, y_m, lift_m, site }) => glider::to_mother(fauna, i, view, &fv, x, z, y_m, lift_m, site),
@@ -1651,6 +1665,51 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     {
         return None;
     }
+    let reach = am.roam_search_m;
+    let water_margin = phys.water_margin_m;
+    let ashore = m.ashore;
+    let (mut film_faces, mut near) = super::reflex_scan::RoamFilm::new(view, fv)
+        .candidates(view, a, &am, water_margin, !ashore);
+    #[cfg(feature = "profile")]
+    if cubarium_voxel::profile::oracle::on() {
+        let old = roam_faces(view, fv, a, &am, water_margin, false);
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces,
+            old.0 == film_faces && (ashore || old.1 == near));
+    }
+    // SNAIL-STUCK: to the first of them it can walk to (best first, ties in scan order); in
+    // water with no land film it can walk to, to the nearest wet land it can.
+    film_faces.sort_by(|p, q| q.0.total_cmp(&p.0));
+    let film: Vec<Site> = film_faces.into_iter().map(|(_, s)| s).collect();
+    if let Some(go) = walk_to_face(fauna, i, view, fv, &film, reach, 0.0) {
+        return Some(go);
+    }
+    if ashore {
+        return None;
+    }
+    near.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
+    walk_to_face(fauna, i, view, fv, &near, reach, 0.0)
+}
+
+/// **The faces the roam reflex scores** ([`roam_reflex`]), in its scan order: `(film per
+/// metre, face)` for the land faces with edible film and `(distance, face)` for every wet
+/// land face within `am.roam_search_m` of the body's pose. The scan walks the square of
+/// columns round its site; a column counts when it has a support face, no water within
+/// `water_margin_m`, enough moisture, and lies within the reach.
+///
+/// FAUNA-GROW-4: with `reach_first` the distance test (pose and column only) runs before the
+/// column's support, water and moisture reads, so the square's corners outside the reach cost
+/// nothing; every test is a pure read, so the order changes only the work, not the answer.
+/// `false` is the old order, kept for the `CUB_ORACLE` check.
+#[cfg(any(test, feature = "profile"))]
+pub(crate) fn roam_faces(
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    a: &crate::Animal,
+    am: &crate::body::Amphibious,
+    water_margin_m: f64,
+    reach_first: bool,
+) -> (Vec<(f64, Site)>, Vec<(f64, Site)>) {
     let c = view.config;
     let v = c.voxel_m;
     let reach = am.roam_search_m;
@@ -1663,6 +1722,12 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     // (score, face): the most film per metre; (distance, face): the nearest wet faces.
     let mut film_faces: Vec<(f64, Site)> = Vec::new();
     let mut near: Vec<(f64, Site)> = Vec::new();
+    let within = |x: i64, z: u32| {
+        let (tx, tz) = ((x as f64 + 0.5) * v, (f64::from(z) + 0.5) * v);
+        let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
+        let d = (ddx * ddx + ddz * ddz).sqrt();
+        (d <= reach && d > 0.0).then_some(d)
+    };
     for canonical_z in c.wrap().z_span(hz as u32, k as u32).iter() {
         let dz = c.wrap().dz(hz, i64::from(canonical_z));
         let z = hz + dz;
@@ -1672,21 +1737,24 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
                 continue;
             }
             let x = (hx + dx).rem_euclid(i64::from(c.width));
+            let early = if reach_first {
+                match within(x, z as u32) {
+                    Some(d) => Some(d),
+                    None => continue,
+                }
+            } else {
+                None
+            };
             let Some(y) = view.highest_support_in(x, z as u32, 0, top) else {
                 continue;
             };
             let z = z as u32;
-            if body::water_within(view, x, y, z, phys.water_margin_m)
+            if body::water_within(view, x, y, z, water_margin_m)
                 || body::ground_moisture(view, x, y, z) < am.step_moisture_min
             {
                 continue;
             }
-            let (tx, tz) = ((x as f64 + 0.5) * v, (z as f64 + 0.5) * v);
-            let (ddx, ddz) = ring.delta((a.pose.x, a.pose.z), (tx, tz));
-            let d = (ddx * ddx + ddz * ddz).sqrt();
-            if d > reach || d <= 0.0 {
-                continue;
-            }
+            let Some(d) = early.or_else(|| within(x, z)) else { continue };
             // TASTE: the edible film, above the grazing refuge.
             let s = Site { x: x as u32, y, z };
             let film = fv.edible_film_at(s);
@@ -1696,20 +1764,7 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
             near.push((d, s));
         }
     }
-    // SNAIL-STUCK: to the first of them it can walk to (best first, ties in scan order); in
-    // water with no land film it can walk to, to the nearest wet land it can.
-    let ashore = m.ashore;
-    film_faces.sort_by(|p, q| q.0.total_cmp(&p.0));
-    let film: Vec<Site> = film_faces.into_iter().map(|(_, s)| s).collect();
-    if let Some(go) = walk_to_face(fauna, i, view, fv, &film, reach, 0.0) {
-        return Some(go);
-    }
-    if ashore {
-        return None;
-    }
-    near.sort_by(|p, q| p.0.total_cmp(&q.0));
-    let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
-    walk_to_face(fauna, i, view, fv, &near, reach, 0.0)
+    (film_faces, near)
 }
 
 /// **The shallows reflex** (roster mechanics fix 2): a walker on the ground (not aquatic)
@@ -1846,3 +1901,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
     }
     best.map(|(_, _, _, face)| face)
 }
+
+#[cfg(test)]
+#[path = "reflex_independent_tests.rs"]
+mod reflex_independent_tests;

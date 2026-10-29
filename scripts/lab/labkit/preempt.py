@@ -25,6 +25,9 @@ Pause (`lab pause JOB|JOB/TASK`, `lab resume ...`; Wrysk 2026-10-20: a unit he f
 applies unchanged:
   live.frozen.paused = {"at": epoch, "by": "lab pause" | "external"}   while paused
   live.paused_s      = seconds paused in earlier pauses of this attempt
+  live.spans         = [[kind, start, end], ...] each ended freeze ("freeze": a preemption
+                       freeze record) and pause ("pause"), for the execution history
+                       (labkit/history.py); a pause inside a freeze overlaps it
 A paused task gives its threads back to every task (memory and GPU slot stay charged), is never
 thawed by the thaw pass and never expires at max_freeze_h; its paused time does not count towards
 max_freeze_h. A unit frozen from outside (FreezerState, `Daemon.watch_freezer`) is recorded as
@@ -160,19 +163,23 @@ class Preemption:
         self.frozen = {}
         for row in self.running():
             if frozen_info(row) and not paused_info(row):   # a paused task's threads are free already
-                task = Task.from_dict(json.loads(row["spec"]))
+                task = self.d.running_task(row)   # released instances are already free
                 self.frozen.setdefault(row["host"], []).append(
                     (self.priority(row, task), task, row["grp"], (row["job"], row["name"])))
 
-    def refusal(self, job_spec, task):
+    def refusal(self, job_spec, task, hours=None):
         """None when this waiting task may preempt; a short reason when its job opted in but the
-        task may not; False when its job did not opt in."""
+        task may not; False when its job did not opt in. `hours`: its learned bound where earned
+        (Daemon.preempt_h), else its est_h."""
         if not job_spec.get("preempt"):
             return False
-        if not isinstance(task.est_h, (int, float)) or task.est_h <= 0:
+        learned = hours is not None and hours != task.est_h
+        hours = task.est_h if hours is None else hours
+        what = "learned bound" if learned else "est_h"
+        if not isinstance(hours, (int, float)) or hours <= 0:
             return "preempt refused: the task has no est_h"
-        if task.est_h > self.max_est_h:
-            return f"preempt refused: est_h {task.est_h:g} > [lab] preempt_max_est_h {self.max_est_h:g}"
+        if hours > self.max_est_h:
+            return f"preempt refused: {what} {hours:g} > [lab] preempt_max_est_h {self.max_est_h:g}"
         return None
 
     def view(self, usage, host, priority):
@@ -370,8 +377,11 @@ class Preemption:
         info = live.pop("frozen", None)
         seconds = max(0.0, now - info["at"]) if info else 0.0
         live["frozen_s"] = float(live.get("frozen_s", 0) or 0) + seconds
+        if info and info.get("by"):
+            live.setdefault("spans", []).append(["freeze", info["at"], now])
         if info and info.get("paused"):
             live["paused_s"] = float(live.get("paused_s", 0) or 0) + max(0.0, now - info["paused"]["at"])
+            live.setdefault("spans", []).append(["pause", info["paused"]["at"], now])
         if "since" in live:
             live["since"] += seconds  # the stall timer did not run while frozen
         if current:
@@ -439,6 +449,7 @@ class Preemption:
             live = live_of(row)
             paused = live["frozen"].pop("paused")
             live["paused_s"] = float(live.get("paused_s", 0) or 0) + max(0.0, now - paused["at"])
+            live.setdefault("spans", []).append(["pause", paused["at"], now])
             self.d.store.update("tasks", dict(job=row["job"], name=row["name"]), live=json.dumps(live))
             by_task = info["by"]
             note = f"still frozen by {by_task[0]}/{by_task[1]}; it thaws when that task's room returns"
@@ -465,7 +476,7 @@ class Preemption:
         real = usage_of()
         tasks = {}
         for row in rows:
-            task = Task.from_dict(json.loads(row["spec"]))
+            task = self.d.running_task(row)
             tasks[row["job"], row["name"]] = task
             if row["host"] in real:
                 real[row["host"]].release(task, row["grp"])

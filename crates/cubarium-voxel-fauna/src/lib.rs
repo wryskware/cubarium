@@ -43,6 +43,8 @@ pub(crate) mod observe_v3;
 mod pose;
 mod predation;
 mod pack;
+#[cfg(feature = "profile")]
+pub mod act_profile;
 pub mod perception;
 pub mod scent;
 pub mod light;
@@ -255,7 +257,7 @@ pub use controller::{
 };
 pub use predation::{
     BodyKind, Dormancy, Hit, Rest, Strike, StrikePhase, apply_hit, dodge_chance, dodge_chance_with, dodges,
-    egg_hatches, hatch_draw, is_prey_of, kind_of, moved_recently, tremor_of, window_size,
+    egg_hatches, hatch_blocked, hatch_draw, is_prey_of, kind_of, moved_recently, tremor_of, window_size,
 };
 pub use cubarium_voxel::{DT, TICK_HZ};
 pub use encounter::{
@@ -2640,11 +2642,14 @@ pub struct SpeciesConfig {
     pub body_max: f64,
     /// **The fastest structure can grow**, organic matter per second (package G,
     /// decision 4). Intake goes to the reserve; each tick the reserve pays for
-    /// `growth_max_per_s · DT · fullness` of new structure, `fullness` being the reserve
-    /// over `reserve_cap · body` (at most 1), until `body_max`. A juvenile cannot outgrow
-    /// it however much it eats, and a hungry one grows slower rather than spending the
-    /// buffer it needs to live on.
+    /// `growth_max_per_s · DT` of new structure at a full reserve, until `body_max`.
+    /// Below full, its rate scales with the fraction above `growth_reserve_floor`.
     pub growth_max_per_s: f64,
+    /// Fraction of reserve capacity held back from structural growth (dimensionless,
+    /// 0..=1). Growth scales from zero at this floor to full speed at a full reserve;
+    /// 1 disables growth. Brood and this buffer overlap rather than adding.
+    #[serde(default = "default_growth_reserve_floor")]
+    pub growth_reserve_floor: f64,
     /// Structure below which it is dead. Also a newborn's body.
     pub body_min: f64,
     /// Structure at which it can pay for a birth.
@@ -2717,6 +2722,10 @@ pub struct SpeciesConfig {
     pub lifespan_median_s: f64,
 }
 
+pub(crate) fn default_growth_reserve_floor() -> f64 {
+    0.5
+}
+
 pub(crate) fn default_fuel_cap() -> f64 {
     0.2
 }
@@ -2754,6 +2763,7 @@ impl SpeciesConfig {
             // and 180 s gestation a newborn's first birth is ≥ 3,712 s — the brief's "no
             // sooner than ~1 h after being born".
             growth_max_per_s: 9.5e-6,
+            growth_reserve_floor: default_growth_reserve_floor(),
             body_min: 0.005,
             birth_body: 0.03,
             birth_cost: 0.01,
@@ -2810,7 +2820,7 @@ pub struct FaunaConfig {
     /// The chance a dormant egg past its footfall gate hatches at one dusk
     /// ([`hatch_draw`]; default two thirds, LJ-GROW (Wrysk 2026-10-10, was a third): the
     /// bank still bet-hedges across nights, and an egg left unhatched mostly dies of its
-    /// viability (median ~7.3 h shipped) before a later dusk.
+    /// viability (median ~14.6 h shipped since LJ-QUEST, was ~7.3 h) before a later dusk.
     pub hatch_chance_per_dusk: f64,
     /// **Parasite hatchlings** (`design/handoffs/voxel-predation-parasite-2026-10-01.md`):
     /// metres from a hatching egg's column centre within which the nearest living
@@ -2865,6 +2875,16 @@ pub struct FaunaConfig {
     /// twelfth of a world day): a short quest, long enough for a herd to come within its
     /// sense range on most ground, short against the hours a free juvenile needs to grow.
     pub parasite_switch_give_up_s: f64,
+    /// **The questing hatchling** (LJ-QUEST; Wrysk 2026-10-27, "yes do A"): whether a dormant
+    /// egg that passes its gates and its hatch draw at dusk with no host in contact
+    /// (`parasite_attach_radius_m`) hatches anyway. The hatchling then looks for a host that
+    /// bears it by LJ-HOSTSWITCH's rule: it walks to the nearest within
+    /// [`FaunaConfig::parasite_switch_radius_m`] (the tremor range it heard footfall over, over
+    /// its own heuristic only) and takes it on contact; with none by
+    /// [`FaunaConfig::parasite_switch_give_up_s`] it goes on as a free juvenile, scavenging
+    /// carrion as a rider that dropped off does. Default on; false is the earlier rule (no
+    /// host in contact, the egg stays in the bank and tries a later dusk).
+    pub hatch_quest: bool,
     /// Predation, threat perception, wounds and the egg bank ([`PredationConfig`]).
     pub predation: PredationConfig,
     /// **The tree-guard colony's numbers** (`fauna.colony.*`, [`colony::ColonyTable`]). Read
@@ -2995,6 +3015,8 @@ impl Default for FaunaConfig {
             parasite_switch: true,
             parasite_switch_radius_m: 3.0,
             parasite_switch_give_up_s: 600.0,
+            // LJ-QUEST (Wrysk 2026-10-27): a hostless hatchling looks for a host, then lives free.
+            hatch_quest: true,
             predation: PredationConfig::default(),
             colony: colony::ColonyTable::default(),
             settlement: SettlementConfig::default(),
@@ -5034,6 +5056,32 @@ impl Fauna {
         self.driven(true, |p| p.step_with(world, flora, threads));
     }
 
+    /// Prepare present walkers' terrain graphs and vine nesters' air before the schedule.
+    /// These session caches are absent after founding/loading; their first full-world
+    /// clearance tests belong to startup. Each tick still reads its own water, and
+    /// terrain edits still invalidate the graphs normally. No animal or clock advances.
+    pub fn prepare_routes(&mut self, view: &VoxelView<'_>, threads: usize) {
+        let mut seen = [false; Founder::COUNT];
+        for a in self.animals().iter().filter(|a| !anchored(a)) {
+            if let Some(f) = a.founder {
+                seen[f.index()] = true;
+            }
+        }
+        let walking: Vec<Founder> = Founder::ALL.into_iter()
+            .filter(|f| seen[f.index()] && self.config.founder(*f).flight.is_none())
+            .collect();
+        self.set_pool_threads(threads);
+        self.warm_routes(view, &walking);
+        for f in Founder::ALL {
+            if seen[f.index()] {
+                let phys = self.config.founder(f);
+                if let Some(flight) = phys.flight.filter(|_| phys.egg_site == EggSite::Vine) {
+                    let _ = self.open_air(view, &flight);
+                }
+            }
+        }
+    }
+
     /// The **static arena's** stepping: [`Fauna::step_with`] with the arena's per-arena
     /// [`Senses`] handle threaded into the tick, so the controller stage reads the settled
     /// litter field its caller prepared (`design/voxel-senses-phase1-plan.md`, "Initial cue
@@ -5395,6 +5443,8 @@ pub struct FaunaCore {
     /// plant clock. Not saved.
     #[serde(skip)]
     pub(crate) beacons: light::Beacons,
+    #[serde(skip)]
+    pub(crate) light_bodies: light::BodyLights,
     /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
     /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
     #[serde(skip)]
@@ -5458,6 +5508,9 @@ pub struct FaunaCore {
     /// LJ-HOSTSWITCH's readout ([`HostSwitchTally`]). Session state: not saved.
     #[serde(skip)]
     pub(crate) host_switch: HostSwitchTally,
+    /// LJ-QUEST's readout ([`HatchQuestTally`]). Session state: not saved.
+    #[serde(skip)]
+    pub(crate) hatch_quest_tally: HatchQuestTally,
 
     // ECS-S7b: the route fields keyed by pack id (not per body, so not side state; the
     // hunters' per-body ones are `side.hunt_paths`).
@@ -5498,6 +5551,22 @@ pub struct HostSwitchTally {
     /// The ones that grew to their drop-off size while looking, so needed no host.
     pub grew: u64,
     /// New hosts taken, by the host's lineage ([`Founder::index`]).
+    pub by_host: [u64; Founder::COUNT],
+}
+
+/// **LJ-QUEST's readout** ([`Fauna::hatch_quests`]), since construction or load: what came
+/// of the hatchlings that hatched with no host in contact. A diagnostic; no rule reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HatchQuestTally {
+    /// Hatchlings that hatched hostless and set out to find a host.
+    pub set_out: u64,
+    /// Of those, the ones that took a host.
+    pub hosted: u64,
+    /// The ones that found none within the give-up time and went on free.
+    pub gave_up: u64,
+    /// The ones that grew to their drop-off size while looking, so needed no host.
+    pub grew: u64,
+    /// Hosts taken, by the host's lineage ([`Founder::index`]).
     pub by_host: [u64; Founder::COUNT],
 }
 
@@ -6409,7 +6478,11 @@ impl FaunaCore {
                 return graph;
             }
         }
+        #[cfg(feature = "profile")]
+        let shared_at = std::time::Instant::now();
         let mut terrain = self.walking_terrain_on_l0(view, founder, key);
+        #[cfg(feature = "profile")]
+        let shared_ms = shared_at.elapsed().as_secs_f64() * 1000.0;
         let t = std::time::Instant::now();
         if let Some(w) = &self.route_water {
             terrain.bind(&w.water);
@@ -6458,6 +6531,11 @@ impl FaunaCore {
         stats.terrain_builds += 1;
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
+        #[cfg(feature = "profile")]
+        if std::env::var_os("CUBARIUM_ROUTE_BUILD_TRACE").is_some() {
+            eprintln!("route-build tick={} world_tick={} lineage_index={} nodes={} deep={} total_ms={:.3} terrain_ms={shared_ms:.3}",
+                self.tick, view.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
+        }
         let terrain = std::sync::Arc::new(terrain);
         self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
@@ -7069,6 +7147,7 @@ impl FaunaCore {
             place_queries: places::QueryCaches::default(),
             scent: scent::ScentField::default(),
             beacons: light::Beacons::default(),
+            light_bodies: light::BodyLights::default(),
             carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,
@@ -7085,6 +7164,7 @@ impl FaunaCore {
             nest: nest_index::NestWindow::default(),
             nest_seek_tally: [NestSeekTally::default(); Founder::COUNT],
             host_switch: HostSwitchTally::default(),
+            hatch_quest_tally: HatchQuestTally::default(),
             forage_tally: [ForageTally::default(); Founder::COUNT],
             lead_give_ups: [0; Founder::COUNT],
             herd_tally: [HerdTally::default(); Founder::COUNT],
@@ -7323,6 +7403,11 @@ impl FaunaCore {
     /// LJ-HOSTSWITCH's readout, this session ([`HostSwitchTally`]).
     pub fn host_switches(&self) -> HostSwitchTally {
         self.host_switch
+    }
+
+    /// LJ-QUEST's readout, this session ([`HatchQuestTally`]).
+    pub fn hatch_quests(&self) -> HatchQuestTally {
+        self.hatch_quest_tally
     }
 
 
@@ -7959,6 +8044,24 @@ impl Fauna {
         self.side().steer.get(&id).copied()
     }
 
+    /// **SEED1-STUCK, a readout**: per lineage, the bodies stuck now — on the ground, its motor
+    /// has refused the forward it held for at least `min_s` (EDGE's pressed run: each
+    /// controller interval it asked forward and got under `teachers.motor_refused` of what it
+    /// attempted) and it has been still ([`Animal::still_ticks`]) as long. Read from state the
+    /// step keeps anyway; nothing on the sim path.
+    pub fn stuck_by_founder(&self, min_s: f64) -> [u32; Founder::COUNT] {
+        let mut out = [0; Founder::COUNT];
+        let min = cubarium_voxel::ticks_at_least_one(min_s.max(0.0));
+        let side = self.side();
+        for a in self.animals() {
+            let Some(f) = a.founder else { continue };
+            if a.still_ticks >= min && side.pressed.get(&a.id).is_some_and(|&t| t >= min) {
+                out[f.index()] += 1;
+            }
+        }
+        out
+    }
+
     /// NUTS: body `id`'s tree-check memory, if it has one ([`treecheck::TreeChecks`]).
     pub fn tree_checks_of(&self, id: u64) -> Option<&treecheck::TreeChecks> {
         self.side().tree_checks.get(&id)
@@ -8095,9 +8198,16 @@ impl Fauna {
         self.side().wading.get(&id).and_then(|w| w.since.map(|since| (since, w.way.as_ref().map(|way| (way.faces.len(), way.wade_m)))))
     }
 
-    /// LJ-HOSTSWITCH: the outgrown riders looking for a bigger host now.
+    /// LJ-HOSTSWITCH: the outgrown riders looking for a bigger host now, and (LJ-QUEST) the
+    /// hostless hatchlings looking for their first.
     pub fn host_seekers(&self) -> usize {
         self.side().host_quests.len()
+    }
+
+    /// LJ-QUEST: the hostless hatchlings looking for their first host now (a share of
+    /// [`Fauna::host_seekers`]).
+    pub fn hatch_seekers(&self) -> usize {
+        self.side().hatch_quests.len()
     }
 
     /// **A probe's placement** (DROP's `hunter_study drop`): the grounded body `id` stands on
@@ -8860,3 +8970,6 @@ cubarium_voxel::heap_struct!(Ledge {});
 
 #[cfg(test)]
 mod wrap_port_tests;
+
+#[cfg(test)]
+mod reflex_test_support;

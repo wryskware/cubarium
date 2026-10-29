@@ -205,9 +205,12 @@ fn assert_film_budget(flora: &Flora, when: &str) {
 }
 
 /// The brief's growth law at film `f` on a site `depth_m` under water, open sky:
-/// `r · exp(−k · d) · (1 − f / K) − m`, per second, per unit of film.
+/// `r · s(exp(−k · d)) · (1 − f / K) − m`, per second, per unit of film, with
+/// `s(L) = L / (κ + (1 − κ) L)`, `κ = h / (1 − h)` (FILM-BUDGET, `film_light_half` = h).
 fn growth_rate(c: &FloraConfig, depth_m: f64, f: f64) -> f64 {
-    let light = (-c.film_extinction_per_m * depth_m).exp();
+    let l = (-c.film_extinction_per_m * depth_m).exp();
+    let kappa = c.film_light_half / (1.0 - c.film_light_half);
+    let light = l / (kappa + (1.0 - kappa) * l);
     let capacity = c.film_capacity_per_m2 * AREA_M2;
     c.film_growth_per_s * light * (1.0 - f / capacity) - c.film_maintenance_per_s
 }
@@ -222,7 +225,7 @@ fn film_grows_on_a_lit_shallow_submerged_site() {
     // Column 1 stands 0.25 m, column 3 0.5 m, column 5 0.75 m (past 0.6), the rest dry.
     // Dry columns between them: no two eligible sites touch, so nothing spreads.
     let mut world = strip(&[0, 1, 0, 2, 0, 3, 0, 0]);
-    let mut flora = Flora::in_world(&world, config());
+    let mut flora = Flora::in_world(&world, FloraConfig { film_max_depth_m: 0.6, ..config() });
     let c = flora.config().clone();
     let seeded = flora.seed_film(&world);
     assert_eq!(seeded, 2, "two eligible faces");
@@ -325,9 +328,181 @@ fn film_does_not_grow_on_a_dry_site() {
 /// Past `film_max_depth_m` (0.75 m against 0.6): lit, but not eligible, so no growth.
 #[test]
 fn film_does_not_grow_deeper_than_the_maximum() {
-    let (flora, f0) = seeded_then_stepped_against(&[3; 6], config());
+    let c = FloraConfig { film_max_depth_m: 0.6, ..config() };
+    let (flora, f0) = seeded_then_stepped_against(&[3; 6], c);
     let sites: Vec<Site> = (0..6).map(face).collect();
     assert_no_growth(&flora, &sites, f0, "deep");
+}
+
+/// FILM-BUDGET: within `film_max_depth_m` depth acts through light alone. The same lit
+/// film under 0.75 m of water, with the maximum at 2 m, grows and loses nothing to litter;
+/// and it grows less than under 0.25 m (`film_extinction_per_m`), but more than nothing.
+#[test]
+fn deeper_lit_water_within_the_maximum_grows_film_dimmer() {
+    let c = FloraConfig { film_max_depth_m: 2.0, ..config() };
+    assert!(c.film_extinction_per_m > 0.0, "fixture: water dims the light");
+    let (deep, f0) = seeded_then_stepped_against(&[3; 6], c.clone());
+    let (shallow, _) = seeded_then_stepped_against(&[1; 6], c);
+    let (d, s) = (&deep.view().ledger, &shallow.view().ledger);
+    assert!(d.film_produced > 0.0, "deep: no growth");
+    assert_eq!(d.film_to_litter, 0.0, "deep: film died to litter");
+    assert!(d.film_produced < s.film_produced, "deep {} >= shallow {}", d.film_produced, s.film_produced);
+    for site in (0..6).map(face) {
+        assert!(ground(&deep, site).film > f0, "deep: {site:?} did not grow");
+    }
+    assert_closes(&deep, "deep");
+    assert_film_budget(&deep, "deep");
+}
+
+/// FILM-BUDGET: the light response saturates. With half speed at 15 % light, a dim deep
+/// film grows faster than on the straight line (`film_light_half` 0.5), and the two match
+/// in full light: the response is ½ at `film_light_half`, 1 in full light, 0 in the dark.
+#[test]
+fn film_growth_levels_off_in_bright_light() {
+    let curve = FloraConfig { film_light_half: 0.15, ..config() };
+    let line = FloraConfig { film_light_half: 0.5, ..config() };
+    for (c, h) in [(&curve, 0.15), (&line, 0.5)] {
+        assert_eq!(crate::film_light_response(c, 0.0), 0.0);
+        assert!((crate::film_light_response(c, 1.0) - 1.0).abs() < 1e-12);
+        assert!((crate::film_light_response(c, h) - 0.5).abs() < 1e-12, "half speed at {h}");
+    }
+    assert!((crate::film_light_response(&line, 0.3) - 0.3).abs() < 1e-12, "0.5 is a straight line");
+    let (curved, _) = seeded_then_stepped_against(&[3; 6], FloraConfig { film_max_depth_m: 2.0, ..curve });
+    let (straight, _) = seeded_then_stepped_against(&[3; 6], FloraConfig { film_max_depth_m: 2.0, ..line });
+    let (a, b) = (&curved.view().ledger, &straight.view().ledger);
+    assert!(a.film_produced > b.film_produced, "saturating {} <= linear {}", a.film_produced, b.film_produced);
+    assert_film_budget(&curved, "saturating");
+}
+
+#[test]
+fn film_light_response_obeys_its_laws_across_the_light_range() {
+    for h in [1.0 / 32.0, 0.125, 0.25, 0.375, 0.5] {
+        let c = FloraConfig { film_light_half: h, ..config() };
+        assert_eq!(crate::film_light_response(&c, 0.0), 0.0);
+        assert_eq!(crate::film_light_response(&c, 1.0), 1.0);
+        assert!((crate::film_light_response(&c, h) - 0.5).abs() < 1e-12);
+        let values: Vec<_> = (0..=32)
+            .map(|i| crate::film_light_response(&c, f64::from(i) / 32.0))
+            .collect();
+        for (i, &s) in values.iter().enumerate() {
+            let light = i as f64 / 32.0;
+            assert!((0.0..=1.0).contains(&s), "h={h}, L={light}, s={s}");
+            // A concave response through (0, 0) and (1, 1) lies above that chord.
+            assert!(s >= light - 1e-12, "h={h}: response fell below the line");
+            if h == 0.5 {
+                assert!((s - light).abs() < 1e-12, "h=0.5 must be the identity");
+            }
+        }
+        for pair in values.windows(2) {
+            assert!(pair[1] >= pair[0], "h={h}: light reduced growth");
+        }
+        for triple in values.windows(3) {
+            // Equal light increments have diminishing returns: s'' <= 0.
+            assert!(2.0 * triple[1] >= triple[0] + triple[2] - 1e-12,
+                "h={h}: response is not concave at {triple:?}");
+        }
+    }
+}
+
+/// At quarter capacity, r(1-f/K)=0.03/s, so upkeep 0.01/s needs s(L)=1/3.
+/// k=ln(4)/0.5 makes L=1/4 at 0.5 m. Compensation is at ln(3)/k for
+/// h=1/2, and ln(9)/k for h=1/5 (kappa=1/4).
+fn light_budget_config(half: f64) -> FloraConfig {
+    FloraConfig {
+        initial_mineral: 1.0,
+        film_light_half: half,
+        film_extinction_per_m: 4.0_f64.ln() / 0.5,
+        film_wet_min_depth_m: 0.125,
+        film_max_depth_m: 1.25,
+        film_growth_per_s: 0.04,
+        film_maintenance_per_s: 0.01,
+        film_capacity_per_m2: 1.0,
+        film_seed_per_m2: 0.25,
+        film_spread_per_s: 0.0,
+        film_dry_death_per_s: 0.2,
+        film_n_tissue: 0.02,
+        film_energy_density: 2.0,
+        film_land_growth_per_s: 0.02,
+        film_land_capacity_per_m2: 1.0,
+        film_land_capacity_wet_per_m2: 1.0,
+        film_land_moisture_min: 0.5,
+        film_shore_band_m: 0.0,
+        ..config()
+    }
+}
+
+#[test]
+fn land_wet_film_uses_the_saturating_response_in_dim_sky() {
+    let mut world = strip(&[0]);
+    let site = Site { x: 0, y: 1, z: 0 };
+    let pore_water = world.config().materials.pore_capacity(Material::Soil)
+        * world.config().voxel_volume();
+    world.apply(WorldCommand::AddWater { x: 0, y: 1, z: 0, volume_m3: pore_water });
+    world.apply(WorldCommand::SetMaterial { x: 0, y: 1, z: 0, material: Material::Soil });
+    assert!((world.view().pore_at(0, 1, 0) - 1.0).abs() < 1e-12);
+    assert_eq!(world.view().standing_depth_m(0, 1, 0), 0.0);
+
+    let mut produced = Vec::new();
+    for (h, response) in [(0.2, 0.5), (0.5, 0.2)] {
+        let c = light_budget_config(h);
+        assert_eq!(crate::film_wet(&world.view(), &c, 0, 1, 0), crate::FilmWet::Land);
+        let f0 = 0.25 * AREA_M2;
+        let dt = crate::film::FILM_EVERY as f64 * DT;
+        // Sky 0.4 times daylight 0.5 gives L=0.2. At h=0.2, s=1/2;
+        // at h=0.5, s=0.2. f/K=1/4 and the land growth rate is 0.02/s.
+        let expected_growth = 0.02 * response * f0 * 0.75 * dt;
+        let expected_upkeep = 0.01 * f0 * dt;
+        let mut flora = Flora::in_world(&world, c);
+        put_film(&mut flora, site, f0);
+        crate::film::step(&mut flora, &world, &[(site, 0.4)], 0.5, 1);
+        let l = &flora.view().ledger;
+        assert!((l.film_produced - expected_growth).abs() < 1e-12);
+        assert!((l.film_respired - expected_upkeep).abs() < 1e-12);
+        assert!((ground(&flora, site).film - (f0 + expected_growth - expected_upkeep)).abs() < 1e-12);
+        assert_eq!(l.film_to_litter, 0.0);
+        produced.push(l.film_produced);
+        assert_film_budget(&flora, "dim land film");
+        assert_closes(&flora, "dim land film");
+    }
+    assert!(produced[0] > produced[1]);
+}
+
+#[test]
+fn film_compensation_depth_moves_with_the_light_half_point() {
+    // 0.5 m is between ln(3)/k and ln(9)/k. At quarter capacity the
+    // line's net rate is -0.0025/s, the curve's is +0.007142857.../s.
+    for (h, grows) in [(0.5, false), (0.2, true)] {
+        let (flora, f0) = seeded_then_stepped_against(&[2], light_budget_config(h));
+        let f = ground(&flora, face(0)).film;
+        if grows {
+            assert!(f > f0, "h={h}: {f} should grow from {f0}");
+        } else {
+            assert!(f < f0, "h={h}: {f} should decline from {f0}");
+        }
+        let l = &flora.view().ledger;
+        assert!(l.film_produced > 0.0 && l.film_respired > 0.0);
+        assert_eq!(l.film_to_litter, 0.0);
+        assert_film_budget(&flora, "compensation depth");
+        assert_closes(&flora, "compensation depth");
+    }
+}
+
+#[test]
+fn dim_water_below_compensation_fades_through_upkeep_without_litter() {
+    // 1 m is deeper than ln(9)/k (~0.79 m), within the 1.25 m backstop.
+    // L=1/16, s=4/19; even at zero fill r*s=0.16/19 < upkeep 0.01.
+    let (flora, f0) = seeded_then_stepped_against(&[4], light_budget_config(0.2));
+    let f = ground(&flora, face(0)).film;
+    let dt = crate::film::FILM_EVERY as f64 * DT;
+    let steps = TICKS / crate::film::FILM_EVERY as u32;
+    let upkeep_only = f0 * (1.0 - 0.01 * dt).powi(steps as i32);
+    assert!(f < f0, "subcompensating light must not sustain film");
+    assert!(f >= upkeep_only - 1e-12, "wet film lost more than upkeep");
+    let l = &flora.view().ledger;
+    assert!(l.film_produced > 0.0 && l.film_respired > 0.0);
+    assert_eq!(l.film_to_litter, 0.0, "dim wet film must not die as dry film");
+    assert_film_budget(&flora, "dim wet film");
+    assert_closes(&flora, "dim wet film");
 }
 
 /// Eligible water with no sky: no light, no growth; upkeep alone.
@@ -398,6 +573,8 @@ fn drying_sends_film_to_litter() {
             &wet,
             FloraConfig {
                 decomposition: 0.0,
+                // 3 cells (0.75 m) deepen past it.
+                film_max_depth_m: 0.6,
                 ..config()
             },
         );
@@ -593,7 +770,7 @@ fn take_film_takes_pro_rata() {
 fn the_ledger_closes_over_a_short_run_with_film() {
     // Eligible: 1, 2, 3 (0.5 m), 5, 7; column 4 is 0.75 m; 0 and 6 are dry.
     let mut world = strip(&[0, 1, 1, 2, 3, 1, 0, 1]);
-    let mut flora = Flora::in_world(&world, config());
+    let mut flora = Flora::in_world(&world, FloraConfig { film_max_depth_m: 0.6, ..config() });
     assert_closes(&flora, "created");
     assert_eq!(flora.seed_film(&world), 5);
     let seed = flora.config().film_seed_per_m2 * AREA_M2;

@@ -48,6 +48,9 @@ fn breeder(e: f64, share: f64) -> FaunaConfig {
     // Growth as fast as the live presets' is beside their gut: never the limit, so the
     // reserve above the brood is built into structure the tick it is there.
     p.core.growth_max_per_s = 1.0;
+    // JUV-GROWTH's reserve floor has its own tests (growth_tests); here every unit above the
+    // brood is free to build.
+    p.core.growth_reserve_floor = 0.0;
     p.gut.stomach_k = 0.2;
     p.gut.digestion_s = [2.0; Food::COUNT];
     p.gut.bite_per_body_s = 2.0 * 0.2 / 2.0;

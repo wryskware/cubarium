@@ -200,8 +200,8 @@ pub struct VoxelView<'a> {
     pub weather: crate::weather::WeatherView,
     /// Every column's solid cells as bits, the world's [`SolidColumns`]: what
     /// [`VoxelView::is_support`], [`VoxelView::is_solid`] and the column queries read.
-    /// Empty while a world is being generated and on a world taller than
-    /// [`SOLID_MASK_ROWS`], and every reader then takes the direct test over `material`.
+    /// Column-major words of 128 rows each, for any world height.
+    /// Empty during generation, when readers test `material` directly.
     solid: &'a [u128],
     /// DOOR-ROUTE: every column's cells that block a reader passing doors
     /// ([`Material::blocks`]`(true)`: the solid bits with each door cleared), the world's
@@ -350,40 +350,43 @@ impl<'a> VoxelView<'a> {
 impl<'a> VoxelView<'a> {
     /// PATH-S4: **every cell holding free water over a solid cell** — the cell over a
     /// support face with water standing on it — into `out` (`Config::index`), column by
-    /// column: the wet set's column mask against the solid mask, one word per column, so the
+    /// column: the wet and solid column masks, including word carries, so the
     /// water's volume is never listed. False, with `out` empty, when the view has no trusted
-    /// wet set or no solid masks (a world taller than [`SOLID_MASK_ROWS`]): the reader then
+    /// wet set or no solid masks: the reader then
     /// looks at `free` itself.
     pub fn wet_over_solid(&self, out: &mut Vec<usize>) -> bool {
         out.clear();
         let Some(cols) = self.wet.and_then(|set| set.columns()) else { return false };
         let plane = self.config.width as usize * self.config.depth as usize;
-        if self.solid.len() != plane || cols.len() != plane {
+        let words = (self.config.height as usize).div_ceil(128);
+        if self.solid.len() != plane * words || cols.len() != self.solid.len() {
             return false;
         }
-        for (col, (&wet, &solid)) in cols.iter().zip(self.solid).enumerate() {
-            // A wet cell is void, so a wet bit over a solid one marks a support face's cell.
-            let mut m = wet & (solid << 1);
-            while m != 0 {
-                out.push(m.trailing_zeros() as usize * plane + col);
-                m &= m - 1;
+        for (col, (wet, solid)) in cols.chunks_exact(words).zip(self.solid.chunks_exact(words)).enumerate() {
+            for j in 0..words {
+                let below = (solid[j] << 1) | if j == 0 { 0 } else { solid[j - 1] >> 127 };
+                let mut m = wet[j] & below;
+                while m != 0 {
+                    out.push((j * 128 + m.trailing_zeros() as usize) * plane + col);
+                    m &= m - 1;
+                }
             }
         }
         true
     }
 
-    /// PATH-S5: the two masks [`VoxelView::wet_over_solid`] reads, one word per column
-    /// (`z · width + x`, bit `y` for layer `y`): the wet set's and the solid cells'. `None`
+    /// PATH-S5: the two masks [`VoxelView::wet_over_solid`] reads, `ceil(height / 128)` words per column
+    /// (`z · width + x`, word `y / 128`, bit `y % 128`): the wet set's and the solid cells'. `None`
     /// exactly when [`VoxelView::wet_over_solid`] returns false.
     pub fn wet_solid_masks(&self) -> Option<(&'a [u128], &'a [u128])> {
         let cols = self.wet.and_then(|set| set.columns())?;
         let plane = self.config.width as usize * self.config.depth as usize;
-        (self.solid.len() == plane && cols.len() == plane).then_some((cols, self.solid))
+        (self.solid.len() == plane * (self.config.height as usize).div_ceil(128)
+            && cols.len() == self.solid.len()).then_some((cols, self.solid))
     }
 }
 
-/// The tallest world whose columns [`SolidColumns`] keeps as one bit mask each. Taller
-/// worlds answer the support queries from `material` directly.
+/// Rows per word of the column-major masks (any number of words per column).
 pub const SOLID_MASK_ROWS: u32 = 128;
 
 /// `x` wrapped into `0..width` without a division when it is already there, which it
@@ -398,16 +401,16 @@ fn wrap_x(x: i64, width: u32) -> usize {
     }
 }
 
-/// The support faces of one column's solid mask: a solid row with a non-solid row over
-/// it, below the top row of a `height`-row world.
+/// Support bits with the next word carried across the upper edge.
 #[inline]
-fn support_bits(solid: u128, height: u32) -> u128 {
-    let below_top = match height {
+fn support_word(words: &[u128], j: usize, height: u32) -> u128 {
+    let above = (words[j] >> 1) | (words.get(j + 1).copied().unwrap_or(0) << 127);
+    let below_top = match height.saturating_sub(j as u32 * 128) {
         0 | 1 => 0,
-        h if h - 1 >= 128 => u128::MAX,
+        h if h > 128 => u128::MAX,
         h => (1u128 << (h - 1)) - 1,
     };
-    solid & !(solid >> 1) & below_top
+    words[j] & !above & below_top
 }
 
 /// Rows `lo..=hi` of a column mask; `lo <= hi < 128`.
@@ -507,7 +510,8 @@ impl<'a> VoxelView<'a> {
         }
         match self.solid_column(x, z) {
             Some(m) => {
-                let support = (m >> y) & 0b11 == 0b01;
+                let support = (m[y as usize / 128] >> (y % 128)) & 1 != 0
+                    && (m[(y + 1) as usize / 128] >> ((y + 1) % 128)) & 1 == 0;
                 debug_assert_eq!(support, self.is_support_direct(x, y, z), "({x}, {y}, {z})");
                 support
             }
@@ -531,7 +535,7 @@ impl<'a> VoxelView<'a> {
     pub fn is_solid(&self, x: i64, y: u32, z: u32) -> bool {
         debug_assert!(y < self.config.height && z < self.config.depth);
         match self.solid_column(x, z) {
-            Some(m) => (m >> y) & 1 == 1,
+            Some(m) => (m[y as usize / 128] >> (y % 128)) & 1 == 1,
             None => self.blocks(self.material_at(x, y, z)),
         }
     }
@@ -549,21 +553,23 @@ impl<'a> VoxelView<'a> {
             return false;
         }
         match self.solid_column(x, z) {
-            Some(m) => m & row_range(lo, hi) != 0,
+            Some(m) => (lo / 128..=hi / 128).any(|j| {
+                m[j as usize] & row_range(lo.saturating_sub(j * 128), (hi - j * 128).min(127)) != 0
+            }),
             None => (lo..=hi).any(|y| self.blocks(self.material_at(x, y, z))),
         }
     }
 
     /// Column `(x, z)`'s solid bits, when the world keeps them. `z` must be in range.
     #[inline]
-    fn solid_column(&self, x: i64, z: u32) -> Option<u128> {
+    fn solid_column(&self, x: i64, z: u32) -> Option<&[u128]> {
         if self.solid.is_empty() {
             return None;
         }
         let c = self.config;
-        self.solid
-            .get(z as usize * c.width as usize + wrap_x(x, c.width))
-            .copied()
+        let words = (c.height as usize).div_ceil(128);
+        let first = (z as usize * c.width as usize + wrap_x(x, c.width)) * words;
+        self.solid.get(first..first + words)
     }
 
     /// The lowest support face of column `(x, z)` in rows `lo..=hi` (`hi` may run past
@@ -581,8 +587,11 @@ impl<'a> VoxelView<'a> {
         }
         let found = match self.solid_column(x, z) {
             Some(m) => {
-                let s = support_bits(m, c.height) & row_range(lo, hi);
-                (s != 0).then(|| s.trailing_zeros())
+                (lo / 128..=hi / 128).find_map(|j| {
+                    let s = support_word(m, j as usize, c.height)
+                        & row_range(lo.saturating_sub(j * 128), (hi - j * 128).min(127));
+                    (s != 0).then(|| j * 128 + s.trailing_zeros())
+                })
             }
             None => (lo..=hi).find(|&y| self.is_support_direct(x, y, z)),
         };
@@ -604,8 +613,11 @@ impl<'a> VoxelView<'a> {
         }
         let found = match self.solid_column(x, z) {
             Some(m) => {
-                let s = support_bits(m, c.height) & row_range(lo, hi);
-                (s != 0).then(|| 127 - s.leading_zeros())
+                (lo / 128..=hi / 128).rev().find_map(|j| {
+                    let s = support_word(m, j as usize, c.height)
+                        & row_range(lo.saturating_sub(j * 128), (hi - j * 128).min(127));
+                    (s != 0).then(|| j * 128 + 127 - s.leading_zeros())
+                })
             }
             None => (lo..=hi).rev().find(|&y| self.is_support_direct(x, y, z)),
         };
@@ -639,15 +651,22 @@ impl<'a> VoxelView<'a> {
         if lo > hi {
             return None;
         }
-        if let Some(m) = self.solid_column(x, z) {
-            // One mask: the column's faces in range, split at `standing`.
+        if let Some(masks) = self.solid_column(x, z) {
+            // Most steps fit in one word, even in a tall world. Select that word
+            // once instead of repeating the column lookup for the two searches.
             let top = hi.min(c.height.saturating_sub(2));
             if c.height < 2 || lo > top {
                 return None;
             }
-            let s = support_bits(m, c.height) & row_range(lo, top);
-            let at_or_above = s & (u128::MAX << standing.min(127));
-            let at_or_above = if standing > 127 { 0 } else { at_or_above };
+            let word = lo / 128;
+            if top / 128 != word {
+                return self.nearest_support_direct(x, z, standing, down, up);
+            }
+            let base = word * 128;
+            let local_standing = standing.saturating_sub(base);
+            let s = support_word(masks, word as usize, c.height) & row_range(lo - base, top - base);
+            let at_or_above = s & (u128::MAX << local_standing.min(127));
+            let at_or_above = if local_standing > 127 { 0 } else { at_or_above };
             let below = s & !at_or_above;
             let found = match (at_or_above != 0, below != 0) {
                 (false, false) => None,
@@ -655,9 +674,9 @@ impl<'a> VoxelView<'a> {
                 (false, true) => Some(127 - below.leading_zeros()),
                 (true, true) => {
                     let (a, b) = (at_or_above.trailing_zeros(), 127 - below.leading_zeros());
-                    Some(if a - standing <= standing - b { a } else { b })
+                    Some(if a - local_standing <= local_standing - b { a } else { b })
                 }
-            };
+            }.map(|y| base + y);
             debug_assert_eq!(found, self.nearest_support_direct(x, z, standing, down, up));
             return found;
         }
@@ -709,11 +728,13 @@ impl<'a> VoxelView<'a> {
         }
         match self.solid_column(x, z) {
             Some(m) => {
-                let mut s = support_bits(m, c.height);
-                let mut out = Vec::with_capacity(s.count_ones() as usize);
-                while s != 0 {
-                    out.push(s.trailing_zeros());
-                    s &= s - 1;
+                let mut out = Vec::new();
+                for j in 0..m.len() {
+                    let mut s = support_word(m, j, c.height);
+                    while s != 0 {
+                        out.push(j as u32 * 128 + s.trailing_zeros());
+                        s &= s - 1;
+                    }
                 }
                 out
             }
@@ -1475,8 +1496,8 @@ fn one_tick() -> u32 {
 /// bit, `repair_isolated` its pockets', and [`World::rebuild_active_sets`] (the end of
 /// construction, a snapshot's decode, a fixture's direct write) rebuilds it whole. A
 /// clone copies it, which is right: a clone shares the terrain. Empty — and every reader
-/// then takes the direct test — before a world's first rebuild (mid-generation) and on a
-/// world taller than [`SOLID_MASK_ROWS`].
+/// then takes the direct test — before a world's first rebuild (mid-generation). Each
+/// column holds `ceil(height / 128)` words, including a partial last word.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SolidColumns {
     pub(crate) bits: Vec<u128>,
@@ -1500,16 +1521,14 @@ impl SolidColumns {
     fn rebuild(&mut self, config: &Config, material: &[Material]) {
         self.bits.clear();
         self.open.clear();
-        if config.height > SOLID_MASK_ROWS {
-            return;
-        }
         let plane = config.width as usize * config.depth as usize;
-        self.bits.resize(plane, 0);
+        let words = (config.height as usize).div_ceil(128);
+        self.bits.resize(plane * words, 0);
         let mut doors = false;
         for (y, row) in material.chunks_exact(plane).enumerate() {
             for (col, m) in row.iter().enumerate() {
                 if m.is_solid() {
-                    self.bits[col] |= 1u128 << y;
+                    self.bits[col * words + y / 128] |= 1u128 << (y % 128);
                 }
                 doors |= *m == Material::Door;
             }
@@ -1519,7 +1538,7 @@ impl SolidColumns {
             for (y, row) in material.chunks_exact(plane).enumerate() {
                 for (col, m) in row.iter().enumerate() {
                     if *m == Material::Door {
-                        self.open[col] &= !(1u128 << y);
+                        self.open[col * words + y / 128] &= !(1u128 << (y % 128));
                     }
                 }
             }
@@ -1540,7 +1559,9 @@ impl SolidColumns {
         }
         let plane = config.width as usize * config.depth as usize;
         let (col, y) = (i % plane, i / plane);
-        let bit = 1u128 << y;
+        let words = (config.height as usize).div_ceil(128);
+        let col = col * words + y / 128;
+        let bit = 1u128 << (y % 128);
         if material.is_solid() {
             self.bits[col] |= bit;
         } else {
@@ -1694,6 +1715,16 @@ pub struct Settle {
 }
 
 impl World {
+    /// Make the read-only snapshot used by an overlapped simulation tick.
+    /// Unlike an independent clone, it belongs to this world's cache identity:
+    /// its terrain and water initially agree exactly. Only `take_readable_from`
+    /// may update it afterwards; never step or edit this snapshot independently.
+    pub fn clone_for_read(&self) -> World {
+        let mut copy = self.clone();
+        copy.sky_memo.id = self.sky_memo.id;
+        copy
+    }
+
     /// Generate a world from its config. Deterministic in `config.seed`. Panics on a
     /// config [`Config::validate`] refuses.
     pub fn new(config: Config) -> World {
@@ -2421,6 +2452,25 @@ impl World {
         self.soil.ensure(&self.config, &self.material);
         // The drainable marks are a cache a decoded world does not carry.
         self.soil.refresh_drainable(&self.config.materials);
+    }
+
+    /// Study-only height control: append dry air without regenerating terrain, water,
+    /// soil, stores or their cell indices. Call before constructing the simulation.
+    #[cfg(feature = "profile")]
+    pub fn profile_pad_height(&mut self, height: u32) -> anyhow::Result<()> {
+        anyhow::ensure!(height >= self.config.height, "height control only appends air");
+        if height == self.config.height { return Ok(()); }
+        let mut config = self.config.clone();
+        config.height = height;
+        config.validate()?;
+        self.config = config;
+        let n = self.config.cells();
+        std::sync::Arc::make_mut(&mut self.material).resize(n, Material::Air);
+        self.free.resize(n, 0.0);
+        self.void_runs = VoidRuns::default();
+        self.sky_memo = SkyMemo::default();
+        self.rebuild_active_sets();
+        Ok(())
     }
 
     /// Build the void-run geometry cache if the terrain has moved since it was built, or if

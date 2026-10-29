@@ -6,7 +6,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import test_gpu_guard as guard
-from labkit import cli
+from labkit import cli, toolchain
 from labkit.core import SpecError
 from labkit.daemon import Daemon
 from labkit.transfer import Recorder
@@ -268,8 +268,9 @@ class GpuPrebuildTests(guard.GuardCase):
         self.assertEqual((build.task.timeout_h, run.task.timeout_h), (1, 1))
 
     def test_remote_default_cwd_is_shared_without_sharing_result_directories(self):
+        # The cargo prebuild needs labd's rust there (labkit/toolchain.py): the probe found it.
         remote = replace(self.d.host("desktop"), name="remote", kind="ssh", gpu_lanes=["3070"],
-                         root=str(self.root / "remote"))
+                         root=str(self.root / "remote"), probed_tools=[toolchain.rust_tool()])
         self.d.inv.hosts["remote"] = remote
         self.d.launchers["remote"] = self.freezer
         self.phased(hosts=["remote"], cwd=None, gpu="3070")

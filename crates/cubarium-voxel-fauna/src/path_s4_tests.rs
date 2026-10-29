@@ -813,15 +813,15 @@ fn the_wet_set_read_is_the_wet_cells_over_solid_ground() {
 /// the scan, listing the definition's faces and depths. Catches the fast path taken on a
 /// world whose columns do not fit one mask word (water above row 127 lost or misplaced).
 #[test]
-fn a_world_taller_than_the_solid_masks_reads_its_water_by_the_scan() {
-    // `cubarium_voxel::world::SOLID_MASK_ROWS` (128, not re-exported) and two more.
+fn a_tall_world_reads_its_water_by_masks() {
+    // Exercise water above and below the first word boundary.
     let h = 130;
     let mut world = water_world(h);
     world.step_with(1);
     let view = world.view();
     let mut cells = Vec::new();
-    assert!(!view.wet_over_solid(&mut cells), "no solid masks: no fast path");
-    assert!(cells.is_empty());
+    assert!(view.wet_over_solid(&mut cells));
+    assert!(!cells.is_empty());
     let mut water = RouteWater::new(&view);
     water.read(&view, 0.0, f64::INFINITY);
     let want = wet_faces_scan(&world, 0.0);

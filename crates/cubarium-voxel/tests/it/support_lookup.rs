@@ -8,7 +8,7 @@
 //! queries with the walks they replace — after generation, after `SetMaterial` edits
 //! (the one way a running world's terrain changes), after a snapshot round trip and after
 //! a clone. Worlds are short, straddle one 64-row word, and go past the 128-row mask
-//! (where the lookup is the direct test).
+//! (including partial last words).
 
 use cubarium_voxel::{Command, Config, Material, VoxelView, World};
 
@@ -17,7 +17,7 @@ use cubarium_voxel::{Command, Config, Material, VoxelView, World};
 /// world), ties to the higher.
 fn nearest_by_walk(v: &VoxelView<'_>, x: i64, z: u32, s: u32, down: u32, up: u32) -> Option<u32> {
     let lo = s.saturating_sub(down);
-    let hi = (s + up).min(v.config.height.saturating_sub(1));
+    let hi = s.saturating_add(up).min(v.config.height.saturating_sub(1));
     let mut best: Option<u32> = None;
     for y in lo..=hi {
         if !v.is_support_direct(x, y, z) {
@@ -31,6 +31,26 @@ fn nearest_by_walk(v: &VoxelView<'_>, x: i64, z: u32, s: u32, down: u32, up: u32
         };
     }
     best
+}
+
+#[test]
+fn nearest_support_matches_walk_in_upper_words_and_across_boundaries() {
+    let mut world = World::empty(Config { width: 2, height: 387, depth: 1, ..Config::default() });
+    for y in [0, 123, 127, 129, 131, 253, 255, 257, 259, 383, 385, 386] {
+        set(&mut world, 0, y, 0, Material::Rock);
+    }
+    set(&mut world, 0, 258, 0, Material::Door);
+    for view in [world.view(), world.view().doors_open()] {
+        for standing in (0..390).chain([u32::MAX]) {
+            for (down, up) in [(0, 0), (2, 2), (7, 3), (3, 7), (130, 130), (u32::MAX, 0), (0, u32::MAX)] {
+                for x in [-2, 0, 2, 1] {
+                    assert_eq!(view.nearest_support(x, 0, standing, down, up),
+                        nearest_by_walk(&view, x, 0, standing, down, up),
+                        "standing={standing} down={down} up={up} x={x}");
+                }
+            }
+        }
+    }
 }
 
 /// The definition, spelled out once more from `material` so the direct test is checked
@@ -89,6 +109,8 @@ fn check_columns(world: &World, every: usize, what: &str) {
         for lo in 0..h {
             for hi in [lo, lo + 1, lo + 2, lo + 5, h - 1, h, h + 7] {
                 let top = hi.min(h - 1);
+                assert_eq!(v.solid_in(x, z, lo, hi),
+                    (lo..=top).any(|y| v.material_at(x, y, z).is_solid()));
                 let lowest = (lo..=top).find(|&y| support_by_hand(&v, x, y, z));
                 let highest = (lo..=top).rev().find(|&y| support_by_hand(&v, x, y, z));
                 for xx in [x, x + w, x - w] {
@@ -164,7 +186,7 @@ fn hand(height: u32) -> World {
     set(&mut w, 8, height - 2, 0, Material::Rock);
     set(&mut w, 9, height - 2, 1, Material::Rock);
     // Alternate around the word boundaries.
-    for y in [30, 32, 62, 63, 65, 66, 126, 127, 129] {
+    for y in [30, 32, 62, 63, 65, 66, 126, 127, 129, 254, 255, 257] {
         if y + 1 < height {
             set(&mut w, 10, y, 2, Material::Rock);
         }
@@ -174,7 +196,7 @@ fn hand(height: u32) -> World {
 
 #[test]
 fn the_lookup_is_the_direct_test_on_hand_built_strips_of_every_height() {
-    for height in [12, 63, 64, 65, 72, 128, 129, 131] {
+    for height in [12, 63, 64, 65, 72, 128, 129, 131, 256, 259] {
         let world = hand(height);
         let what = format!("hand-built, {height} rows");
         check_cells(&world, &what);
@@ -194,7 +216,7 @@ fn the_lookup_is_the_direct_test_on_a_generated_world() {
 /// lookup follows each one, cell for cell.
 #[test]
 fn the_lookup_follows_every_terrain_edit() {
-    for height in [20, 72, 130] {
+    for height in [20, 72, 130, 257] {
         let mut world = hand(height);
         let what = format!("{height} rows");
         let before = world.terrain_version();
@@ -229,7 +251,7 @@ fn the_lookup_follows_every_terrain_edit() {
 /// answer exactly as the world did.
 #[test]
 fn a_loaded_world_and_a_clone_rebuild_the_lookup() {
-    let mut world = hand(72);
+    let mut world = hand(257);
     for x in 3..=9 {
         set(&mut world, x, 2, 0, Material::Air);
     }
@@ -266,4 +288,41 @@ fn water_does_not_move_the_lookup() {
     assert_eq!(world.terrain_version(), version, "water is not terrain");
     check_cells(&world, "wet");
     assert!(world.view().is_support(7, 3, 0), "a pooled floor is still a floor");
+}
+
+#[test]
+fn tall_door_masks_follow_edits_and_match_direct_material_reads() {
+    let mut world = hand(259);
+    for y in [127, 128, 255, 256] { set(&mut world, 2, y, 1, Material::Door); }
+    for material in [Material::Door, Material::Air, Material::Rock] {
+        set(&mut world, 2, 128, 1, material);
+        let loaded = World::load(&world.save()).unwrap();
+        for w in [&world, &loaded] {
+            let view = w.view().doors_open();
+            let direct = VoxelView::of_terrain(view.config, view.material, view.ledger).doors_open();
+            for y in 0..259 {
+                assert_eq!(view.is_solid(2, y, 1), direct.is_solid(2, y, 1));
+                assert_eq!(view.is_support(2, y, 1), direct.is_support(2, y, 1));
+                assert_eq!(view.highest_support_in(2, 1, 0, y), direct.highest_support_in(2, 1, 0, y));
+            }
+            assert_eq!(view.supports_in_column(2, 1), direct.supports_in_column(2, 1));
+        }
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn padding_control_preserves_the_original_contents_and_water_steps() {
+    let mut short = hand(20);
+    short.apply(Command::AddWater { x: 7, y: 4, z: 0, volume_m3: short.config().voxel_volume() });
+    let mut tall = short.clone();
+    tall.profile_pad_height(259).unwrap();
+    let n = short.config().cells();
+    for _ in 0..3 {
+        assert_eq!(short.view().material, &tall.view().material[..n]);
+        assert_eq!(short.view().free, &tall.view().free[..n]);
+        assert_eq!(short.view().total_water_m3(), tall.view().total_water_m3());
+        short.step_with(1);
+        tall.step_with(1);
+    }
 }

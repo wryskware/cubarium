@@ -1,0 +1,27 @@
+# FORK-LIB validation replay of YOUNG-GROWTH-2 (young-growth-2.toml; 12 h reading
+# runs/young-growth-2-2026-10-27/reading.txt): the same arms, forked from the library's m240 and
+# m720 saves for 3 h. Compare the paired effects on young growth (life.csv peak size, the share
+# adult), fullness_p50_juvenile and asleep share with the 12 h reading at matching horizons.
+kind = "ab"
+name = "young-growth-2-fork"
+config_path = "config/desktop/terrarium-wide.toml"
+hours = 3
+threads = 3
+segment_min = 20
+est_h = 3
+expect = [
+  "fauna.founders.capgnawer.core.growth_reserve_floor",
+  "fauna.founders.ripple-snail.core.growth_reserve_floor",
+  "fauna.founders.capgnawer.gut.mass_exponent",
+  "fauna.founders.ripple-snail.gut.mass_exponent",
+]
+expect_metric = ["body_capgnawer", "body_ripple-snail", "asleep_capgnawer", "asleep_ripple-snail"]
+start_library = { ages = [240, 720] }
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "0b986afd2859a0687cace6f831b90bb549075a9a"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "475dcdfb8092de0d6f997f7dbec411b7ad51af25"

@@ -200,7 +200,13 @@ func run() -> void:
 	await until(func(): return not main.session.status()["paused"], 5.0)
 	check(not main.session.status()["paused"], "the new world runs unpaused")
 	# UI-LOAD: the loading screen takes every input until the new world is drawn.
-	check(await until(func(): return not main.loading.visible, 60.0), "the loading screen clears once the new world is drawn")
+	# A cold free-camera core and its hardware sun compile in sequence (92 + 79 s in
+	# the checks job). Keep this within TIMEOUT_S and stop here if input is still blocked.
+	var drawn := await until(func(): return not main.loading.visible, 200.0)
+	check(drawn, "the loading screen clears once the new world is drawn")
+	if not drawn:
+		await finish()
+		return
 	# A new world saves itself once as it starts (main.gd on_founded, "initial"): its autosave
 	# slot is there before any slot is saved by name, and stays beside them.
 	var own_autosave: String = main.running_autosave()

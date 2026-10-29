@@ -136,6 +136,7 @@ fn reset_session(f: &mut Fauna) {
         t.kickers_seen.clear();
         t.flushes.clear();
         t.host_quests.clear();
+        t.hatch_quests.clear();
         t.hunt_paths.clear();
     });
     f.calls.clear();

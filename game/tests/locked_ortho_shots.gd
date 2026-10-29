@@ -137,7 +137,7 @@ func open() -> bool:
 	if found != "":
 		main._on_menu("new")
 		await frames(2)
-		main.picker.select("w512")
+		main.picker.select("w512", "terrarium")
 		main.picker._seed.text = "7"
 		check(main.picker.generate(1) == "", "a w512 candidate asked for")
 		check(await until(func(): return main.picker._pickable(0), 2400.0), "the candidate drawn (%.0f s)" % secs())

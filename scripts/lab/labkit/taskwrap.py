@@ -185,6 +185,7 @@ def main():
     rc_path = lab / "rc.json"
     rc_path.unlink(missing_ok=True)
     (lab / "gpu-failure.json").unlink(missing_ok=True)
+    (lab / "released.json").unlink(missing_ok=True)   # hosts.RELEASE_FILE: a new attempt starts with none
     log = (lab / "wrap.log").open("a")
     env = os.environ.copy()
     for name in DISPLAY_VARS + tuple(spec.get("env_unset", [])):
@@ -207,6 +208,8 @@ def main():
     cpus = group_cpus(spec, instances)
     if instances:
         env["LABD_INSTANCE_CPUS"] = ";".join(cpu_text(group) for group in instances)
+        # The launcher lists instances it gives back here (hosts.py header: released instances).
+        env["LABD_RELEASE_FILE"] = str(lab / "released.json")
 
     def prepare():
         if cpus:
@@ -258,8 +261,10 @@ def main():
             except InterruptedError:
                 continue
     watchdog_stop.set()
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)   # the child and every descendant it reaped
     atomic(rc_path, json.dumps(dict(rc=rc, ended=time.time(), cancelled=bool(cancelled),
-                                    mem_peak_gb=round(peak[0], 2))))
+                                    mem_peak_gb=round(peak[0], 2),
+                                    cpu_s=round(usage.ru_utime + usage.ru_stime, 2))))
     log.write(f"ended rc={rc} mem_peak_gb={peak[0]:.2f}\n")
     log.close()
     return 0 if rc == 0 else min(abs(rc), 255) or 1

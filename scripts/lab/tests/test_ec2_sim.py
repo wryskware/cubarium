@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -182,6 +183,9 @@ cp "$source" "$CARGO_TARGET_DIR/release/examples/voxel_census"
         cfg = self.size_inventory()
         cfg["instance_types"]["size16"]["fallback"] = "fallback16"
         cfg["instance_types"]["size8"]["fallback"] = "fallback8"
+        # Priced: a launch names only approved types, and an unpriced fallback is not one (ec2.launch).
+        for name, cpus in (("fallback16", 16), ("fallback8", 8)):
+            cfg["instance_types"][name] = dict(arch="aarch64", cpus=cpus, mem_gb=2 * cpus, spot_usd_h=0.5)
         daemon, event = self.size_request()
         self.assertEqual(event["instance_type"], "size16")
         daemon.ec2.approve(event["approval"], max_hours=2, max_usd=5, instance_type="size8")
@@ -251,7 +255,8 @@ cp "$source" "$CARGO_TARGET_DIR/release/examples/voxel_census"
             view = build.tasks["build"]
             self.assertEqual(view.host, "ec2")
             self.assertEqual(view.task.arch, "aarch64")
-            self.assertEqual(view.task.inputs, [f"source:{build.spec['commit']}"])
+            from labkit.kinds.build import source_key
+            self.assertEqual(view.task.inputs, [source_key(SimpleNamespace(store=None), "", build.spec["commit"])])
             self.assertIn("--source-tar", view.task.argv)
             # The same rustc as the local build: a newer one's deprecations fail `warnings = "deny"`.
             from labkit.kinds.build import local_toolchain

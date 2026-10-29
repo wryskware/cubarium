@@ -994,6 +994,53 @@ mod tests {
         assert_eq!(back.config(), &config);
     }
 
+    /// **A save from before LJ-QUEST** (no `hatch_quest`, no `predation.hatch_suppress` or
+    /// `hatch_suppress_max_adults`) loads with the new knobs at their defaults — the quest on,
+    /// the adult-nearby block off at a count of 0 — every other knob as saved, and its dormant
+    /// eggs as they were.
+    #[test]
+    fn a_save_from_before_lj_quest_loads_with_its_eggs_and_the_new_defaults() {
+        fn remove(v: &mut ciborium::Value, key: &str) {
+            let ciborium::Value::Map(m) = v else { panic!("not a map") };
+            let before = m.len();
+            m.retain(|(k, _)| k.as_text() != Some(key));
+            assert_eq!(m.len() + 1, before, "{key} was in the save");
+        }
+        let mut config = FaunaConfig::default();
+        config.predation.hatch_suppress_m = 3.5;
+        let mut fauna = layer_with(config, vec![animal(0, 0.02)], 1);
+        for serial in 0..3u64 {
+            fauna.clutches.push(crate::Clutch {
+                site: Site { x: 4 + serial as u32, y: 2, z: 5 },
+                count: 1,
+                organic: 0.01,
+                mineral: 0.001,
+                energy: 0.02,
+                laid_tick: 0,
+                lineage: crate::Founder::Lanternjaw,
+                dormancy: Some(crate::Dormancy::draw(&config.predation, 7, serial, 0)),
+                wet_ticks: 0,
+                dry_ticks: 0,
+                face: None,
+                temperament: None,
+            });
+        }
+        let doc = edited_doc(&config, |v| {
+            remove(v, "hatch_quest");
+            let p = field(v, "predation");
+            remove(p, "hatch_suppress");
+            remove(p, "hatch_suppress_max_adults");
+        });
+        let back = decode(&with_doc(&fauna, doc)).expect("a save from before LJ-QUEST loads");
+        let c = back.config();
+        assert!(c.hatch_quest, "the quest on");
+        assert!(!c.predation.hatch_suppress, "the block off");
+        assert_eq!(c.predation.hatch_suppress_max_adults, 0);
+        assert_eq!(c.predation.hatch_suppress_m, 3.5, "a saved knob stays the save's");
+        assert_eq!(c, &config);
+        assert_eq!(back.clutches, fauna.clutches, "its eggs as they were");
+    }
+
     #[test]
     fn a_save_with_an_unknown_knob_loads() {
         let fauna = layer(vec![animal(0, 0.02)], 1);

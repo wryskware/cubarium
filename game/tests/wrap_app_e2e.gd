@@ -184,7 +184,7 @@ func run() -> void:
 	# The picker offers the square world plainly, and founds it.
 	main._on_menu("new")
 	await frames(2)
-	main.picker.select("w512")
+	main.picker.select("w512", "terrarium")  # the terrarium square; the stacked one is its default
 	var entry = main.picker._selected_entry(main.picker.sizes, main.picker._size)
 	check(entry != null and entry["id"] == "w512", "the picker offers w512 (%s: %s)" % [entry.get("label", "") if entry else "", entry.get("description", "") if entry else ""])
 	check(main.picker.world_dimensions() == [512, 128, 512], "w512 is 512 × 128 × 512")

@@ -210,6 +210,7 @@ mod maintenance;
 mod field;
 mod windows;
 mod controllers;
+mod reflex_scan;
 mod act;
 mod births;
 mod deaths;
@@ -338,6 +339,8 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
         // The balance measures: a free founder awake with its eating latch on wants
         // food this tick (a counter only).
         // ECS-S8b: an apply over the frozen view (the books are written only in one).
+        #[cfg(feature = "profile")]
+        let balance_timer = crate::act_profile::wall(crate::act_profile::Stage::Balance);
         let mut books = bodies.apply(fauna);
         for a in bodies.roster().iter() {
             if let Some(f) = a.founder
@@ -362,7 +365,11 @@ pub(crate) fn finish(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: 
             }
         }
         // ECS-S4: the act's motion pass runs in component mode, its serial pass in a lane.
+        #[cfg(feature = "profile")]
+        drop(balance_timer);
         act(fauna, bodies, &view, flora, seed, tick, &sky, &mut hits);
+        #[cfg(feature = "profile")]
+        let _finish = crate::act_profile::wall(crate::act_profile::Stage::Finish);
         // ECS-S8a: the kicks, the pack's work on hunkered prey, the hits and grooming, one lane.
         bodies.lane(fauna, |fauna| {
             // CONTRACTS: the kicks' windups, contacts and recoveries (none without a kick table).
@@ -539,6 +546,9 @@ mod gut_tests;
 #[path = "../fuel_tests.rs"]
 mod fuel_tests;
 #[cfg(test)]
+#[path = "../lj_rider_independent_tests.rs"]
+mod lj_rider_independent_tests;
+#[cfg(test)]
 #[path = "../hunt_tests.rs"]
 mod hunt_tests;
 // WRAP-FAUNA-JOIN-TESTS: the independent pass on animals across the torus seams.
@@ -575,6 +585,9 @@ mod flower_fruit_light_tests;
 #[cfg(test)]
 #[path = "../bellwing_lure_tests.rs"]
 mod bellwing_lure_tests;
+#[cfg(test)]
+#[path = "../grow2_index_tests.rs"]
+mod grow2_index_tests;
 #[cfg(test)]
 #[path = "../lure_dusk_tests.rs"]
 mod lure_dusk_tests;

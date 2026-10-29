@@ -1,0 +1,24 @@
+# FORK-LIB noise band (Opus §2 C): one library save per (seed, age) at threads 3 against threads 4.
+# Same binary and config; the overlapped water's folds reassociate across thread counts, a
+# ULP-sized perturbation, so the paired differences are the fork's own noise floor per readout
+# and horizon. Read sigma_pair per readout at +1, +2, +3 h (founders_*, film_organic, body_*).
+kind = "ab"
+name = "fork-noise"
+config_path = "config/desktop/terrarium-wide.toml"
+hours = 3
+threads = 3
+segment_min = 20
+early_read = false
+# Wall per run, 3 h from m240 / m720: desktop ~1.7 / 2.6 h, eidolon up to ~4.4 h (Opus §1.2).
+est_h = 3
+start_library = { ages = [240, 720] }
+
+[arms.t3]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "HEAD"
+threads = 3
+
+[arms.t4]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "HEAD"
+threads = 4

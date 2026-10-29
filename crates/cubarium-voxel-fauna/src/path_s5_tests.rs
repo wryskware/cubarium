@@ -1007,7 +1007,7 @@ fn the_read_and_its_chunk_maxima_are_the_definitions_on_random_cave_worlds() {
     let params = [(10.0, f64::INFINITY), (0.0, f64::INFINITY), (0.07, 0.4), (0.0, 0.2), (0.05, 0.05), (0.2, 1.5 * V)];
     let (mut stacked, mut top_row, mut truncated, mut shallow_unlisted) = (0, 0, 0, 0);
     for (k, &(w, d)) in [(37u32, 35u32), (40, 40), (37, 35), (40, 40)].iter().enumerate() {
-        let h = 20;
+        let h = [20, 128, 256, 259][k];
         let world = cave_world(0x5005_1000 + k as u64, w, d, h);
         let view = world.view();
         assert!(view.wet_solid_masks().is_some(), "fixture: world {k} reads its water by masks");
@@ -1045,16 +1045,16 @@ fn the_read_and_its_chunk_maxima_are_the_definitions_on_random_cave_worlds() {
     assert!(shallow_unlisted > 0, "fixture: wet faces too shallow to list, whose chunk maxima count");
 }
 
-/// A world taller than the column masks reads by the scan; its chunk maxima are still the
+/// The explicit scan oracle's chunk maxima are still the
 /// per-chunk maxima of `water_depth_m` over the wet faces. Catches the scan's maxima left
 /// unset or read off the wrong chunk.
 #[test]
 fn the_scans_chunk_maxima_are_the_per_chunk_maxima_of_the_depths() {
     let world = cave_world(0x5005_2000, 37, 35, 130);
     let view = world.view();
-    assert!(view.wet_solid_masks().is_none(), "fixture: too tall for the masks");
+    assert!(view.wet_solid_masks().is_some(), "fixture: multiword masks");
     let mut water = RouteWater::new(&view);
-    water.read(&view, 0.05, 0.1);
+    water.read_scan(&view, 0.05);
     let all: Vec<(Site, f64)> = wet_faces_until(&world, f64::INFINITY);
     assert!(all.len() > 50, "fixture: wet faces ({})", all.len());
     let maxima = chunk_maxima(&world, &all);

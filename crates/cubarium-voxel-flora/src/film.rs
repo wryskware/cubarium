@@ -12,9 +12,10 @@
 //!   on a ledge, below the depth the water solver still spreads, often under an overhang
 //!   where evaporation never reaches it, so without the threshold such a ledge would read
 //!   wet forever.
-//! - **Growth** (eligible sites only): `film_growth_per_s · light · film · (1 − film / K)`,
+//! - **Growth** (eligible sites only): `film_growth_per_s · s(light) · film · (1 − film / K)`,
 //!   `K = film_capacity_per_m2 · cell area`, `light` = the plants' sky × canopy
-//!   transmission × the day's daylight × `exp(−film_extinction_per_m · depth)`. No
+//!   transmission × the day's daylight × `exp(−film_extinction_per_m · depth)`, and `s`
+//!   the saturating response [`film_light_response`] (`film_light_half`). No
 //!   construction cost. New tissue draws `film_n_tissue` mineral per unit from the site's
 //!   `mineral` and is capped by what the pool can pay for. Booked as plant production is:
 //!   `fixed_in`, and `film_energy_density` per unit as `light_in`.
@@ -90,6 +91,18 @@ pub enum FilmWet {
 }
 
 /// The [`FilmWet`] class of support face `(x, y, z)`.
+/// The share of its full-light growth rate a film reaches in light `light` (a share of
+/// full sky): `L / (κ + (1 − κ) · L)`, `κ = h / (1 − h)` for `h` = `film_light_half`.
+/// 0 in the dark, 1 in full light, ½ at `h`; a straight line at `h` = 0.5, flat full speed
+/// in any light at 0. Light above full counts as full.
+pub fn film_light_response(c: &FloraConfig, light: f64) -> f64 {
+    let l = light.clamp(0.0, 1.0);
+    let h = c.film_light_half.clamp(0.0, 0.5);
+    let kappa = h / (1.0 - h);
+    let d = kappa + (1.0 - kappa) * l;
+    if d > 0.0 { l / d } else { 0.0 }
+}
+
 pub fn film_wet(view: &VoxelView<'_>, c: &FloraConfig, x: i64, y: u32, z: u32) -> FilmWet {
     classify(view, c, x, y, z).0
 }
@@ -248,14 +261,14 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
         // ---- growth, from the step-start film and the step-start pool
         let grown = match depth {
             Some(d) if cap > 0.0 => {
-                let light = sky * daylight * (-c.film_extinction_per_m * d).exp();
+                let light = film_light_response(c, sky * daylight * (-c.film_extinction_per_m * d).exp());
                 (c.film_growth_per_s * light * f * (1.0 - f / cap) * dt)
                     .max(0.0)
                     .min(cubarium_voxel::organism::tissue_funded(g.mineral, n_t))
             }
             // Land-wet ground (SNAIL-FIX): full sky light, its own rate and capacity.
             None if land && land_cap > 0.0 => {
-                let light = sky * daylight;
+                let light = film_light_response(c, sky * daylight);
                 (c.film_land_growth_per_s * light * f * (1.0 - f / land_cap) * dt)
                     .max(0.0)
                     .min(cubarium_voxel::organism::tissue_funded(g.mineral, n_t))
