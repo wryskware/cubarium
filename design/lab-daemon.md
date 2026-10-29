@@ -619,7 +619,8 @@ One JSON object per line, appended by the daemon only:
 | `host-up` / `host-down` | `host`, `launcher`, `detail`; for EC2 `instance`, `hours`, `est_usd` |
 | `approval-needed` | `approval`, `jobs`, `instance_type`, `price_usd_h`, `local_eta_h`, `ec2_eta_h`, `est_usd`, `command` |
 | `approval-granted` / `approval-withdrawn` | `instance_type`, `max_hours`, `max_usd` |
-| `ec2-launching`, `ec2-limit`, `ec2-auth-expired`, `ec2-down-failed`, `ec2-error`, `ec2-orphan` | details |
+| `ec2-launching`, `ec2-limit`, `ec2-auth-expired`, `ec2-down-failed`, `ec2-error`, `ec2-orphan` | details (`ec2-limit` adds `limit_h`, the hour it fired at) |
+| `ec2-down-home` / `ec2-down-stays` | `task`, `reason` (the down's), `from_minute` / `why` it stays EC2-only |
 | `ec2-s3` / `s3-checkpoint` | `instance`, `bucket`, `capable`, `detail` / `task`, `checkpoints` ({run: mNNNNNN}) |
 | `task-frozen` / `task-thawed` | `task`, `host`, `by_job`, `by_task`, `priority`, `reason` / `reason`, `frozen_s` |
 | `freeze-failed` / `thaw-failed` / `preempt-expired` | `task`, `host` / `reason` / (the freezer's `job`, `task`) `victim_job`, `victim_task`, `reason` |
@@ -675,15 +676,31 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
    `lab approve ec2 <id> --max-hours H --max-usd D`, and labd never calls `up` without
    it. The request is withdrawn if the eligible tasks go away.
 2. **Approve → launching.** labd runs `up -n 1 -t TYPE,FALLBACK --hours ceil(H)`, so the host's own
-   shutdown timer backs up the limit. One approval buys one launch.
+   shutdown timer backs up the limit. One approval buys one launch. The host starts that timer at
+   boot, during `up`; labd counts the instance's hours (and dollars) from the moment it asks, just
+   before `up` runs, so its clock never starts later than the host's. The launch timeout
+   (`launch_timeout_s`, 900) counts from `up` returning: a slow `up` is not "never became ready".
 3. **launching → up.** Once `status` shows the instance running with an IP and the host
    is bootstrapped, the instance becomes the schedulable host `ec2` over ssh (key
    `~/.ssh/cubarium-aws.pem`, `python3.11`, setsid launcher).
    Its L3 groups are probed on that host before scheduling simulations, again when
    restoring the daemon connection, and periodically while up.
 4. **While up:**
-   - When elapsed hours reach H, or hours × price reach D, labd emits `ec2-limit` and runs
-     `down`. The tasks there become lost or requeued.
+   - When elapsed hours reach H less `limit_margin_min` (15; `ec2.DEFAULTS`, `Ec2Pool.hour_limit`),
+     or hours × price plus the instance's transfer share reach D, labd emits `ec2-limit` and runs
+     `down`. The margin leaves the fetch home time to finish before the host's own timer halts it
+     (2026-10-28: the timer fired at 16:09, labd's check at 16:11, and every fetch failed). The
+     margin takes at most half the approval, so an approval under twice the margin runs half its
+     hours rather than downing at once. Tail-move drain caps (`limit_left_h`) use the same hour.
+   - **Every down labd decides** (limit, queue drained, launch timeout, a retry of a failed down)
+     fetches each task's results and newest checkpoint while the host is up, then requeues each
+     task blameless: no attempt is spent, so repeated limit downs never end a task `lost`. A task
+     whose fetch succeeded, with a resume command, a native binary recipe (`Daemon.home_task`, the
+     tail move's), a local host that could ever run it, and a complete checkpoint at home for every
+     unfinished run (`tail_progress` on the home task, the tail move's own check) is requeued on
+     its home spec from that checkpoint (`ec2-down-home`), so desktop or eidolon takes it. Any
+     other keeps its EC2 spec and resumes from S3 or home's checkpoint on the next instance, with
+     one `ec2-down-stays` saying why. A spot loss keeps today's EC2-spec requeue.
    - A spot loss is the host's fault, not the task's: its tasks always requeue and the lost
      attempt is not counted against their retries (2026-10-27: a second loss of the morning had
      dropped 12 runs as lost and aborted their jobs with their checkpoints in S3). `lab revive

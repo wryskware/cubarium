@@ -18,7 +18,12 @@ earlier drain saves more billed time than the move costs; then the normal drain 
 Spot losses per type steer the next request to the type's fallback (`steer`). Approval estimates
 include a greedy fill profile, mean busy share and idle dollars, sized from learned etas once
 EC2's learned speed is backed (`sizing`); these are information, not approval gates.
-`up` also gets --hours ceil(max_hours), so the host's own shutdown timer is a second guard.
+`up` also gets --hours ceil(max_hours), so the host's own shutdown timer is a second guard. labd
+counts hours from its launch request (before `up` runs, so before the host boots) and starts its
+own limit down `limit_margin_min` before max_hours (`hour_limit`), so the fetch home finishes while
+the host is still up (2026-10-28: the host timer won the race and every fetch failed). A down labd
+decides itself (limit, drain, launch timeout) requeues each task blameless; one whose fetch
+succeeded and whose checkpoint validates at home takes its home (native) spec (`down`).
 
 S3 (optional: `s3_bucket`, `s3_region`, `instance_profile` in [ec2]): `up` attaches the
 instance profile when one is named; at host-up labd checks on the instance whether its aws cli
@@ -63,6 +68,9 @@ DEFAULTS = dict(
     spot_loss_limit=2,             # this many spot losses of one type within the window ...
     spot_loss_window_h=24.0,       # ... make the next request prefer that type's configured fallback
     learned_speed_min_keys=5,      # a learned host speed counts once this many workload keys back it
+    limit_margin_min=15.0,         # the limit down starts this long before max_hours (counted from the
+                                   # launch request), so its fetch home beats the host's own shutdown
+                                   # timer; the margin takes at most half of a tiny approval (hour_limit)
 )
 CLAIMS = "ec2-tail-claims"         # kv: {"job/task": claim} (Ec2Pool.claim)
 MOVES = "ec2-tail-moves"           # kv: {"job/task": time of its last tail move} (the task cooldown)
@@ -279,6 +287,18 @@ class Ec2Pool:
         """An [ec2] setting, else its DEFAULTS value."""
         value = self.cfg.get(key, DEFAULTS[key]) if self.cfg else DEFAULTS[key]
         return None if value is None else float(value)
+
+    def hour_limit(self):
+        """Hours after the launch request at which labd's limit down starts: the approval's
+        max_hours less `limit_margin_min`. The host's own timer halts it at boot + ceil(max_hours),
+        and boot comes after the request, so labd's down (and its fetch home) runs with at least
+        the margin to spare. The margin takes at most half the approval: a tiny one (max_hours
+        under twice the margin) still runs half its hours, never downs at once."""
+        hours = float(self.s.get("max_hours", math.inf))
+        if not math.isfinite(hours):
+            return hours
+        margin = max(0.0, (self.opt("limit_margin_min") or 0.0) / 60)
+        return hours - min(margin, hours / 2)
 
     def budget(self):
         """Granted, spent, committed and remaining EC2 dollars (budget.summary)."""
@@ -605,6 +625,9 @@ class Ec2Pool:
             second = None   # an unpriced or unlisted fallback is never requested
         types = ",".join(filter(None, [name, second if second != name else None]))
         profile = ["--iam-instance-profile", self.cfg["instance_profile"]] if self.cfg.get("instance_profile") else []
+        # Hours count from the request: the instance boots (and its shutdown timer starts) during
+        # `up`, so labd's clock never starts later than the host's.
+        asked = self.d.clock()
         done = self.script("up", "-n", "1", "-t", types, "--hours", str(math.ceil(self.s["max_hours"])), *profile)
         text = done.stdout + done.stderr
         if done.returncode:
@@ -626,7 +649,10 @@ class Ec2Pool:
         self.s["price_usd_h"] = float(self.type_info(self.s["type"])[1].get("spot_usd_h", 0))
         self.forget_host()
         self.s.pop("s3", None)  # a new instance proves its own S3 access at host-up
-        self.s.update(state="launching", instance=match[0] if match else None, launched=self.d.clock(), ip=None)
+        # `launched` (hours and dollars) is the request; the launch timeout counts from `up_returned`,
+        # so a slow `up` script never turns a normal launch into "never became ready".
+        self.s.update(state="launching", instance=match[0] if match else None, launched=asked,
+                      up_returned=self.d.clock(), ip=None)
         self.d.events.emit("ec2-launching", approval=self.s.get("approval"), instance=self.s["instance"],
                            instance_type=self.s["type"], type_note=self.s.get("type_note"))
         self.save()
@@ -658,10 +684,15 @@ class Ec2Pool:
         return elapsed_h, elapsed_h * float(info.get("spot_usd_h", 0))
 
     def down(self, reason):
-        # Save what the host has before terminating it (best effort; spot loss can't).
+        """Every down here is one labd decided (limit, drain, launch timeout, a retry of one): fetch
+        each task's results and newest checkpoint while the host is up, terminate it, then requeue
+        each task blameless, at home when it can resume there (home_spec), else on its EC2 spec
+        (resuming from S3 or home's checkpoint on the next instance) with an `ec2-down-stays`."""
+        fetched = set()
         for row in self.on_ec2():
             try:
                 self.d.fetch_task(row)  # results and each run's newest checkpoint, compressed
+                fetched.add((row["job"], row["name"]))
             except Exception as error:  # noqa: BLE001
                 self.d.events.emit("ec2-error", task=row["name"], job=row["job"], reason=f"fetch before down: {error}")
         done = self.script("down", timeout=300)
@@ -675,8 +706,23 @@ class Ec2Pool:
             self.save()
             return False
         self.d.drop_stages(host="ec2", reason=f"ec2 down: {reason}")
+        if self.host is not None:
+            self.host.up = False  # terminated: task_lost must not fetch from it again
         for row in self.on_ec2():
-            self.d.task_lost(row, f"ec2 down: {reason}")
+            key = (row["job"], row["name"])
+            found, why = self.home_spec(row, key in fetched)
+            note = f"ec2 down: {reason}"
+            if found is None:
+                self.d.task_lost(row, note, blameless=True, outcome="lost")
+                self.d.events.emit("ec2-down-stays", job=key[0], task=key[1], reason=reason,
+                                   why=f"stays EC2-only: {why}")
+                continue
+            home, minute = found
+            self.d.task_lost(row, f"{note}; home from minute {minute:g}", blameless=True, outcome="lost")
+            # The tail move's spec swap (move_one): the same commit's native binary, resume argv.
+            home.argv = home.resume_argv
+            self.d.store.update("tasks", dict(job=key[0], name=key[1]), spec=json.dumps(home.to_dict()))
+            self.d.events.emit("ec2-down-home", job=key[0], task=key[1], reason=reason, from_minute=minute)
         self.forget_host()
         self.host = None
         self.ended(reason, hours, usd)
@@ -685,6 +731,31 @@ class Ec2Pool:
         self.s = dict(state="idle", last=dict(reason=reason, hours=hours, usd=usd))
         self.save()
         return True
+
+    def home_spec(self, row, fetched):
+        """((home task, checkpoint minute), None) when a task leaving a downed instance can resume
+        at home, else (None, why): its fetch succeeded, it has a resume command and a native
+        binary recipe (Daemon.home_task), some local host could ever run it, and home holds a
+        complete checkpoint for every unfinished run (tail_progress on the home task, the tail
+        move's own check after its fetch)."""
+        if not fetched:
+            return None, "the fetch before the down failed"
+        task = Task.from_dict(json.loads(row["spec"]))
+        if not task.resume_argv:
+            return None, "no resume command"
+        home = self.d.home_task(task)
+        if home is None:
+            return None, "no native binary recipe"
+        local = [h for h in self.d.inv.hosts.values() if h.kind != "ec2"]
+        if not any(allowed(home, h) and could_ever_fit(home, h) for h in local):
+            return None, "no local host could ever run it"
+        try:
+            progress = tail_progress(home)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return None, f"checkpoint at home: {type(error).__name__}: {error}"
+        if progress is None:
+            return None, "no complete checkpoint at home for every unfinished run"
+        return (home, progress[2]), None
 
     def forget_host(self):
         """A new instance has none of the last one's uploads: drop the persistent upload marks
@@ -847,10 +918,10 @@ class Ec2Pool:
         return max(0.0, task.est_h / speed - elapsed_h)
 
     def limit_left_h(self):
-        """Hours until the approval's hour or dollar limit downs the instance anyway."""
+        """Hours until the approval's hour (hour_limit) or dollar limit downs the instance anyway."""
         hours, usd = self.cost()
         usd += self.transfer_usd()
-        left = [float(self.s.get("max_hours", math.inf)) - hours]
+        left = [self.hour_limit() - hours]
         if self.host.price_usd_h > 0:
             left.append((float(self.s.get("max_usd", math.inf)) - usd) / self.host.price_usd_h)
         return max(0.0, min(left))
@@ -1171,9 +1242,10 @@ class Ec2Pool:
         if state in ("launching", "up"):
             hours, usd = self.cost()
             usd += self.transfer_usd()  # the approval's dollar cap covers what its transfers cost too
-            if hours >= self.s["max_hours"] or usd >= self.s["max_usd"]:
+            if hours >= self.hour_limit() or usd >= self.s["max_usd"]:
                 self.d.events.emit("ec2-limit", hours=round(hours, 3), est_usd=round(usd, 2),
-                                   max_hours=self.s["max_hours"], max_usd=self.s["max_usd"])
+                                   max_hours=self.s["max_hours"], max_usd=self.s["max_usd"],
+                                   limit_h=round(self.hour_limit(), 4))
                 self.down("limit reached")
                 return
         tasks = self.eligible()
@@ -1206,7 +1278,8 @@ class Ec2Pool:
                 self.save()
                 self.d.events.emit("host-up", host="ec2", instance=self.s.get("instance"), ip=row["ip"])
                 self.probe_s3()
-            elif self.d.clock() - self.s.get("launched", 0) > float(self.cfg.get("launch_timeout_s", 900)):
+            elif self.d.clock() - self.s.get("up_returned", self.s.get("launched", 0)) > \
+                    float(self.cfg.get("launch_timeout_s", 900)):
                 self.down("instance never became ready")
         elif state == "up":
             if self.host and self.d._due("probe:ec2", self.d.inv.get("probe_s", 300)):
