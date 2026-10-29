@@ -331,6 +331,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   have to or rely on the pack to bring it food (which i think might be cooler)", then "yeah go ahead with C"
   = a lying-up hound lies up at the den and packmates feed it as they feed pups; if it is still starving
   (alone, or the pack lean), hunger gets it up to hunt despite the wound.
+- **Only a meal that builds reserve resets a wounded hound's hunger clock** (2026-10-29, on VH-STILL's finding: a
+  wounded hound at zero reserve, fed scraps that upkeep burns at once, never healed and never got hungry enough
+  to hunt): "you can do A i guess", with doubts about the model behind it (next entry).
+- **The metabolism and reserve model feels off** (2026-10-29): "something about the model doesnt sound right or
+  like its the correct way of modeling real animals or healing from wounds. or like \"reserves\" system is not
+  right ... all our animals sitting close to that while theres so much abundant plant resources that like 90%
+  just fall as litter and get composted?? something is just off about the food chain and metabolisms in the sim
+  layer". Cites young that can't grow up faster and nursing that eats the mother's whole energy supply. Wants
+  the data and parameters "presented in like a spreadsheet or at least something close to that ... i havent
+  really looked at all the numbers or analyzed any of the data myself. i think thats the missing link here."
 - **Littershredders go for carrion** (2026-10-27, after the slow-rot test found them taking the biggest pile, not
   the best food): "yah do A" (eat by what a bite builds) and "are they able to smell? cuz yeah if so then carrion
   should draw them more than litter".
