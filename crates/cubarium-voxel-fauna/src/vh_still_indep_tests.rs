@@ -401,12 +401,11 @@ fn a_committed_chase_standing_in_the_stop_band_is_never_a_watch() {
 /// past its approach (a watch, a commit or a break-off) within `PROBE_S`, many times
 /// `test_watch_s + test_rush_s` and the senses' `subject_lost_s`.
 ///
-/// FAILS TODAY (f9de97fd), so ignored: the hound walks to the hole's edge and stands there,
+/// Failed at f9de97fd (was ignored; VH-STILL-2 ends it by the approach's stall): the hound walks to the hole's edge and stands there,
 /// 5.5 m off the calf (beyond `test_m + arrive_m` = 5 m), seeing it every tick, its test in
 /// the approach for the whole 30 s; the approach has no time limit or stall give-up. Control:
 /// with no hole the same hound reaches the watch at 5.0 m in 2.75 s.
 #[test]
-#[ignore = "VH-STILL finding: an unreachable approach point holds the test in its approach for good"]
 fn an_approach_whose_point_cannot_be_reached_still_ends_the_test() {
     const PROBE_S: f64 = 30.0;
     let mut w = arena(9);
@@ -442,3 +441,6 @@ fn an_approach_whose_point_cannot_be_reached_still_ends_the_test() {
     let sighted = f.percept(h).and_then(|p| p.track(tid)).map(|t| t.tick);
     assert!(ended, "after {PROBE_S} s still in the approach at ({:.2}, {:.2}), {d:.2} m off its target (last seen tick {sighted:?}, now {}): {:?}", a.pose.x, a.pose.z, f.tick, mem(&f, h));
 }
+
+#[path = "vh_still_2_tests.rs"]
+mod vh_still_2_tests;
