@@ -565,6 +565,9 @@ mod lj_hunt_tests;
 #[path = "../pack_search_tests.rs"]
 mod pack_search_tests;
 #[cfg(test)]
+#[path = "../vh_bold_tests.rs"]
+mod vh_bold_tests;
+#[cfg(test)]
 #[path = "../senses_core_tests.rs"]
 mod senses_core_tests;
 #[cfg(test)]

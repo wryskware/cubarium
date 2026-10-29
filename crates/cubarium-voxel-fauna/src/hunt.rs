@@ -1013,7 +1013,8 @@ pub(crate) fn steer(
             declined[pf.index()] = true;
             continue;
         }
-        if seen && target.is_none_or(|t| d < t.0) {
+        // VH-BOLD: a Veilhound's patrol engages only prey its tactic's choice could strike.
+        if seen && target.is_none_or(|t| d < t.0) && crate::pack::tactics::patrol_engages(fauna, i, view, t) {
             target = Some((d, dx, dz));
             target_id = Some(o.id);
         }
