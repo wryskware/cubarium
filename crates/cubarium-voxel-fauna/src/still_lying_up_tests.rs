@@ -139,3 +139,6 @@ fn a_starving_hound_not_lying_up_has_no_excuse() {
     assert!(!f.lying_up(h), "not lying up");
     assert_eq!(reason(&f, h), None, "a starving hound not lying up has no excuse");
 }
+
+#[path = "still_rest_lying_up_indep_tests.rs"]
+mod still_rest_lying_up_indep;

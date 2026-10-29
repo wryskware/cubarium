@@ -242,7 +242,7 @@ use serde::{Deserialize, Serialize};
 
 pub use body::{
     Amphibious, BELLWING_MASS_RATIO, Body, CHORISTER_VOLUME_RATIO, Counter, EggSite, Face, Flight, FounderPhysiology, Founding, FoundingSite, Glider, Gut, GutSeeds, Hunter, Pack, SenseTable, StepLimits, birth_readiness,
-    disc_clear_on_face, effective_config, has_headroom, motor_probe, step_voxels, wall_ascent, wall_descent,
+    disc_clear_on_face, effective_config, has_headroom, motor_probe, motor_walk_probe, step_voxels, wall_ascent, wall_descent,
 };
 mod den;
 pub use den::{DenQuality, den_quality};
@@ -3860,6 +3860,11 @@ pub struct FaunaLedger {
     #[serde(default)]
     #[serde(with = "crate::keys::by_founder")]
     pub drop_wound_by_founder: [f64; Founder::COUNT],
+    /// VH-ISLE: scrambles by a trapped body onto a node of its route graph beside it
+    /// ([`RouteGraph::scramble_way`]), by lineage.
+    #[serde(default)]
+    #[serde(with = "crate::keys::by_founder")]
+    pub scrambles_by_founder: [u64; Founder::COUNT],
     /// Predation (`design/predation-and-flight-2026-09-28.md` §2.3), by the **striker's**
     /// lineage: strikes begun, and contacts resolved as a hit or a dodge.
     #[serde(with = "crate::keys::by_founder")]

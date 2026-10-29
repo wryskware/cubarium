@@ -2201,7 +2201,9 @@ impl RouteGraph {
     /// narrower than its disc never reaches, the pocket ran up the slope to faces it could
     /// not reach, and it jumped from none), or via its face's centre when it walks there. A
     /// jump leaves a pocket face `f` over a neighbouring column with no support face within
-    /// its `step` of `f`'s layer, the motor walking it to that edge (from `xz` on `site`), and
+    /// its `step` of `f`'s layer, or whose face within it lies under `f` and no pocket face
+    /// walks onto (VH-ISLE: a step down its motor refuses, passed over above that face), the
+    /// motor walking it to that edge (from `xz` on `site`), and
     /// lands on the support face nearest under `f` in that column or one further out (to
     /// `ceil(r / voxel) + 1` columns: a wide disc cannot land against the riser), past
     /// `step.down` and at most `reach` layers below `f`, its column open from the landing up
@@ -2236,6 +2238,63 @@ impl RouteGraph {
         max_cols: u32,
     ) -> Option<DropWay> {
         self.drop_way_hops(view, site, xz, r, headroom, step, reach, wade_m, own_cols, max_cols, DROP_HOPS, None)
+    }
+
+    /// **VH-ISLE, the scramble**: for a body standing on `site`, its centre at `xz`, cut off
+    /// from its graph (on an island of it or on no node, [`RouteGraph::node_under`] within
+    /// `own_cols` finding none) with no walking way back on and no jump, the step onto the
+    /// nearest node off an island ([`RouteGraph::island`]) in one of the eight columns round
+    /// its own, within its `step` of its layer: as a [`DropWay`] whose `land` is that node's
+    /// face (at its centre, where its disc stands clear) and whose `edge` is the node's column
+    /// on `site`'s layer. A diagonal step passes one of its two corner columns open over the
+    /// higher face's headroom. `None` when there is none.
+    ///
+    /// On a slope steeper than its disc the motor's step is one way: walking down it judges the
+    /// ground under its disc from the higher layer, walking up from the lower, where the slope
+    /// beyond is a wall. A Veilhound walked three layers down along the world's depth edge onto
+    /// a node with no neighbour and never walked back up (s2, m391); frondgrazers stood a
+    /// voxel beside their main graph, one to three layers under it (s2 m411, s1 m871). Each was
+    /// in a pocket of poses its motor never left, and stood there starving. Tried after the
+    /// jump ([`RouteGraph::drop_way`]): the hound's scramble back up put it where its walk led
+    /// it down into the pocket again, its jump on down put it on its main graph. An escape
+    /// only, as DROP's jump is: no route takes a step its motor refuses.
+    pub fn scramble_way(&self, view: &VoxelView<'_>, site: Site, xz: (f64, f64), headroom: u32, step: crate::StepLimits, own_cols: u32) -> Option<DropWay> {
+        let side = Self::island_side(own_cols);
+        let ring = self.route_wrap().metres(self.voxel_m);
+        let w = i64::from(self.width);
+        let mut best: Option<(f64, u64, Site)> = None;
+        for dz in -1i64..=1 {
+            for dx in -1i64..=1 {
+                if (dx, dz) == (0, 0) {
+                    continue;
+                }
+                let Some(nz) = self.route_wrap().z(i64::from(site.z) + dz) else { continue };
+                let nx = (i64::from(site.x) + dx).rem_euclid(w);
+                for ny in site.y.saturating_sub(step.down)..=site.y + step.up {
+                    let n = Site { x: nx as u32, y: ny, z: nz };
+                    let Some(j) = self.face(n) else { continue };
+                    if self.island(j, side) {
+                        continue;
+                    }
+                    if dx != 0 && dz != 0 {
+                        let top = site.y.max(ny);
+                        let open = |cx: i64, cz: i64| {
+                            self.route_wrap().z(cz).is_some_and(|cz| !view.solid_in(cx.rem_euclid(w), cz, top + 1, top + headroom.max(1)))
+                        };
+                        if !(open(i64::from(site.x) + dx, i64::from(site.z)) || open(i64::from(site.x), i64::from(site.z) + dz)) {
+                            continue;
+                        }
+                    }
+                    let (ddx, ddz) = ring.delta(xz, self.centre(j));
+                    let d = ddx * ddx + ddz * ddz;
+                    let key = self.node_key(j);
+                    if best.is_none_or(|(b, bk, _)| d < b || (d == b && key < bk)) {
+                        best = Some((d, key, n));
+                    }
+                }
+            }
+        }
+        best.map(|(_, _, land)| DropWay { from: site, land, edge: Site { x: land.x, y: site.y, z: land.z }, first: site, at: 0 })
     }
 
     /// **SP-CRAVE: [`RouteGraph::drop_way`], or else a jump into water** (Wrysk's DROP rule,
@@ -2366,9 +2425,17 @@ impl RouteGraph {
                     self.route_wrap().z(z).map(|z| ((i64::from(f.x) + dx * k).rem_euclid(w), z))
                 };
                 let Some((ex, ez)) = col(1) else { continue };
-                if view.nearest_support(ex, ez, f.y, step.down, step.up).is_some() {
-                    continue;
-                }
+                // VH-ISLE: an edge is a column with no face within the step of `f`, or one
+                // whose face within the step lies below `f` and that no pocket face walks onto:
+                // a step down its motor refuses, which it can only jump. A Veilhound on a node
+                // with no neighbour (s2 m391), its main graph nine layers under it three columns
+                // on, had a face four under it in the next column that its disc did not stand
+                // on: no edge, no jump, and it stood there starving.
+                let refused = match view.nearest_support(ex, ez, f.y, step.down, step.up) {
+                    None => None,
+                    Some(ny) if ny < f.y && !seen.contains_key(&Site { x: ex as u32, y: ny, z: ez }) => Some(ny),
+                    Some(_) => continue,
+                };
                 // The motor walks it to the edge: its centre to the column's boundary, less a
                 // hair — from where it stands on `site` (along the edge's axis only), else
                 // from its face's centre.
@@ -2423,7 +2490,13 @@ impl RouteGraph {
                     // the landing (the next stair of a terraced slope, which its landed disc
                     // straddles); only a rise past that stands in its way.
                     let open = |m: i64, lo: u32| col(m).is_some_and(|(cx, cz)| !view.solid_in(cx, cz, lo, f.y + headroom.max(1)));
-                    if !open(k, ly + 1) || (1..k).any(|m| !open(m, ly + step.up + 1)) {
+                    // A refused step's own column is passed over above its face (under `f`;
+                    // the landing's disc is judged clear of it below).
+                    let over = |m: i64| match refused {
+                        Some(ny) if m == 1 => (ly + step.up + 1).max(ny + 1),
+                        _ => ly + step.up + 1,
+                    };
+                    if !open(k, ly + 1) || (1..k).any(|m| !open(m, over(m))) {
                         continue;
                     }
                     let land = Site { x: nx as u32, y: ly, z: nz };

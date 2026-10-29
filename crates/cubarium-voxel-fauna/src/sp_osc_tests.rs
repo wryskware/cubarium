@@ -411,3 +411,6 @@ fn a_climbing_seedporter_climbs_on_rather_than_waiting_for_prey() {
     assert_eq!(waited, 0, "it waited {waited} ticks on the stem");
     assert!(a.pose.y_m > y0 || a.mobility.mode != MobilityMode::Climb, "it climbed on ({y0} m to {} m, {:?})", a.pose.y_m, a.mobility.mode);
 }
+
+#[path = "still_rest_catch_indep_tests.rs"]
+mod still_rest_catch_indep;
