@@ -1,0 +1,26 @@
+# VH-FEED: first and second litter, with the same wide terrarium and seeds.
+# Each arm's config is materialized from its pinned source commit.
+# Pup visits are candidate-only; use scripts/studies/vh-feed-read.py after DONE.
+kind = "ab"
+name = "vh-feed"
+out = "/home/wrysk/wryskware/cubarium/runs/vh-feed-2026-10-26/ec2-2"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-4"
+hours = 16.6666666667
+threads = 3
+segment_min = 20
+early_minute = 20
+# The first pup mechanism starts at m220; identical early intakes can be correct.
+# Internal run checkpoints/liveness still run every 20/3 simulated minutes.
+early_read = false
+est_h = 18
+hosts = ["ec2", "eidolon", "desktop"]
+expect = ["fauna.founders.chorister.yield_by_food.carrion", "fauna.founders.chorister.pack.pup_feast_m"]
+
+[arms.stay]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/vh-feed"
+commit = "876d2256"
+
+[arms.feed]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/vh-feed"
+commit = "vh-feed"

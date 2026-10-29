@@ -113,6 +113,28 @@ once per `every_min` wall minutes (default 10; timestamps persist across daemon
 restarts). Nonzero exits, invalid replies, and the 60-second timeout are logged as
 `stop-hook-error` and treated as continue. Hooks do not block the scheduler.
 
+A/B jobs forked from the saved-start library can also stop per pair on the fork
+noise band (FORK-READ; `scripts/lab/README.md`, Forks from the saved-start library):
+
+```toml
+[[stop]]
+band = "founders_bellwing"
+horizon_h = 2
+k = 2
+```
+
+`band` is a readout of `scripts/studies/fork_read.py` and `horizon_h` a horizon the
+band file tabulates (`config/lab/bands/<world config stem>.json`, written by
+`fork_read.py band` from an A/A fork job). Submit pins the band's sigma per library
+age into the rule and refuses one the band has not measured. A pair whose paired
+delta (tip - base, relative by default) has left k x sigma at any minute up to the
+horizon, or reached the horizon inside it, is decided; once every band rule has
+decided a pair, labd stops that pair's running tasks as a finish stop does (graceful,
+`stopped-early`, a `band-stopped` event per task) and skips its pending ones, while
+the other pairs run on. The ab kind counts a decided pair as finished, not missing,
+and spawns no continuation for it. The job ends `done` when nothing is left to run.
+Band rules are opt-in; a spec without one runs as before.
+
 The first firing rule emits `stopped` with its action and reason. Both actions
 cancel running tasks through the usual graceful cancellation path and skip
 pending tasks. `abort` ends as aborted; `finish` ends as done and calls the kind's
@@ -616,6 +638,7 @@ One JSON object per line, appended by the daemon only:
 | `task-done` / `task-failed` / `task-lost` / `task-stalled` / `requeued` / `spawned` | `task`, `rc`, `reason` |
 | `aborting`, then `done` / `aborted` / `cancelled` | `reason` (the DONE text), `out` |
 | `revived` | `tasks` (an aborted job's lost and skipped tasks requeued by `lab revive`) |
+| `stopped` / `band-stopped` | `rule`, `action`, `reason` / `task`, `pair`, `reason` (a band stop rule decided that fork pair) |
 | `host-up` / `host-down` | `host`, `launcher`, `detail`; for EC2 `instance`, `hours`, `est_usd` |
 | `approval-needed` | `approval`, `jobs`, `instance_type`, `price_usd_h`, `local_eta_h`, `ec2_eta_h`, `est_usd`, `command` |
 | `approval-granted` / `approval-withdrawn` | `instance_type`, `max_hours`, `max_usd` |

@@ -10,6 +10,9 @@
 #[allow(dead_code)]
 mod fixture;
 
+#[path = "vh_drag_independent_tests.rs"]
+mod vh_drag_independent;
+
 use super::*;
 use crate::controller::Actions;
 use crate::perception::{Percept, SIGHT, Track, class, posture};

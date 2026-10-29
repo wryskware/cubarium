@@ -564,6 +564,8 @@ def replay_rows(records, boundary, tasks=None, jobs=None, arch_of=None):
             outcome = ("spot-loss" if reason.startswith("spot loss") else
                        "tail-move" if reason.startswith("EC2 tail move") else "lost")
             end(key, outcome, record, f"requeued: {reason}", "pending")
+        elif event == "band-stopped" and key in open_:
+            end(key, "stopped-early", record, record.get("reason"), "cancelled")
         elif event == "task-stalled" and key in open_:
             end(key, "failed", record, record.get("reason"), "stalled")
         elif event == "gpu-task-stopped" and key in open_:

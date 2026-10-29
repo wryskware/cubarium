@@ -45,7 +45,7 @@ from .history import History
 from .learn import Learner, task_out
 from . import providers
 from . import transfer
-from .stops import evaluate, run_hook, validate_rules
+from .stops import band_decisions, evaluate, run_hook, validate_rules
 
 ACTIVE = ("submitted", "inputs", "preflight", "running", "aborting")
 QUICK_LIMIT = "exceeded the quick limit"
@@ -1094,6 +1094,8 @@ class Daemon:
         if result:
             self.fire_stop(job, result)
             return True
+        if self.band_stops(job):
+            return True
         state = job.state.setdefault("_lab_stop", {}).setdefault("hooks", {})
         now = self.clock()
         for index, rule in enumerate(job.spec["stop"]):
@@ -1105,6 +1107,38 @@ class Daemon:
             state[str(index)] = now
             self.stop_hooks[key] = self.pool.submit(run_hook, rule, job.out)
         self.save_kstate(job)
+        return False
+
+    def band_stops(self, job):
+        """Band stop rules (stops.validate_band): each start_library pair whose paired delta every
+        band rule has decided ends early, its tasks stopped the way a finish stop stops them
+        (graceful, checkpoints kept, outcome stopped-early); the other pairs run on. The job ends
+        as usual once nothing is left to run. True when a rule error aborted the job."""
+        if not any("band" in rule for rule in job.spec["stop"]):
+            return False
+        decided = job.state.setdefault("_lab_stop", {}).setdefault("band", {})
+        try:
+            found = band_decisions(job, self.kinds[job.kind].census_runs(job, self.ctx), decided)
+        except Exception as error:  # noqa: BLE001 - a broken band rule is a visible job error
+            reason = f"stop rule error: band: {error}"
+            self.log(f"{job.id}: {reason}")
+            self.events.emit("stop-error", job=job.id, reason=reason)
+            self.abort(job.id, reason)
+            return True
+        for unit, verdict in found.items():
+            decided[unit] = verdict
+            reason = verdict["reason"][:300]
+            for row in self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('pending', 'running')", job.id):
+                if str(json.loads(row["spec"]).get("meta", {}).get("seed")) != unit:
+                    continue
+                if row["state"] == "running" or (row["reason"] or "").startswith(UNCERTAIN_START):
+                    self.stop_task(row, "cancelled", reason, outcome="stopped-early")
+                else:
+                    self.store.update("tasks", dict(job=job.id, name=row["name"]), state="skipped", reason=reason)
+                self.events.emit("band-stopped", job=job.id, task=row["name"], pair=unit, reason=reason)
+            self.log(f"{job.id}: {reason}")
+        if found:
+            self.save_kstate(job)
         return False
 
     def collect_stop_hooks(self):

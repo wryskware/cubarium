@@ -1,0 +1,24 @@
+# FORK-READ noise band, second try (2026-10-29). fork-noise (t3 vs t4) came back byte-identical: the
+# sim is deterministic across thread counts, so it measured no noise. Here the nudge arm runs the
+# same binary from the same library saves with flora.springturf.maintenance x (1 + 1e-9)
+# (config/lab/bands/terrarium-wide-nudge.toml): the paired spread of base vs nudge per readout and
+# horizon is the band (scripts/studies/fork_read.py band). Read at +1, +2, +3 h.
+kind = "ab"
+name = "fork-nudge"
+config_path = "config/desktop/terrarium-wide.toml"
+hours = 3
+threads = 3
+segment_min = 20
+early_read = false
+est_h = 3
+expect = ["flora.springturf.maintenance"]
+start_library = { ages = [240, 720] }
+
+[arms.base]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "HEAD"
+
+[arms.nudge]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "HEAD"
+config = "/home/wrysk/wryskware/cubarium/config/lab/bands/terrarium-wide-nudge.toml"

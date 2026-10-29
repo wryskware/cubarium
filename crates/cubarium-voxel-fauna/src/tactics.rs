@@ -505,6 +505,17 @@ pub struct Hound {
     /// change): a load starts any trail afresh.
     #[serde(skip)]
     pub trail: [u64; 2],
+    /// **VH-DRAG** ([`drag_home`]): the kill it drags home, at the site it lies on now, and
+    /// the tick that kill was made. Saved by name (`#[serde(default)]`): a load continues
+    /// the drag.
+    #[serde(default)]
+    pub drag: Option<Site>,
+    #[serde(default)]
+    pub drag_since: u64,
+    /// Its last decision was a drag step, so its walk carries the carcass ([`drag_carcasses`]).
+    /// Not saved: a load waits for its next decision.
+    #[serde(skip)]
+    pub dragging: bool,
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
     /// latch started running (0: clock reset). Intake resets it before desperation only;
     /// the latch going off always resets it.
@@ -1765,6 +1776,213 @@ fn label(fauna: &mut crate::live::Cx<'_>, id: u64, name: &'static str, subject: 
     teach(fauna, id, name, name, subject, 0);
 }
 
+/// A feeding adult the pup can see is its cue and escort. Read the frozen bodies,
+/// never the bookkeeping feast or another hound's private target memory.
+fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<Site> {
+    let see = fauna.see();
+    let Some(member) = a.pack else { return Vec::new() };
+    let lost = a.founder.map_or(0.0, |f| see.config.founder(f).intent.subject_lost_s);
+    see.percept(a.id).map_or_else(Vec::new, |p| p.tracks().iter().filter_map(|t| {
+        if !t.known || t.modes & SIGHT == 0 || age_s(t, see.tick) > lost {
+            return None;
+        }
+        let b = see.animal_by_id(t.id)?;
+        if b.id == a.id || !b.pack.is_some_and(|m| m.pack == member.pack && !m.pup)
+            || b.founder_state.held.feed <= 0.0 {
+            return None;
+        }
+        let geometry = see.config.founder(b.founder?).body_at(b.body);
+        let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
+        crate::body::mouth_pool_site(fv, &cols, b.site.y, crate::Food::Carrion).map(|(s, _)| s)
+    }).collect())
+}
+
+// ------------------------------------------------------------------ VH-DRAG
+
+/// Whether the grown body `b`'s mouth is over the carrion on `s` (read from the frozen body,
+/// as [`pup_feasts`] reads a feeder).
+fn mouth_over(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, fv: &FloraView<'_>, b: &Animal, s: Site) -> bool {
+    let see = fauna.see();
+    let Some(f) = b.founder else { return false };
+    let geometry = see.config.founder(f).body_at(b.body);
+    let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
+    crate::body::mouth_pool_site(fv, &cols, b.site.y, crate::Food::Carrion).is_some_and(|(at, _)| at == s)
+}
+
+/// **VH-DRAG, who drags** the kill on `site` holding `carrion` (Wrysk 2026-10-26: kills come
+/// back within 10 m of the den, unless too big to move): the killer when its own body can move
+/// it (`carrion` at most `drag_max_body_ratio` times its body), else the first grown member of
+/// its pack in id order whose mouth is over it and whose body can. `None`: no one there can,
+/// and it stays where it fell. One hound drags; strength is not pooled.
+fn dragger(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, fv: &FloraView<'_>, killer: &Animal, pk: &Pack, own: u64, site: Site, carrion: f64) -> Option<u64> {
+    let can = |b: &Animal| carrion <= pk.drag_max_body_ratio * b.body;
+    if can(killer) {
+        return Some(killer.id);
+    }
+    let see = fauna.see();
+    see.animals
+        .iter()
+        .filter(|b| b.id != killer.id && b.pack.is_some_and(|m| m.pack == own && !m.pup) && can(b) && mouth_over(fauna, view, fv, b, site))
+        .map(|b| b.id)
+        .min()
+}
+
+/// **VH-DRAG, a kill judged** when the pack first knows it (`first`: the killer's word of it
+/// made it the pack's feast): within `drag_home_m` of the den it stays; farther, its dragger
+/// ([`dragger`]) takes it in hand ([`Hound::drag`]), or none can and it is left. The ledger's
+/// readouts count each.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge_kill(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, pk: &Pack, own: u64, (dcx, dcz): (f64, f64), site: Site, first: bool) {
+    if !first || !(pk.drag_home_m > 0.0) {
+        return;
+    }
+    let v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
+    let carrion = fv.ground_at(site).map_or(0.0, |g| g.carrion);
+    let (x, z) = centre(site, v);
+    let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+    if (dx * dx + dz * dz).sqrt() <= pk.drag_home_m {
+        fauna.ledger_mut().hound_kills_home += 1;
+        return;
+    }
+    let killer = fauna.animals[i];
+    match dragger(fauna, view, fv, &killer, pk, own, site, carrion) {
+        Some(d) => {
+            let now = fauna.tick;
+            let l = fauna.ledger_mut();
+            l.hound_kills_drag += 1;
+            l.hound_kills_drag_organic += carrion;
+            let mm = fauna.side.hounds.entry(d).or_default();
+            mm.drag = Some(site);
+            mm.drag_since = now;
+            mm.carcass = Some(site);
+        }
+        None => {
+            let l = fauna.ledger_mut();
+            l.hound_kills_left += 1;
+            l.hound_kills_left_organic += carrion;
+        }
+    }
+}
+
+/// **VH-DRAG, the drag step** for hound `i` holding a kill ([`Hound::drag`]): with the carcass
+/// in its jaws (within its body length and a voxel of it) it walks home at
+/// `drag_speed_fraction` of its pace, and the act carries the carcass along
+/// ([`drag_carcasses`]); out of reach it walks back to it. It lets go (`None`, the drag
+/// cleared) once the carcass lies within `drag_home_m` of the den, is gone, has grown too big
+/// for it, or is one it shuns. In an emergency it eats first (`None`, the drag kept): the
+/// others eat at the carcass where it comes to rest.
+#[allow(clippy::too_many_arguments)]
+fn drag_home(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, founder: crate::Founder, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, den: Site) -> Option<Actions> {
+    let a = fauna.animals[i];
+    let id = a.id;
+    let mut mem = memory(fauna, id);
+    let s = mem.drag?;
+    let now = fauna.tick;
+    let v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
+    let (dcx, dcz) = centre(den, v);
+    let (sx, sz) = centre(s, v);
+    let (dx, dz) = ring.delta((dcx, dcz), (sx, sz));
+    let carrion = fv.ground_at(s).filter(|g| g.carcass.is_some()).map_or(0.0, |g| g.carrion);
+    if !(carrion > 0.0)
+        || (dx * dx + dz * dz).sqrt() <= pk.drag_home_m
+        || carrion > pk.drag_max_body_ratio * a.body
+        || shuns_carcass(&a, &mem, s, now)
+    {
+        mem.drag = None;
+        fauna.side.hounds.insert(id, mem);
+        return None;
+    }
+    if a.emergency {
+        return None;
+    }
+    let reach = geometry.length_m + v;
+    let held = distance(&a, sx, sz, ring) <= reach;
+    let act = if held {
+        let (to, routed) = way_home(fauna, view, founder, &a, geometry, h, den);
+        let go = if routed { route_go(fauna, view, &a, founder, to, ring, 0.0) } else { go_to(&a, to.0, to.1, ring, 0.0, 0.0) };
+        Actions { forward: go.forward * pk.drag_speed_fraction.max(0.0), ..go }
+    } else {
+        walk_to(fauna, view, founder, &a, geometry, h, pk, (sx, sz), s.y, 1.0, 0.0, 0.0)
+    };
+    mem.dragging = held;
+    fauna.side.hounds.insert(id, mem);
+    label(fauna, id, "den", Subject::None);
+    Some(act)
+}
+
+/// **VH-DRAG, the carcass carried** (the act's serial lane, in id order, after every body's
+/// bite and motion): each hound whose last decision was a drag step ([`Hound::dragging`])
+/// carries the carcass it drags from where it lies to its own support face, when the carcass
+/// is in its jaws (within its body length and a voxel) and its body can still move it.
+/// **The claim**: a carcass moves once a tick; the first in id order to carry it wins, and a
+/// later hound holding the same carcass lets go. The carrion pool and its record move whole
+/// ([`cubarium_voxel_flora::Flora::move_carcass`]: matter conserved, rot running on, the
+/// remains state kept). Home within `drag_home_m` of the den, the drag ends.
+pub(crate) fn drag_carcasses(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora: &mut cubarium_voxel_flora::Flora) {
+    let mut drags: Vec<(u64, Site)> = fauna.side.hounds.iter().filter_map(|(&id, m)| m.drag.filter(|_| m.dragging).map(|s| (id, s))).collect();
+    if drags.is_empty() {
+        return;
+    }
+    drags.sort_unstable();
+    let v = view.config.voxel_m;
+    let ring = view.config.wrap_m();
+    let now = fauna.tick;
+    // The sites of every carcass moved this tick, where it lay and where it lies now.
+    let mut claimed: Vec<Site> = Vec::new();
+    for (id, from) in drags {
+        if claimed.contains(&from) {
+            let mut mm = memory(fauna, id);
+            mm.drag = None;
+            mm.dragging = false;
+            fauna.side.hounds.insert(id, mm);
+            continue;
+        }
+        let Some(k) = fauna.animals.index_of(id) else { continue };
+        let a = fauna.animals[k];
+        let (Some(m), Some(founder)) = (a.pack, a.founder) else { continue };
+        let phys = *fauna.config.founder(founder);
+        let Some(pk) = phys.pack else { continue };
+        let Some(den) = fauna.pack(m.pack).map(|p| p.den) else { continue };
+        let to = a.site;
+        if a.attached.is_some() || to == from {
+            continue;
+        }
+        let (fx, fz) = centre(from, v);
+        if distance(&a, fx, fz, ring) > phys.body_at(a.body).length_m + v {
+            continue;
+        }
+        let carrion = flora.view().ground_at(from).map_or(0.0, |g| g.carrion);
+        if carrion > pk.drag_max_body_ratio * a.body || !flora.move_carcass(from, to) {
+            continue;
+        }
+        claimed.push(from);
+        claimed.push(to);
+        let (tx, tz) = centre(to, v);
+        let (mx, mz) = ring.delta((fx, fz), (tx, tz));
+        let (hx, hz) = ring.delta(centre(den, v), (tx, tz));
+        let home = (hx * hx + hz * hz).sqrt() <= pk.drag_home_m;
+        let mut mm = memory(fauna, id);
+        mm.carcass = Some(to);
+        mm.drag = (!home).then_some(to);
+        mm.dragging &= !home;
+        let since = mm.drag_since;
+        fauna.side.hounds.insert(id, mm);
+        let l = fauna.ledger_mut();
+        l.hound_drag_m += (mx * mx + mz * mz).sqrt();
+        if home {
+            l.hound_drags_home += 1;
+            l.hound_drag_ticks += now.saturating_sub(since);
+        }
+        if let Some(p) = fauna.pack_mut(m.pack) {
+            if p.feast == Some(from) {
+                p.feast = Some(to);
+            }
+        }
+    }
+}
+
 /// **The Veilhound's tactic** (module note) for pack body `i`, over its own heuristic's
 /// `held` actions. `None` leaves them.
 #[allow(clippy::too_many_arguments)]
@@ -1808,12 +2026,18 @@ pub(crate) fn tactic(
         (dx * dx + dz * dz).sqrt() <= pk.den_radius_m
     };
 
-    // A pup: at a carcass it senses within the den radius when hungry, else at the den.
+    // A hungry pup keeps its den-radius path, or follows a visible feeding adult out.
     if m.pup {
         label(fauna, id, "den", Subject::None);
         if a.eating {
             crate::perception::refresh(fauna, i, view, fv, None, crate::perception::Want { carcasses: true, ..Default::default() });
-            let near = fauna.percept(id).and_then(|p| p.carcass_sites().filter(|&s| in_den(s) && feast_left(s)).min_by(|p, q| {
+            // Seeing an adult feed reveals that carcass even beyond the pup's own scan.
+            let escorted = pup_feasts(fauna, &a, view, fv);
+            let near = fauna.percept(id).and_then(|p| p.carcass_sites().chain(escorted.iter().copied()).filter(|&s| {
+                let (x, z) = centre(s, v);
+                let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+                feast_left(s) && (in_den(s) || ((dx * dx + dz * dz).sqrt() <= pk.pup_feast_m && escorted.contains(&s)))
+            }).min_by(|p, q| {
                 let (px, pz) = centre(*p, v);
                 let (qx, qz) = centre(*q, v);
                 distance(&a, px, pz, ring).total_cmp(&distance(&a, qx, qz, ring)).then(p.cmp(q))
@@ -1836,6 +2060,10 @@ pub(crate) fn tactic(
         return Some(Actions { forward: 0.0, turn: held.turn, feed: held.feed });
     }
 
+    // VH-DRAG: a walk carries its carcass only while this decision says so ([`drag_home`]).
+    if let Some(mm) = fauna.side.hounds.get_mut(&id) {
+        mm.dragging = false;
+    }
     crate::perception::refresh(fauna, i, view, fv, occupancy, crate::perception::Want { scent: true, carcasses: true, ..Default::default() });
     let manifest = fauna.config.manifest(founder);
     let guard = manifest.cruise_m_per_s * manifest.controller_period_s + (h.strike_reach_length_fraction + h.jaw_forward_length_fraction) * geometry.length_m;
@@ -1896,6 +2124,11 @@ pub(crate) fn tactic(
             return Some(clamp(fauna, act));
         }
         label(fauna, id, "give_up", Subject::of_track(&k));
+        return Some(clamp(fauna, act));
+    }
+
+    // VH-DRAG: a kill in hand is dragged home before rest or a meal.
+    if let Some(act) = drag_home(fauna, i, view, fv, founder, &pk, &h, &geometry, den) {
         return Some(clamp(fauna, act));
     }
 
@@ -1997,7 +2230,14 @@ pub(crate) fn tactic(
             mem.carcass = Some(site);
             fauna.side.hounds.insert(id, mem);
             bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::Killed);
+            // VH-DRAG: the pack's first word of this kill judges whether it is dragged home.
+            let first = fauna.pack(own).and_then(|p| p.feast) != Some(site);
             bookkeep_feast(fauna, own, site);
+            judge_kill(fauna, i, view, fv, &pk, own, (dcx, dcz), site, first);
+            // VH-DRAG: a kill judged movable is dragged from this tick on, not bitten first.
+            if let Some(act) = drag_home(fauna, i, view, fv, founder, &pk, &h, &geometry, den) {
+                return Some(clamp(fauna, act));
+            }
         } else if lastk.is_none_or(|k| age_s(&k, now) > lost_s) {
             mem.drop_target();
             mem.shun(tid, now + cubarium_voxel::ticks_at_least_one(tac.shun_s));
