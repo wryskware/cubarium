@@ -6841,8 +6841,7 @@ impl Flora {
         let wrap = world.config.wrap();
         let reach = radius.abs();
         if !(reach < f64::from(wrap.width.min(wrap.depth)) / 2.0)
-            || site.x >= wrap.width
-            || site.z >= wrap.depth
+            || wrap.col(i64::from(site.x), i64::from(site.z)) != Some((site.x, site.z))
         {
             self.fragment_litter_scan(world, site);
             return;
