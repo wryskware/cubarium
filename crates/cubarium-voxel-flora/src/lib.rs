@@ -97,6 +97,8 @@ mod groundcover_parity_tests;
 pub use film::{FilmWet, film_light_response, film_wet, land_capacity_per_m2, land_census, shore_band};
 #[cfg(test)]
 mod film_tests;
+#[cfg(test)]
+mod fragment_index_tests;
 mod seeds;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
@@ -6828,7 +6830,60 @@ impl Flora {
     }
 
     /// Feeding bridge for consumers already holding a world view.
+    ///
+    /// SHRED-EAT (2026-10-28): the faces in reach are found in the site-sorted `ground`
+    /// by binary search, one `z` run per `(x, y)` in the radius's box, instead of a walk
+    /// over every face of the world (~0.3 ms a shredder meal on a grown 512² torus). The
+    /// same distance test picks the same faces as [`Flora::fragment_litter_scan`], which a
+    /// radius too wide for the box (half the world or more, or not finite) still uses.
     pub fn fragment_litter_world(&mut self, world: &VoxelView<'_>, site: Site) {
+        let radius = self.config.litter_fragment_radius_m / world.config.voxel_m;
+        let wrap = world.config.wrap();
+        let reach = radius.abs();
+        if !(reach < f64::from(wrap.width.min(wrap.depth)) / 2.0)
+            || site.x >= wrap.width
+            || site.z >= wrap.depth
+        {
+            self.fragment_litter_scan(world, site);
+            return;
+        }
+        // Every face with an integer offset within `reach` on each axis lies in the box. The
+        // box is narrowed in the sorted ground axis by axis, `x` run, then column, then row.
+        let r = reach.floor() as i64;
+        let width = f64::from(wrap.width);
+        let r2 = radius * radius;
+        let duration = self.config.litter_fragment_duration_s;
+        let (sx, sy, sz) = (i64::from(site.x), i64::from(site.y), i64::from(site.z));
+        let xs = axis_runs(sx, r, wrap.width, true);
+        let zs = axis_runs(sz, r, wrap.depth, wrap.wrap_z);
+        let (y0, y1) = ((sy - r).max(0) as u32, u32::try_from(sy + r).unwrap_or(u32::MAX));
+        for &(x0, x1) in xs.iter().flatten() {
+            let band = site_run(&self.ground, Site { x: x0, y: 0, z: 0 }, Site { x: x1, y: u32::MAX, z: u32::MAX });
+            let band = &mut self.ground[band];
+            for x in x0..=x1 {
+                let column = site_run(band, Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
+                let column = &mut band[column];
+                for y in y0..=y1 {
+                    for &(z0, z1) in zs.iter().flatten() {
+                        let row = site_run(column, Site { x, y, z: z0 }, Site { x, y, z: z1 });
+                        for ground in &mut column[row] {
+                            let dx = (f64::from(ground.site.x) - f64::from(site.x)).abs();
+                            let dx = dx.min(width - dx);
+                            let dy = f64::from(ground.site.y) - f64::from(site.y);
+                            let dz = wrap.dz(sz, i64::from(ground.site.z)) as f64;
+                            if dx * dx + dy * dy + dz * dz <= r2 {
+                                ground.fragmented_s = duration;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Flora::fragment_litter_world`] as a walk over every face: the reference the
+    /// indexed path is tested against, and its fallback for a radius as wide as the world.
+    pub(crate) fn fragment_litter_scan(&mut self, world: &VoxelView<'_>, site: Site) {
         let radius = self.config.litter_fragment_radius_m / world.config.voxel_m;
         let width = f64::from(world.config.width);
         for ground in &mut self.ground {
@@ -7818,4 +7873,27 @@ mod memory_trim_tests {
         assert!(saved>0);
         assert_eq!(flora.trim_capacity(),0);
     }
+}
+
+/// SHRED-EAT: the coordinates within `r` of `c` on an axis of `n` (`r < n / 2` on a wrapping
+/// one), as at most two inclusive runs: split at a wrapping axis's seam, clipped at a wall.
+fn axis_runs(c: i64, r: i64, n: u32, wraps: bool) -> [Option<(u32, u32)>; 2] {
+    let n = i64::from(n);
+    let (lo, hi) = (c - r, c + r);
+    let run = |a: i64, b: i64| (a <= b).then(|| (a as u32, b as u32));
+    if !wraps {
+        [run(lo.max(0), hi.min(n - 1)), None]
+    } else if lo < 0 {
+        [run(0, hi), run(lo + n, n - 1)]
+    } else if hi >= n {
+        [run(lo, n - 1), run(0, hi - n)]
+    } else {
+        [run(lo, hi), None]
+    }
+}
+
+/// SHRED-EAT: the index range of the faces in `[a, b]` in a slice sorted by site.
+fn site_run(ground: &[Ground], a: Site, b: Site) -> std::ops::Range<usize> {
+    let start = ground.partition_point(|g| g.site < a);
+    start..start + ground[start..].partition_point(|g| g.site <= b)
 }
