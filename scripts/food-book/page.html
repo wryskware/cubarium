@@ -1,0 +1,683 @@
+<title>Cubarium Food Book</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column of ledgers; a sticky species bar; the budget table and its settings side by side on wide screens. */
+:root {
+  --bg: #120e26;
+  --panel: #1b163a;
+  --panel-2: #231d4a;
+  --line: #3a3175;
+  --fg: #eeeaff;
+  --muted: #aaa3d8;
+  --dim: #7c75b0;
+  --income: #5ce1ff;
+  --cost: #ff5cbe;
+  --accent: #a98bff;
+  --warm: #ffb454;
+  --bad: #ff6b8a;
+  --f-display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 36px; --s7: 56px;
+  --r: 6px;
+  color-scheme: dark;
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.55 var(--f-body);
+  background-image: radial-gradient(1200px 500px at 85% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+                    radial-gradient(900px 400px at -10% 10%, color-mix(in srgb, var(--cost) 9%, transparent), transparent 70%);
+  background-repeat: no-repeat;
+}
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+.wrap {
+  max-width: 1240px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: var(--s6) var(--s7);
+  display: flex; flex-direction: column; gap: var(--s6);
+}
+h1, h2, h3 { font-family: var(--f-display); font-weight: 600; text-wrap: balance; margin: 0; letter-spacing: 0.01em; }
+h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.05; }
+h2 { font-size: 22px; }
+h3 { font-size: 16px; }
+p { margin: 0; }
+a { color: var(--income); }
+.eyebrow { font: 600 11px/1 var(--f-mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim); }
+.lede { color: var(--muted); max-width: 68ch; font-size: 16px; }
+.mono, td.num, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.dim { color: var(--dim); }
+.hero { display: flex; flex-direction: column; gap: var(--s3); }
+.hero .src { font: 12px/1.5 var(--f-mono); color: var(--dim); max-width: 100ch; }
+
+/* Findings */
+.findings { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s4); }
+.finding { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.finding .big { font: 600 26px/1 var(--f-display); color: var(--warm); }
+.finding.good .big { color: var(--income); }
+.finding p { color: var(--muted); font-size: 14px; }
+.finding button { align-self: flex-start; margin-top: auto; }
+.note { border-left: 2px solid var(--warm); padding: var(--s2) var(--s4); color: var(--muted); max-width: 90ch; }
+
+/* Controls */
+button, select, input { font: inherit; color: inherit; }
+button {
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r);
+  padding: 5px 12px; cursor: pointer; font-size: 13px;
+}
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select, input[type="number"], input[type="search"] {
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 5px 8px; min-width: 0;
+}
+input[type="number"] { width: 9.5em; font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+
+/* Species bar */
+.bar {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+  background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--line); margin-inline: calc(-1 * max(16px, env(safe-area-inset-left, 0px)));
+  padding: var(--s3) max(16px, env(safe-area-inset-left, 0px));
+  display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center;
+}
+.tab { border-radius: 999px; padding: 6px 14px; font-family: var(--f-display); font-weight: 600; font-size: 14px; letter-spacing: 0.02em; }
+.tab[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.bar .spacer { flex: 1 1 auto; }
+.changed-pill { font: 12px var(--f-mono); color: var(--warm); }
+
+/* Species head */
+.sp-head { display: flex; flex-direction: column; gap: var(--s3); }
+.chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font: 12px/1.6 var(--f-mono); color: var(--muted); background: var(--panel); }
+.chip b { color: var(--fg); font-weight: 500; }
+.chip.warn { border-color: color-mix(in srgb, var(--warm) 60%, var(--line)); }
+.chip.warn b { color: var(--warm); }
+.chip.bad { border-color: color-mix(in srgb, var(--bad) 60%, var(--line)); }
+.chip.bad b { color: var(--bad); }
+
+.grid2 { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); gap: var(--s4); align-items: start; }
+@media (max-width: 980px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
+.card-head { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); align-items: baseline; justify-content: space-between; }
+.scroll { overflow-x: auto; }
+
+/* Tables */
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { padding: 5px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+th { font: 600 11px/1.3 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+td.num, th.num { text-align: right; white-space: nowrap; }
+tr.group td { padding-top: 14px; font: 600 12px/1.2 var(--f-display); letter-spacing: 0.06em; text-transform: uppercase; border-bottom-color: var(--line); }
+tr.group.income td { color: var(--income); }
+tr.group.cost td { color: var(--cost); }
+tr.group.balance td { color: var(--warm); }
+tr.group.other td { color: var(--accent); }
+tbody td:first-child { min-width: 11em; }
+td .help { display: block; color: var(--dim); font-size: 12px; line-height: 1.35; }
+.v-bad { color: var(--bad); }
+.v-warn { color: var(--warm); }
+.v-ok { color: var(--income); }
+.was { color: var(--dim); text-decoration: line-through; margin-right: 6px; font-size: 12px; }
+.delta-up { color: var(--income); }
+.delta-down { color: var(--cost); }
+.sd { color: var(--dim); font-size: 11.5px; margin-left: 4px; }
+
+/* Settings */
+.set-list { display: flex; flex-direction: column; gap: var(--s1); max-height: 900px; overflow-y: auto; padding-right: 4px; }
+.set-group { font: 600 12px/1.2 var(--f-display); letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); padding: var(--s3) 0 var(--s1); }
+.set { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s2); padding: var(--s2); border-radius: var(--r); border: 1px solid transparent; }
+.set.pinned { background: color-mix(in srgb, var(--warm) 6%, transparent); }
+.set.changed { border-color: var(--warm); background: color-mix(in srgb, var(--warm) 10%, transparent); }
+.set .name { font: 500 13px/1.3 var(--f-mono); word-break: break-word; }
+.set .what { grid-column: 1 / -1; color: var(--dim); font-size: 12px; line-height: 1.35; }
+.set .ctl { display: flex; gap: 4px; align-items: center; }
+.set .ctl button { padding: 3px 7px; font: 12px var(--f-mono); }
+.set .shared { color: var(--warm); font-size: 11px; }
+
+/* Bars */
+.hbar { display: flex; height: 14px; border-radius: 3px; overflow: hidden; background: var(--bg); border: 1px solid var(--line); min-width: 120px; }
+.hbar span { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); font: 12px var(--f-mono); color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.range { position: relative; height: 18px; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; min-width: 160px; }
+.range .real { position: absolute; top: 3px; bottom: 3px; background: color-mix(in srgb, var(--income) 35%, transparent); border-radius: 2px; }
+.range .sim { position: absolute; top: -3px; bottom: -3px; width: 3px; background: var(--warm); border-radius: 2px; }
+
+.yard { display: grid; gap: var(--s3); }
+.yard-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: var(--s2) var(--s4); padding-bottom: var(--s3); border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+@media (max-width: 700px) { .yard-row { grid-template-columns: minmax(0, 1fr); } }
+.yard-row .src { color: var(--dim); font-size: 12px; }
+details > summary { cursor: pointer; color: var(--muted); }
+.glossary { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--s4); }
+.glossary div { min-width: 0; }
+.glossary b { font-family: var(--f-display); font-weight: 600; display: block; color: var(--fg); }
+.glossary p { color: var(--muted); font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) { .card, .finding { transition: border-color 0.15s; } }
+</style>
+
+<div class="wrap">
+  <header class="hero">
+    <span class="eyebrow">Cubarium · ecology</span>
+    <h1>Food Book</h1>
+    <p class="lede">What each animal can eat, what it spends, and what happened in last night's runs. Change a setting in the right-hand panel and the budget recalculates with the sim's own formulas. The run data stays as measured.</p>
+    <p class="src" id="src-line"></p>
+  </header>
+
+  <section aria-labelledby="f-title" style="display:flex;flex-direction:column;gap:var(--s4)">
+    <h2 id="f-title">What the numbers say</h2>
+    <p class="note">My guess before this data was that animals couldn't eat fast enough to get ahead. The numbers say the opposite. Eating is fine. A few costs are set higher than anything an animal can earn, and those keep them near empty.</p>
+    <div class="findings" id="findings"></div>
+  </section>
+
+  <nav class="bar" id="bar" aria-label="Species"></nav>
+
+  <section id="species" style="display:flex;flex-direction:column;gap:var(--s4)">
+    <div class="sp-head" id="sp-head"></div>
+    <div class="grid2">
+      <div class="card" id="budget-card"></div>
+      <aside class="card" id="settings-card"></aside>
+    </div>
+    <div class="card" id="runs-card"></div>
+    <div class="card" id="yard-card"></div>
+  </section>
+
+  <section class="card" id="web-card"></section>
+
+  <section class="card" id="all-card"></section>
+
+  <section class="card" id="about-card">
+    <h2>About the numbers</h2>
+    <div class="glossary">
+      <div><b>Org-unit</b><p>The sim's one unit of organic matter. Leaves, litter, a stomach's contents and an animal's body all count in it, so a bite moves matter and creates none.</p></div>
+      <div><b>Body, reserve, fuel, stomach</b><p>An animal is its body (structure) plus three stores. The reserve fills to a set share of body and is the "fullness" in the runs. Fuel holds absorbed food the animal's mineral can't build into reserve; it only pays running costs. The stomach holds raw food waiting to digest.</p></div>
+      <div><b>Mineral</b><p>Building reserve or body needs mineral (nitrogen) as well as matter. Food low in mineral mostly ends up as fuel, then heat, however much is eaten.</p></div>
+      <div><b>% of body per hour</b><p>Rates are shown as a share of the animal's own body, so a newborn and an adult compare directly. 100%/h means a body's worth an hour.</p></div>
+      <div><b>Headroom</b><p>The most an animal can absorb at a full stomach, divided by what a typical hour costs it (upkeep plus moving). Real animals sustain about 1.5–5 times resting metabolism.</p></div>
+      <div><b>Time</b><p>Hours are real hours of sim time. A game day is 2 real hours.</p></div>
+    </div>
+    <p class="dim" style="font-size:13px">Budget: the sim's laws (cubarium-webmodel), checked number for number against the Rust (5,106 numbers, no difference). Runs: the 8 seeds of last night's bellwing-fix comparison, tip arm (the current rules), 3 hours each, at world ages 240 and 720 minutes. Real-animal yardsticks are general knowledge with named sources and are not re-checked. Veilhound settings use the species' old code id in the config files. Regenerate: <span class="mono">scripts/food-book/regenerate.sh</span>, then <span class="mono">scripts/food-book/build_page.py</span>.</p>
+  </section>
+</div>
+
+<script type="application/json" id="fb-data">__FOOD_BOOK_DATA__</script>
+<script type="module">
+/*__BUDGET_JS__*/
+
+// ---------------------------------------------------------------------------------- page
+const DATA = JSON.parse(document.getElementById("fb-data").textContent);
+const B = DATA.budget, R = DATA.runs, Y = DATA.yard;
+const KNOB_ROWS = DATA.knobs.rows;
+const BASE = knobMap({ rows: KNOB_ROWS });
+const KROW = Object.fromEntries(KNOB_ROWS.map((r) => [r.path, r]));
+const SPECIES = B.species;
+const BY_CODE = Object.fromEntries(SPECIES.map((s) => [s.species, s]));
+const FEATURED = ["bellwing", "capgnawer", "chorister"];
+const TOKEN = (code) => (code === "chorister" ? "veilhound" : code);
+const FROM_TOKEN = (t) => (t === "veilhound" ? "chorister" : t);
+const FOOD_NAME = { litter: "Litter", cap_tissue: "Cap tissue", carrion: "Carrion", foliage: "Leaves", film: "Film", nectar: "Nectar", fruit: "Fruit", larva: "Larvae" };
+const SIZE_NAME = { birth: "Newborn", mid_juvenile: "Mid juvenile", adult: "Adult" };
+const showPath = (p) => (p || "").replace(/\bchorister\b/g, "veilhound").replace(/^fauna\.founders\./, "");
+
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "html") n.innerHTML = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return n;
+};
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// Numbers
+function fmt(x, opts = {}) {
+  if (x == null || !Number.isFinite(x)) return "—";
+  const a = Math.abs(x);
+  if (a === 0) return "0";
+  if (opts.int !== false && Number.isInteger(x) && a < 1e6) return x.toLocaleString("en-US");
+  if (a >= 1000) return Math.round(x).toLocaleString("en-US");
+  if (a >= 100) return x.toFixed(0);
+  if (a >= 10) return x.toFixed(1);
+  if (a >= 1) return x.toFixed(2);
+  if (a >= 0.01) return x.toFixed(3);
+  return x.toPrecision(2);
+}
+const pct = (x) => (x == null || !Number.isFinite(x) ? "—" : `${fmt(x * 100, { int: false })}%`);
+const times = (x) => (x == null || !Number.isFinite(x) ? "—" : `${fmt(x, { int: false })}×`);
+const hrs = (h) => (h == null || !Number.isFinite(h) ? "—" : `${fmt(h)} h`);
+const perH = (r) => (r && typeof r === "object" ? r.per_h : r);
+
+// ---------------------------------------------------------------------------------- state
+let overrides = {};
+try { overrides = JSON.parse(localStorage.getItem("food-book-overrides") || "{}") || {}; } catch { overrides = {}; }
+const saveOverrides = () => { try { localStorage.setItem("food-book-overrides", JSON.stringify(overrides)); } catch { /* storage blocked */ } };
+let current = FEATURED[0];
+let runGroup = "all";
+let settingsFilter = "";
+let allFilter = "";
+const tokenNow = (location.hash || "").replace(/^#/, "");
+if (tokenNow && BY_CODE[FROM_TOKEN(tokenNow)]) current = FROM_TOKEN(tokenNow);
+
+const knobsNow = () => ({ ...BASE, ...overrides });
+const baseEntry = (code) => BY_CODE[code];
+function liveEntry(code) {
+  const sp = BY_CODE[code];
+  const inp = resolveInputs(sp.inputs, knobsNow());
+  return { entry: speciesBudget(inp, sp.species, sp.display), inp };
+}
+const changedFor = (code) => Object.keys(overrides).filter((p) => Object.values(BY_CODE[code].inputs).some((v) => v.path === p));
+
+// ---------------------------------------------------------------------------------- findings
+const FINDINGS = [
+  { cls: "good", big: "7–13×", title: "Eating fast enough isn't the problem",
+    body: "At a full stomach an adult can absorb 7–13 times its awake upkeep (bellwing 13, capgnawer 7, Veilhound 8). Real animals sustain about 1.5–5 times their resting rate. In the runs they ate a third to three quarters of their maximum. And animals eating about 9% of plant growth, with the rest falling to litter, is close to real land ecosystems (median about 10%).",
+    go: "capgnawer", target: "budget-card" },
+  { big: "82–96%", title: "Bellwings: nectar barely builds reserve, and eggs spend it",
+    body: "Nectar holds little mineral, so only 17% of what a bellwing absorbs can become reserve. The rest is burned. Laying 7–8 eggs an hour each takes 82–96% of what an adult banks. Adults sit 11–12% full, and 2.8% of eggs become adults.",
+    go: "bellwing", target: "runs-card" },
+  { big: "6.5 h", title: "Young capgnawers grow only as fast as a tiny stomach fills",
+    body: "The growth rule would allow 46 times what a newborn's full stomach supplies. With a full stomach all day a capgnawer needs 6.5 h to mature and 20 h to reach adult size, against a 24 h median life. 41 of 51 capgnawers in the runs were young.",
+    go: "capgnawer", target: "budget-card" },
+  { big: "4–124×", title: "Nursing and pack feeding are set far above what a mother earns",
+    body: "Seedporter mothers give milk at 4–15 times what they can bank, loftstriders at 5 times, Veilhounds feed pups at 124 times. Only the reserve floor stops them, so mothers sit at the floor. Real mammals pay for milk by eating 2–4 times more.",
+    go: "chorister", target: "budget-card" },
+  { big: "41×", title: "Healing a Veilhound costs its own body weight per unit of wound",
+    body: "Healing at full speed costs 41 times its upkeep and 5.6 times everything it can bank. Half a wound costs half a full reserve, about 7 hours of everything a hound gains in the runs. In real animals an injury raises metabolism by roughly 10–50%.",
+    go: "chorister", target: "budget-card" },
+];
+function renderFindings() {
+  const box = document.getElementById("findings");
+  box.replaceChildren(...FINDINGS.map((f) => el("article", { class: `finding ${f.cls || ""}` },
+    el("span", { class: "big" }, f.big), el("h3", {}, f.title), el("p", {}, f.body),
+    el("button", { type: "button", onclick: () => { select(f.go); document.getElementById(f.target).scrollIntoView({ behavior: "smooth", block: "start" }); } },
+      `Open ${BY_CODE[f.go].display}`))));
+}
+
+// ---------------------------------------------------------------------------------- species bar
+function renderBar() {
+  const bar = document.getElementById("bar");
+  const tabs = FEATURED.map((c) => el("button", { type: "button", class: "tab", "aria-pressed": String(current === c), onclick: () => select(c) }, BY_CODE[c].display));
+  const others = SPECIES.filter((s) => !FEATURED.includes(s.species));
+  const sel = el("select", { id: "more-species", "aria-label": "More species", onchange: (e) => e.target.value && select(e.target.value) },
+    el("option", { value: "" }, FEATURED.includes(current) ? "More species…" : "More species"),
+    ...others.map((s) => el("option", { value: s.species, selected: current === s.species }, s.display)));
+  const n = Object.keys(overrides).length;
+  const changed = n ? [el("span", { class: "changed-pill" }, `${n} setting${n > 1 ? "s" : ""} changed`),
+    el("button", { type: "button", onclick: () => { overrides = {}; saveOverrides(); renderAll(); } }, "Reset all")] : [];
+  bar.replaceChildren(...tabs, sel, el("span", { class: "spacer" }), ...changed);
+}
+function select(code) {
+  current = code;
+  try { history.replaceState(null, "", `#${TOKEN(code)}`); } catch { /* frame may refuse */ }
+  renderAll();
+}
+
+// ---------------------------------------------------------------------------------- species head
+function renderHead(live) {
+  const sp = baseEntry(current);
+  const e = live.entry;
+  const adult = e.sizes[2];
+  const diet = (sp.inputs.diet?.value || []).map((f) => FOOD_NAME[f] || f).join(", ");
+  const chips = [];
+  chips.push(el("span", { class: "chip" }, "Median life ", el("b", {}, `${fmt(e.lifespan.median_h)} h`), ` (${fmt(e.lifespan.median_days)} game days)`));
+  if (e.growth?.reserve_full) {
+    const g = e.growth;
+    const gl = g.gut_limited?.hours_to_adult;
+    chips.push(el("span", { class: `chip ${gl && gl > 0.5 * e.lifespan.median_h ? "warn" : ""}` }, "Birth to adult ", el("b", {}, hrs(gl)), " stomach full · ", el("b", {}, hrs(g.reserve_full.hours_to_adult)), " reserve full"));
+  } else if (e.larva) {
+    chips.push(el("span", { class: "chip" }, "Larva period ", el("b", {}, hrs(e.larva.period_h)), " · emerges adult-sized"));
+  }
+  const best = adult.foods[adult.best_food];
+  if (best) chips.push(el("span", { class: `chip ${best.headroom_typical < 1.5 ? "warn" : ""}` }, "Adult headroom ", el("b", {}, times(best.headroom_typical)), ` on ${FOOD_NAME[adult.best_food] || adult.best_food}`));
+  // Healing at full speed costs many times any species' surplus, but only while wounded; the chip names the breeding cost.
+  const shares = adult.shares_of_reserve_gain || {};
+  const worst = Object.entries(shares).filter(([k, v]) => k !== "healing_full_speed" && Number.isFinite(v) && v > 0).sort((a, b) => b[1] - a[1])[0];
+  if (worst) chips.push(el("span", { class: `chip ${worst[1] > 1 ? "bad" : worst[1] > 0.5 ? "warn" : ""}` }, `${COST_NAME[worst[0]] || worst[0]} takes `, el("b", {}, times(worst[1])), " what an adult banks"));
+  const fullness = runRows(current)?.map((r) => r.fullness_p50?.mean).filter(Number.isFinite);
+  if (fullness?.length) chips.push(el("span", { class: `chip ${Math.min(...fullness) < 0.25 ? "warn" : ""}` }, "Fullness in runs ", el("b", {}, pct(fullness.reduce((a, b) => a + b, 0) / fullness.length)), " (median body)"));
+  document.getElementById("sp-head").replaceChildren(
+    el("span", { class: "eyebrow" }, `Eats: ${diet || "—"}`),
+    el("h2", { style: "font-size:30px" }, sp.display),
+    el("div", { class: "chips" }, chips));
+}
+const COST_NAME = { gestation: "Pregnancy", nursing: "Nursing", provisioning: "Feeding pups", healing_full_speed: "Healing" };
+
+// ---------------------------------------------------------------------------------- budget table
+function budgetRows(entry) {
+  const foods = Object.keys(entry.sizes[2].foods || {});
+  const rows = [];
+  const R_ = (group, label, help, get, unit, flag) => rows.push({ group, label, help, get, unit, flag });
+  const adultOnly = (f) => (s) => (s.label === "adult" ? f(s) : null); // only adults breed
+  const pb = (s, r) => (perH(r) == null ? null : perH(r) / s.body);
+  rows.push({ head: "income", label: "What it can take in" });
+  for (const f of foods) {
+    const nm = FOOD_NAME[f] || f;
+    R_("income", `Most it can eat · ${nm}`, "raw food at a full stomach", (s) => pb(s, s.foods[f]?.eat_max_raw), "pbh");
+    R_("income", `Absorbed · ${nm}`, "after digestion", (s) => pb(s, s.foods[f]?.assimilate_max), "pbh");
+    R_("income", `Reaches the reserve · ${nm}`, "what its mineral lets it bank", (s) => pb(s, s.foods[f]?.to_reserve), "pbh");
+    R_("income", `Burned as fuel or heat · ${nm}`, "absorbed but not bankable", (s) => {
+      const a = perH(s.foods[f]?.to_fuel), b = perH(s.foods[f]?.to_heat);
+      return a == null && b == null ? null : ((a || 0) + (b || 0)) / s.body;
+    }, "pbh");
+  }
+  rows.push({ head: "cost", label: "What it spends" });
+  R_("cost", "Upkeep, awake", "staying alive", (s) => pb(s, s.upkeep_awake), "pbh");
+  R_("cost", "Upkeep, asleep", "", (s) => pb(s, s.upkeep_asleep), "pbh");
+  R_("cost", "Moving, typical day", "from the runs' awake share and effort", (s) => pb(s, s.motor_typical), "pbh");
+  R_("cost", "A typical hour, all in", "upkeep plus moving", (s) => pb(s, s.costs_typical), "pbh");
+  R_("cost", "Growth, reserve full", "how fast its body may grow", (s) => perH(s.growth_full_reserve) == null ? null : perH(s.growth_full_reserve) / s.body, "pbh");
+  R_("cost", "Pregnancy", "while gestating", adultOnly((s) => pb(s, s.breeding?.gestation_draw)), "pbh");
+  R_("cost", "Nursing given", "milk at the set rate", adultOnly((s) => pb(s, s.breeding?.nursing_given)), "pbh");
+  R_("cost", "Feeding pups", "pack provisioning at the set rate", adultOnly((s) => pb(s, s.breeding?.provision_given)), "pbh");
+  R_("cost", "Healing at full speed", "paid from the reserve only", (s) => pb(s, s.healing?.cost_at_full_speed), "pbh");
+  rows.push({ head: "balance", label: "Does it add up" });
+  for (const f of foods) R_("balance", `Headroom · ${FOOD_NAME[f] || f}`, "absorbed ÷ a typical hour", (s) => s.foods[f]?.headroom_typical, "x",
+    (v) => (v < 1 ? "bad" : v < 1.5 ? "warn" : "ok"));
+  R_("balance", "Most it can bank", "best food, after a typical hour", (s) => pb(s, s.best_reserve_gain), "pbh");
+  for (const [k, nm] of Object.entries(COST_NAME)) R_("balance", `${nm} ÷ what it can bank`, "over 1× means it can never keep up", k === "healing_full_speed" ? (s) => s.shares_of_reserve_gain?.[k] : adultOnly((s) => s.shares_of_reserve_gain?.[k]), "x",
+    (v) => (v > 1 ? "bad" : v > 0.5 ? "warn" : null));
+  R_("balance", "A full reserve lasts", "at a typical hour's costs", (s) => s.full_reserve_hours?.typical, "h");
+  R_("balance", "Reserve holds", "share of body", (s) => (s.reserve_capacity == null ? null : s.reserve_capacity / s.body), "share");
+  return rows;
+}
+function fmtUnit(v, unit) {
+  if (unit === "pbh") return v == null ? "—" : `${fmt(v * 100, { int: false })}%/h`;
+  if (unit === "x") return times(v);
+  if (unit === "h") return hrs(v);
+  if (unit === "share") return pct(v);
+  return fmt(v);
+}
+function renderBudget(live) {
+  const base = baseEntry(current), now = live.entry;
+  const changed = changedFor(current).length > 0;
+  const rows = budgetRows(base);
+  const tbl = el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, ""), ...base.sizes.map((s) => el("th", { class: "num" }, SIZE_NAME[s.label] || s.label, el("br"), el("span", { class: "dim", style: "text-transform:none;letter-spacing:0" }, `${fmt(s.body)} org-units`))))));
+  const tb = el("tbody");
+  for (const r of rows) {
+    if (r.head) { tb.append(el("tr", { class: `group ${r.head}` }, el("td", { colspan: 4 }, r.label))); continue; }
+    const vals = now.sizes.map((s) => r.get(s));
+    const was = base.sizes.map((s) => r.get(s));
+    if (vals.every((v) => v == null || v === 0) && was.every((v) => v == null || v === 0)) continue;
+    tb.append(el("tr", {},
+      el("td", {}, r.label, r.help ? el("span", { class: "help" }, r.help) : null),
+      ...vals.map((v, i) => {
+        const f = r.flag && v != null ? r.flag(v) : null;
+        const diff = changed && was[i] != null && v != null && Math.abs(v - was[i]) > 1e-12 * Math.max(1, Math.abs(was[i]));
+        return el("td", { class: `num ${f ? `v-${f}` : ""}` },
+          diff ? el("span", { class: "was" }, fmtUnit(was[i], r.unit)) : null,
+          el("span", { class: diff ? (v > was[i] ? "delta-up" : "delta-down") : "" }, fmtUnit(v, r.unit)));
+      })));
+  }
+  tbl.append(tb);
+  const g = now.growth, gb = base.growth;
+  const growthLine = g?.reserve_full ? el("p", { class: "muted", style: "font-size:13px" },
+    `Growing up: with the stomach full all day, ${hrs(g.gut_limited?.hours_to_birth_body)} to maturity and ${hrs(g.gut_limited?.hours_to_adult)} to adult size`,
+    changed && gb?.gut_limited && Math.abs((gb.gut_limited.hours_to_adult ?? 0) - (g.gut_limited?.hours_to_adult ?? 0)) > 1e-9 ? ` (was ${hrs(gb.gut_limited.hours_to_adult)})` : "",
+    `. With the reserve held full, ${hrs(g.reserve_full.hours_to_adult)}. Median life ${hrs(now.lifespan.median_h)}.`) : null;
+  const br = now.breeding;
+  const breedLine = el("p", { class: "muted", style: "font-size:13px" },
+    `Breeding: ${br.mode}${br.gestation_h ? `, ${hrs(br.gestation_h)} pregnancy` : ""}${br.incubation_h ? `, ${hrs(br.incubation_h)} incubation` : ""}; each young or egg costs ${fmt(br.cost_per_offspring)} org-units (${pct(br.cost_per_offspring / now.sizes[2].body)} of an adult)${br.nursing_on ? `, nursing to ${hrs(br.weaning_h)}` : ""}${br.pack_litter_interval_h ? `, a litter every ${hrs(br.pack_litter_interval_h)}` : ""}.`);
+  document.getElementById("budget-card").replaceChildren(
+    el("div", { class: "card-head" }, el("h3", {}, "Budget per hour"), el("span", { class: "dim mono", style: "font-size:12px" }, changed ? "struck values: before your changes" : "from the sim's formulas")),
+    el("div", { class: "scroll" }, tbl), ...[growthLine, breedLine].filter(Boolean));
+}
+
+// ---------------------------------------------------------------------------------- settings
+const PINNED = {
+  bellwing: ["mineral.nectar", "n_tissue", "reproduction.egg_organic", "reproduction.clutch_size", "reproduction.birth_interval_s", "maintenance_per_s"],
+  capgnawer: ["growth_reserve_floor", "growth_max_per_s", "gut.stomach_k", "gut.bite_per_body_s", "yield_by_food.litter", "lifespan_median_s"],
+  chorister: ["heal_cost", "wound_heal_per_s", "pack.provision_rate_per_s", "pack.provision_reserve_fraction", "pack.provision_efficiency", "maintenance_per_s"],
+  seedporter: ["nursing.nurse_rate_per_s", "nursing.nurse_reserve_floor", "nursing.nurse_efficiency", "mineral.fruit"],
+  loftstrider: ["nursing.nurse_rate_per_s", "nursing.nurse_reserve_floor", "nursing.nurse_efficiency"],
+};
+const GROUPS = [
+  ["Eating and digestion", (k) => /^(gut\.|yield_by_food|protein_digestibility|mineral\.|bite_spill|foliage_handling|n_pool|n_tissue|fuel_cap)/.test(k)],
+  ["Body and growth", (k) => /^(body_|birth_|growth_|reserve_cap)/.test(k)],
+  ["Upkeep and moving", (k) => /^(maintenance|sleep_upkeep|motor_)/.test(k)],
+  ["Breeding, nursing and pups", (k) => /^(reproduction\.|nursing\.|pack\.|larva\.)/.test(k)],
+  ["Healing and lifespan", (k) => /^(heal_|wound_|lifespan|ecological_day)/.test(k)],
+];
+function renderSettings() {
+  const sp = baseEntry(current);
+  const items = Object.entries(sp.inputs).filter(([, v]) => v.path && typeof v.value === "number");
+  const pin = PINNED[current] || ["growth_reserve_floor", "maintenance_per_s", "gut.stomach_k", "reserve_cap"];
+  const q = settingsFilter.trim().toLowerCase();
+  const card = document.getElementById("settings-card");
+  const list = el("div", { class: "set-list" });
+  const row = ([key, v]) => {
+    const path = v.path, base = BASE[path], now = overrides[path] ?? base, k = KROW[path] || {};
+    const owner = path.startsWith(`fauna.founders.${current}.`) ? null : path.startsWith("flora.") ? "a plant's setting" : "shared by all species";
+    const id = `set-${path.replace(/[^A-Za-z0-9]+/g, "-")}`;
+    const set = (x) => { if (!Number.isFinite(x)) return; if (Math.abs(x - base) <= 1e-15 * Math.max(1, Math.abs(base))) delete overrides[path]; else overrides[path] = x; saveOverrides(); scheduleRender(); };
+    const input = el("input", { type: "number", id, value: String(now), step: "any", "aria-label": key, onchange: (e) => set(parseFloat(e.target.value)) });
+    return el("div", { class: `set ${pin.includes(key) ? "pinned" : ""} ${path in overrides ? "changed" : ""}` },
+      el("label", { class: "name", for: id }, ...key.split(/(?<=[._])/).flatMap((part) => [part, el("wbr")]), owner ? el("span", { class: "shared" }, ` · ${owner}`) : null),
+      el("div", { class: "ctl" },
+        el("button", { type: "button", title: "Halve", onclick: () => set(now / 2) }, "½"),
+        input,
+        el("button", { type: "button", title: "Double", onclick: () => set(now * 2) }, "2×"),
+        path in overrides ? el("button", { type: "button", title: "Reset", onclick: () => set(base) }, "↺") : null),
+      el("span", { class: "what" }, `${k.what || ""}${k.unit ? ` (${k.unit})` : ""}${path in overrides ? ` · was ${fmt(base)}` : ""}`));
+  };
+  const match = ([key, v]) => !q || key.toLowerCase().includes(q) || (KROW[v.path]?.what || "").toLowerCase().includes(q);
+  const pinned = items.filter(([k]) => pin.includes(k)).filter(match);
+  if (pinned.length) list.append(el("div", { class: "set-group", style: "color:var(--warm)" }, "The ones the findings point at"), ...pinned.map(row));
+  for (const [name, test] of GROUPS) {
+    const g = items.filter(([k]) => !pin.includes(k) && test(k)).filter(match);
+    if (g.length) list.append(el("div", { class: "set-group" }, name), ...g.map(row));
+  }
+  const rest = items.filter(([k]) => !pin.includes(k) && !GROUPS.some(([, t]) => t(k))).filter(match);
+  if (rest.length) list.append(el("div", { class: "set-group" }, "Other"), ...rest.map(row));
+  const search = el("input", { type: "search", id: "settings-search", placeholder: "Filter settings", value: settingsFilter, "aria-label": "Filter settings",
+    oninput: (e) => { settingsFilter = e.target.value; renderSettings(); document.getElementById("settings-search").focus(); } });
+  card.replaceChildren(
+    el("div", { class: "card-head" }, el("h3", {}, "Settings"), el("span", { class: "dim", style: "font-size:12px" }, "½ and 2× halve or double; the budget updates")),
+    search, list);
+}
+
+// ---------------------------------------------------------------------------------- runs
+const runRows = (code, group = runGroup) => R.groups[group]?.species?.[code]?.rows;
+const mvRows = (code, group = runGroup) => R.measured_vs_budget.groups?.[group]?.[code]?.rows;
+const cell = (s, kind) => {
+  if (!s || !Number.isFinite(s.mean)) return el("td", { class: "num dim" }, "—");
+  const v = kind === "pct" ? pct(s.mean) : kind === "x" ? times(s.mean) : fmt(s.mean);
+  const sd = Number.isFinite(s.sd) && s.sd > 0 ? (kind === "pct" ? `±${fmt(s.sd * 100)}` : `±${fmt(s.sd)}`) : "";
+  return el("td", { class: "num" }, v, sd ? el("span", { class: "sd" }, sd) : null);
+};
+function renderRuns(live) {
+  const rows = runRows(current) || [];
+  const mv = mvRows(current) || [];
+  const hours = R.hours.map((h) => h.hour);
+  const head = el("tr", {}, el("th", {}, ""), ...hours.map((h) => el("th", { class: "num" }, `Hour ${h + 1}`)));
+  const tb = el("tbody");
+  const group = (cls, label) => tb.append(el("tr", { class: `group ${cls}` }, el("td", { colspan: hours.length + 1 }, label)));
+  const line = (label, help, get, kind) => {
+    const cells = hours.map((h) => get(h));
+    if (cells.every((c) => !c || !Number.isFinite(c.mean) || c.mean === 0)) return;
+    tb.append(el("tr", {}, el("td", {}, label, help ? el("span", { class: "help" }, help) : null), ...cells.map((c) => cell(c, kind))));
+  };
+  const at = (h, k) => rows.find((r) => r.hour === h)?.[k];
+  const mvAt = (h, k) => { const r = mv.find((x) => x.hour === h); return r && Number.isFinite(r[k]) ? { mean: r[k] } : null; };
+  group("other", "How many");
+  line("Alive", "", (h) => at(h, "n"));
+  line("Young", "juveniles", (h) => at(h, "n_juvenile"));
+  line("Pups", "", (h) => at(h, "n_pup"));
+  line("Adults", "", (h) => at(h, "n_adult"));
+  line("Larvae", "", (h) => at(h, "n_larva"));
+  line("Born this hour", "", (h) => at(h, "births"));
+  for (const k of Object.keys(rows[0] || {}).filter((k) => k.startsWith("deaths."))) {
+    const cause = k.slice(7).replace(/_/g, " ").replace("chorister", "Veilhound").replace(/killed by (\S+)/, (m, w) => `killed by ${BY_CODE[w]?.display || w}`);
+    line(`Died: ${cause}`, "", (h) => at(h, k));
+  }
+  group("income", "Eating");
+  line("Eaten ÷ the gut's most", "for the food mix it ate", (h) => mvAt(h, "measured_over_max"), "pct");
+  line("Absorbed ÷ what it spent", "measured headroom", (h) => mvAt(h, "measured_headroom"), "x");
+  line("Share of waking time feeding", "", (h) => at(h, "feeding_share_of_awake"), "pct");
+  line("Share hunting", "", (h) => at(h, "hunting_share_of_awake"), "pct");
+  group("balance", "How full");
+  line("Fullness, young (median)", "", (h) => at(h, "fullness_p50_juvenile"), "pct");
+  line("Fullness, pups (median)", "", (h) => at(h, "fullness_p50_pup"), "pct");
+  line("Fullness, adults (median)", "", (h) => at(h, "fullness_p50_adult"), "pct");
+  line("Fullness, lowest tenth", "all ages", (h) => at(h, "fullness_p10"), "pct");
+  line("Starving, young", "share of the young", (h) => at(h, "starving_share_juvenile"), "pct");
+  line("Starving, adults", "", (h) => at(h, "starving_share_adult"), "pct");
+  line("Wounded", "bodies", (h) => at(h, "wounded_n"));
+  group("cost", "Time");
+  line("Moving", "share of waking time", (h) => at(h, "moving_share_of_awake"), "pct");
+  line("Resting", "", (h) => at(h, "resting_share_of_awake"), "pct");
+  line("Flying", "", (h) => at(h, "flying_share_of_awake"), "pct");
+  line("Asleep or in a long rest", "share of all time", (h) => at(h, "asleep_or_resting_bout_share"), "pct");
+  const tbl = el("table", {}, el("thead", {}, head), tb);
+
+  // Bellwing eggs against what an adult banks, recomputed from the live egg cost, yield and mineral.
+  let eggs = null;
+  if (current === "bellwing") {
+    const ca = R.groups[runGroup].census_animals || [];
+    const eggCost = live.inp["reproduction.egg_organic"];
+    const adultNow = live.entry.sizes[2];
+    const nectar = adultNow.foods.nectar;
+    const bankMax = perH(adultNow.best_reserve_gain) / adultNow.body; // body/h at a full stomach
+    const reserveShare = perH(nectar.to_reserve) / perH(nectar.assimilate_max);
+    const yieldNow = live.inp["yield_by_food.nectar"];
+    const share = (x) => el("td", { class: `num ${x > 0.8 ? "v-bad" : x > 0.5 ? "v-warn" : ""}` }, pct(x));
+    const t = el("tbody");
+    for (const h of hours) {
+      const c = ca.find((r) => r.hour === h);
+      const laid = c?.eggs_laid_bellwing?.mean, hatched = c?.eggs_hatched_bellwing?.mean;
+      const adults = at(h, "n_adult")?.mean, body = at(h, "mean_body")?.mean;
+      const raw = mv.find((x) => x.hour === h)?.measured_raw_intake_per_unit_body_h;
+      const per = laid != null && adults ? laid / adults : null;
+      const cost = per != null && body ? (per * eggCost) / body : null; // body/h
+      const banked = raw != null ? raw * yieldNow * reserveShare : null;
+      t.append(el("tr", {}, el("td", { class: "num" }, `Hour ${h + 1}`), el("td", { class: "num" }, fmt(laid)), el("td", { class: "num" }, fmt(per)),
+        share(cost != null ? cost / bankMax : null), share(cost != null && banked ? cost / banked : null), el("td", { class: "num" }, fmt(hatched))));
+    }
+    eggs = el("div", { style: "display:flex;flex-direction:column;gap:var(--s2)" },
+      el("h3", {}, "Eggs against what an adult banks"),
+      el("p", { class: "muted", style: "font-size:13px" }, `Each egg costs ${fmt(eggCost)} org-units. Laying cost is eggs per adult × egg cost ÷ the mean bellwing body. The first share sets it against the most a bellwing could bank at a full stomach; the second against what the runs' measured nectar intake banked (intake × yield × the ${pct(reserveShare)} that nectar's mineral lets become reserve). Both follow the settings.`),
+      el("div", { class: "scroll" }, el("table", {}, el("thead", {}, el("tr", {}, ...["", "Eggs laid", "Per adult", "Of the most it could bank", "Of what it actually banked", "Hatched"].map((x, i) => el("th", { class: i ? "num" : "" }, x)))), t)));
+  }
+  const groupSel = el("select", { id: "run-group", "aria-label": "Which runs", onchange: (e) => { runGroup = e.target.value; renderAll(); } },
+    ...[["all", "All 8 runs"], ["age240", "Young worlds (age 240)"], ["age720", "Old worlds (age 720)"]].map(([v, t]) => el("option", { value: v, selected: runGroup === v }, t)));
+  document.getElementById("runs-card").replaceChildren(
+    el("div", { class: "card-head" }, el("h3", {}, "What happened in the runs"), groupSel),
+    el("p", { class: "muted", style: "font-size:13px" }, "Mean across runs, ± one standard deviation. These are measured and don't change with the settings."),
+    rows.length ? el("div", { class: "scroll" }, tbl) : el("p", { class: "dim" }, "No run data for this species."),
+    ...(eggs ? [eggs] : []));
+}
+
+// ---------------------------------------------------------------------------------- yardsticks
+// A yardstick's sim_* field is a number (the whole world) or keyed by species, each a number or keyed by food.
+const showVal = (v) => (v == null ? "—" : typeof v === "number" ? fmt(v) : Array.isArray(v) ? v.map(showVal).join("–")
+  : typeof v === "object" ? Object.entries(v).map(([k, x]) => `${FOOD_NAME[k] || k.replace(/_/g, " ")} ${showVal(x)}`).join(", ") : String(v));
+function simValues(e) {
+  const out = [];
+  for (const [k, v] of Object.entries(e)) {
+    if (!k.startsWith("sim") || k.endsWith("note")) continue;
+    const label = k.replace(/^sim_?/, "").replace(/_/g, " ") || "sim";
+    if (v == null || typeof v !== "object" || Array.isArray(v)) out.push([label, v]);
+    else if (current in v) { if (v[current] != null) out.push([label, v[current]]); }
+    else for (const [code, x] of Object.entries(v)) if (x != null) out.push([`${label}, ${BY_CODE[code]?.display || code}`, x]);
+  }
+  return out;
+}
+function renderYard() {
+  const rows = Y.entries.map((e) => {
+    const real = e.real || {};
+    const realText = Object.entries(real).map(([k, v]) => `${k.replace(/_/g, " ")} ${showVal(v)}`).join(" · ");
+    const sims = simValues(e);
+    return el("div", { class: "yard-row" },
+      el("div", { style: "display:flex;flex-direction:column;gap:4px;min-width:0" },
+        el("b", {}, e.name.charAt(0).toUpperCase() + e.name.slice(1)),
+        el("span", { class: "muted", style: "font-size:13px" }, e.real_note || ""),
+        el("span", { class: "src" }, `${e.source || ""}${e.checked === false && !/^general knowledge/.test(e.source || "") ? " · general knowledge, not re-checked" : e.checked === false ? ", not re-checked" : ""}`)),
+      el("div", { style: "display:flex;flex-direction:column;gap:4px;min-width:0;font-size:13px" },
+        el("span", {}, el("span", { class: "dim" }, "Real: "), el("span", { class: "mono" }, realText || "—")),
+        ...sims.map(([k, v]) => el("span", {}, el("span", { class: "dim" }, `Sim, ${k}: `), el("span", { class: "mono v-warn" }, showVal(v)))),
+        e.sim_note ? el("span", { class: "dim" }, e.sim_note) : null));
+  });
+  document.getElementById("yard-card").replaceChildren(
+    el("div", { class: "card-head" }, el("h3", {}, "Against real animals"), el("span", { class: "dim", style: "font-size:12px" }, "ratios, so the sim's own units and pace don't matter")),
+    el("div", { class: "yard" }, rows));
+}
+
+// ---------------------------------------------------------------------------------- food web
+const PALETTE = ["#5ce1ff", "#ff5cbe", "#a98bff", "#ffb454", "#6ff0c4", "#ff8f6b", "#7aa2ff", "#e6f06f", "#d08bff", "#ff6b8a", "#8be8ff", "#c3b9ff"];
+function renderWeb() {
+  const P = R.groups[runGroup].plants || [];
+  const eaters = [...new Set(P.flatMap((r) => Object.keys(r).filter((k) => k.startsWith("foliage_eaten_by."))))]
+    .filter((k) => P.some((r) => (r[k]?.mean || 0) > 0));
+  const color = Object.fromEntries(eaters.map((k, i) => [k, PALETTE[i % PALETTE.length]]));
+  const name = (k) => { const c = k.slice("foliage_eaten_by.".length); return c === "bellwing_larvae" ? "Bellwing larvae" : BY_CODE[c]?.display || c; };
+  const t = el("tbody");
+  for (const r of P) {
+    const grown = r.leaf_produced?.mean || 0;
+    const bar = el("div", { class: "hbar", role: "img", "aria-label": `Where hour ${r.hour + 1}'s leaf growth went` },
+      ...eaters.map((k) => el("span", { style: `width:${grown ? (100 * (r[k]?.mean || 0)) / grown : 0}%;background:${color[k]}`, title: `${name(k)}: ${fmt(r[k]?.mean)}` })));
+    t.append(el("tr", {},
+      el("td", { class: "num" }, `Hour ${r.hour + 1}`),
+      el("td", { class: "num" }, fmt(grown)),
+      el("td", { class: "num" }, fmt(r.leaf_eaten?.mean)),
+      el("td", { class: "num" }, pct(r.eaten_share_of_leaf?.mean)),
+      el("td", { class: "num" }, pct(r.consumed_share_of_fixed?.mean)),
+      el("td", { style: "min-width:160px;width:35%" }, bar)));
+  }
+  const tbl = el("table", {}, el("thead", {}, el("tr", {}, ...["", "Leaf grown", "Leaf eaten", "Eaten share", "All eating ÷ all growth", "Who ate it (share of growth)"].map((x, i) => el("th", { class: i && i < 5 ? "num" : "" }, x)))), t);
+  const last = P[P.length - 1] || {};
+  const stocks = [["Litter on the ground", "litter_end"], ["Carrion", "carrion_end"], ["Standing leaves", "standing_foliage_end"], ["Bloom nectar", "bloom_nectar_end"], ["Larvae", "larva_mass_end"]]
+    .filter(([, k]) => last[k]).map(([n, k]) => el("span", { class: "chip" }, `${n} `, el("b", {}, fmt(last[k].mean))));
+  document.getElementById("web-card").replaceChildren(
+    el("div", { class: "card-head" }, el("h2", {}, "Where plant growth goes"), el("span", { class: "dim", style: "font-size:12px" }, runGroup === "all" ? "all 8 runs" : runGroup === "age240" ? "young worlds" : "old worlds")),
+    el("p", { class: "muted", style: "max-width:80ch" }, "Leaf grown per hour (org-units, the whole world) against what animals ate. Real land plant-eaters take a median of about 10% of plant production; the rest falls as litter for decomposers, as it does here. The leaf not eaten is also counted as lost from standing stock; the census has no separate litterfall or decay column yet."),
+    el("div", { class: "scroll" }, tbl),
+    el("div", { class: "legend" }, eaters.map((k) => el("span", {}, el("i", { style: `background:${color[k]}` }), name(k)))),
+    el("div", { class: "chips" }, el("span", { class: "dim", style: "font-size:12px;align-self:center" }, "Stocks at the end:"), stocks));
+}
+
+// ---------------------------------------------------------------------------------- all settings
+function renderAll_() {
+  const q = allFilter.trim().toLowerCase();
+  const mine = KNOB_ROWS.filter((r) => r.path.startsWith(`fauna.founders.${current}.`) || r.path.startsWith("fauna.predation.") || r.path.startsWith("fauna.life."));
+  const shown = mine.filter((r) => !q || showPath(r.path).toLowerCase().includes(q) || (r.what || "").toLowerCase().includes(q)).slice(0, 400);
+  const t = el("tbody", {}, ...shown.map((r) => el("tr", {},
+    el("td", { class: "mono", style: "word-break:break-word;min-width:14em" }, showPath(r.path)),
+    el("td", { class: "num" }, typeof r.value === "number" ? fmt(r.value) : Array.isArray(r.value) ? r.value.join(", ") : String(r.value)),
+    el("td", { class: "dim" }, r.unit || ""),
+    el("td", { class: "muted" }, r.what || ""))));
+  const search = el("input", { type: "search", id: "all-search", placeholder: "Search settings", value: allFilter, "aria-label": "Search all settings",
+    oninput: (e) => { allFilter = e.target.value; renderAll_(); document.getElementById("all-search").focus(); } });
+  document.getElementById("all-card").replaceChildren(
+    el("div", { class: "card-head" }, el("h2", {}, `Every setting for ${BY_CODE[current].display}`), el("span", { class: "dim mono", style: "font-size:12px" }, `${mine.length} rows · read only`)),
+    el("p", { class: "muted", style: "font-size:13px" }, "The species' own settings plus the shared predation and life ones, as the runs used them. Only the settings in the panel above feed the budget formulas."),
+    search,
+    el("div", { class: "scroll", style: "max-height:560px;overflow-y:auto" }, el("table", {}, el("thead", {}, el("tr", {}, ...["Setting", "Value", "Unit", "Meaning"].map((x, i) => el("th", { class: i === 1 ? "num" : "" }, x)))), t)),
+    ...(shown.length === 400 ? [el("p", { class: "dim" }, "Showing the first 400; search to narrow.")] : []));
+}
+
+// ---------------------------------------------------------------------------------- render
+let pending = 0;
+function scheduleRender() { clearTimeout(pending); pending = setTimeout(renderAll, 120); }
+function renderAll() {
+  const live = liveEntry(current);
+  renderBar();
+  renderHead(live);
+  renderBudget(live);
+  renderSettings();
+  renderRuns(live);
+  renderYard();
+  renderWeb();
+  renderAll_();
+}
+document.getElementById("src-line").textContent =
+  `Parameters: ${DATA.knobs.params_file || "the runs' resolved set"}. Runs: 8 seeds of last night's bellwing-fix comparison (current rules), 3 hours each. ${R.vh512 && /did not exist/.test(R.vh512) ? "The 512² Veilhound run isn't in yet." : ""}`;
+renderFindings();
+renderAll();
+</script>
