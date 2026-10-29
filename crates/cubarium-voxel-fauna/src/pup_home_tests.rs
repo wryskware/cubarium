@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 #[path = "vh_feed_independent_tests.rs"]
 mod vh_feed_independent_tests;
+#[path = "vh_drag_tests.rs"]
+mod vh_drag_tests;
 
 const C: Founder = Founder::Chorister;
 const V: f64 = 0.5;

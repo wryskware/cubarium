@@ -149,6 +149,8 @@ pub(super) fn act(
                 colony_strike(fauna, i, view, prey);
             }
         }
+        // VH-DRAG: the carcasses hounds drag, moved in id order after every bite.
+        crate::pack::tactics::drag_carcasses(fauna, view, flora);
         #[cfg(feature = "profile")]
         let _carry = ap::wall(Stage::Carry);
         carry_riders(fauna);

@@ -7384,6 +7384,49 @@ impl Flora {
         }
     }
 
+    /// **A carcass dragged** (VH-DRAG): the carrion pool on `from` (organic, mineral and
+    /// energy) and its [`Carcass`] record go whole to `to`. Nothing is booked, because no
+    /// matter crosses the layer's boundary: the pool stays carrion and rots on at `to`, and
+    /// the record keeps what the body died with, so whether it is remains is unchanged.
+    ///
+    /// Refused, moving nothing, when `to` is `from`, when `from` holds no record or no
+    /// carrion, or when `to` already holds carrion or a record (two carcasses never merge).
+    /// A `to` with no [`Ground`] is provisioned as a deposit's is (`initial_mineral`, booked
+    /// `seeded_mineral_in`).
+    pub fn move_carcass(&mut self, from: Site, to: Site) -> bool {
+        if from == to {
+            return false;
+        }
+        let Ok(fi) = self.ground.binary_search_by_key(&from, |g| g.site) else {
+            return false;
+        };
+        let g = &self.ground[fi];
+        if g.carcass.is_none() || !(g.carrion > 0.0) {
+            return false;
+        }
+        if let Ok(ti) = self.ground.binary_search_by_key(&to, |g| g.site) {
+            let t = &self.ground[ti];
+            if t.carcass.is_some() || t.carrion > 0.0 || t.carrion_mineral > 0.0 || t.carrion_energy > 0.0 {
+                return false;
+            }
+        }
+        let g = &mut self.ground[fi];
+        let carried = (g.carrion, g.carrion_mineral, g.carrion_energy, g.carcass.take());
+        (g.carrion, g.carrion_mineral, g.carrion_energy) = (0.0, 0.0, 0.0);
+        let ti = match self.ground.binary_search_by_key(&to, |g| g.site) {
+            Ok(i) => i,
+            Err(i) => {
+                let m = self.config.initial_mineral;
+                self.ledger.seeded_mineral_in += m;
+                self.ground.insert(i, Ground::new(to, m));
+                i
+            }
+        };
+        let t = &mut self.ground[ti];
+        (t.carrion, t.carrion_mineral, t.carrion_energy, t.carcass) = carried;
+        true
+    }
+
     /// A consumer puts material **back** on `site`: a corpse into the carrion pool,
     /// droppings into the litter pool, or a log into the dead-wood pool. Returns whether it
     /// was accepted.

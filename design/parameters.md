@@ -2062,7 +2062,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6117 rows)
+**`fauna.*`** (6150 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2478,6 +2478,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.littershredder.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.littershredder.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.littershredder.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.littershredder.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.littershredder.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -2999,6 +3002,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.frondgrazer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.frondgrazer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.frondgrazer.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.frondgrazer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.frondgrazer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -3520,6 +3526,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.lanternjaw.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.lanternjaw.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.lanternjaw.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.lanternjaw.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.lanternjaw.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -4041,6 +4050,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.capgnawer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.capgnawer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.capgnawer.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.capgnawer.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.capgnawer.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -4562,6 +4574,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.loftstrider.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.loftstrider.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.loftstrider.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.loftstrider.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.loftstrider.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -5083,6 +5098,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.ripple-snail.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.ripple-snail.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.ripple-snail.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.ripple-snail.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.ripple-snail.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -5604,6 +5622,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.bellwing.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.bellwing.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.bellwing.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.bellwing.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.bellwing.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -6125,6 +6146,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.seedporter.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.seedporter.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.seedporter.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.seedporter.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.seedporter.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -6646,6 +6670,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.den_cover_m` | 3.0 | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.chorister.pack.den_radius_m` | 4.0 | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.chorister.pack.pup_feast_m` | 10.0 | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.chorister.pack.drag_home_m` | 10.0 | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.chorister.pack.drag_max_body_ratio` | 1.5 | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.chorister.pack.drag_speed_fraction` | 0.3 | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.chorister.pack.litter_interval_s` | 21600.0 | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.chorister.pack.independence_age_s` | 21600.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -7167,6 +7194,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colony.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colony.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.colony.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.colony.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.colony.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
@@ -7688,6 +7718,9 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
 | `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
 | `fauna.founders.colonist.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
+| `fauna.founders.colonist.pack.drag_home_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-DRAG: a kill farther than this from the den is dragged until it lies within it; 0 drags none |
+| `fauna.founders.colonist.pack.drag_max_body_ratio` | (absent) | x own body | [0, inf) |  | - | placeholder | VH-DRAG: one hound drags a carcass of at most this times its own body (carrion org-units over structure) |
+| `fauna.founders.colonist.pack.drag_speed_fraction` | (absent) | x cruise | [0, 1] |  | - | placeholder | VH-DRAG: a dragging hound walks at this fraction of its cruise |
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
 | `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |

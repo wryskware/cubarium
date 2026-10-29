@@ -877,6 +877,20 @@ pub struct Pack {
     /// packmate feeding there. Defaults to the founding territory radius (10 m).
     #[serde(default = "pack_pup_feast_m")]
     pub pup_feast_m: f64,
+    /// **VH-DRAG** (Wrysk 2026-10-26): a kill lying farther than this from the den, metres, is
+    /// dragged until it lies within it. 0 drags nothing. Defaults to `pup_feast_m` (10 m), so a
+    /// dragged kill is one the pups may come out to.
+    #[serde(default = "pack_drag_home_m")]
+    pub drag_home_m: f64,
+    /// A hound drags a carcass whose carrion is at most this times its own body (structure,
+    /// org-units); one hound drags at a time, with no pooled strength. 1.5: about what a big
+    /// carnivore hauls. A frondgrazer or a young loftstrider moves; an adult loftstrider
+    /// stays where it fell.
+    #[serde(default = "pack_drag_max_body_ratio")]
+    pub drag_max_body_ratio: f64,
+    /// A hound dragging a carcass walks at this fraction of its cruise. 0.3.
+    #[serde(default = "pack_drag_speed_fraction")]
+    pub drag_speed_fraction: f64,
     /// Young in one litter: 2 up to this. 4.
     pub litter_size_max: u32,
     /// The breeder's litters are at least this far apart, seconds. 3 clock-days (the
@@ -1209,6 +1223,18 @@ fn pack_pup_feast_m() -> f64 {
     Pack::CHORISTER.pup_feast_m
 }
 
+fn pack_drag_home_m() -> f64 {
+    Pack::CHORISTER.drag_home_m
+}
+
+fn pack_drag_max_body_ratio() -> f64 {
+    Pack::CHORISTER.drag_max_body_ratio
+}
+
+fn pack_drag_speed_fraction() -> f64 {
+    Pack::CHORISTER.drag_speed_fraction
+}
+
 impl Pack {
     /// **A litter by condition** (LIFE-HISTORY, [`Pack::litter_by_condition`]): a breeder at
     /// reserve fraction `r` has `1 + floor(c × litter_size_max)` young, at most
@@ -1228,6 +1254,9 @@ impl Pack {
         den_cover_m: 3.0,
         den_radius_m: 4.0,
         pup_feast_m: 10.0,
+        drag_home_m: 10.0,
+        drag_max_body_ratio: 1.5,
+        drag_speed_fraction: 0.3,
         litter_size_max: 4,
         litter_interval_s: 3.0 * 7200.0,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
