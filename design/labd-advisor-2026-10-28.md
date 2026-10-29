@@ -125,8 +125,9 @@ LAB-LEARN, EC2-TAIL and LAB-REBOOT. Same replay method as above, at one-minute s
 - The rest is L3 group room for the 12- and 16-thread reservations, which this replay can't separate.
 - Finished runs over 10 min used 74 % of the CPU threads they were charged.
 
-Next is step 3 (the advice-only advisor), on Wrysk's answer to §9's model question. Before blaming the scheduler for
-the desktop residual, split the `reserved` class by cause: host full, group room, or a held reservation.
+**Wrysk's call, 2026-10-29: "go with A, do the wait-reason step first".** The advisor is on hold. labd first
+records why each run waits: host full, no room in one L3 group, or held behind a bigger job's reservation. The
+advisor is revisited only if that measurement shows judgement calls left.
 
 ## 2. Post-mortems and learned estimates (no API)
 
