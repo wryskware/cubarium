@@ -1200,25 +1200,76 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     let flight = phys.flight?;
     let sc = body::effective_config(&fauna.config, &a);
     let rule = sc.reproduction;
+    // STILL-REST-3: the flight's clock runs only while it flies to a nest; any other answer
+    // ends it.
+    let not_flying = |fauna: &mut crate::own::Own<'_>| {
+        if crate::own::side!(fauna, nest_flights).contains() {
+            crate::own::side!(fauna, nest_flights).delete();
+        }
+    };
     if !trip_ready(&rule, &a.reproduction, a.reserve, sc.reserve_of(a.body)) {
+        not_flying(fauna);
         return None;
     }
+    // STILL-REST-4: the nest goals its flights gave up, passed over while they are shunned
+    // (the walk's shun list, `teachers.press_shun_s`'s for a pressed walk).
+    let shunned: Vec<u64> = {
+        let now = fauna.tick;
+        crate::own::side!(fauna, walk_shun).get().map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
+    };
     // LARVA: to the host its clutch's draw names (else the other kind), and hold there.
-    let t = if phys.larva.is_some() {
-        match larva_goal(fauna, i, view, flora)? {
-            LarvaGoal::Here(_) => {
+    let (t, goal_key) = if phys.larva.is_some() {
+        match larva_goal_aimed(fauna, i, view, flora, &shunned) {
+            Some((LarvaGoal::Here(_), _)) => {
+                not_flying(fauna);
                 claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
-            LarvaGoal::Fly(t) => t,
+            Some((LarvaGoal::Fly(t), key)) => (t, key),
+            None => {
+                not_flying(fauna);
+                return None;
+            }
         }
     } else {
         if vine_egg_site(fauna, i, view, flora, sc.body_min).is_some() && !nest_crowded(fauna, i, view, &rule) {
+            not_flying(fauna);
             claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
             return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
         }
-        nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true)?
+        let open = |f: cubarium_voxel_flora::Face| !shunned.contains(&nest_face_key(view, f));
+        match nest_target_face_where(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), open, |_| true) {
+            Some((t, face)) => (t, Some(nest_face_key(view, face))),
+            None => {
+                not_flying(fauna);
+                return None;
+            }
+        }
     };
+    // STILL-REST-3: a flight to a nest not ended by a clutch (or a hold at a nest site)
+    // within its lineage's `nest_seek_give_up_s` is given up, as a walk off a crowded nest
+    // is: it waits out its retry, its own steering feeding it. A starving bellwing flying at a
+    // vine face behind a wall, or out of its band's reach, pressed there (or hung at a flower
+    // the light held it to, its sip held off by this reflex) until it died.
+    let tick = fauna.tick;
+    let since = *crate::own::side!(fauna, nest_flights).entry_with(|| tick);
+    if tick.saturating_sub(since) >= rule.nest_seek_give_up_ticks() {
+        not_flying(fauna);
+        fauna.me.reproduction.retry_ticks = rule.retry_ticks();
+        fauna.claim(move |f| f.nest_seek_tally[founder.index()].give_ups += 1);
+        // STILL-REST-4: the goal it gave up stays given up for its lineage's `nest_shun_s`,
+        // so after its retry its search takes the next fitting goal, or none. It took the
+        // nearest again, the same face it could not reach, retry after retry (seed 4, m791:
+        // body 813).
+        let shun = rule.nest_shun_ticks();
+        if let Some(key) = goal_key
+            && shun > 0
+        {
+            let id = fauna.id;
+            fauna.shun_target(id, key, tick.saturating_add(shun));
+        }
+        return None;
+    }
     let _v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_searches_by_founder[founder.index()] += 1);
@@ -1246,6 +1297,34 @@ pub(crate) fn nest_target_where<L: crate::own::Layer + ?Sized>(
     face_ok: impl Fn(cubarium_voxel_flora::Face) -> bool,
     keep: impl Fn(crate::Pose) -> bool,
 ) -> Option<crate::Pose> {
+    nest_target_face_where(fauna, i, view, fv, reach, face_ok, keep).map(|(pose, _)| pose)
+}
+
+/// **The shun key of a nest flight's vine face** (STILL-REST-4, the walk's shun list): its
+/// own range, apart from a stand id, a face walk's ([`FaunaCore::walk_key_face`]) and a
+/// vine fruit walk's.
+pub(crate) fn nest_face_key(view: &VoxelView<'_>, face: cubarium_voxel_flora::Face) -> u64 {
+    use cubarium_voxel_flora::FaceDir;
+    let dir = match face.dir { FaceDir::PosX => 0, FaceDir::NegX => 1, FaceDir::PosZ => 2, FaceDir::NegZ => 3, FaceDir::Down => 4 };
+    (1 << 63) | (1 << 62) | (1 << 61) | ((view.config.index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir
+}
+
+/// **The shun key of a larva flight's crown host** (STILL-REST-4): stand `id` in a range of
+/// its own.
+pub(crate) fn nest_stand_key(id: u64) -> u64 {
+    (1 << 63) | (1 << 61) | (id & ((1 << 40) - 1))
+}
+
+/// [`nest_target_where`] with the face the pose clings to.
+pub(crate) fn nest_target_face_where<L: crate::own::Layer + ?Sized>(
+    fauna: &mut L,
+    i: usize,
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    reach: f64,
+    face_ok: impl Fn(cubarium_voxel_flora::Face) -> bool,
+    keep: impl Fn(crate::Pose) -> bool,
+) -> Option<(crate::Pose, cubarium_voxel_flora::Face)> {
     let a = fauna.animal(i);
     let founder = a.founder?;
     let phys = *fauna.layer().core().config.founder(founder);
@@ -1275,7 +1354,7 @@ pub(crate) fn nest_target_where<L: crate::own::Layer + ?Sized>(
         if nest_crowded_at(&fauna.layer(), a.id, founder, pose.x, pose.z, view, &rule) {
             continue;
         }
-        target = Some(pose);
+        target = Some((pose, face));
         break;
     }
     target
@@ -1304,6 +1383,13 @@ pub(crate) enum LarvaGoal {
 /// mouth's reach, or within `lay_reach_m` of a crown's disc and band) it lays there.
 /// `None`: no host in range.
 pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
+    larva_goal_aimed(fauna, i, view, flora, &[]).map(|(g, _)| g)
+}
+
+/// [`larva_goal`] passing over the flight goals whose shun keys are in `shunned`
+/// ([`nest_face_key`], [`nest_stand_key`]; STILL-REST-4), with a flight's goal key. A
+/// host it is at is still `Here`, shunned or not.
+pub(crate) fn larva_goal_aimed<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora, shunned: &[u64]) -> Option<(LarvaGoal, Option<u64>)> {
     let a = fauna.animal(i);
     let lineage = a.founder?;
     let phys = *fauna.layer().core().config.founder(lineage);
@@ -1312,9 +1398,9 @@ pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize,
     let stand_first = crate::larva::draws_vaulttree(&fauna.layer(), i, view.config.seed, t.vaulttree_share);
     for stand in [stand_first, !stand_first] {
         let goal = if stand {
-            timed!(LarvaStand, larva_stand_goal(&fauna.layer(), &a, view, flora, &phys, &flight, &t))
+            timed!(LarvaStand, larva_stand_goal(&fauna.layer(), &a, view, flora, &phys, &flight, &t, shunned))
         } else {
-            timed!(LarvaVine, larva_vine_goal(fauna, i, view, flora, &flight))
+            timed!(LarvaVine, larva_vine_goal(fauna, i, view, flora, &flight, shunned))
         };
         if goal.is_some() {
             return goal;
@@ -1323,7 +1409,7 @@ pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize,
     None
 }
 
-pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora, flight: &crate::Flight) -> Option<LarvaGoal> {
+pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora, flight: &crate::Flight, shunned: &[u64]) -> Option<(LarvaGoal, Option<u64>)> {
     let me = fauna.animal(i);
     let lineage = me.founder?;
     let body = crate::larva::emerge_size(&fauna.layer(), lineage).map_or(me.body, |(b, _)| b);
@@ -1331,11 +1417,12 @@ pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: u
         let fv = flora.view();
         let owner = fv.cover.face(face)?.owner;
         let root = fv.cover.vine(owner)?.root;
-        return Some(LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Vine(owner), site: root, anchor: Some(face) }));
+        return Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Vine(owner), site: root, anchor: Some(face) }), None));
     }
     let fv = flora.view();
-    let leafy = |f: cubarium_voxel_flora::Face| fv.cover.face(f).is_some_and(|c| c.leafiness > 0.0);
-    timed!(NestTarget, nest_target_where(fauna, i, view, &fv, flight.nest_search_m.max(0.0), leafy, |_| true)).map(LarvaGoal::Fly)
+    let leafy = |f: cubarium_voxel_flora::Face| fv.cover.face(f).is_some_and(|c| c.leafiness > 0.0) && !shunned.contains(&nest_face_key(view, f));
+    timed!(NestTarget, nest_target_face_where(fauna, i, view, &fv, flight.nest_search_m.max(0.0), leafy, |_| true))
+        .map(|(pose, face)| (LarvaGoal::Fly(pose), Some(nest_face_key(view, face))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1347,7 +1434,8 @@ pub(super) fn larva_stand_goal(
     phys: &crate::FounderPhysiology,
     flight: &crate::Flight,
     t: &crate::larva::Larva,
-) -> Option<LarvaGoal> {
+    shunned: &[u64],
+) -> Option<(LarvaGoal, Option<u64>)> {
     let _fauna = &_fauna.see();
     let a = *a;
     let fv = flora.view();
@@ -1366,10 +1454,11 @@ pub(super) fn larva_stand_goal(
         ring: impl Into<cubarium_voxel::WrapM> + Copy,
         reach: f64,
         band_max_m: f64,
+        skip: &dyn Fn(u64) -> bool,
     ) -> Option<(f64, &'s cubarium_voxel_flora::Stand, f64, f64, f64)> {
         let ring = ring.into();
         let mut best: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)> = None;
-        for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
+        for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1 && !skip(s.id)) {
             let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
             let (dx, dz) = ring.delta((px, pz), (sx, sz));
             let d = dx.hypot(dz);
@@ -1391,26 +1480,36 @@ pub(super) fn larva_stand_goal(
     // order; every stand outside it lies past the reach.
     debug_assert!(crate::near::x_sorted(fv.stands), "the flora view's stands in site order");
     let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, a.pose.x, reach);
-    let best = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, at, v, ring, reach, flight.band_max_m);
+    let none = |_: u64| false;
+    let best = pick(fv.stands[r0.clone()].iter().chain(fv.stands[r1.clone()].iter()), &fv, at, v, ring, reach, flight.band_max_m, &none);
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
         let key = |b: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)>| {
             b.map(|(d, s, l, h, r)| (d.to_bits(), s.id, l.to_bits(), h.to_bits(), r.to_bits()))
         };
-        let scan = pick(fv.stands.iter(), &fv, at, v, ring, reach, flight.band_max_m);
+        let scan = pick(fv.stands.iter(), &fv, at, v, ring, reach, flight.band_max_m, &none);
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::LarvaStand, key(scan) == key(best));
     }
     let (d, s, low, high, radius) = best?;
     let r = t.lay_reach_m.max(0.0);
     let y = a.pose.y_m;
     if d <= radius + r && y + h >= low - r && y <= high + r {
-        return Some(LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }));
+        return Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }), None));
     }
+    // STILL-REST-4: a crown whose flight it gave up is passed over while shunned, for the
+    // nearest other (it lays on one it is at all the same).
+    let shun = |id: u64| shunned.contains(&nest_stand_key(id));
+    let (s, low) = if shun(s.id) {
+        let (_, s, low, _, _) = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, at, v, ring, reach, flight.band_max_m, &shun)?;
+        (s, low)
+    } else {
+        (s, low)
+    };
     let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
     let ground = crate::surface_m(s.site.y, v);
     let ty = low.min(ground + flight.band_max_m - h).max(ground);
     let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
-    Some(LarvaGoal::Fly(crate::Pose { x: sx, z: sz, y_m: ty, heading_rad: dx.atan2(dz) }))
+    Some((LarvaGoal::Fly(crate::Pose { x: sx, z: sz, y_m: ty, heading_rad: dx.atan2(dz) }), Some(nest_stand_key(s.id))))
 }
 
 /// How many of the nearest covered wall faces [`nest_reflex`] tries as a nest.

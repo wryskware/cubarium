@@ -7140,10 +7140,16 @@ impl Flora {
     /// `fruit_mineral_fraction` of the organic matter out of the stand's mineral (never
     /// more than it holds), and its `energy_density`.
     pub fn take_stand_fruit(&mut self, site: Site, want: f64) -> Option<Taken> {
+        self.take_stand_fruit_in(site, FaceLayer::Plant, want)
+    }
+
+    /// [`Flora::take_stand_fruit`] from the stand in `place` on `site` (a fruiting recruit
+    /// beneath the face's top plant is [`FaceLayer::Under`]).
+    pub fn take_stand_fruit_in(&mut self, site: Site, place: FaceLayer, want: f64) -> Option<Taken> {
         if !(want > 0.0) || !want.is_finite() {
             return None;
         }
-        let i = find_stand(&self.config, &self.stands, site, FaceLayer::Plant).ok()?;
+        let i = find_stand(&self.config, &self.stands, site, place).ok()?;
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.fruit_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];
@@ -7173,7 +7179,13 @@ impl Flora {
     /// ([`SpeciesConfig::pollination_visits`]), and to `FloraLedger::flower_visits`.
     /// `false`, booking nothing, when there is no stand or it is not in flower.
     pub fn visit_stand(&mut self, site: Site) -> bool {
-        let Ok(i) = find_stand(&self.config, &self.stands, site, FaceLayer::Plant) else {
+        self.visit_stand_in(site, FaceLayer::Plant)
+    }
+
+    /// [`Flora::visit_stand`] to the stand in `place` on `site` (a bloomcrown beneath the
+    /// face's top plant is [`FaceLayer::Under`]).
+    pub fn visit_stand_in(&mut self, site: Site, place: FaceLayer) -> bool {
+        let Ok(i) = find_stand(&self.config, &self.stands, site, place) else {
             return false;
         };
         let crop = &mut self.stands[i].crop;
@@ -7279,10 +7291,16 @@ impl Flora {
     /// the organic matter out of the stand's mineral (never more than it holds), and its
     /// `energy_density`.
     pub fn take_stand_nectar(&mut self, site: Site, want: f64) -> Option<Taken> {
+        self.take_stand_nectar_in(site, FaceLayer::Plant, want)
+    }
+
+    /// [`Flora::take_stand_nectar`] from the stand in `place` on `site` (a bloomcrown beneath
+    /// the face's top plant is [`FaceLayer::Under`]).
+    pub fn take_stand_nectar_in(&mut self, site: Site, place: FaceLayer, want: f64) -> Option<Taken> {
         if !(want > 0.0) || !want.is_finite() {
             return None;
         }
-        let i = find_stand(&self.config, &self.stands, site, FaceLayer::Plant).ok()?;
+        let i = find_stand(&self.config, &self.stands, site, place).ok()?;
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.nectar_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];

@@ -606,6 +606,7 @@ side_table! {
         route_flee: u64,
         check_walks: crate::treecheck::CheckWalk,
         nest_trips: crate::NestTrip,
+        nest_flights: u64,
         place_cache: crate::places::Cache,
         pack_hint: &'static str,
         brain_memory: crate::BrainMemory,

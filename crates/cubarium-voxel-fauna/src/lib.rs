@@ -1143,11 +1143,12 @@ impl SipKind {
     }
 }
 
-/// The ledger index of a sip at `bloom` ([`SipKind`]): a stand by its species.
-pub(crate) fn sip_kind(fv: &cubarium_voxel_flora::FloraView<'_>, bloom: Bloom) -> usize {
+/// The ledger index of a sip at `bloom` ([`SipKind`]): a stand by its species, the stand in
+/// `place` on its face.
+pub(crate) fn sip_kind(fv: &cubarium_voxel_flora::FloraView<'_>, bloom: Bloom, place: cubarium_voxel_flora::FaceLayer) -> usize {
     let kind = match bloom {
         Bloom::Vine(_) => SipKind::Vine,
-        Bloom::Stand(site) => match fv.stand_at(site).map(|s| s.species) {
+        Bloom::Stand(site) => match fv.stand_in(site, place).map(|s| s.species) {
             Some(cubarium_voxel_flora::Species::Bloomcrown) => SipKind::Bloomcrown,
             Some(cubarium_voxel_flora::Species::Lanternberry) => SipKind::Lanternberry,
             _ => SipKind::OtherStand,
@@ -2109,10 +2110,18 @@ pub struct Reproduction {
     /// distance, faces within one step of its own height).
     #[serde(default = "default_nest_seek_m")]
     pub nest_seek_m: f64,
-    /// Seconds a body walking off a crowded nest keeps its goal before giving up (its walk
-    /// blocked, or the face never reached); it then waits out its retry.
+    /// Seconds a body walking off a crowded nest — or a vine nester flying to a nest face
+    /// (STILL-REST-3) — keeps its goal before giving up (its way blocked, or the face never
+    /// reached); it then waits out its retry.
     #[serde(default = "default_nest_seek_give_up_s")]
     pub nest_seek_give_up_s: f64,
+    /// Seconds a nest goal a vine nester's flight gave up (STILL-REST-4: the vine face, or
+    /// the crown it laid larvae on, it flew at for [`Reproduction::nest_seek_give_up_s`]
+    /// without laying) stays given up: its nest search passes it over for the next fitting
+    /// one, or none, as a walk given up for pressing is passed over
+    /// (`teachers.press_shun_s`). Longer than its retry, or the same face is taken again.
+    #[serde(default = "default_nest_shun_s")]
+    pub nest_shun_s: f64,
     /// **A full clutch first** (the capgnawer package, 2026-10-05), seconds: with a clutch
     /// from surplus ([`Reproduction::clutch_max`] above 0), a body whose hold is met waits
     /// up to this long for its reserve to pay for its **full clutch** and lays it the tick
@@ -2200,6 +2209,13 @@ fn default_nest_seek_m() -> f64 {
 /// fails costs no more time than one refusal. Plausible, untuned.
 fn default_nest_seek_give_up_s() -> f64 {
     NEST_RETRY_S
+}
+
+/// The default [`Reproduction::nest_shun_s`]: ten retries, so a face the body could not
+/// reach is passed over for the rest of its laying season's tries nearby, yet tried again
+/// within a world hour or so. Plausible, untuned.
+fn default_nest_shun_s() -> f64 {
+    10.0 * NEST_RETRY_S
 }
 
 /// The shipped [`Reproduction::nest_retry_s`]: a minute, long beside a step and short
@@ -2321,6 +2337,7 @@ impl Reproduction {
         nest_seek: false,
         nest_seek_m: 3.0,
         nest_seek_give_up_s: NEST_RETRY_S,
+        nest_shun_s: 10.0 * NEST_RETRY_S,
         clutch_hold_max_s: 0.0,
         egg_fungus_radius_m: 0.0,
         brood_share: 0.0,
@@ -2367,6 +2384,7 @@ impl Reproduction {
         nest_seek: false,
         nest_seek_m: 3.0,
         nest_seek_give_up_s: NEST_RETRY_S,
+        nest_shun_s: 10.0 * NEST_RETRY_S,
         clutch_hold_max_s: 0.0,
         egg_fungus_radius_m: 0.0,
         brood_share: 0.0,
@@ -2418,6 +2436,7 @@ impl Reproduction {
         nest_seek: false,
         nest_seek_m: 3.0,
         nest_seek_give_up_s: NEST_RETRY_S,
+        nest_shun_s: 10.0 * NEST_RETRY_S,
         clutch_hold_max_s: 1800.0,
         egg_fungus_radius_m: 0.0,
         brood_share: 0.5,
@@ -2502,6 +2521,11 @@ impl Reproduction {
     /// [`Reproduction::nest_seek_give_up_s`] in ticks, at least one.
     pub fn nest_seek_give_up_ticks(&self) -> u64 {
         cubarium_voxel::ticks_at_least_one(self.nest_seek_give_up_s)
+    }
+
+    /// [`Reproduction::nest_shun_s`] in ticks: 0 for none (not finite or not positive).
+    pub fn nest_shun_ticks(&self) -> u64 {
+        if self.nest_shun_s.is_finite() && self.nest_shun_s > 0.0 { cubarium_voxel::ticks_at_least_one(self.nest_shun_s) } else { 0 }
     }
 
     /// The reserve a body has to hold to be in surplus: the package plus the floor.

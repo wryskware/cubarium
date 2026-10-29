@@ -365,7 +365,7 @@ fn a_flyer_lands_on_a_covers_top_as_on_a_stand_of_it() {
             let view = world.view();
             let fv = flora.view();
             let owners = flight::crown_layers_at(&view, &fv, 8, 4);
-            assert!(!owners.is_empty() && owners.iter().all(|(o, _)| *o == CrownOwner::Stand(s)), "off: stands only");
+            assert!(!owners.is_empty() && owners.iter().all(|(o, _)| matches!(*o, CrownOwner::Stand(at, _) if at == s)), "off: stands only");
         }
     }
     let _ = world;
@@ -605,10 +605,10 @@ fn fruit_is_read_off_stands_only_never_off_a_cover_on_the_same_face() {
         for cx in 0..12i64 {
             let all = flight::crown_layers_at(&view, &fv, cx, cz);
             for (o, l) in &all {
-                let shared = all.iter().any(|(p, m)| matches!(p, CrownOwner::Stand(_)) && m.cell == l.cell);
+                let shared = all.iter().any(|(p, m)| matches!(p, CrownOwner::Stand(..)) && m.cell == l.cell);
                 match o {
                     CrownOwner::Field { .. } if !shared => cover_only = cover_only.or(Some((cx, l.cell, cz))),
-                    CrownOwner::Stand(_) => stand_cell = stand_cell.or(Some((cx, l.cell, cz))),
+                    CrownOwner::Stand(..) => stand_cell = stand_cell.or(Some((cx, l.cell, cz))),
                     _ => {}
                 }
             }
@@ -650,7 +650,7 @@ fn a_glider_never_rests_on_a_cover_only_on_a_stand() {
     let all = flight::crown_layers_at(&view, &fv, 8, 4);
     let top_of = |stand: bool| {
         all.iter()
-            .filter(|(o, _)| matches!(o, CrownOwner::Stand(_)) == stand)
+            .filter(|(o, _)| matches!(o, CrownOwner::Stand(..)) == stand)
             .map(|(_, l)| (l.cell + 1) as f64 * V)
             .fold(f64::NEG_INFINITY, f64::max)
     };
@@ -716,3 +716,124 @@ fn a_field_perch_survives_a_snapshot_and_a_schema_91_save_is_refused() {
     let older = cubarium_voxel::statecodec::retag(&bytes, 91).expect("fixture: a named envelope");
     assert!(Fauna::load(&older).is_err(), "a schema-91 save is refused");
 }
+
+// ------------------------------------------------------------------ 7. the plant beneath
+
+/// **Fruit is read off the stand whose crown the ray hit, beneath a face's top plant too**
+/// (STILL-REST-4). A hand-built view: a springturf holding a face's top place and a
+/// lanternberry hanging fruit beneath it (`FaceLayer::Under`), the turf hanging none. A ray
+/// cell in the lanternberry's crown holds fruit; a cell only the turf's crown reaches does
+/// not (the control).
+///
+/// Catches: a crown cell's stand read as the face's top plant (`stand_at`), so fruit on the
+/// plant beneath is never seen and a cover beneath a fruiting crown is seen as fruit.
+#[test]
+fn fruit_is_read_off_the_stand_beneath_a_faces_top_plant() {
+    use cubarium_voxel_flora::FaceLayer;
+    let world = plain(12, 8);
+    let view = world.view();
+    let s = site(6, 3);
+    let mut config = cover_config(false);
+    config.species_mut(TURF).crown_radius_m = [0.75, 0.75];
+    let mut seeded = Flora::new(config);
+    let lw = 0.2 * seeded.config().species(Plant::Lanternberry).wood_max;
+    let tw = seeded.config().species(TURF).wood_max;
+    assert!(seeded.apply(&world, cubarium_voxel_flora::Command::Seed { x: 6, z: 3, species: Plant::Lanternberry, wood: lw }));
+    assert!(seeded.apply(&world, cubarium_voxel_flora::Command::Seed { x: 2, z: 3, species: TURF, wood: tw }));
+    let mut berry = *seeded.view().stand_at(s).expect("fixture: the lanternberry");
+    let mut turf = *seeded.view().stand_at(site(2, 3)).expect("fixture: the turf");
+    turf.site = s;
+    turf.place = FaceLayer::Plant;
+    turf.fruit = 0.0;
+    berry.place = FaceLayer::Under;
+    berry.fruit = 1.0;
+    let stands = [turf, berry];
+    let base = seeded.view();
+    let fv = FloraView { stands: &stands, crowns: CrownCache::none(), ..base };
+    assert!(fv.stand_in(s, FaceLayer::Under).is_some_and(|b| b.fruit > 0.0), "fixture: the fruit beneath");
+    let mut berry_cell = None;
+    let mut turf_only = None;
+    for cz in 0..8u32 {
+        for cx in 0..12i64 {
+            let all = flight::crown_layers_at(&view, &fv, cx, cz);
+            for (o, l) in &all {
+                let berry_here = all.iter().any(|(p, m)| matches!(p, CrownOwner::Stand(_, FaceLayer::Under)) && m.cell == l.cell);
+                match o {
+                    CrownOwner::Stand(_, FaceLayer::Under) => berry_cell = berry_cell.or(Some((cx, l.cell, cz))),
+                    CrownOwner::Stand(_, FaceLayer::Plant) if !berry_here => turf_only = turf_only.or(Some((cx, l.cell, cz))),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let (bx, by, bz) = berry_cell.expect("fixture: the lanternberry's crown cell");
+    let (tx, ty, tz) = turf_only.expect("fixture: a cell only the turf's crown reaches");
+    let hit = |x: i64, y: i64, z: u32| {
+        let cell = view.config.index(x, y as u32, z);
+        flight::fruit_at_hit(&view, &fv, cell, false, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.0)
+    };
+    assert!(hit(bx, by, bz), "the lanternberry beneath the turf holds fruit");
+    assert!(!hit(tx, ty, tz), "the control: the turf's crown holds none");
+}
+
+/// **A glider never rests on the plant beneath a climbable crown** (STILL-REST-4). A
+/// lanternberry tall enough to climb holds a face's top place, a springturf beneath it
+/// (`FaceLayer::Under`, too short to climb). A seedporter put down with its base on the
+/// turf's top does not perch there; put down on the lanternberry's top it does (the control).
+///
+/// Catches: a crown layer's stand read as the face's top plant (`stand_at`) in the glider's
+/// rest and landing reads, so the climbable crown above lets it rest on the sward beneath.
+#[test]
+fn a_glider_never_rests_on_the_plant_beneath_a_climbable_crown() {
+    use cubarium_voxel_flora::FaceLayer;
+    let world = plain(16, 8);
+    let s = site(8, 4);
+    let mut flora = Flora::new(FloraConfig { voxel_m: V, groundcover_field: false, ..FloraConfig::default() });
+    let lw = flora.config().species(Plant::Lanternberry).wood_max;
+    let tw = flora.config().species(TURF).wood_max;
+    assert!(flora.apply(&world, cubarium_voxel_flora::Command::Seed { x: 8, z: 4, species: Plant::Lanternberry, wood: lw }));
+    assert!(flora.apply(&world, cubarium_voxel_flora::Command::SeedBeneath { site: s, species: TURF, wood: tw }), "fixture: the turf beneath");
+    let fv = flora.view();
+    assert_eq!(fv.stand_in(s, FaceLayer::Plant).map(|t| t.species), Some(Plant::Lanternberry), "fixture: the lanternberry on top");
+    assert_eq!(fv.stand_in(s, FaceLayer::Under).map(|t| t.species), Some(TURF), "fixture: the turf beneath");
+    let view = world.view();
+    let all = flight::crown_layers_at(&view, &fv, 8, 4);
+    let tops = |place: FaceLayer| -> Vec<f64> {
+        all.iter().filter(|(o, _)| matches!(o, CrownOwner::Stand(_, p) if *p == place)).map(|(_, l)| (l.cell + 1) as f64 * V).collect()
+    };
+    let (under, over) = (tops(FaceLayer::Under), tops(FaceLayer::Plant));
+    let turf_top = under.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let berry_top = over.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(turf_top.is_finite() && berry_top.is_finite(), "fixture: both crowns over the column");
+    assert!(over.iter().all(|&t| (t - turf_top).abs() > 1e-6), "fixture: no lanternberry layer tops out at the turf's top {turf_top}");
+    let mut fc = FaunaConfig::default();
+    // Put down as low as the turf's top (the shipped least glide height would refuse it).
+    fc.founders[Founder::Seedporter.index()].glider.as_mut().expect("a glider").glide_min_height_m = 0.0;
+    let climb = fc.founders[Founder::Seedporter.index()].glider.expect("a glider").climb_min_stand_m;
+    let height = |sp: Plant, w: f64| fv.config.species(sp).crown_height_m_at(w);
+    assert!(height(Plant::Lanternberry, lw) >= climb && height(TURF, tw) < climb, "fixture: the lanternberry climbable, the turf not");
+    let (x, z) = centre(8, 4);
+    for (y, rests) in [(turf_top, false), (berry_top, true)] {
+        let mut fauna = Fauna::new(fc.clone());
+        assert!(fauna.apply(
+            &world,
+            Command::IntroduceAloft {
+                pose: Pose { x, z, heading_rad: 0.0, y_m: y },
+                founder: Founder::Seedporter,
+                stores: StartingStores::FULL,
+            },
+        ));
+        let id = fauna.view().ledger.births - 1;
+        assert!(fauna.set_controller(id, Box::new(Scripted::new(vec![crate::Actions { forward: 0.0, turn: 0.0, feed: 0.0 }]))));
+        fauna.step(&world, &mut flora);
+        let a = animal(&fauna, id);
+        if rests {
+            assert_eq!(a.mobility.mode, MobilityMode::Perched, "the control: on the lanternberry's top");
+        } else {
+            assert_ne!(a.mobility.mode, MobilityMode::Perched, "no rest on the turf's top {turf_top} beneath the lanternberry");
+        }
+    }
+}
+
+#[path = "still_rest_34_glide_indep_tests.rs"]
+mod still_rest_34_glide_indep;

@@ -185,8 +185,10 @@ fn species_rows() -> Vec<Row> {
         r("reproduction.nest_seek", "switch", Range::fraction(), "SHREDDER-NEST: refused by a crowded nest, it walks to the nearest free egg face within nest_seek_m and lays there (false: it waits out its retry where it is)").optional(),
         r("reproduction.nest_seek_m", "m", nonneg, "SHREDDER-NEST: how far a refused layer looks for an uncrowded egg face (level distance, within one step of its height)")
             .search(0.5, 8.0),
-        r("reproduction.nest_seek_give_up_s", "s", nonneg, "SHREDDER-NEST: a walk off a crowded nest not ended by a clutch is given up after this; the body then waits out its retry")
+        r("reproduction.nest_seek_give_up_s", "s", nonneg, "SHREDDER-NEST: a walk off a crowded nest (or a vine nester's flight to a nest face) not ended by a clutch is given up after this; the body then waits out its retry")
             .search(10.0, 600.0).log(),
+        r("reproduction.nest_shun_s", "s", nonneg, "STILL-REST-4: a vine nester's nest goal (vine face or larva crown) whose flight it gave up is passed over by its nest search this long (0: never)")
+            .search(60.0, 3600.0).log(),
         r("reproduction.clutch_hold_max_s", "s", nonneg, "clutch from surplus: longest a ready layer waits for a full clutch_max before laying what it can (0 lays at once)")
             .search(0.0, 7200.0),
         r("reproduction.egg_fungus_radius_m", "m", nonneg, "fungal egg site: an egg goes within this of a fungus holding cap tissue (0: its own face)")
