@@ -158,6 +158,38 @@ Code: `labkit/library.py`, `labkit/kinds/library.py`, `labkit/kinds/ab.py`; test
     fork noise band, `config/lab/specs/fork-noise.toml`).
 - A fork reads transients: a readout whose relaxation time is longer than about half the window is read as
   a rate and confirmed by the soak (Opus §2 A, guards).
+- **Reading a fork:** `python3 scripts/studies/fork_read.py read JOB_DIR` pairs the arms by unit and prints,
+  for each readout at +1, +2, +3 h after the fork and each pair's last common minute, tip - base absolute
+  and relative to the base, the band's sigma and the pairs a 20 % change needs ((2 sigma / 0.2)^2), and which
+  cells left k x the band (`--k`, default 2). Readouts: `founders_*`, `body_*`, `stands_*`, `film_organic`,
+  `film_sites`, `litter`, `vitals_<column>_<lineage>`, and the rates `births_per_adult_h_<lineage>`,
+  `deaths_per_body_h_<lineage>` and `deaths_<cause>_per_body_h_<lineage>`, each event counted once by its own
+  minute across resumes. Partial jobs read to the minute both arms reached. Tests:
+  `tests/test_fork_read.py`.
+- **The band:** `fork_read.py band A_A_JOB --out config/lab/bands/<world config stem>.json` measures sigma_pair
+  per age, horizon and readout from an A/A fork job (sigma = 1.25 x mean |paired difference|), with its source
+  job and pair counts. *The first one, from fork-noise (1028-115028-fork-noise-8114), measured no noise:
+  threads 3 and 4 were byte-identical in every readout, so every cell is 0 and no band rule can use it yet.*
+- **Band stop rule** (default off): a fork pair can finish early once its paired delta has left k x the band
+  for a readout and horizon, or stayed inside it through the horizon:
+
+  ```toml
+  [[stop]]
+  band = "founders_bellwing"   # a fork_read.py readout
+  horizon_h = 2                # a horizon the band tabulates (1, 2 or 3), within hours
+  k = 2                        # default 2
+  # scale = "rel"              # or "abs"; arms = [base, tip] (default the first two); band_file = PATH
+  ```
+
+  - Submit pins the band file's sigma per library age into the rule (`band_sigma`) and refuses a readout,
+    horizon or age the band has not measured (missing or sigma 0).
+  - A census readout leaves once |delta| > k sigma at any common minute up to the horizon (its noise grows
+    with time, so the horizon's band is the cautious one); a rate or vitals state is judged at the horizon.
+  - A pair stops once every band rule in the spec has decided it. Its running runs stop as a finish stop's do
+    (graceful, checkpoints kept, history outcome `stopped-early`, event `band-stopped`), its pending ones
+    are skipped, the other pairs run on, and the job ends `done` once nothing is left. A decided pair is not
+    a missing run; the summary lists each decision (`band stop: pair 1a240: …`). Tests:
+    `tests/test_band_stop.py`.
 
 ## Scheduling
 
