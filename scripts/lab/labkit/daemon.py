@@ -31,7 +31,7 @@ import time
 import traceback
 
 from .core import Abort, Context, Job, Spawn, SpecError, Task, TaskView, load_kinds, GPU_DEVICES, gpu_lane, validate_gpu
-from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
+from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reservations, misfit, needs_label, same_host, same_host_bind, event_group, fits, gpu_lane_ok, gpu_waiting, idle_overcommit_fit,
                     instance_groups, launch_argv, placements, mem_available_gb, placement_cpus, prefers_local, quick_timeout_h,
                     RELEASE_FILE, parse_released, read_released, released_indices, task_toolchain, toolchain_note,
                     unprobed_benefit)
@@ -58,6 +58,19 @@ def quick_limit_reason(task, elapsed_s):
     return (f"{QUICK_LIMIT}: ran {elapsed_s / 60:.1f} min against a {task.timeout_h * 60:g} min cap "
             f"([lab] quick_timeout_min or the task's timeout_h); this was not a quick task, "
             f"resubmit it without quick")
+
+
+def wait_cause(cause, owners):
+    """The suffix a reserved thread wait's reason carries after `(reserved)`: `: host full`,
+    `: no room in one L3 group`, or `: behind a reservation for JOB/TASK` (`(+N more)` when
+    several would be delayed). `cause` is misfit()'s string or the list of reserved tasks EASY
+    backfill refused to delay; `owners` maps id(task) to its job/task. Labelling only."""
+    if not cause:
+        return ""
+    if isinstance(cause, str):
+        return f": {cause}"
+    first = owners.get(id(cause[0]), cause[0].name)
+    return f": behind a reservation for {first}" + (f" (+{len(cause) - 1} more)" if len(cause) > 1 else "")
 
 
 def running_phase_reason(task):
@@ -1690,6 +1703,8 @@ class Daemon:
             if task.quick:
                 task.timeout_h = quick_timeout_h(task, quick_min)
         rows.sort(key=lambda item: item[0]["jp"] + item[1].priority, reverse=True)
+        # job/task of each reserved task, for a wait reason naming what holds a backfill back.
+        owners = {id(task): f"{row['job']}/{row['name']}" for row, task in rows}
         states = {}
         reservations = {}
         ends = {}  # host -> running_ends, read once per pass for the backfill rule
@@ -1750,6 +1765,7 @@ class Daemon:
             closed = []
             guard_reasons = {}
             idle_reasons = {}
+            causes = {}  # host -> why a thread wait was refused there (the reason only; nothing reads it)
             if task.gpu:
                 for h in candidates:
                     if could_ever_fit(task, h):
@@ -1781,6 +1797,7 @@ class Daemon:
                 group = fits(task, host, view, live_mem if host.kind == "local" else None)
                 idle_reason = None
                 if group is None:
+                    causes.setdefault(host.name, misfit(task, host, view, live_mem if host.kind == "local" else None))
                     # This path sees full charges, never the preemptor's discounted view.
                     idle_max_h = float(self.inv.get("idle_overcommit_max_h", 1))
                     idle_h = (self.idle_h(task, host, row["job"], idle_max_h)
@@ -1823,6 +1840,7 @@ class Daemon:
                     if blockers and (idle_reason or not gpu_lane_ok(
                             task, host, group, usage[host.name], blockers,
                             int(self.inv.get("gpu_lane_max_threads", 8)))):
+                        causes.setdefault(host.name, blockers)
                         if idle_reason:
                             idle_reasons[host.name] = "idle overcommit: would overlap a reserved start"
                         continue
@@ -1903,9 +1921,11 @@ class Daemon:
                     host = cpu_reservable[0]
                     reservations.setdefault(host.name, []).append(
                         (priority, self.reservation_start(task, host, live_mem, now), task))
+                    cause = (causes[host.name] if host.name in causes else
+                             misfit(task, host, usage[host.name], live_mem if host.kind == "local" else None))
                     self.store.update("tasks", key,
                                       reason=f"waiting for {task.threads} threads on {host.name} (reserved)"
-                                      + (f"; {note}" if note else ""))
+                                      + wait_cause(cause, owners) + (f"; {note}" if note else ""))
         # Keep the normal admission reason (VRAM, CPU, upload, hold) visible with its phase.
         # Never prefix an uncertain start: its prefix is part of crash reconciliation.
         for row, task in rows:
