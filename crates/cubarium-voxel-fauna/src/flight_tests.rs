@@ -2474,3 +2474,6 @@ fn a_nest_face_whose_flight_was_given_up_is_passed_over_while_shunned() {
         }
     }
 }
+
+#[path = "still_rest_34_indep_tests.rs"]
+mod still_rest_34_indep;

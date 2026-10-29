@@ -395,3 +395,6 @@ fn a_hungry_colonist_eats_the_fruit_of_a_bloomcrown_beneath_a_sward() {
     let left = flora.view().stand_in(site, FaceLayer::Under).expect("the bloomcrown").fruit;
     assert!(left < crop, "the fruit came off the bloomcrown: {crop} -> {left}");
 }
+
+#[path = "still_rest_34_fruit_indep_tests.rs"]
+mod still_rest_34_fruit_indep;

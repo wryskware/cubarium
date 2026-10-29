@@ -1338,3 +1338,6 @@ fn a_laying_bellwings_scores_ride_her_cohort_to_her_emerging_young() {
         assert_eq!(a.temperament, mother, "a young bellwing has its mother's scores");
     }
 }
+
+#[path = "still_rest_34_larva_indep_tests.rs"]
+mod still_rest_34_larva_indep;

@@ -834,3 +834,6 @@ fn a_glider_never_rests_on_the_plant_beneath_a_climbable_crown() {
         }
     }
 }
+
+#[path = "still_rest_34_glide_indep_tests.rs"]
+mod still_rest_34_glide_indep;
