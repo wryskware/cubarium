@@ -117,9 +117,20 @@ pub(crate) fn glider_fruit_in_reach(
     a: &Animal,
     phys: &crate::FounderPhysiology,
 ) -> Option<(Bloom, f64)> {
+    glider_fruit_source(view, fv, a, phys).map(|(b, n, _)| (b, n))
+}
+
+/// [`glider_fruit_in_reach`] with the place on its face of the stand it found
+/// ([`flight::fruit_source_in_reach`], STILL-REST-4): the bite takes from that stand.
+fn glider_fruit_source(
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    a: &Animal,
+    phys: &crate::FounderPhysiology,
+) -> Option<(Bloom, f64, cubarium_voxel_flora::FaceLayer)> {
     if hand_picker(phys) {
         let (p, reach) = fruit_mouth(a, phys);
-        return flight::fruit_in_reach(view, fv, p, reach, Some(None));
+        return flight::fruit_source_in_reach(view, fv, p, reach, Some(None));
     }
     let held = match (a.mobility.mode, a.mobility.perch) {
         (
@@ -136,10 +147,10 @@ pub(crate) fn glider_fruit_in_reach(
         && let Some(stand) = fv.stand_at(site)
         && stand.fruit > 0.0
     {
-        return Some((Bloom::Stand(site), stand.fruit));
+        return Some((Bloom::Stand(site), stand.fruit, stand.place));
     }
     let (p, reach) = fruit_mouth(a, phys);
-    flight::fruit_in_reach(view, fv, p, reach, held.map(Some))
+    flight::fruit_source_in_reach(view, fv, p, reach, held.map(Some))
 }
 
 /// **COLONIST-BODY: a walker that picks fruit by hand**: no glider table, fruit in its eating
@@ -167,10 +178,10 @@ pub(super) fn hand_fruit_feed(
     if !fauna.animals[i].eating || !hand_picker(phys) {
         return false;
     }
-    let Some((source, stock)) = glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], phys) else {
+    let Some((source, stock, place)) = glider_fruit_source(view, &flora.view(), &fauna.animals[i], phys) else {
         return false;
     };
-    glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort, source, stock)
+    glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort, (source, place), stock)
 }
 
 /// The mouth's point and reach for fruit: the body's middle, and its radius plus its mouth
@@ -703,8 +714,9 @@ fn glide_motion(
     let cx = (pose.x / v).floor() as i64;
     let crown = flight::crown_layers_at(view, fv, cx, cz)
         .into_iter()
-        .filter_map(|(owner, l)| owner.stand().map(|site| (site, l)))
-        .filter(|(site, _)| fv.stand_at(*site).is_some_and(|st| climbable(fv, st, glider)))
+        .filter_map(|(owner, l)| owner.stand_in().map(|(site, place)| (site, place, l)))
+        .filter(|(site, place, _)| fv.stand_in(*site, *place).is_some_and(|st| climbable(fv, st, glider)))
+        .map(|(site, _, l)| (site, l))
         .map(|(site, l)| ((l.cell + 1) as f64 * v, site, l))
         .filter(|&(top, _, _)| top < y0 - EPS && top >= y - EPS && top >= floor_top - EPS)
         .max_by(|p, q| p.0.total_cmp(&q.0));
@@ -842,8 +854,9 @@ fn glide_tick(
         let cz = if view.config.topology.wraps_z() { view.config.wrap().z((a.pose.z / v).floor() as i64).unwrap() } else { (a.pose.z / v).floor().clamp(0.0, f64::from(view.config.depth) - 1.0) as u32 };
         let rest = flight::crown_layers_at(view, &fv, (a.pose.x / v).floor() as i64, cz)
             .into_iter()
-            .filter_map(|(owner, l)| owner.stand().map(|site| (site, l)))
-            .filter(|(site, _)| fv.stand_at(*site).is_some_and(|st| climbable(&fv, st, &glider)))
+            .filter_map(|(owner, l)| owner.stand_in().map(|(site, place)| (site, place, l)))
+            .filter(|(site, place, _)| fv.stand_in(*site, *place).is_some_and(|st| climbable(&fv, st, &glider)))
+            .map(|(site, _, l)| (site, l))
             .find(|(_, l)| (((l.cell + 1) as f64 * v) - a.pose.y_m).abs() <= 1e-6);
         if let Some((site, l)) = rest {
             let a = &mut fauna.animals[i];
@@ -1255,7 +1268,7 @@ fn glider_feed(
     if !fauna.animals[i].eating {
         return false;
     }
-    let Some((source, stock)) = glider_fruit_in_reach(view, &flora.view(), &fauna.animals[i], phys) else {
+    let Some((source, stock, place)) = glider_fruit_source(view, &flora.view(), &fauna.animals[i], phys) else {
         // LARVA: no fruit at the mouth, so the larvae of a host it holds or touches.
         return glider_larva_feed(fauna, i, view, flora, manifest, phys, effort);
     };
@@ -1266,13 +1279,15 @@ fn glider_feed(
     if larvae > 0.0 && stock > 0.0 {
         let share = larvae / (larvae + stock);
         let ate_larvae = glider_larva_feed(fauna, i, view, flora, manifest, phys, effort * share);
-        let ate_fruit = glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort * (1.0 - share), source, stock);
+        let ate_fruit = glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort * (1.0 - share), (source, place), stock);
         return ate_larvae || ate_fruit;
     }
-    glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort, source, stock)
+    glider_fruit_bite(fauna, i, view, flora, manifest, phys, effort, (source, place), stock)
 }
 
 /// The fruit share of a bite at `effort` from `source` holding `stock` ([`glider_feed`]).
+/// A stand source is the stand in `place` on its site (STILL-REST-4: the one the mouth
+/// found, which may be a recruit beneath the face's top plant).
 #[allow(clippy::too_many_arguments)]
 fn glider_fruit_bite(
     fauna: &mut crate::live::Cx<'_>,
@@ -1282,14 +1297,14 @@ fn glider_fruit_bite(
     manifest: &crate::Manifest,
     phys: &crate::FounderPhysiology,
     effort: f64,
-    source: Bloom,
+    (source, place): (Bloom, cubarium_voxel_flora::FaceLayer),
     stock: f64,
 ) -> bool {
     let founder = fauna.animals[i].founder.expect("a founder body");
     // FORAGE-LEAVE: what this crown or vine offers the mouth; a crown is the stand the
     // fruit search would walk back to.
     let key = match source {
-        Bloom::Stand(site) => flora.view().stand_at(site).map(|s| s.id),
+        Bloom::Stand(site) => flora.view().stand_in(site, place).map(|s| s.id),
         Bloom::Vine(_) => None,
     };
     super::forage::note_bite(fauna, i, phys, Food::Fruit, manifest.controller_period_s, effort, stock, key);
@@ -1299,7 +1314,7 @@ fn glider_fruit_bite(
     let (handling, seeds_ride) = match source {
         Bloom::Stand(site) => {
             let fv = flora.view();
-            fv.stand_at(site).map_or((1.0, true), |s| {
+            fv.stand_in(site, place).map_or((1.0, true), |s| {
                 let sc = fv.config.species(s.species);
                 (sc.fruit_handling.clamp(0.0, 1.0), sc.fruit_seeds_in_gut)
             })
@@ -1312,7 +1327,7 @@ fn glider_fruit_bite(
     }
     let (plant, src_site) = match source {
         Bloom::Stand(site) => (
-            flora.view().stand_at(site).map(|s| SeedPlant::Stand(s.species)),
+            flora.view().stand_in(site, place).map(|s| SeedPlant::Stand(s.species)),
             site,
         ),
         Bloom::Vine(face) => (
@@ -1324,7 +1339,7 @@ fn glider_fruit_bite(
     // VINE-C: a bite at a vine draws on every fruiting face in the mouth's reach, each in
     // proportion to what it holds (the stock read above is their sum).
     let taken = match source {
-        Bloom::Stand(site) => flora.take_stand_fruit(site, bite),
+        Bloom::Stand(site) => flora.take_stand_fruit_in(site, place, bite),
         Bloom::Vine(_) => {
             let (p, reach) = fruit_mouth(&fauna.animals[i], phys);
             let patch: Vec<_> = flight::vine_patch(view, &flora.view(), p, reach, cubarium_voxel_flora::SpurPhase::Fruit)
@@ -2106,7 +2121,7 @@ pub(super) fn fruit_reflex(fauna: &mut crate::own::Own<'_>, i: usize, view: &Vox
         };
         let mut cands: Vec<((f64, u64, Site), crate::crave::Fare)> = stands_within(view, fv, &a, glider.fruit_search_m, |s| climbable(fv, s, &glider) && seen(s))
             .into_iter()
-            .map(|c| (c, fv.stand_in(c.2, cubarium_voxel_flora::FaceLayer::Plant).map(fare).unwrap_or_default()))
+            .map(|c| (c, fv.stands_on(c.2).iter().find(|s| s.id == c.1).map(fare).unwrap_or_default()))
             .collect();
         by_worth(fauna, &a, &phys, need, &mut cands, |c| (c.0.0, &c.1));
         let walk: Vec<(f64, u64, Site)> = cands.iter().map(|c| c.0).collect();

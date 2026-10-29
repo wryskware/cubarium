@@ -7140,10 +7140,16 @@ impl Flora {
     /// `fruit_mineral_fraction` of the organic matter out of the stand's mineral (never
     /// more than it holds), and its `energy_density`.
     pub fn take_stand_fruit(&mut self, site: Site, want: f64) -> Option<Taken> {
+        self.take_stand_fruit_in(site, FaceLayer::Plant, want)
+    }
+
+    /// [`Flora::take_stand_fruit`] from the stand in `place` on `site` (a fruiting recruit
+    /// beneath the face's top plant is [`FaceLayer::Under`]).
+    pub fn take_stand_fruit_in(&mut self, site: Site, place: FaceLayer, want: f64) -> Option<Taken> {
         if !(want > 0.0) || !want.is_finite() {
             return None;
         }
-        let i = find_stand(&self.config, &self.stands, site, FaceLayer::Plant).ok()?;
+        let i = find_stand(&self.config, &self.stands, site, place).ok()?;
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.fruit_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];

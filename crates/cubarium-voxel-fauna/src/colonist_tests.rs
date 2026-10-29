@@ -347,3 +347,51 @@ fn flee_site_indep_a_colonist_watches_a_seen_passer_flees_a_seen_approach_and_a_
     assert!(at.is_some_and(|d| d > 0.5 * d0), "a seen hound walking at it is fled while still off: fled with it at {at:?} m of {d0:.2}");
     assert!(colonist_flees_walking_hound(433, (dx, dz), past, true).is_some(), "a hound only heard walking past is fled");
 }
+
+/// **A hand picker takes the fruit of a recruit beneath a sward** (STILL-REST-4): a face may
+/// hold a bloomcrown beneath its top plant (`FaceLayer::Under`, a woody recruit in a
+/// springturf sward). A hungry colonist beside it reaches that bloomcrown's fruit, the face's
+/// only fruit, and eats it: the bite takes from the stand its hands found. The bite had taken
+/// from the face's top plant, which hangs none, so it took nothing while the fruit in reach
+/// held it there (the bellwing sip's bug, STILL-REST-3, in the fruit bite).
+#[test]
+fn a_hungry_colonist_eats_the_fruit_of_a_bloomcrown_beneath_a_sward() {
+    use cubarium_voxel_flora::FaceLayer;
+    let mut world = at_hour(12.0, 404);
+    let mut fc = FloraConfig::default();
+    fc.groundcover_field = false;
+    fc.bloomcrown.fruit_per_s = 1e-3;
+    fc.bloomcrown.fruit_cap = 2e-3;
+    fc.bloomcrown.fruit_drop_s = 1e9;
+    fc.bloomcrown.fruit_mineral_fraction = 0.01;
+    fc.bloomcrown.propagule_rate = 0.0;
+    fc.bloomcrown.flower_s = 0.0;
+    fc.bloomcrown.fruit_rest_s = 0.0;
+    let mut flora = Flora::new(fc);
+    let (sx, sz) = (12i64, (LANE_Z / VOXEL_M) as u32);
+    let turf = flora.config().species(Plant::Springturf).wood_max;
+    assert!(flora.apply(&world, FloraCommand::Seed { x: sx, z: sz, species: Plant::Springturf, wood: turf }));
+    let site = flora.view().stands.iter().find(|s| i64::from(s.site.x) == sx && s.site.z == sz).expect("the sward").site;
+    // A bloomcrown small enough to stay beneath the sward, grown enough to fruit.
+    let wood = 0.23 * flora.config().species(Plant::Bloomcrown).wood_max;
+    assert!(flora.apply(&world, FloraCommand::SeedBeneath { site, species: Plant::Bloomcrown, wood }));
+    for _ in 0..40 {
+        flora.step(&mut world);
+    }
+    let crop = {
+        let v = flora.view();
+        let top = v.stand_in(site, FaceLayer::Plant).expect("the sward");
+        let under = v.stand_in(site, FaceLayer::Under).expect("fixture: the bloomcrown beneath it");
+        assert_eq!((top.species, under.species), (Plant::Springturf, Plant::Bloomcrown), "fixture: the bloomcrown is the face's second plant");
+        assert_eq!(top.fruit, 0.0, "fixture: the sward hangs no fruit");
+        assert!(under.fruit > 0.0, "fixture: the bloomcrown hangs fruit: {}", under.fruit);
+        under.fruit
+    };
+    let mut fauna = Fauna::new(config());
+    fauna.set_births_enabled(false);
+    colonist(&mut fauna, &world, (sx as f64 - 0.5) * VOXEL_M, EAST, HUNGRY);
+    let ate = step_until(&mut fauna, &world, &mut flora, 400, |f| eaten(f, Food::Fruit) > 0.0);
+    assert!(ate.is_some(), "a hungry colonist at the bloomcrown's fruit eats it");
+    let left = flora.view().stand_in(site, FaceLayer::Under).expect("the bloomcrown").fruit;
+    assert!(left < crop, "the fruit came off the bloomcrown: {crop} -> {left}");
+}

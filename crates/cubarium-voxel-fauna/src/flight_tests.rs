@@ -2415,3 +2415,62 @@ fn a_nest_flight_it_cannot_make_is_given_up_after_its_give_up_time() {
     steps(&mut fauna, &world, &mut flora, 5);
     assert_ne!(fauna.steer_of(id), Some(crate::Steer::Nest), "its own steering has it through the retry");
 }
+
+/// **A nest face given up stays given up** (STILL-REST-4): a ready bellwing with one
+/// latticevine face that takes a clutch in its nest search, a rock barrier the world's whole height between them,
+/// gives its flight up after its `nest_seek_give_up_s` (STILL-REST-3). Through its retry and
+/// as long again as two give-up times after, a lineage with a `nest_shun_s` beyond that passes
+/// the face over and, with no other, does not fly for a nest again; with no shun (0) it flies
+/// at the same face again once its retry is out (seed 4, m791: body 813, retry after retry).
+#[test]
+fn a_nest_face_whose_flight_was_given_up_is_passed_over_while_shunned() {
+    let give_up_s = 2.0;
+    let retry_s = 3.0;
+    for shun_s in [0.0, 1e6] {
+        let mut world = plain(16, 20, 5);
+        rock(&mut world, 6..=6, 1..=12);
+        let mut flora = Flora::new(FloraConfig::default());
+        // The vine's root face (y = 3, too low to take a clutch: `vine_nest_fits`) and the
+        // one face above it, the only nest in reach.
+        let first = Face::new(6, 3, WALL_Z, FaceDir::NegX);
+        let vine = flora
+            .seed_vine(&world, VineSeed { root: Site { x: 5, y: 2, z: WALL_Z }, first, reserve: 100.0, lineage: None })
+            .expect("fixture: the vine founder");
+        let face = Face::new(6, 4, WALL_Z, FaceDir::NegX);
+        assert!(flora.cover_face(&world, vine, face, 1.0), "fixture: cover {face:?}");
+        assert_eq!(flora.view().cover.iter().filter(|f| f.owner == vine).count(), 2, "fixture: two covered faces");
+        let top = world.config().height - 1;
+        rock(&mut world, 3..=3, 1..=top);
+        let mut c = nesting(1e6);
+        let r = &mut c.founders[BW.index()].core.reproduction;
+        r.nest_seek_give_up_s = give_up_s;
+        r.nest_retry_s = retry_s;
+        r.nest_shun_s = shun_s;
+        let mut fauna = Fauna::new(c);
+        let (x, z) = centre(1, WALL_Z);
+        let id = aloft(&mut fauna, &world, x, z, 4.0 * V + 0.05, EAST, StartingStores::FULL);
+        let teachers = fauna.config().teachers;
+        assert!(fauna.set_controller(id, crate::controller::heuristic(BW, teachers)));
+        let set_out = until(&mut fauna, &world, &mut flora, 40, |f| f.steer_of(id) == Some(crate::Steer::Nest));
+        assert_eq!(fauna.steer_of(id), Some(crate::Steer::Nest), "fixture: it flies for the vine ({set_out} ticks, shun {shun_s})");
+        let limit = (give_up_s / DT) as usize + 40;
+        until(&mut fauna, &world, &mut flora, limit, |f| f.nest_seek_tally()[BW.index()].give_ups >= 1);
+        assert_eq!(fauna.nest_seek_tally()[BW.index()].give_ups, 1, "fixture: the flight is given up (shun {shun_s})");
+        let window = ((retry_s + 2.0 * give_up_s) / DT) as usize;
+        let mut again = 0;
+        for _ in 0..window {
+            fauna.step(&world, &mut flora);
+            if fauna.steer_of(id) == Some(crate::Steer::Nest) {
+                again += 1;
+            }
+        }
+        let a = animal(&fauna, id);
+        assert!(a.pose.x < 3.0 * V, "fixture: the barrier held it west of x = 3: {:?}", a.pose);
+        assert_eq!(fauna.view().ledger.clutches_by_founder[BW.index()], 0, "fixture: no clutch");
+        if shun_s > 0.0 {
+            assert_eq!(again, 0, "the face it gave up is passed over: no nest flight in {window} ticks");
+        } else {
+            assert!(again > 0, "control: with no shun it flies at the same face again after its retry");
+        }
+    }
+}

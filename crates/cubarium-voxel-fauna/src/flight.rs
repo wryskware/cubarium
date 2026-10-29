@@ -265,17 +265,20 @@ pub(crate) fn clear_height(view: &VoxelView<'_>, x: f64, z: f64, base: f64, cap:
 /// Whose foliage layer a crown read found ([`crown_layers_at`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CrownOwner {
-    /// The stand rooted on this site.
-    Stand(Site),
+    /// The stand rooted on this site, in this place on its face (STILL-REST-4: a face may
+    /// hold a second plant beneath its top one, `FaceLayer::Under`, whose layers are read
+    /// here too).
+    Stand(Site, FaceLayer),
     /// `species`' cover on the ground-cover field cell keyed by `site` (GC-PERCH).
     Field { site: Site, species: cubarium_voxel_flora::Species },
 }
 
 impl CrownOwner {
-    /// The stand's site, `None` for a field cell's cover (no fruit, no stem to climb).
-    pub(crate) fn stand(self) -> Option<Site> {
+    /// The stand's site and its place on the face, `None` for a field cell's cover (no
+    /// fruit, no stem to climb).
+    pub(crate) fn stand_in(self) -> Option<(Site, FaceLayer)> {
         match self {
-            CrownOwner::Stand(site) => Some(site),
+            CrownOwner::Stand(site, place) => Some((site, place)),
             CrownOwner::Field { .. } => None,
         }
     }
@@ -284,7 +287,7 @@ impl CrownOwner {
     pub(crate) fn anchor(self, layer: &StandLayer) -> PerchAnchor {
         let layer = foliage_layer_index(layer);
         match self {
-            CrownOwner::Stand(site) => PerchAnchor::Stand { site, layer },
+            CrownOwner::Stand(site, _) => PerchAnchor::Stand { site, layer },
             CrownOwner::Field { site, species } => PerchAnchor::Field { site, species, layer },
         }
     }
@@ -316,7 +319,7 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
                 continue;
             }
             if ((dx * dx + dz * dz) as f64) <= layer.radius_v * layer.radius_v {
-                out.push((CrownOwner::Stand(stand.site), layer));
+                out.push((CrownOwner::Stand(stand.site, stand.place), layer));
             }
         }
     };
@@ -1438,7 +1441,7 @@ pub(crate) fn fruit_at_hit(
     }
     crown_layers_at(view, fv, x, z)
         .iter()
-        .any(|(owner, l)| l.cell == y && owner.stand().and_then(|site| fv.stand_at(site)).is_some_and(|s| s.fruit > 0.0))
+        .any(|(owner, l)| l.cell == y && owner.stand_in().and_then(|(site, place)| fv.stand_in(site, place)).is_some_and(|s| s.fruit > 0.0))
 }
 
 /// Walk the open segment to the nearest crown-box point. Coordinates are in the
@@ -1525,30 +1528,53 @@ pub(crate) fn fruit_in_reach(
     reach: f64,
     stands: Option<Option<Site>>,
 ) -> Option<(Bloom, f64)> {
+    fruit_source_in_reach(view, fv, p, reach, stands).map(|(b, n, _)| (b, n))
+}
+
+/// [`fruit_in_reach`] with the place on its face of the stand it found (`FaceLayer::Plant`
+/// for a vine): a face may hold a fruiting recruit beneath its top plant
+/// (`FaceLayer::Under`), and the bite takes from the stand the mouth found. STILL-REST-4:
+/// the bite took from the face's top plant, so a mouth at a fruiting recruit under a sward
+/// held at fruit it could never take.
+pub(crate) fn fruit_source_in_reach(
+    view: &VoxelView<'_>,
+    fv: &FloraView<'_>,
+    p: (f64, f64, f64),
+    reach: f64,
+    stands: Option<Option<Site>>,
+) -> Option<(Bloom, f64, FaceLayer)> {
     let broad = reach + 3.0 * view.config.voxel_m + 1.0;
     debug_assert!(crate::near::x_sorted(fv.stands));
     let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, p.0, broad);
     let got = match stands {
-        None => fruit_in_reach_among(view, fv, p, reach, stands, std::iter::empty()),
-        Some(Some(site)) => fruit_in_reach_among(view, fv, p, reach, stands, fv.stands_on(site).iter()),
-        Some(None) => fruit_in_reach_among(view, fv, p, reach, stands, fv.stands[r0].iter().chain(fv.stands[r1].iter())),
+        None => fruit_among(view, fv, p, reach, stands, std::iter::empty()),
+        Some(Some(site)) => fruit_among(view, fv, p, reach, stands, fv.stands_on(site).iter()),
+        Some(None) => fruit_among(view, fv, p, reach, stands, fv.stands[r0].iter().chain(fv.stands[r1].iter())),
     };
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
-        let scan = fruit_in_reach_among(view, fv, p, reach, stands, fv.stands.iter());
+        let scan = fruit_among(view, fv, p, reach, stands, fv.stands.iter());
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::FruitReach, scan == got);
     }
     got
 }
 
+#[cfg(test)]
 pub(crate) fn fruit_in_reach_among<'a>(
     view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64,
     stands: Option<Option<Site>>, candidates: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>,
 ) -> Option<(Bloom, f64)> {
+    fruit_among(view, fv, p, reach, stands, candidates).map(|(b, n, _)| (b, n))
+}
+
+fn fruit_among<'a>(
+    view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64,
+    stands: Option<Option<Site>>, candidates: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>,
+) -> Option<(Bloom, f64, FaceLayer)> {
     let c = view.config;
     let v = c.voxel_m;
     let wrap_m = c.wrap_m();
-    let mut best: Option<(f64, Bloom, f64)> = None;
+    let mut best: Option<(f64, Bloom, f64, FaceLayer)> = None;
     for stand in candidates
         .filter(|s| s.fruit > 0.0 && stands.is_some_and(|only| only.is_none_or(|site| site == s.site)))
     {
@@ -1592,7 +1618,7 @@ pub(crate) fn fruit_in_reach_among<'a>(
                             ],
                         )
                     {
-                        best = Some((d, Bloom::Stand(stand.site), stand.fruit));
+                        best = Some((d, Bloom::Stand(stand.site), stand.fruit, stand.place));
                     }
                 }
             }
@@ -1602,10 +1628,10 @@ pub(crate) fn fruit_in_reach_among<'a>(
     // so the stock it reads is their sum, named by the nearest.
     if let Some((face, d, total)) = vine_patch_stock(view, fv, p, reach, SpurPhase::Fruit) {
         if best.as_ref().is_none_or(|b| d < b.0) {
-            best = Some((d, Bloom::Vine(face), total));
+            best = Some((d, Bloom::Vine(face), total, FaceLayer::Plant));
         }
     }
-    best.map(|(_, b, n)| (b, n))
+    best.map(|(_, b, n, place)| (b, n, place))
 }
 
 /// A flyer's fan ray, first hit named, [`ConeHit::Bloom`] among them.
