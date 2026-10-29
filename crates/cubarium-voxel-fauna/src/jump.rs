@@ -16,6 +16,13 @@
 //!
 //! It is an escape only: the route graph, and every route planned on it, never uses a drop.
 //!
+//! **VH-ISLE, the scramble**: a trapped body with no jump on offer (or of a lineage that never
+//! jumps) steps onto the nearest node of its graph off an island in a column beside its own,
+//! within its step ([`crate::RouteGraph::scramble_way`]), taken as the jump is taken (walked
+//! to, facing it, its disc over that column), no wound. On a slope steeper than its disc the
+//! motor refuses steps its graph's nodes stand clear on, and a body walked into a pocket of
+//! poses it could not walk out of, a voxel from its graph, stood there for good.
+//!
 //! **Real animals** (the defaults, [`drop_of`]): wolves and big cats jump down 2–4 m (Wrysk's
 //! brief); falls injure in proportion to the height — cats falling from buildings (Whitney &
 //! Mehlhaff 1987, JAVMA 191:1399, "high-rise syndrome", 132 cats) and dogs (Gordon, Thacher &
@@ -197,10 +204,10 @@ pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraVi
     // SP-CRAVE: into water it swims out of, past its step.
     let water_reach = rule.water_reach_m(&phys, &body);
     let wet = phys.wade.swim_out && !phys.aquatic && water_reach > f64::from(step.down) * v;
-    if reach <= step.down && !wet {
-        side!(fauna, trapped).delete();
+    // VH-ISLE: a lineage that never jumps still scrambles; a jump it may no longer take is off.
+    let jumps = reach > step.down || wet;
+    if !jumps && side!(fauna, drop_plans).get().is_some_and(|p| p.land.y + step.down < p.from.y) {
         side!(fauna, drop_plans).delete();
-        return None;
     }
     let now = fauna.tick;
     if !grounded {
@@ -250,13 +257,17 @@ pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraVi
     let cols = if tc.way_on_m.is_finite() && tc.way_on_m > 0.0 { (tc.way_on_m / v).ceil() as u32 } else { 0 };
     let headroom = body.headroom_voxels(v);
     let wade = phys.wade_depth_m(&body);
-    let way = if wet {
+    let way = if !jumps {
+        None
+    } else if wet {
         let shallows = fauna.config.life.shallows_search_m;
         let out = |land: Site| water_way_out(&graph, view, &phys, &body, land, cols, shallows);
         graph.drop_way_into(view, a.site, (a.pose.x, a.pose.z), r, headroom, step, reach, wade, own, cols, &crate::encounter::WaterDrop { reach_m: water_reach, out: &out })
     } else {
         graph.drop_way(view, a.site, (a.pose.x, a.pose.z), r, headroom, step, reach, wade, own, cols)
     };
+    // VH-ISLE: with no jump, the scramble onto a node of its graph beside it.
+    let way = way.or_else(|| graph.scramble_way(view, a.site, (a.pose.x, a.pose.z), headroom, step, own));
     let Some(way) = way else {
         side!(fauna, drop_plans).delete();
         return None;
@@ -296,7 +307,7 @@ pub(crate) fn take_off(fauna: &mut crate::Fauna, i: usize, founder: Founder, vie
 pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'_>, held: Actions) {
     let a = *o.me;
     let Some(&plan) = crate::own::side_get!(o, drop_plans) else { return };
-    if a.site != plan.from || !(held.forward > 0.0) || plan.land.y >= plan.from.y {
+    if a.site != plan.from || !(held.forward > 0.0) {
         return;
     }
     let v = view.config.voxel_m;
@@ -318,11 +329,16 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
     if gap > phys.body_at(a.body).footprint_radius() + 1e-9 {
         return;
     }
-    let layers = plan.from.y - plan.land.y;
+    let layers = plan.from.y.saturating_sub(plan.land.y);
+    // VH-ISLE: a landing within its step is a scramble ([`crate::RouteGraph::scramble_way`]):
+    // no jump, no wound.
+    let scramble = plan.land.y + phys.step_limits(v).down >= plan.from.y;
     // SP-CRAVE: into water deeper than it wades, the water softens the landing: the drop is
     // counted to the surface.
     let depth = view.water_depth_m(i64::from(plan.land.x), plan.land.y, plan.land.z);
-    let drop_m = if depth > phys.wade_depth_m(&phys.body_at(a.body)) {
+    let drop_m = if scramble {
+        0.0
+    } else if depth > phys.wade_depth_m(&phys.body_at(a.body)) {
         (crate::surface_m(plan.from.y, v) - (crate::surface_m(plan.land.y, v) + depth)).max(0.0)
     } else {
         f64::from(layers) * v
@@ -337,9 +353,13 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
     let k = founder.index();
     claim!(o, move |f: &mut crate::live::Cx<'_>| {
         let l = f.ledger_mut();
-        l.drops_by_founder[k] += 1;
-        l.drop_m_by_founder[k] += drop_m;
-        l.drop_wound_by_founder[k] += w;
+        if scramble {
+            l.scrambles_by_founder[k] += 1;
+        } else {
+            l.drops_by_founder[k] += 1;
+            l.drop_m_by_founder[k] += drop_m;
+            l.drop_wound_by_founder[k] += w;
+        }
     });
     side!(o, drop_plans).delete();
     side!(o, trapped).delete();
