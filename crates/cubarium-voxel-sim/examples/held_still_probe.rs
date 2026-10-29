@@ -194,6 +194,26 @@ fn main() -> Result<(), String> {
                 }
             }
             if ids.contains(&a.id) {
+                // VH-STILL: a Veilhound's tactical memory (target, test phase, give-up, the
+                // starving clock) and what it makes of each prey it senses.
+                if let Some(hm) = fauna.hound(a.id) {
+                    eprintln!(
+                        "HOUND t {t:.0} id {} target {:?} committed {} test {:?} phase_s {:.1} gave_up_s {:.1} starving_s {:.1} desperate {} lying_up {} carcass {:?}",
+                        a.id,
+                        hm.target,
+                        hm.committed,
+                        hm.test,
+                        v.tick.saturating_sub(hm.phase_tick) as f64 / hz as f64,
+                        if hm.gave_up_tick > 0 { v.tick.saturating_sub(hm.gave_up_tick) as f64 / hz as f64 } else { -1.0 },
+                        if hm.starving_tick > 0 { v.tick.saturating_sub(hm.starving_tick) as f64 / hz as f64 } else { -1.0 },
+                        hm.desperate,
+                        fauna.lying_up(a.id),
+                        hm.carcass
+                    );
+                    for (pid, s) in fauna.hound_values(a.id) {
+                        eprintln!("VALUE t {t:.0} id {} prey {pid} {s:?}", a.id);
+                    }
+                }
                 let tracks = fauna.percept(a.id).map(|p| p.tracks().to_vec()).unwrap_or_default();
                 for tr in &tracks {
                     let o = v.animal(tr.id).copied();

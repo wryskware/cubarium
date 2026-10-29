@@ -2813,7 +2813,11 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
     let subject = Subject::of_track(&t);
     match mem.test {
         TestPhase::None | TestPhase::Approach => {
-            if d <= tac.test_m {
+            // VH-STILL: the approach's walk stops within `arrive_m` of its point `test_m`
+            // short, so arrived it may stand up to `arrive_m` past `test_m`: that is the watch,
+            // not a still approach for good (a starving juvenile stood 5.03 m off a bellwing,
+            // every action off, its patrol never reached: s2a720 m871).
+            if d <= tac.test_m + tac.arrive_m {
                 mem.test = TestPhase::Watch;
                 mem.phase_tick = now;
                 fauna.side.hounds.insert(a.id, mem);
@@ -3354,6 +3358,10 @@ pub(crate) fn old_tactic(c: &mut crate::FaunaConfig) {
 #[cfg(test)]
 #[path = "tactics_tests.rs"]
 mod tactics_tests;
+
+#[cfg(test)]
+#[path = "vh_still_indep_tests.rs"]
+mod vh_still_indep_tests;
 
 #[cfg(test)]
 #[path = "vh_wayhome_indep_tests.rs"]
