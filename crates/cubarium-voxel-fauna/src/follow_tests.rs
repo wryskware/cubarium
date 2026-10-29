@@ -574,3 +574,6 @@ fn a_hungry_ground_calf_leaves_its_browse_for_its_mother_and_is_nursed() {
     assert!(milk > 0.0, "and its mother's reserve flows to it");
     assert!(end <= 3.0, "hungry, it stays by her ({end:.2} m)");
 }
+
+#[path = "still_rest_dry_mother_indep_tests.rs"]
+mod still_rest_dry_mother_indep;

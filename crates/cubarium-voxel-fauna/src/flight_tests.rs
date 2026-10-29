@@ -2328,3 +2328,6 @@ fn a_clear_flyer_is_left_alone_and_one_with_no_clear_pose_near_stays() {
 
 #[path = "sim_tall_3_air_indep_tests.rs"]
 mod sim_tall_3_air_indep;
+
+#[path = "still_rest_rock_indep_tests.rs"]
+mod still_rest_rock_indep;
