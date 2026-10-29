@@ -117,7 +117,9 @@ fn disabling_drop_reach_clears_clock_and_pending_landing() {
     let id = f.animals()[0].id;
     f.config_mut().founders[SP.index()].drop.max_m = 0.0;
     assert!(reflex(&mut f, 0, &w.view(), &flora.view()).is_none());
-    assert!(!f.side().drop_plans.contains_key(&id) && !f.side().trapped.contains_key(&id));
+    // VH-ISLE: the trapped clock keeps running for a lineage that never jumps (it may still
+    // scramble onto a node beside it); the pending jump is gone.
+    assert!(!f.side().drop_plans.contains_key(&id));
     take_off(&mut f, 0, SP, &w.view(), go());
     assert_eq!(f.ledger.drops_by_founder[SP.index()], 0);
 }

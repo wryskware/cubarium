@@ -4216,6 +4216,22 @@ pub fn motor_probe(
     )
 }
 
+/// **VH-ISLE's probe**: [`motor_walk`] for a probe outside the crate (read only).
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn motor_walk_probe(
+    view: &VoxelView<'_>,
+    from: (f64, f64),
+    to: (f64, f64),
+    standing_y: u32,
+    r: f64,
+    wade_depth_m: f64,
+    headroom: u32,
+    step_limits: StepLimits,
+) -> Option<u32> {
+    motor_walk(view, from, to, standing_y, r, wade_depth_m, headroom, step_limits)
+}
+
 /// **DROP: the motor's own walk** of a disc of radius `r` from `(fx, fz)` on layer `standing_y`
 /// straight to `(tx, tz)` (no wrap: the caller's local coordinates, `tx` may run past the
 /// ring), in sub-steps of at most a quarter voxel and the radius, each one [`advance_candidate`]

@@ -2521,6 +2521,22 @@ fn reachable(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: cra
     reachable_on(fauna, &routes, view.config.voxel_m, founder, pk, geometry, h, a, t)
 }
 
+/// **VH-BOLD**: whether the patrol (`crate::hunt::steer`) of body `i` may engage prey `t`
+/// it sees: for a Veilhound on its own tactic, only prey the choice's own bound
+/// ([`reachable`]: a face it would strike it from, within the chase) passes, so the patrol
+/// does not stand under a bellwing in a crown above its jaw band that the tactic refused; any
+/// other body's patrol engages as before.
+pub(crate) fn patrol_engages(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, t: &Track) -> bool {
+    let a = fauna.animals[i];
+    let Some(founder) = a.founder else { return true };
+    let phys = *fauna.config.founder(founder);
+    let (Some(pk), Some(h)) = (phys.pack.filter(|p| p.tactics.enabled), phys.active_hunter()) else { return true };
+    if a.pack.is_none() {
+        return true;
+    }
+    reachable(fauna, view, founder, &pk, &phys.body_at(a.body), &h, &a, t)
+}
+
 /// [`reachable`] on `routes`, read only.
 #[allow(clippy::too_many_arguments)]
 fn reachable_on(fauna: &(impl crate::live::AsSee + ?Sized), routes: &crate::encounter::RouteGraph, v: f64, founder: crate::Founder, pk: &Pack, geometry: &crate::Body, h: &crate::Hunter, a: &Animal, t: &Track) -> bool {
@@ -3144,7 +3160,14 @@ fn search(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, fv: &
             return walk_to(fauna, view, founder, &a, geometry, h, pk, (m.x, m.z), m.site.1, 1.0, pk.follow_radius_m, 0.0);
         }
     }
-    if fauna.config.hunt.patrol && held.feed > 0.0 && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(fv, view, &a, geometry) {
+    // VH-BOLD: the patrol, for a starving hound (its emergency latch, which the pack's and
+    // the staged check's hunger read) that its heuristic holds still or creeping, with or
+    // without feed: the lanternjaw's wait beside a crown holds feed off, and a starving hound
+    // held there beside bellwings it could not strike stood for whole windows. Its emergency,
+    // not the hold's feed, sends it out. A hound only on its eating latch keeps the old gate
+    // (feed held), so a trail it gave up is not patrolled back into (SCENT-CARRION).
+    let starving = a.emergency;
+    if fauna.config.hunt.patrol && (held.feed > 0.0 || starving) && held.forward <= fauna.config.teachers.stalk && !crate::hunt::mouth_on_carcass(fv, view, &a, geometry) {
         if let Some((go, _)) = crate::hunt::steer(fauna, i, view, fv, occupancy) {
             return go;
         }
