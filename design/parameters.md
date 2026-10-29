@@ -2062,7 +2062,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6106 rows)
+**`fauna.*`** (6117 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2476,10 +2476,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.littershredder.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.littershredder.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.littershredder.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.littershredder.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.littershredder.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.littershredder.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.littershredder.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.littershredder.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.littershredder.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.littershredder.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.littershredder.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -2996,10 +2997,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.frondgrazer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.frondgrazer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.frondgrazer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.frondgrazer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.frondgrazer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.frondgrazer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.frondgrazer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.frondgrazer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.frondgrazer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.frondgrazer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.frondgrazer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -3516,10 +3518,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.lanternjaw.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.lanternjaw.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.lanternjaw.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.lanternjaw.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.lanternjaw.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.lanternjaw.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.lanternjaw.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.lanternjaw.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.lanternjaw.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.lanternjaw.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.lanternjaw.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -4036,10 +4039,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.capgnawer.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.capgnawer.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.capgnawer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.capgnawer.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.capgnawer.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.capgnawer.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.capgnawer.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.capgnawer.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.capgnawer.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.capgnawer.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.capgnawer.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -4556,10 +4560,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.loftstrider.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.loftstrider.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.loftstrider.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.loftstrider.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.loftstrider.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.loftstrider.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.loftstrider.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.loftstrider.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.loftstrider.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.loftstrider.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.loftstrider.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -5076,10 +5081,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.ripple-snail.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.ripple-snail.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.ripple-snail.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.ripple-snail.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.ripple-snail.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.ripple-snail.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.ripple-snail.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.ripple-snail.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.ripple-snail.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.ripple-snail.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.ripple-snail.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -5596,10 +5602,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.bellwing.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.bellwing.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.bellwing.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.bellwing.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.bellwing.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.bellwing.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.bellwing.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.bellwing.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.bellwing.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.bellwing.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.bellwing.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -6116,10 +6123,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.seedporter.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.seedporter.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.seedporter.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.seedporter.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.seedporter.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.seedporter.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.seedporter.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.seedporter.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.seedporter.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.seedporter.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.seedporter.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -6380,7 +6388,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.amphibious.graze_search_m` | (absent) | m | [0, inf) |  | - | placeholder | ... within this distance (in water at any hour, out of water in its roam hours) |
 | `fauna.founders.chorister.contact_height_fraction` | 0.5 | x body height | [0, inf) |  | - | placeholder, digest | the contact receptors' height |
 | `fauna.founders.chorister.mouth_reach_length_fraction` | 0.25 | x body length | [0, inf) | yes | - | placeholder, digest | the mouth's reach ahead of the footprint |
-| `fauna.founders.chorister.yield_by_food.*` | 0.5, 0.5, 0.5, 0.5 … (8 values) | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
+| `fauna.founders.chorister.yield_by_food.*` | 0.5, 0.5, 0.6, 0.5 … (8 values) | fraction | [0, 1] | 0.05–0.99 | - | placeholder | assimilation yield of one food class |
 | `fauna.founders.chorister.protein_digestibility.*` | 0.5, 0.7, 0.9, 0.65 … (8 values) | fraction | [0, 1] | 0.2–1 | B | placeholder | N-POOL: share of one food class's protein N absorbed into the pool (flesh 0.9, larvae 0.8, foliage 0.65 by Robbins et al. 1987; body.rs PROTEIN_DIGESTIBILITY) |
 | `fauna.founders.chorister.organ_structure_fraction` | 0.1 | fraction of body | [0, 1) |  | N | placeholder | sensor/organ share of structure |
 | `fauna.founders.chorister.flower_ambush_m` | 1.0 | m | [0, inf) |  | - | placeholder | MIMIC: holds an ambush this close to a flower |
@@ -6636,10 +6644,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.pack_radius_m` | 6.0 | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.chorister.pack.pack_size` | 4 | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.chorister.pack.den_cover_m` | 3.0 | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.chorister.pack.den_radius_m` | 4.0 | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.chorister.pack.den_radius_m` | 4.0 | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.chorister.pack.pup_feast_m` | 10.0 | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.chorister.pack.litter_size_max` | 4 | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.chorister.pack.litter_interval_s` | 21600.0 | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.chorister.pack.independence_age_s` | 21600.0 | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.chorister.pack.independence_age_s` | 21600.0 | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.chorister.pack.provision_reserve_fraction` | 0.6 | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.chorister.pack.provision_rate_per_s` | 0.01 | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.chorister.pack.provision_efficiency` | 0.7 | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -7156,10 +7165,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.colony.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.colony.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.colony.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.colony.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.colony.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.colony.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colony.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.colony.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.colony.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colony.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.colony.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |
@@ -7676,10 +7686,11 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.pack_radius_m` | (absent) | m | [0, inf) |  | - | decision | the size window sums the bodies of packmates within this |
 | `fauna.founders.colonist.pack.pack_size` | (absent) | adults | [0, inf) |  | - | decision | adults per pack at founding (the first is the breeder) |
 | `fauna.founders.colonist.pack.den_cover_m` | (absent) | m | [0, inf) |  | - | decision | a den has solid within this over its face |
-| `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; pups stay here, resting adults use rest_radius_m |
+| `fauna.founders.colonist.pack.den_radius_m` | (absent) | m | [0, inf) |  | - | decision | nursery/provisioning radius; resting adults use rest_radius_m |
+| `fauna.founders.colonist.pack.pup_feast_m` | (absent) | m | [0, inf) |  | - | placeholder | a hungry dependent pup may visit a carcass within this of its den while a grown packmate feeds there |
 | `fauna.founders.colonist.pack.litter_size_max` | (absent) | young | [0, inf) |  | - | decision | a litter is 2 up to this |
 | `fauna.founders.colonist.pack.litter_interval_s` | (absent) | s | [0, inf) |  | - | decision | the breeder's litters are at least this far apart |
-| `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike and stays at the den until this age |
+| `fauna.founders.colonist.pack.independence_age_s` | (absent) | s | [0, inf) |  | - | decision | a pup cannot strike until this age |
 | `fauna.founders.colonist.pack.provision_reserve_fraction` | (absent) | fraction of reserve cap | [0, 1] |  | - | decision | an adult at the den provisions a pup while its reserve is above this |
 | `fauna.founders.colonist.pack.provision_rate_per_s` | (absent) | org-units/s per unit giver body | [0, inf) |  | - | placeholder | the provisioning transfer |
 | `fauna.founders.colonist.pack.provision_efficiency` | (absent) | fraction | [0, 1] |  | - | decision | share of a transfer the pup receives; the rest is respired |

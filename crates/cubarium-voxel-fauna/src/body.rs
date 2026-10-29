@@ -870,15 +870,19 @@ pub struct Pack {
     pub pack_size: usize,
     /// A den is covered: solid within this over its face, metres. 3.
     pub den_cover_m: f64,
-    /// Nursery and provisioning radius around the den, metres; pups stay here. Adults
+    /// Nursery and provisioning radius around the den, metres. Adults
     /// resting or sleeping use the smaller `rest_radius_m`.
     pub den_radius_m: f64,
+    /// Metres from the den a hungry dependent pup may visit a carcass with a grown
+    /// packmate feeding there. Defaults to the founding territory radius (10 m).
+    #[serde(default = "pack_pup_feast_m")]
+    pub pup_feast_m: f64,
     /// Young in one litter: 2 up to this. 4.
     pub litter_size_max: u32,
     /// The breeder's litters are at least this far apart, seconds. 3 clock-days (the
     /// default day clock's 7,200 s day).
     pub litter_interval_s: f64,
-    /// A pup cannot strike and stays at the den until this age, seconds; then it joins the
+    /// A pup cannot strike until this age, seconds; then it joins the
     /// pack. 1 clock-day.
     pub independence_age_s: f64,
     /// An adult at the den passes reserve to the hungriest pup there while its reserve is
@@ -1201,6 +1205,10 @@ fn pack_route_reach_fraction() -> f64 {
     Pack::CHORISTER.route_reach_fraction
 }
 
+fn pack_pup_feast_m() -> f64 {
+    Pack::CHORISTER.pup_feast_m
+}
+
 impl Pack {
     /// **A litter by condition** (LIFE-HISTORY, [`Pack::litter_by_condition`]): a breeder at
     /// reserve fraction `r` has `1 + floor(c × litter_size_max)` young, at most
@@ -1219,6 +1227,7 @@ impl Pack {
         pack_size: 4,
         den_cover_m: 3.0,
         den_radius_m: 4.0,
+        pup_feast_m: 10.0,
         litter_size_max: 4,
         litter_interval_s: 3.0 * 7200.0,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
@@ -3266,9 +3275,16 @@ impl FounderPhysiology {
                     sleep_upkeep: SLEEP_UPKEEP,
                     // Meat: k 0.20, τ 300 s (Wrysk: one big meal every one or two days).
                     gut: Gut::of(0.20, 300.0),
-                    // The litter yield it was built on; LJ-GROW's conversion is the
-                    // lanternjaw's alone.
-                    yield_by_food: [LITTER_YIELD; crate::Food::COUNT],
+                    // VH-FEED: mammalian carnivores digest meat at about 0.85-0.9
+                    // (canine organic-matter digestibility ~0.86-0.92, J. Anim. Sci.
+                    // 2023, doi:10.1093/jas/skad268).
+                    // As in LJ-GROW, ~0.7 construction efficiency gives ~0.6.
+                    // Fresh kills and older carcasses both enter Food::Carrion.
+                    yield_by_food: {
+                        let mut y = [LITTER_YIELD; crate::Food::COUNT];
+                        y[crate::Food::Carrion.index()] = 0.6;
+                        y
+                    },
                     ..lj
                 }
             }

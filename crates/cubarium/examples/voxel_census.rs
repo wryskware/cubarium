@@ -1173,6 +1173,7 @@ fn run(
         VitalsLog::new(dir, *options, sim, minute0, total_ticks / TICKS_PER_MIN, timing.segment_kind)
             .unwrap_or_else(|e| panic!("vitals readouts in {dir}: {e}"))
     });
+    let mut pup_feeds = timing.vitals.as_ref().map(|(dir, _)| PupFeeds::new(dir, sim));
     let mut vitals_time = std::time::Duration::ZERO;
     let first_tick = tick;
     let mut steer_log = SteerLog::from_env(sim);
@@ -1194,7 +1195,9 @@ fn run(
             sim.fauna_mut().set_census_readout(true);
         }
         let stepped = std::time::Instant::now();
+        if let Some(p) = pup_feeds.as_mut() { p.before(sim); }
         sim.step();
+        if let Some(p) = pup_feeds.as_mut() { p.after(sim, tick + 1); }
         if let Some(t) = tick_log.as_mut() {
             t.tick(stepped.elapsed().as_secs_f64() * 1e3, sim);
         }
@@ -4598,5 +4601,62 @@ mod session_summary_tests {
             paced_ticks_by_founder, paused_ticks_by_founder);
         assert_eq!(rhythm_lines(&previous.fauna(&continuation)), rhythm_lines(&l));
         assert_ne!(rhythm_lines(&continuation), rhythm_lines(&l));
+    }
+}
+
+// VH-FEED diagnostics only: dependent pups standing on their pack's recorded kill face.
+// Visit onsets and positive stomach changes use every tick; no rule reads these records.
+struct PupFeeds {
+    out: std::io::BufWriter<std::fs::File>,
+    before: std::collections::BTreeMap<u64, f64>,
+    at: std::collections::BTreeMap<u64, cubarium_voxel_flora::Site>,
+    minute: std::collections::BTreeMap<u64, (u64, u64, f64)>,
+}
+
+impl PupFeeds {
+    fn new(dir: &str, sim: &Sim) -> Self {
+        use std::io::Write;
+        let path = std::path::Path::new(dir).join("pup_feeds.csv");
+        // Each process is a separate A/B stage; a resumed process appends its own segment.
+        let header = !path.exists();
+        let mut out = std::io::BufWriter::new(std::fs::OpenOptions::new().create(true).append(true).open(path).expect("pup feeds"));
+        if header { writeln!(out, "minute,pup,pack,visit,intake_carrion").unwrap(); }
+        let mut result = Self { out, before: Default::default(), at: Default::default(), minute: Default::default() };
+        result.before(sim);
+        result
+    }
+    fn before(&mut self, sim: &Sim) {
+        self.before.clear();
+        for a in sim.fauna().view().animals {
+            if a.pack.is_some_and(|m| m.pup) {
+                self.before.insert(a.id, a.stomach.pools[cubarium_voxel_fauna::Food::Carrion.index()].organic);
+            }
+        }
+    }
+    fn after(&mut self, sim: &Sim, tick: u64) {
+        use std::io::Write;
+        let fauna = sim.fauna();
+        let mut here = std::collections::BTreeMap::new();
+        for a in fauna.view().animals {
+            let Some(m) = a.pack.filter(|m| m.pup) else { continue };
+            let kill = fauna.packs().iter().find(|p| p.id == m.pack).and_then(|p| p.feast);
+            let at = kill == Some(a.site);
+            let visit = at && self.at.get(&a.id) != Some(&a.site);
+            if at { here.insert(a.id, a.site); }
+            let stomach = a.stomach.pools[cubarium_voxel_fauna::Food::Carrion.index()].organic;
+            let intake = self.before.get(&a.id).map_or(0.0, |old| (stomach - old).max(0.0));
+            if visit || intake > 0.0 {
+                let row = self.minute.entry(a.id).or_insert((m.pack, 0, 0.0));
+                row.1 += u64::from(visit);
+                row.2 += intake;
+            }
+        }
+        self.at = here;
+        if tick % TICKS_PER_MIN == 0 {
+            for (id, (pack, visits, intake)) in std::mem::take(&mut self.minute) {
+                writeln!(self.out, "{:.6},{},{},{},{:.9}", tick as f64 / TICKS_PER_MIN as f64, id, pack, visits, intake).unwrap();
+            }
+            self.out.flush().unwrap();
+        }
     }
 }

@@ -20,6 +20,9 @@ use cubarium_voxel_flora::{Flora, FloraConfig, Site};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
+#[path = "vh_feed_independent_tests.rs"]
+mod vh_feed_independent_tests;
+
 const C: Founder = Founder::Chorister;
 const V: f64 = 0.5;
 const FLOOR: u32 = 2;
@@ -630,4 +633,79 @@ fn a_pup_reaches_a_feast_across_the_ring_seam_by_a_dry_detour() {
         assert!(walk.stood.iter().any(|s| s.z < 3), "{what}: fixture: it went by the dry rows round the seam water");
         assert!(walk.stood.iter().all(|s| s.x <= 4 || s.x >= 35), "{what}: the pup wandered the long way round the ring: {:?}", walk.stood);
     }
+}
+
+// VH-FEED: explicit 4 m nursery, 10 m feast range, kill 8 m from the den.
+fn vh_feed_scene(feast_x: u32, escort: bool) -> (World, Flora, Fauna, u64, Site) {
+    let den = site(3, 6);
+    let feast = site(feast_x, 6);
+    let (world, flora, mut fauna, pup, _, _) = feast_scene(true, den, den, feast);
+    let pk = Arc::make_mut(&mut fauna.config).founders[C.index()].pack.as_mut().unwrap();
+    pk.den_radius_m = 4.0;
+    pk.pup_feast_m = 10.0;
+    let adult = fauna.animals().iter().find(|a| a.pack.is_some_and(|m| !m.pup)).unwrap().id;
+    put(&mut fauna, adult, if escort { feast } else { den });
+    fauna.body_mut(adult).founder_state.held = crate::controller::Actions { forward: 0.0, turn: 0.0, feed: 1.0 };
+    let b = body(&fauna, adult);
+    // Explicit sight input: the fixture tests the feeding rule, not the sense pass.
+    let tick = fauna.tick;
+    fauna.side_mut(|side| {
+        let percept = side.percepts.entry(pup).or_default();
+        percept.n = 1;
+        percept.tracks[0] = crate::perception::Track {
+            known: true, id: adult, modes: crate::perception::SIGHT, tick,
+            x: b.pose.x, z: b.pose.z, ..Default::default()
+        };
+    });
+    fauna.body_mut(pup).eating = true;
+    (world, flora, fauna, pup, feast)
+}
+
+fn vh_feed_act(world: &World, flora: &Flora, fauna: &mut Fauna, pup: u64) -> crate::controller::Actions {
+    let i = fauna.animals().iter().position(|a| a.id == pup).unwrap();
+    fauna.lane(|cx| crate::pack::steer(cx, i, &world.view(), &flora.view(), false, 1.0, crate::controller::Actions::REST, None)).unwrap()
+}
+
+#[test]
+fn vh_feed_hungry_pup_follows_feeding_adult_eight_metres_out() {
+    let (world, flora, mut fauna, pup, feast) = vh_feed_scene(19, true);
+    Arc::make_mut(&mut fauna.config).hunt.carcass_scan_m = 1.0;
+    let act = vh_feed_act(&world, &flora, &mut fauna, pup);
+    assert!(act.forward > 0.0 && act.feed > 0.0, "walk to the escorted kill");
+    put(&mut fauna, pup, feast);
+    let act = vh_feed_act(&world, &flora, &mut fauna, pup);
+    assert_eq!(act.forward, 0.0);
+    assert!(act.feed > 0.0, "eat on arrival");
+}
+
+#[test]
+fn vh_feed_no_grown_member_at_kill_stays_home() {
+    let (world, flora, mut fauna, pup, _) = vh_feed_scene(19, false);
+    assert_eq!(vh_feed_act(&world, &flora, &mut fauna, pup).forward, 0.0);
+}
+
+#[test]
+fn vh_feed_beyond_feast_range_stays_home() {
+    let (world, flora, mut fauna, pup, _) = vh_feed_scene(19, true);
+    Arc::make_mut(&mut fauna.config).founders[C.index()].pack.as_mut().unwrap().pup_feast_m = 7.0;
+    assert_eq!(vh_feed_act(&world, &flora, &mut fauna, pup).forward, 0.0);
+}
+
+#[test]
+fn vh_feed_sated_pup_walks_home() {
+    let (world, flora, mut fauna, pup, feast) = vh_feed_scene(19, true);
+    put(&mut fauna, pup, feast);
+    fauna.body_mut(pup).eating = false;
+    // Face the den: the first action can then walk rather than turn in place.
+    fauna.body_mut(pup).pose.heading_rad = -FRAC_PI_2;
+    let act = vh_feed_act(&world, &flora, &mut fauna, pup);
+    assert!(act.forward > 0.0);
+    assert_eq!(act.feed, 0.0);
+}
+
+#[test]
+fn vh_feed_den_radius_still_needs_no_escort() {
+    let (world, flora, mut fauna, pup, _) = vh_feed_scene(9, false);
+    Arc::make_mut(&mut fauna.config).founders[C.index()].pack.as_mut().unwrap().pup_feast_m = 0.0;
+    assert!(vh_feed_act(&world, &flora, &mut fauna, pup).forward > 0.0);
 }

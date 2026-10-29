@@ -1765,6 +1765,27 @@ fn label(fauna: &mut crate::live::Cx<'_>, id: u64, name: &'static str, subject: 
     teach(fauna, id, name, name, subject, 0);
 }
 
+/// A feeding adult the pup can see is its cue and escort. Read the frozen bodies,
+/// never the bookkeeping feast or another hound's private target memory.
+fn pup_feasts(fauna: &(impl crate::live::AsSee + ?Sized), a: &Animal, view: &VoxelView<'_>, fv: &FloraView<'_>) -> Vec<Site> {
+    let see = fauna.see();
+    let Some(member) = a.pack else { return Vec::new() };
+    let lost = a.founder.map_or(0.0, |f| see.config.founder(f).intent.subject_lost_s);
+    see.percept(a.id).map_or_else(Vec::new, |p| p.tracks().iter().filter_map(|t| {
+        if !t.known || t.modes & SIGHT == 0 || age_s(t, see.tick) > lost {
+            return None;
+        }
+        let b = see.animal_by_id(t.id)?;
+        if b.id == a.id || !b.pack.is_some_and(|m| m.pack == member.pack && !m.pup)
+            || b.founder_state.held.feed <= 0.0 {
+            return None;
+        }
+        let geometry = see.config.founder(b.founder?).body_at(b.body);
+        let cols = crate::body::mouth_columns(view, &b.pose, &geometry);
+        crate::body::mouth_pool_site(fv, &cols, b.site.y, crate::Food::Carrion).map(|(s, _)| s)
+    }).collect())
+}
+
 /// **The Veilhound's tactic** (module note) for pack body `i`, over its own heuristic's
 /// `held` actions. `None` leaves them.
 #[allow(clippy::too_many_arguments)]
@@ -1808,12 +1829,18 @@ pub(crate) fn tactic(
         (dx * dx + dz * dz).sqrt() <= pk.den_radius_m
     };
 
-    // A pup: at a carcass it senses within the den radius when hungry, else at the den.
+    // A hungry pup keeps its den-radius path, or follows a visible feeding adult out.
     if m.pup {
         label(fauna, id, "den", Subject::None);
         if a.eating {
             crate::perception::refresh(fauna, i, view, fv, None, crate::perception::Want { carcasses: true, ..Default::default() });
-            let near = fauna.percept(id).and_then(|p| p.carcass_sites().filter(|&s| in_den(s) && feast_left(s)).min_by(|p, q| {
+            // Seeing an adult feed reveals that carcass even beyond the pup's own scan.
+            let escorted = pup_feasts(fauna, &a, view, fv);
+            let near = fauna.percept(id).and_then(|p| p.carcass_sites().chain(escorted.iter().copied()).filter(|&s| {
+                let (x, z) = centre(s, v);
+                let (dx, dz) = ring.delta((dcx, dcz), (x, z));
+                feast_left(s) && (in_den(s) || ((dx * dx + dz * dz).sqrt() <= pk.pup_feast_m && escorted.contains(&s)))
+            }).min_by(|p, q| {
                 let (px, pz) = centre(*p, v);
                 let (qx, qz) = centre(*q, v);
                 distance(&a, px, pz, ring).total_cmp(&distance(&a, qx, qz, ring)).then(p.cmp(q))
