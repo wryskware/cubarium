@@ -13,6 +13,10 @@ A task of several instances (instance_groups: one group index per instance) is c
 the union of its instances' groups, and LABD_INSTANCE_CPUS tells its launcher where each
 instance goes: one CPU list per instance, `;`-separated (scripts/studies/batch.py pins each
 child world to one of them).
+
+rc.json and pid.json carry `boot_id`, the host's /proc/sys/kernel/random/boot_id while the task
+ran: labd's poll reads the current one, so a run killed by its host's shutdown or reboot is told
+from one killed on a host that stayed up (daemon.py `shutdown_kill`).
 """
 
 import importlib.util
@@ -26,6 +30,7 @@ import sys
 import threading
 import time
 
+BOOT_ID = "/proc/sys/kernel/random/boot_id"
 DISPLAY_VARS = ("DISPLAY", "WAYLAND_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE", "XAUTHORITY")
 
 
@@ -33,6 +38,13 @@ def atomic(path, text):
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(text)
     temporary.replace(path)
+
+
+def boot_id(path=BOOT_ID):
+    try:
+        return Path(path).read_text().strip() or None
+    except OSError:
+        return None
 
 
 def host_groups(spec):
@@ -184,6 +196,7 @@ def main():
     lab.mkdir(parents=True, exist_ok=True)
     rc_path = lab / "rc.json"
     rc_path.unlink(missing_ok=True)
+    boot = boot_id()
     (lab / "gpu-failure.json").unlink(missing_ok=True)
     (lab / "released.json").unlink(missing_ok=True)   # hosts.RELEASE_FILE: a new attempt starts with none
     log = (lab / "wrap.log").open("a")
@@ -230,9 +243,9 @@ def main():
                                      stdout=out, stderr=err, preexec_fn=prepare, start_new_session=True)
         except OSError as error:
             err.write(f"labd: cannot start {argv[0]}: {error}\n".encode())
-            atomic(rc_path, json.dumps(dict(rc=127, ended=time.time(), error=str(error))))
+            atomic(rc_path, json.dumps(dict(rc=127, ended=time.time(), error=str(error), boot_id=boot)))
             return 127
-        atomic(lab / "pid.json", json.dumps(dict(wrapper=os.getpid(), child=child.pid)))
+        atomic(lab / "pid.json", json.dumps(dict(wrapper=os.getpid(), child=child.pid, boot_id=boot)))
         log.write(f"started pid {child.pid} cpus={sorted(cpus) if cpus else 'inherited'} idle={bool(spec.get('idle'))}\n")
         log.flush()
 
@@ -264,7 +277,7 @@ def main():
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)   # the child and every descendant it reaped
     atomic(rc_path, json.dumps(dict(rc=rc, ended=time.time(), cancelled=bool(cancelled),
                                     mem_peak_gb=round(peak[0], 2),
-                                    cpu_s=round(usage.ru_utime + usage.ru_stime, 2))))
+                                    cpu_s=round(usage.ru_utime + usage.ru_stime, 2), boot_id=boot)))
     log.write(f"ended rc={rc} mem_peak_gb={peak[0]:.2f}\n")
     log.close()
     return 0 if rc == 0 else min(abs(rc), 255) or 1

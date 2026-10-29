@@ -15,7 +15,7 @@ outliers suppressed is not a safe admission bound. So there are two numbers, nev
   earned: live rows only, the most specific key on the same host, never for build, cargo-test or
   prebuild work (their length hinges on cache state the record lacks), at least
   `learn_bound_min_samples` clean samples, set at their maximum times `learn_bound_margin`. A new
-  clean sample above it, or a censored run (spot loss, tail move, lost, limit, cancelled,
+  clean sample above it, or a censored run (spot loss, host reboot, tail move, lost, limit, cancelled,
   stopped early, timeout) whose active time exceeds it, raises it at once to that time times
   the margin and resets confidence: it comes down only once that many new clean samples exist,
   to their maximum times the margin. High samples are never suppressed for the bound.
@@ -64,7 +64,7 @@ NO_BOUND_KINDS = ("build", "cargo-test")
 NO_BOUND_PROGRAMS = ("cargo", "snaprun.py")   # build work under another kind's name
 SEED_ARGS = ("seed", "seeds", "seed_list")
 LENGTH_ARGS = ("_pos", "hours", "minutes", "sim_minutes", "total_minutes")
-CENSORED = ("spot-loss", "tail-move", "lost", "limit", "cancelled", "stopped-early")
+CENSORED = ("spot-loss", "host-reboot", "tail-move", "lost", "limit", "cancelled", "stopped-early")
 TIMEOUT = re.compile(r"\btime(d)?[ -]?out\b|\btimeout_h\b", re.I)
 USABLE = ("key@host", "key", "stem")   # eta levels used for ends; "kind" is a hint only
 

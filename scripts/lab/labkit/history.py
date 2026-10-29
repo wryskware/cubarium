@@ -42,7 +42,8 @@ from .census_resume import latest_checkpoint
 from .core import Task
 from .preempt import frozen_seconds, live_of, paused_seconds
 
-OUTCOMES = ("done", "failed", "cancelled", "stopped-early", "spot-loss", "tail-move", "limit", "lost")
+OUTCOMES = ("done", "failed", "cancelled", "stopped-early", "spot-loss", "host-reboot", "tail-move", "limit",
+            "lost")
 WAIT_CLASSES = ("reserved", "outside load", "build slot", "gpu", "upload slot", "memory", "paused", "phase",
                 "input", "preempt", "host barred", "other")
 WAIT_FLUSH_S = 60
@@ -360,6 +361,8 @@ class History:
                 return "spot-loss", reason
             if reason.startswith("requeued: EC2 tail move"):
                 return "tail-move", reason
+            if reason.startswith("requeued: host-reboot"):
+                return "host-reboot", reason
         return ("failed" if state == "stalled" else "lost"), reason
 
     def sweep(self, job_id=None, name=None):
@@ -562,6 +565,7 @@ def replay_rows(records, boundary, tasks=None, jobs=None, arch_of=None):
         elif event == "requeued" and key in open_:
             reason = record.get("reason") or ""
             outcome = ("spot-loss" if reason.startswith("spot loss") else
+                       "host-reboot" if reason.startswith("host-reboot") else
                        "tail-move" if reason.startswith("EC2 tail move") else "lost")
             end(key, outcome, record, f"requeued: {reason}", "pending")
         elif event == "band-stopped" and key in open_:
