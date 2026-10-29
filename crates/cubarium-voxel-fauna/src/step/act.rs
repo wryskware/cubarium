@@ -805,6 +805,24 @@ fn flyer_motion_in(
         };
     }
 
+    let cruise = manifest.cruise_m_per_s;
+    // The tick's motion of a pose through the air (step 4's): the turn, the foliage's
+    // drag, then `forward` and `lift` against what is there.
+    let motion = |pose: &mut crate::Pose, body: f64| {
+        pose.heading_rad = (pose.heading_rad + turn * manifest.yaw_cap_rad_per_s * DT).rem_euclid(std::f64::consts::TAU);
+        let slow = if flight::inside_foliage(view, &fv, shape, pose.x, pose.z, pose.y_m) {
+            flight.foliage_speed_factor
+        } else {
+            1.0
+        };
+        let distance = forward * speed * cruise * slow * DT;
+        let dy = lift * climb * cruise * DT;
+        flight::float_on_water(view, shape, pose);
+        // STILL-REST-2: a body in the rock is first put clear of it.
+        flight::free_from_rock(view, &phys, &flight, body, pose);
+        flight::move_through_air(view, &fv, shape, flight.band_max_m, puddle, pose, distance, dy)
+    };
+
     // 3. Perched.
     if mode == MobilityMode::Perched {
         let kind = o.me.mobility.perch.map_or(PerchKind::Face, |p| p.kind);
@@ -812,7 +830,20 @@ fn flyer_motion_in(
             PerchKind::Underside => lift < 0.0 || forward > 0.0,
             _ => lift > 0.0 || forward > 0.0,
         };
-        if wants && !grounded && can_pay(&o.me) {
+        // BW-STARVE-FIX: a takeoff whose own tick's motion is refused and sets it back down
+        // on the perch it left, where it was, leaves nothing: it is not taken (nor paid).
+        // Held orders forward and up under a crown it hangs from, with the way ahead
+        // blocked, rose it back onto the same underside every tick, each tick a paid
+        // takeoff, and the same forward and down on a face against a wall: some starved.
+        let stays = |a: &Animal| {
+            let mut pose = a.pose;
+            let m = motion(&mut pose, a.body);
+            m.landed.is_some()
+                && m.landed == a.mobility.perch
+                && m.distance_m < flight::STILL_M
+                && (pose.y_m - a.pose.y_m).abs() <= flight::PERCH_SLACK_M
+        };
+        if wants && !grounded && can_pay(&o.me) && !stays(&o.me) {
             flyer_takeoff(o, takeoff_cost);
         } else {
             let a = &mut o.me;
@@ -851,22 +882,10 @@ fn flyer_motion_in(
         motor_paid += paid;
         motor_body += body;
     }
-    let cruise = manifest.cruise_m_per_s;
     let moved = {
         let a = &mut o.me;
-        a.pose.heading_rad = (a.pose.heading_rad + turn * manifest.yaw_cap_rad_per_s * DT)
-            .rem_euclid(std::f64::consts::TAU);
-        let slow = if flight::inside_foliage(view, &fv, shape, a.pose.x, a.pose.z, a.pose.y_m) {
-            flight.foliage_speed_factor
-        } else {
-            1.0
-        };
-        let distance = forward * speed * cruise * slow * DT;
-        let dy = lift * climb * cruise * DT;
-        flight::float_on_water(view, shape, &mut a.pose);
-        // STILL-REST-2: a body in the rock is first put clear of it.
-        flight::free_from_rock(view, &phys, &flight, a.body, &mut a.pose);
-        let moved = flight::move_through_air(view, &fv, shape, flight.band_max_m, puddle, &mut a.pose, distance, dy);
+        let body = a.body;
+        let moved = motion(&mut a.pose, body);
         if let Some(site) = flight::support_below(view, a.pose.x, a.pose.z, a.pose.y_m) {
             a.site = site;
         }

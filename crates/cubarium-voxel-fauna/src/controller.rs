@@ -1552,6 +1552,10 @@ pub struct HoverSip {
     last: Actions,
     /// What the last decision was for (HUNGRY-SEARCH, [`Controller::seek`]).
     seek: Seek,
+    /// It has hung from an underside here and not flown on since (BW-STARVE-FIX): cover
+    /// is overhead though `Air.overhead` reads clear (it sees solids, not a crown's
+    /// foliage layer), so a blocked climb would only hang it there again.
+    roofed: bool,
     cfg: TeacherConfig,
 }
 
@@ -1576,6 +1580,7 @@ impl HoverSip {
             since: 0,
             last: Actions::REST,
             seek: Seek::Unknown,
+            roofed: false,
             cfg,
         }
     }
@@ -1636,6 +1641,11 @@ impl Controller for HoverSip {
             }
         };
 
+        // Hanging from an underside, it knows there is cover overhead, whatever
+        // `overhead` reads (BW-STARVE-FIX).
+        if hanging {
+            self.roofed = true;
+        }
         // A bloom at the mouth: sip.
         self.seek = Seek::Unknown;
         if taste > cfg.feed_gate && !self.resting {
@@ -1688,7 +1698,14 @@ impl Controller for HoverSip {
         // flyer whose band clears it (bellwing-finding item 1: turning away from every
         // one held the bellwings to the low strip, under flowers on the terraces).
         let blocked = delivery < cfg.motor_refused;
-        if blocked && altitude < 1.0 - BAND_TOP_TOLERANCE && overhead >= cfg.bellwing_roost_ceiling {
+        // Flown on (forward asked for and given): the cover it hung from is behind it.
+        if !blocked && self.last.forward > 0.0 {
+            self.roofed = false;
+        }
+        // BW-STARVE-FIX: cover it has hung from blocks the climb as cover it reads does —
+        // a body blocked under a crown climbed onto its underside, dropped, was blocked
+        // again and climbed again, a paid takeoff every cycle, in place until it starved.
+        if blocked && altitude < 1.0 - BAND_TOP_TOLERANCE && overhead >= cfg.bellwing_roost_ceiling && !self.roofed {
             self.escape = 0;
             self.seek = Seek::Obstacle;
             return self.act(cfg.bellwing_wander_forward, 0.0, 0.0, 1.0);
@@ -1728,6 +1745,7 @@ impl Controller for HoverSip {
         self.since = 0;
         self.last = Actions::REST;
         self.seek = Seek::Unknown;
+        self.roofed = false;
     }
 
     fn layer(&self) -> Layer {
