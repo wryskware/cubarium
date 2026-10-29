@@ -1143,11 +1143,12 @@ impl SipKind {
     }
 }
 
-/// The ledger index of a sip at `bloom` ([`SipKind`]): a stand by its species.
-pub(crate) fn sip_kind(fv: &cubarium_voxel_flora::FloraView<'_>, bloom: Bloom) -> usize {
+/// The ledger index of a sip at `bloom` ([`SipKind`]): a stand by its species, the stand in
+/// `place` on its face.
+pub(crate) fn sip_kind(fv: &cubarium_voxel_flora::FloraView<'_>, bloom: Bloom, place: cubarium_voxel_flora::FaceLayer) -> usize {
     let kind = match bloom {
         Bloom::Vine(_) => SipKind::Vine,
-        Bloom::Stand(site) => match fv.stand_at(site).map(|s| s.species) {
+        Bloom::Stand(site) => match fv.stand_in(site, place).map(|s| s.species) {
             Some(cubarium_voxel_flora::Species::Bloomcrown) => SipKind::Bloomcrown,
             Some(cubarium_voxel_flora::Species::Lanternberry) => SipKind::Lanternberry,
             _ => SipKind::OtherStand,
@@ -2109,8 +2110,9 @@ pub struct Reproduction {
     /// distance, faces within one step of its own height).
     #[serde(default = "default_nest_seek_m")]
     pub nest_seek_m: f64,
-    /// Seconds a body walking off a crowded nest keeps its goal before giving up (its walk
-    /// blocked, or the face never reached); it then waits out its retry.
+    /// Seconds a body walking off a crowded nest — or a vine nester flying to a nest face
+    /// (STILL-REST-3) — keeps its goal before giving up (its way blocked, or the face never
+    /// reached); it then waits out its retry.
     #[serde(default = "default_nest_seek_give_up_s")]
     pub nest_seek_give_up_s: f64,
     /// **A full clutch first** (the capgnawer package, 2026-10-05), seconds: with a clutch

@@ -962,7 +962,7 @@ pub(super) fn flyer_sip(
     let founder = fauna.animals[i].founder.expect("a founder body");
     let reach = shape.r + phys.body_at(fauna.animals[i].body).mouth_reach_m;
     let p = crate::flight::mouth_point(&fauna.animals[i], shape);
-    let Some((bloom, stock)) = crate::flight::bloom_in_reach(view, &flora.view(), p, reach) else {
+    let Some((bloom, stock, place)) = crate::flight::sip_in_reach(view, &flora.view(), p, reach) else {
         fauna.ledger_mut().sip_misses_by_founder[founder.index()] += 1;
         return false;
     };
@@ -984,9 +984,9 @@ pub(super) fn flyer_sip(
     };
     // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
     // nothing still is the species it was).
-    let kind = crate::sip_kind(&flora.view(), bloom);
+    let kind = crate::sip_kind(&flora.view(), bloom, place);
     let taken = match bloom {
-        crate::Bloom::Stand(site) => flora.take_stand_nectar(site, bite),
+        crate::Bloom::Stand(site) => flora.take_stand_nectar_in(site, place, bite),
         crate::Bloom::Vine(_) => flora.take_nectar_patch(&sipped, bite),
     };
     let Some(taken) = taken else {
@@ -1018,7 +1018,7 @@ pub(super) fn flyer_sip(
     if fauna.animals[i].last_bloom != Some(named) {
         match bloom {
             crate::Bloom::Stand(site) => {
-                flora.visit_stand(site);
+                flora.visit_stand_in(site, place);
             }
             crate::Bloom::Vine(face) => {
                 let fv = flora.view();

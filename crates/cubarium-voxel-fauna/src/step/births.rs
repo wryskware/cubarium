@@ -1200,25 +1200,58 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     let flight = phys.flight?;
     let sc = body::effective_config(&fauna.config, &a);
     let rule = sc.reproduction;
+    // STILL-REST-3: the flight's clock runs only while it flies to a nest; any other answer
+    // ends it.
+    let not_flying = |fauna: &mut crate::own::Own<'_>| {
+        if crate::own::side!(fauna, nest_flights).contains() {
+            crate::own::side!(fauna, nest_flights).delete();
+        }
+    };
     if !trip_ready(&rule, &a.reproduction, a.reserve, sc.reserve_of(a.body)) {
+        not_flying(fauna);
         return None;
     }
     // LARVA: to the host its clutch's draw names (else the other kind), and hold there.
     let t = if phys.larva.is_some() {
-        match larva_goal(fauna, i, view, flora)? {
-            LarvaGoal::Here(_) => {
+        match larva_goal(fauna, i, view, flora) {
+            Some(LarvaGoal::Here(_)) => {
+                not_flying(fauna);
                 claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
-            LarvaGoal::Fly(t) => t,
+            Some(LarvaGoal::Fly(t)) => t,
+            None => {
+                not_flying(fauna);
+                return None;
+            }
         }
     } else {
         if vine_egg_site(fauna, i, view, flora, sc.body_min).is_some() && !nest_crowded(fauna, i, view, &rule) {
+            not_flying(fauna);
             claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
             return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
         }
-        nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true)?
+        match nest_target(fauna, i, view, &flora.view(), flight.nest_search_m.max(0.0), |_| true) {
+            Some(t) => t,
+            None => {
+                not_flying(fauna);
+                return None;
+            }
+        }
     };
+    // STILL-REST-3: a flight to a nest not ended by a clutch (or a hold at a nest site)
+    // within its lineage's `nest_seek_give_up_s` is given up, as a walk off a crowded nest
+    // is: it waits out its retry, its own steering feeding it. A starving bellwing flying at a
+    // vine face behind a wall, or out of its band's reach, pressed there (or hung at a flower
+    // the light held it to, its sip held off by this reflex) until it died.
+    let tick = fauna.tick;
+    let since = *crate::own::side!(fauna, nest_flights).entry_with(|| tick);
+    if tick.saturating_sub(since) >= rule.nest_seek_give_up_ticks() {
+        not_flying(fauna);
+        fauna.me.reproduction.retry_ticks = rule.retry_ticks();
+        fauna.claim(move |f| f.nest_seek_tally[founder.index()].give_ups += 1);
+        return None;
+    }
     let _v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_searches_by_founder[founder.index()] += 1);

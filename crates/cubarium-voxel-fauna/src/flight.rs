@@ -18,7 +18,7 @@
 //!   solid overhang's) it rises into.
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{Face as VineFace, FaceDir, FloraView, Site, SpurPhase, StandLayer};
+use cubarium_voxel_flora::{Face as VineFace, FaceDir, FaceLayer, FloraView, Site, SpurPhase, StandLayer};
 
 use crate::{Animal, Bloom, ConeHit, Flight, FounderPhysiology, MobilityMode, Perch, PerchAnchor, PerchKind, surface_m};
 
@@ -1181,6 +1181,16 @@ fn bloom_layer(fv: &FloraView<'_>, stand: &cubarium_voxel_flora::Stand) -> Optio
 /// top foliage layer) holding nectar, or a latticevine face in flower holding nectar and
 /// facing `p`. `(the bloom, its nectar stock)`; a stand wins a tie.
 pub(crate) fn bloom_in_reach(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<(Bloom, f64)> {
+    sip_in_reach(view, fv, p, reach).map(|(b, n, _)| (b, n))
+}
+
+/// [`bloom_in_reach`] with the place on its face of the stand it found
+/// (`FaceLayer::Plant` for a vine bloom): a face may hold a bloomcrown beneath its top plant
+/// (`FaceLayer::Under`), and the sip takes from, and visits, the stand the mouth found.
+/// STILL-REST-3: the sip looked up the face's top plant, so a bellwing at an understorey
+/// bloomcrown's flowers under a springturf sward tasted nectar it could never take, and
+/// hovered there sipping nothing until it starved.
+pub(crate) fn sip_in_reach(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<(Bloom, f64, FaceLayer)> {
     match bloom_candidates(view, fv, p, reach) {
         Some(near) => bloom_in_reach_among(view, fv, p, reach, near.into_iter().map(|i| &fv.stands[i as usize])),
         None => bloom_in_reach_among(view, fv, p, reach, fv.stands.iter()),
@@ -1212,14 +1222,14 @@ fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
 
 #[cfg(test)]
 pub(crate) fn bloom_in_reach_scan(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64) -> Option<(Bloom, f64)> {
-    bloom_in_reach_among(view, fv, p, reach, fv.stands.iter())
+    bloom_in_reach_among(view, fv, p, reach, fv.stands.iter()).map(|(b, n, _)| (b, n))
 }
 
-fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(Bloom, f64)> {
+fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64), reach: f64, stands: impl Iterator<Item = &'a cubarium_voxel_flora::Stand>) -> Option<(Bloom, f64, FaceLayer)> {
     let c = view.config;
     let v = c.voxel_m;
     let wrap_m = c.wrap_m();
-    let mut best: Option<(f64, Bloom, f64)> = None;
+    let mut best: Option<(f64, Bloom, f64, FaceLayer)> = None;
     for stand in stands.filter(|s| s.nectar > 0.0) {
         let sx = (f64::from(stand.site.x) + 0.5) * v;
         let sz = (f64::from(stand.site.z) + 0.5) * v;
@@ -1244,7 +1254,7 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
                 let bz = oz + ddz as f64 * v;
                 let d = box_distance(p, (bx, bx + v), y, (bz, bz + v));
                 if d <= reach && best.as_ref().is_none_or(|b| d < b.0) {
-                    best = Some((d, Bloom::Stand(stand.site), stand.nectar));
+                    best = Some((d, Bloom::Stand(stand.site), stand.nectar, stand.place));
                 }
             }
         }
@@ -1253,10 +1263,10 @@ fn bloom_in_reach_among<'a>(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f
     // so the stock it reads is their sum, named by the nearest.
     if let Some((face, d, total)) = vine_patch_stock(view, fv, p, reach, SpurPhase::Flower) {
         if best.as_ref().is_none_or(|b| d < b.0) {
-            best = Some((d, Bloom::Vine(face), total));
+            best = Some((d, Bloom::Vine(face), total, FaceLayer::Plant));
         }
     }
-    best.map(|(_, b, n)| (b, n))
+    best.map(|(_, b, n, place)| (b, n, place))
 }
 
 /// Every nectar-holding stand's flower head as a fan reads it, `(x, z, cell layer,
