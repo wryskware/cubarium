@@ -92,6 +92,21 @@ def frozen_seconds(row, now):
     return total
 
 
+def operator_estimate(row):
+    """`lab estimate`'s record for this attempt (live "estimate": at, left_h, frozen_s), or None."""
+    estimate = live_of(row).get("estimate")
+    return estimate if isinstance(estimate, dict) and estimate.get("left_h") else None
+
+
+def operator_end(row, now):
+    """The end `lab estimate` set: its time plus left_h, plus any frozen time since; None if unset."""
+    estimate = operator_estimate(row)
+    if estimate is None:
+        return None
+    frozen = max(0.0, frozen_seconds(row, now) - float(estimate.get("frozen_s") or 0))
+    return float(estimate["at"]) + float(estimate["left_h"]) * 3600 + frozen
+
+
 def own_threads(rows, now, decay_s=60.0):
     """labd's threads as a loadavg sees them: a frozen or stopped task is not runnable, but the
     1-minute load average forgets it only gradually, so a fresh freeze still counts, decaying."""

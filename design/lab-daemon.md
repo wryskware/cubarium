@@ -327,6 +327,8 @@ With `external_load`, the load labd does not own (loadavg minus labd's threads) 
 charged too: on the local host every tick, on a remote host at each probe. A task that
 cannot fit on any host even when idle aborts its job at plan time. Otherwise it waits
 (priority, then FIFO, with backfill).
+A running task past its finish estimate is planned to end `overdue_grace_min` from now, sliding each
+pass; `lab estimate JOB[/TASK] --left H` sets its end instead (scripts/lab/README.md, Scheduling).
 Among eligible hosts that fit, prefer the most free threads: usable threads minus all
 running labd tasks and external load. Eligible means the host has what the task needs (tools such
 as nextest, local files, the GPU, one machine for a timing job; `scripts/lab/README.md`, Needs, not
