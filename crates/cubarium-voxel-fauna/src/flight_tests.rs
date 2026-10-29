@@ -47,6 +47,8 @@ use crate::{
 mod tall_air_indep;
 #[path = "underside_loop_tests.rs"]
 mod underside_loop;
+#[path = "understorey_perch_tests.rs"]
+mod understorey_perch;
 
 const V: f64 = 0.25;
 const BW: Founder = Founder::Bellwing;
