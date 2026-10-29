@@ -745,6 +745,8 @@ def cmd_history(args, paths):
         rows = [r for r in rows if r["kind"] == args.kind]
     if getattr(args, "learned", False):
         return learned_report(store, paths, args)
+    if getattr(args, "waits", False):
+        return waits_report(store, rows, args)
     if not args.idle:
         closed = [r for r in rows if r["outcome"] is not None or r["source"] == "replay"]
         print(f"{len(closed)} executions ({args.source}); {len(rows) - len(closed)} still running\n")
@@ -769,6 +771,30 @@ def cmd_history(args, paths):
     if first is None or first > t0:
         print(f"- History starts {'nowhere' if first is None else f'{datetime.datetime.fromtimestamp(first):%m-%d %H:%M}'}: "
               "time before it counts as idle. Run lab history-import once to replay the event log.")
+    return 0
+
+
+def waits_report(store, rows, args):
+    """`lab history --waits [--hours N]`: wait thread-hours per host and wait class over the window."""
+    now = time.time()
+    t0 = now - args.hours * 3600
+    pending = [(r["reason"], r["wait"], json.loads(r["spec"]).get("threads", 1)) for r in store.q(
+        "SELECT t.reason, t.wait, t.spec FROM tasks t JOIN jobs j ON t.job=j.id WHERE t.state='pending' "
+        "AND j.state IN ('running', 'inputs', 'preflight') AND t.wait IS NOT NULL")]
+    table = history.wait_hours(rows, pending, t0, now)
+    print(f"wait thread-hours by class, last {args.hours:g} h ({datetime.datetime.fromtimestamp(t0):%m-%d %H:%M} "
+          "to now)")
+    if not table:
+        print("no waits recorded in this window")
+    order = {name: index for index, name in enumerate(history.WAIT_CLASSES)}
+    for host in sorted(table):
+        classes = table[host]
+        print(f"{host:10} total {sum(classes.values()):9.1f}")
+        for cls, value in sorted(classes.items(), key=lambda item: (-item[1], order.get(item[0], 99))):
+            print(f"  {cls:20} {value:9.1f}")
+    print()
+    for caveat in history.WAIT_CAVEATS:
+        print(textwrap.fill(caveat, 110, initial_indent="- ", subsequent_indent="  "))
     return 0
 
 
@@ -1057,10 +1083,12 @@ def main(argv=None):
     p.add_argument("--no-current", action="store_true", help="import: do not point current at it")
     p = sub.add_parser("history", help="lab history [--source live|replay|all] [--kind K]: executions per kind and "
                        "job-name stem (n, median wall, actual/est_h, overruns); --idle [--hours N]: idle "
-                       "thread-hours per host; --learned [--job ID]: learned eta and bound per key and host")
+                       "thread-hours per host; --waits [--hours N]: wait thread-hours per host and class; --learned [--job ID]: learned eta and bound per key and host")
     p.add_argument("--source", choices=["live", "replay", "all"], default="all")
     p.add_argument("--kind")
     p.add_argument("--idle", action="store_true")
+    p.add_argument("--waits", action="store_true", help="wait thread-hours per host and wait class (host full, "
+                   "group room, behind reservation, ...) over --hours")
     p.add_argument("--hours", type=float, default=168)
     p.add_argument("--learned", action="store_true", help="per key and host: n live/replay, eta, bound (or why "
                    "none), learned host speed (labkit/learn.py)")

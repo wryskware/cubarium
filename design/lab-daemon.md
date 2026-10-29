@@ -354,6 +354,19 @@ most-free-threads order.
   numbers never go to eidolon: a task carries a group index, and `taskwrap.py` resolves it
   on the host.
 
+### Why a task waits (history)
+
+Each pass rewrites a pending task's reason; history (labkit/history.py) classes the time spent under
+each reason into the execution's `wait` JSON, `{class: seconds}`. A thread wait that takes a
+reservation states its cause after `(reserved)` (LAB-WAITWHY, 2026-10-29, for
+design/labd-advisor-2026-10-28.md section 1): `host full`, `no room in one L3 group`, or `behind a
+reservation for JOB/TASK (+N more)`, classes `host full`, `group room` and `behind reservation`. The
+cause is the reserved host's: `fits` refused there (misfit tells host from group), else EASY
+backfill's `late_reservations` + `backfill_group` named reserved tasks it would delay. Rows from
+before keep class `reserved`, which also still covers the quick pool. Labelling only: placement,
+reservations, backfill and preemption read none of it. `lab history --waits [--hours N]` sums wait
+thread-hours per host and class.
+
 ### Preemption
 
 Wrysk, 2026-10-18: "can you get the water table runs to preempt long jobs?", then "lets make

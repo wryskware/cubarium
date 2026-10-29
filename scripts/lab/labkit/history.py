@@ -44,8 +44,12 @@ from .preempt import frozen_seconds, live_of, paused_seconds
 
 OUTCOMES = ("done", "failed", "cancelled", "stopped-early", "spot-loss", "host-reboot", "tail-move", "limit",
             "lost")
-WAIT_CLASSES = ("reserved", "outside load", "build slot", "gpu", "upload slot", "memory", "paused", "phase",
-                "input", "preempt", "host barred", "other")
+WAIT_CLASSES = ("host full", "group room", "behind reservation", "reserved", "outside load", "build slot", "gpu",
+                "upload slot", "memory", "paused", "phase", "input", "preempt", "host barred", "other")
+# A reserved thread wait's cause, as its reason states it -> its class. `reserved` stays for rows
+# from before the cause was stated, and for the quick pool (which holds no reservation).
+WAIT_CAUSES = {"host full": "host full", "no room in one l3 group": "group room",
+               "behind a reservation": "behind reservation"}
 WAIT_FLUSH_S = 60
 WAIT_GAP_S = 120
 UNCERTAIN_START = "start uncertain:"
@@ -196,6 +200,12 @@ def classify(reason, job_state="running", dep_wait=False):
         return "memory"
     if low.startswith("waiting for outside load"):
         return "outside load"
+    # A reserved thread wait that says why (LAB-WAITWHY). Matched before the GPU words: a
+    # blocking job/task name may contain them. Rows written before keep plain `reserved`.
+    cause = re.match(r"waiting for \d+ threads on \S+ \(reserved\): (host full|no room in one l3 group|"
+                     r"behind a reservation)", low)
+    if cause:
+        return WAIT_CAUSES[cause.group(1)]
     if re.search(r"\bgpu\b|vram|godot|guard|lane|exclusive", low):
         return "gpu"
     if re.match(r"waiting for \d+ threads on", low):
@@ -779,4 +789,52 @@ def idle_hours(rows, capacity, t0, t1, now=None):
         span = t1 - t0
         result[host] = dict(capacity_h=cap * span / 3600, charged_h=charged / 3600, raw_h=raw / 3600,
                             idle_h=(cap * span - charged) / 3600, rows=counts[host][0], skipped=counts[host][1])
+    return result
+
+
+WAIT_CAVEATS = (
+    "Thread-hours: the waiting task's declared threads x its seconds in each class. A row's totals carry no "
+    "timeline, so a wait that straddles the window edge is prorated evenly over [eligible_at, start].",
+    "Host: where the execution started; a task still pending is counted on the host its reason names.",
+    "`reserved` is a thread wait recorded before labd stated its cause (LAB-WAITWHY), or the quick pool.",
+)
+
+
+def wait_hours(rows, pending, t0, t1):
+    """{host: {class: thread-hours}} of waiting inside [t0, t1]. `rows`: execution rows (dict-like)
+    with `wait` JSON {class: seconds}, `eligible_at`, `started`, `threads`, `host`. `pending`:
+    (reason, wait JSON text, threads) of tasks still waiting at t1; their wait runs to t1 and
+    their host is the one the reason names ("-" when it names none)."""
+    items = []
+    for row in rows:
+        if row["started"] is not None:
+            items.append((row["host"] or "-", row["wait"], row["eligible_at"], row["started"], row["threads"]))
+    for reason, text, threads in pending:
+        found = re.search(r" on (\S+?)(?: \(|;|$)", reason or "")
+        items.append((found.group(1) if found else "-", text, None, t1, threads))
+    result = {}
+    for host, text, since, end, threads in items:
+        try:
+            record = json.loads(text) if text else None
+        except ValueError:
+            record = None
+        if isinstance(record, dict) and isinstance(record.get("s"), dict):
+            since = record.get("since") if since is None else since
+            record = record["s"]          # a pending task's live record
+        if not isinstance(record, dict) or not threads:
+            continue
+        seconds = {k: float(v) for k, v in record.items() if isinstance(v, (int, float)) and v > 0}
+        total = sum(seconds.values())
+        if not total:
+            continue
+        start = since if since is not None else end - total
+        span = max(end - start, total)
+        start = end - span
+        inside = max(0.0, min(end, t1) - max(start, t0))
+        if inside <= 0:
+            continue
+        share = inside / span
+        bucket = result.setdefault(host, {})
+        for cls, value in seconds.items():
+            bucket[cls] = bucket.get(cls, 0.0) + float(threads) * value * share / 3600
     return result

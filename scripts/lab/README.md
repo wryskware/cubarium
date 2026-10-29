@@ -277,10 +277,24 @@ the seconds the wait before it spent in each wait class (from the pending reason
 `done`, `failed`, `cancelled`, `stopped-early`, `spot-loss`, `tail-move`, `limit` or `lost`. A
 requeued task that later finishes has two rows; the execution id is independent of `attempts`.
 
+Wait classes (labkit/history.py `classify`, first clause of the pending reason):
+- `host full`, `group room`, `behind reservation`: a thread wait holding a reservation, by its cause.
+  The reason keeps its prefix and states the cause: `waiting for N threads on HOST (reserved): host full`
+  (not enough threads, memory or GPU slot on the host as a whole), `...: no room in one L3 group`
+  (an `l3` task that would fit the host floating), or `...: behind a reservation for JOB/TASK (+N more)`
+  (it fits now, but EASY backfill refused it because it would delay that reserved start). The first
+  that applies on the reserved host wins, in that order. Labelling only: no decision reads it.
+- `reserved`: a thread wait recorded before the cause was stated (old rows keep it), or the quick pool.
+- `outside load`, `build slot`, `gpu`, `upload slot`, `memory`, `paused`, `phase` (unfinished deps or a
+  phase's admission), `input`, `preempt`, `host barred`, `other` (also a gap in labd's passes).
+
 `lab history [--source live|replay|all] [--kind K]` summarises executions per kind and per job-name
 stem: count, median active wall hours, actual/`est_h` and overruns. `lab history --idle [--hours N]`
 gives idle thread-hours per host by the clipped-pool method (allocation accounting, not measured
-CPU; its caveats are printed). `lab history-import [--replace]` replays `events.jsonl` once into
+CPU; its caveats are printed). `lab history --waits [--hours N]` gives wait thread-hours per host
+and wait class over the window (the task's threads x its seconds in each class; a wait straddling
+the window edge is prorated; still-pending tasks count on the host their reason names).
+`lab history-import [--replace]` replays `events.jsonl` once into
 the same table as `source=replay` rows, for what ended before live recording began; the event log
 cannot say everything, so those rows have no wait, progress or release history and take asked
 resources from the task's current spec (`spec_source=current`).

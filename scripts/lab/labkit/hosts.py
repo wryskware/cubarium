@@ -553,6 +553,21 @@ def fits(task, host, usage, live_mem=None):
     return place_l3(task, host, usage, external)
 
 
+HOST_FULL = "host full"
+GROUP_ROOM = "no room in one L3 group"
+
+
+def misfit(task, host, usage, live_mem=None):
+    """Why `fits` refused, for a wait reason only (no decision reads it): None when it fits,
+    GROUP_ROOM when it would fit as a floating task (an L3 task whose groups all lack room),
+    else HOST_FULL (threads, memory or the GPU slot on the host as a whole)."""
+    if fits(task, host, usage, live_mem) is not None:
+        return None
+    if task.l3 and host.groups and fits(replace(task, l3=False), host, usage, live_mem) is not None:
+        return GROUP_ROOM
+    return HOST_FULL
+
+
 def group_room(host, usage, index, threads, external=0):
     """Does `threads` more fit L3 group `index`: its running charge plus its share of floating and
     outside load, within the group's share of usable threads."""
