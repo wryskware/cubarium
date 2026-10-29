@@ -637,7 +637,7 @@ One JSON object per line, appended by the daemon only:
 | `started` | `task`, `host`, `group`, `unit`, `launcher` |
 | `task-done` / `task-failed` / `task-lost` / `task-stalled` / `requeued` / `spawned` | `task`, `rc`, `reason` |
 | `aborting`, then `done` / `aborted` / `cancelled` | `reason` (the DONE text), `out` |
-| `revived` | `tasks` (an aborted job's lost and skipped tasks requeued by `lab revive`) |
+| `revived` | `tasks` (an aborted job's lost and skipped tasks, or a done or aborted job's host-shutdown kills, requeued by `lab revive`) |
 | `stopped` / `band-stopped` | `rule`, `action`, `reason` / `task`, `pair`, `reason` (a band stop rule decided that fork pair) |
 | `host-up` / `host-down` | `host`, `launcher`, `detail`; for EC2 `instance`, `hours`, `est_usd` |
 | `approval-needed` | `approval`, `jobs`, `instance_type`, `price_usd_h`, `local_eta_h`, `ec2_eta_h`, `est_usd`, `command` |
@@ -729,6 +729,15 @@ labd did not measure (before 2026-10-20) goes in with `lab budget transfer GB --
      dropped 12 runs as lost and aborted their jobs with their checkpoints in S3). `lab revive
      JOB` runs an aborted job's lost and skipped tasks again, each from its newest checkpoint at
      home or in S3.
+   - A host shutdown or reboot is the host's fault too (2026-10-29: Wrysk rebooted eidolon; its
+     SIGTERM ended 8 runs, recorded failed "exit -15" with their checkpoints intact). A run that
+     died of a signal (or left no rc.json) on a host that booted again since it started requeues
+     blamelessly on its resume path (`requeued`, reason `host-reboot: ...`). The boot ids decide:
+     taskwrap's rc.json/pid.json `boot_id` (the boot the run ran in) against the one each poll
+     reads; without them, a `host-down` of the host after the run started. A signal death on a host
+     that stayed up keeps its usual handling. `lab revive JOB` also requeues, in a done or aborted
+     job, tasks recorded failed this way before the rule: rc a signal with reason `exit -N`, and a
+     `host-down` of their host after their start and at or before their `task-failed` event.
    - Native builds use the existing source-archive recipe, Cargo thread budget and host
      `max_cpu_fraction`. Completed binaries and simulation outputs are fetched into the
      artifact cache and job directory through the same transport as eidolon.

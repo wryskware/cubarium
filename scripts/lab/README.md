@@ -231,6 +231,28 @@ each fetched task whose checkpoint validates at home goes back on its home (x86_
 section of `design/lab-daemon.md`. Code: `labkit/ec2.py` (`hour_limit`, `down`, `home_spec`);
 tests: `tests/test_ec2_limit.py`.
 
+## Host reboots
+
+A run its host's shutdown or reboot killed is the host's fault, as a spot loss is: it requeues
+blamelessly (no attempt spent) on its resume path, from its newest checkpoint, with a `requeued`
+event whose reason starts `host-reboot:` (history outcome `host-reboot`). It counts as such a kill
+when the run died of a signal (a negative rc, or taskwrap's `cancelled`; or it left no rc.json)
+and its host booted again since it started. taskwrap writes the boot it ran in
+(`/proc/sys/kernel/random/boot_id`) into rc.json and pid.json, and every poll reads the host's
+boot now; when both are known they alone decide, since labd's `host-down` alone may be a network
+blip. Without them (an older taskwrap) labd's own record decides: a `host-down` of that host after
+the run started. A signal death on a host that stayed up keeps its usual handling (cancel, OOM,
+a check kill, a stop rule). The desktop rebooting is the same rule: labd restarts, and its first
+poll sees the new boot. (2026-10-29: a reboot of eidolon ended 8 runs, recorded `exit -15`.)
+
+`lab revive JOB` also runs these kills again where labd recorded them failed or cancelled before
+this rule: in a done or aborted job, a task whose rc is a signal with reason `exit -N` (task_ended's
+own; stop rules, cancels, check kills and limits set their own), whose host had a `host-down` after
+the task started and at or before its `task-failed` event. It requeues them on their resume path,
+clears the job's `DONE`, and the job finishes again normally; nonzero exits and finished tasks stay
+as they are. Code: `labkit/daemon.py` (`shutdown_kill`, `recorded_shutdown_kills`, `revive`);
+tests: `tests/test_reboot.py`.
+
 ## History
 
 labd records one row per **execution** (each start of a task) in the `executions` table of

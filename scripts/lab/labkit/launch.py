@@ -127,11 +127,15 @@ class LaunchError(RuntimeError):
 
 class PollResult(dict):
     """Launcher.poll's {unit: (rc dict or None, alive bool)}, plus `released`: {unit: raw text of
-    the unit's RELEASE_FILE} for each unit whose lab dir has one (hosts.py header)."""
+    the unit's RELEASE_FILE} for each unit whose lab dir has one (hosts.py header), `boot`: the
+    host's boot id at the poll (None if unread), and `pids`: {unit: pid.json dict} for each unit
+    without an rc.json (its `boot_id` is the boot the task ran in)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.released = {}
+        self.boot = None
+        self.pids = {}
 
 
 class Launcher:
@@ -148,12 +152,14 @@ class Launcher:
         # Liveness first, rc.json second: taskwrap writes rc.json before it exits, so a task
         # that was dead at the check has its rc.json by the time we look. Checking rc.json
         # first raced a task ending between the two checks into a false "gone without rc.json".
-        lines = ["for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
+        lines = ['echo "- BOOT $(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
+                 "for pair in " + " ".join(shlex.quote(f"{u}|{d}") for u, d in entries) + "; do",
                  '  u=${pair%%|*}; d=${pair#*|}',
                  f"  a=$({self.alive_check('$u', '$d')})",
                  '  if [ -f "$d/gpu-failure.json" ]; then echo "$u GPUFAIL $(tr -d "\\n" < "$d/gpu-failure.json")"; continue; fi',
                  '  if [ -f "$d/rc.json" ]; then echo "$u RC $(tr -d "\\n" < "$d/rc.json")"; continue; fi',
                  '  echo "$a"',
+                 '  if [ -f "$d/pid.json" ]; then echo "$u PID $(tr -d "\\n" < "$d/pid.json")"; fi',
                  # hosts.RELEASE_FILE: a running batch's given-back instances (hosts.py header)
                  '  if [ -f "$d/released.json" ]; then echo "$u REL $(tr -d "\\n" < "$d/released.json")"; fi',
                  "done"]
@@ -164,7 +170,14 @@ class Launcher:
         for line in done.stdout.splitlines():
             unit, _, rest = line.partition(" ")
             word, _, payload = rest.partition(" ")
-            if word == "REL":
+            if unit == "-" and word == "BOOT":
+                result.boot = payload.strip() or None
+            elif word == "PID":
+                try:
+                    result.pids[unit] = json.loads(payload)
+                except ValueError:
+                    pass
+            elif word == "REL":
                 result.released[unit] = payload   # raw text; the daemon validates it
             elif word in ("RC", "GPUFAIL"):
                 try:

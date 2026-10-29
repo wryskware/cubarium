@@ -37,7 +37,7 @@ from .hosts import (Host, Inventory, Usage, allowed, could_ever_fit, late_reserv
 from . import toolchain
 from .launch import LAUNCHERS, LocalTransport, SshTransport, systemd_user_works, write_file
 from .preempt import Preemption, frozen_info, frozen_seconds, own_threads, paused_info
-from .store import TERMINAL, Events, Store, atomic_write, new_id
+from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
 from .gpuguard import GpuGuard, apply_spec, task_signals
@@ -653,29 +653,81 @@ class Daemon:
         self.abort(job_id, "cancelled", final="cancelled")
 
     def revive(self, job_id):
-        """Run an aborted job again from where its runs stopped (2026-10-27: a spot loss marked
-        12 runs lost and aborted their jobs while their checkpoints sat in S3). Its lost and
-        skipped tasks requeue, a lost one on its resume path, so it starts from its newest
-        checkpoint at home or in S3 as a spot-loss requeue does; finished tasks stay finished."""
+        """Run an aborted or done job again from where its runs stopped (2026-10-27: a spot loss
+        marked 12 runs lost and aborted their jobs while their checkpoints sat in S3). An aborted
+        job's lost and skipped tasks requeue, and either job's tasks its host's shutdown killed
+        before labd requeued such kills (`recorded_shutdown_kills`; 2026-10-29: a reboot of
+        eidolon recorded 8 runs "exit -15"). A lost or killed one goes on its resume path, so it
+        starts from its newest checkpoint at home or in S3 as a spot-loss requeue does; finished
+        tasks and real failures stay as they are."""
         row = self.store.one("SELECT state, out FROM jobs WHERE id=?", job_id)
         if not row:
             raise ValueError(f"no job {job_id}")
-        if row["state"] != "aborted":
-            raise ValueError(f"{job_id} is {row['state']}; only an aborted job revives")
-        rows = self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('lost', 'skipped')", job_id)
+        if row["state"] not in ("aborted", "done"):
+            raise ValueError(f"{job_id} is {row['state']}; only an aborted or done job revives")
+        rows = self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('lost', 'skipped')", job_id) \
+            if row["state"] == "aborted" else []
+        killed = {r["name"] for r in self.recorded_shutdown_kills(job_id)}
+        rows += [r for r in self.store.q("SELECT * FROM tasks WHERE job=?", job_id) if r["name"] in killed]
         if not rows:
-            raise ValueError(f"{job_id} has no lost or skipped task to run again")
+            raise ValueError(f"{job_id} has no lost, skipped or shutdown-killed task to run again")
         for task_row in rows:
             task = Task.from_dict(json.loads(task_row["spec"]))
-            if task_row["state"] == "lost" and task.resume_argv:
+            if (task_row["state"] == "lost" or task_row["name"] in killed) and task.resume_argv:
                 task.argv = task.resume_argv
+            why = "revived (host-reboot)" if task_row["name"] in killed else "revived"
             self.store.update("tasks", dict(job=job_id, name=task_row["name"]), state="pending",
-                              spec=json.dumps(task.to_dict()), reason="requeued: revived", attempts=0,
+                              spec=json.dumps(task.to_dict()), reason=f"requeued: {why}", attempts=0,
                               finished=None, rc=None)
-            self.events.emit("requeued", job=job_id, task=task_row["name"], host=task_row["host"], reason="revived")
+            self.events.emit("requeued", job=job_id, task=task_row["name"], host=task_row["host"], reason=why)
         (Path(row["out"]) / "DONE").unlink(missing_ok=True)
         self.store.update("jobs", dict(id=job_id), state="running", reason=None, finished=None, summary=None)
         self.events.emit("revived", job=job_id, tasks=len(rows))
+
+    # A run its host's shutdown or reboot killed is the host's fault, as a spot loss is: it requeues
+    # blamelessly on its resume path from its newest checkpoint (2026-10-29: Wrysk rebooted eidolon;
+    # the shutdown's SIGTERM ended 8 runs, which labd recorded failed "exit -15" with their
+    # checkpoints intact). A signal death on a host that stayed up keeps its usual handling.
+    def host_downs(self, host_name, since, until=None):
+        """Times of labd's own `host-down` events for `host_name` in (since, until]."""
+        records, _ = read_events(self.events.path)
+        return [r["t"] for r in records if r.get("event") == "host-down" and r.get("host") == host_name
+                and r.get("t", 0) > since and (until is None or r["t"] <= until)]
+
+    def shutdown_kill(self, row, ran_boot, now_boot):
+        """Why a dead run counts as killed by its host's shutdown or reboot (a `host-reboot: ...`
+        reason), or None. When both boot ids are known (taskwrap's rc.json or pid.json: the boot
+        the run ran in; the poll's: the host's boot now) they alone decide, since a host-down
+        alone may be a network blip. Otherwise labd's own record decides: a host-down after the
+        run started (an older taskwrap, or a host whose boot id could not be read)."""
+        if ran_boot and now_boot:
+            if ran_boot == now_boot:
+                return None
+            return f"host-reboot: {row['host']} booted again since the run started"
+        if row["started"] is None or not self.host_downs(row["host"], row["started"]):
+            return None
+        return f"host-reboot: {row['host']} went down after the run started"
+
+    def recorded_shutdown_kills(self, job_id):
+        """Task rows of `job_id` labd recorded failed or cancelled for a host shutdown before it
+        requeued such kills: a signal death whose reason is task_ended's own `exit -N` (never a
+        stop rule, cancel, check kill or limit, which set their own reason or none of this rc),
+        and a host-down of its host after the run started and at or before labd read that rc
+        (its task-failed event)."""
+        rows = [r for r in self.store.q("SELECT * FROM tasks WHERE job=? AND state IN ('failed', 'cancelled') "
+                                        "AND rc < 0 AND started IS NOT NULL", job_id)
+                if r["reason"] == f"exit {r['rc']}"]
+        if not rows:
+            return []
+        records, _ = read_events(self.events.path)
+        downs, read_at = {}, {}
+        for record in records:
+            if record.get("event") == "host-down":
+                downs.setdefault(record.get("host"), []).append(record.get("t", 0))
+            elif record.get("event") == "task-failed" and record.get("job") == job_id:
+                read_at[record.get("task")] = record.get("t", 0)
+        return [r for r in rows if r["name"] in read_at
+                and any(r["started"] < t <= read_at[r["name"]] for t in downs.get(r["host"], ()))]
 
     def abort(self, job_id, reason, final="aborted", outcome="cancelled"):
         """`outcome`: what the executions it stops record (a [[stop]] rule: stopped-early)."""
@@ -922,10 +974,16 @@ class Daemon:
                     if not self.reconcile_start(row, rc, alive):
                         continue
                     row = self.store.one("SELECT * FROM tasks WHERE job=? AND name=?", row["job"], row["name"])
+                boot = getattr(states, "boot", None)
                 if rc is not None:
-                    self.task_ended(row, rc)
+                    self.task_ended(row, rc, boot=boot)
                 elif not alive:
-                    self.task_lost(row, "unit/process gone without rc.json")
+                    ran = (getattr(states, "pids", {}).get(row["unit"]) or {}).get("boot_id")
+                    why = self.shutdown_kill(row, ran, boot)
+                    if why:
+                        self.task_lost(row, f"{why} (gone without rc.json)", blameless=True, outcome="host-reboot")
+                    else:
+                        self.task_lost(row, "unit/process gone without rc.json")
                 elif host.kind != "local":
                     self.note_released(row, getattr(states, "released", {}).get(row["unit"]))
                     if not frozen_info(row):
@@ -964,7 +1022,8 @@ class Daemon:
             if count > 1:
                 self.history.released(row, read_released(Path(self.lab_dir(row), RELEASE_FILE), count))
 
-    def task_ended(self, row, rc):
+    def task_ended(self, row, rc, boot=None):
+        """`boot`: the host's boot id at the poll that read `rc` (None if unknown)."""
         job = self.job(row["job"])
         task = Task.from_dict(json.loads(row["spec"]))
         view = job.tasks[row["name"]]
@@ -979,6 +1038,11 @@ class Daemon:
                 self.log(f"fetch {job.id}/{view.name}: {fetched[1]}; will retry")
                 return  # Keep the rc and remote outputs until a complete fetch succeeds.
         code = rc.get("rc", 1)
+        if code != 0 and (code < 0 or rc.get("cancelled")):   # a signal death: was it the host's shutdown?
+            why = self.shutdown_kill(row, rc.get("boot_id"), boot)
+            if why:
+                self.task_lost(row, f"{why} (exit {code})", blameless=True, outcome="host-reboot")
+                return
         state = "done" if code == 0 else ("cancelled" if rc.get("cancelled") else "failed")
         if state == "done" and task.done_marker and not (view.out / task.done_marker).exists():
             state, reason = "failed", f"exit 0 but no done marker {task.done_marker}"
@@ -2376,6 +2440,10 @@ class Daemon:
                     hidden_script=str(self.paths.repo / "scripts/hidden.sh") if task.hidden else None)
         if task.hidden and host.kind != "local":
             raise RuntimeError("hidden tasks run only on the local host")
+        # A requeue into the same lab dir (a local host's, or one no cleanup reached) must not let
+        # the next poll read the last attempt's rc.json as this one's end before taskwrap clears it.
+        transport.run("rm -f -- " + " ".join(shlex.quote(f"{lab}/{name}") for name in ("rc.json", "pid.json",
+                                                                                     "gpu-failure.json")) + "\n")
         write_file(transport, f"{lab}/launch.json", json.dumps(spec, indent=1))
         transport.run(f"mkdir -p {shlex.quote(spec['cwd'])} {shlex.quote(out)}\n")
         return spec, dict(lab=lab, taskwrap=f"{tools}/taskwrap.py"), after
