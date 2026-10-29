@@ -2626,3 +2626,49 @@ fn index_id(f: &Fauna, h: u64, k: usize) -> u64 {
     ids.sort_unstable();
     ids[k - 1]
 }
+
+/// **VH-STILL, the approach's dead band**: a test's open approach walks to `test_m` short of
+/// the target and stops within `arrive_m` of that point, so it arrives standing up to
+/// `arrive_m` beyond `test_m`. Arrived there, the test goes on to the watch (and on to its
+/// rush and its end); it does not stand in the approach for good with every action off. A
+/// starving juvenile Veilhound (s2a720 m871, body 438) stood 5.03 m off a resting bellwing
+/// in a crown, its test in the approach for over 15 minutes, held still, while the pack's
+/// patrol, which runs only with no hunt in hand, never ran. Farther out than its stop, it
+/// still walks in.
+#[test]
+fn an_approach_that_has_arrived_short_of_test_m_goes_on_to_the_watch() {
+    let (w, flora, mut f, h, fam) = family_scene();
+    let t = tac(&f);
+    assert!(t.arrive_m > 0.0 && t.test_m > t.arrive_m, "the approach stops within arrive_m of test_m short of it");
+    let all: Vec<(u64, u8)> = fam.iter().map(|&id| (id, class::PREY)).collect();
+    sees(&mut f, h, &all);
+    decide(&mut f, &w, &flora, h);
+    let m = f.side().hounds[&h];
+    assert!(!m.committed && m.test == TestPhase::Approach, "a group is tested: {m:?}");
+    let target = animal(&f, m.target.unwrap());
+    let (tx, tz) = (target.pose.x, target.pose.z);
+    // Farther out than its stop: it still walks in, the approach going on.
+    place(&mut f, h, tx - (t.test_m + 4.0 * t.arrive_m), tz, EAST);
+    f.tick += 1;
+    sees(&mut f, h, &all);
+    let act = decide(&mut f, &w, &flora, h);
+    assert_eq!(f.side().hounds[&h].test, TestPhase::Approach, "short of its stop it approaches");
+    assert!(act.forward > 0.0, "it walks in: {act:?}");
+    // Where its approach stops (inside `arrive_m` of the point `test_m` short): the watch.
+    place(&mut f, h, tx - (t.test_m + 0.5 * t.arrive_m), tz, EAST);
+    f.tick += 1;
+    sees(&mut f, h, &all);
+    decide(&mut f, &w, &flora, h);
+    assert_eq!(f.side().hounds[&h].test, TestPhase::Watch, "arrived, it watches: {:?}", f.side().hounds[&h]);
+    // Standing there, the test runs to its end: a commitment or a break-off, not a hold.
+    let step = cubarium_voxel::ticks_at_least_one(0.25);
+    let end = cubarium_voxel::ticks_at_least_one(t.test_watch_s + t.test_rush_s + 1.0);
+    let start = f.tick;
+    while f.tick < start + end && f.side().hounds[&h].target.is_some() && !f.side().hounds[&h].committed {
+        f.tick += step;
+        sees(&mut f, h, &all);
+        decide(&mut f, &w, &flora, h);
+    }
+    let m = f.side().hounds[&h];
+    assert!(m.target.is_none() || m.committed, "the test ended: {m:?}");
+}
