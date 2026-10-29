@@ -698,7 +698,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.give_up_value", "meals", Range::any(), "VH-TACTICS: a committed hound gives up when the target's value falls under this").optional(),
         r("pack.tactics.give_up_wound", "wound", fraction, "VH-TACTICS: ...or its own wound reaches this").optional(),
         r("pack.tactics.give_up_spent", "stamina spent", fraction, "VH-TACTICS: ...or its stamina is spent to this (1: winded)").optional(),
-        r("pack.tactics.give_up_stall_s", "s", nonneg, "VH-TACTICS: ...or this long without closing by progress_m or the target newly limping").optional(),
+        r("pack.tactics.give_up_stall_s", "s", nonneg, "VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off").optional(),
         r("pack.tactics.progress_m", "m", nonneg, "VH-TACTICS: closing this much past its nearest so far is progress").optional(),
         r("pack.tactics.shun_s", "s", nonneg, "VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this").optional(),
         r("pack.tactics.rest_s", "s", nonneg, "VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long").optional(),

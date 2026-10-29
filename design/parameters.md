@@ -2569,7 +2569,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.littershredder.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.littershredder.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.littershredder.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.littershredder.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.littershredder.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.littershredder.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.littershredder.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -3094,7 +3094,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.frondgrazer.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.frondgrazer.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.frondgrazer.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.frondgrazer.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.frondgrazer.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.frondgrazer.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.frondgrazer.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -3619,7 +3619,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.lanternjaw.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.lanternjaw.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.lanternjaw.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.lanternjaw.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.lanternjaw.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.lanternjaw.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.lanternjaw.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -4144,7 +4144,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.capgnawer.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.capgnawer.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.capgnawer.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.capgnawer.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.capgnawer.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.capgnawer.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.capgnawer.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -4669,7 +4669,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.loftstrider.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.loftstrider.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.loftstrider.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.loftstrider.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.loftstrider.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.loftstrider.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.loftstrider.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -5194,7 +5194,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.ripple-snail.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.ripple-snail.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.ripple-snail.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.ripple-snail.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.ripple-snail.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.ripple-snail.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.ripple-snail.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -5719,7 +5719,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.bellwing.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.bellwing.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.bellwing.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.bellwing.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.bellwing.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.bellwing.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.bellwing.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -6244,7 +6244,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.seedporter.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.seedporter.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.seedporter.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.seedporter.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.seedporter.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.seedporter.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.seedporter.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -6769,7 +6769,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.pack.tactics.give_up_value` | 0.0 | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.chorister.pack.tactics.give_up_wound` | 0.34 | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.chorister.pack.tactics.give_up_spent` | 1.0 | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.chorister.pack.tactics.give_up_stall_s` | 20.0 | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.chorister.pack.tactics.give_up_stall_s` | 20.0 | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.chorister.pack.tactics.progress_m` | 0.5 | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.chorister.pack.tactics.shun_s` | 120.0 | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.chorister.pack.tactics.rest_s` | 60.0 | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -7294,7 +7294,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.colony.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.colony.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.colony.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.colony.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.colony.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.colony.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.colony.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |
@@ -7819,7 +7819,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.pack.tactics.give_up_value` | (absent) | meals | (-inf, inf) |  | - | placeholder | VH-TACTICS: a committed hound gives up when the target's value falls under this |
 | `fauna.founders.colonist.pack.tactics.give_up_wound` | (absent) | wound | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its own wound reaches this |
 | `fauna.founders.colonist.pack.tactics.give_up_spent` | (absent) | stamina spent | [0, 1] |  | - | placeholder | VH-TACTICS: ...or its stamina is spent to this (1: winded) |
-| `fauna.founders.colonist.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping |
+| `fauna.founders.colonist.pack.tactics.give_up_stall_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: ...or this long without closing by progress_m or the target newly limping; VH-STILL-2: a test's approach this long without closing by progress_m is broken off |
 | `fauna.founders.colonist.pack.tactics.progress_m` | (absent) | m | [0, inf) |  | - | placeholder | VH-TACTICS: closing this much past its nearest so far is progress |
 | `fauna.founders.colonist.pack.tactics.shun_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: a body given up on (or a group broken off), or a carcass given up to a kicker (VH-FEED-KICK), is not taken again for this |
 | `fauna.founders.colonist.pack.tactics.rest_s` | (absent) | s | [0, inf) |  | - | placeholder | VH-TACTICS: after giving up (a hunt, or a carcass to a kicker) it goes home or walks off and rests this long |

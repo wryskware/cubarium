@@ -169,7 +169,9 @@ pub struct Tactics {
     pub switch_ratio: f64,
     /// **Give up**: the value under this; the hound's wound at or over `give_up_wound`; its
     /// stamina spent to `give_up_spent` (1: winded); or `give_up_stall_s` without closing by
-    /// `progress_m` or wounding the target. Value, wound, stamina, seconds, metres.
+    /// `progress_m` or wounding the target. A test's approach that has not closed by
+    /// `progress_m` in `give_up_stall_s` is broken off (VH-STILL-2). Value, wound, stamina,
+    /// seconds, metres.
     pub give_up_value: f64,
     pub give_up_wound: f64,
     pub give_up_spent: f64,
@@ -2824,6 +2826,12 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
                 label(fauna, a.id, "test", subject);
                 return face_point(&a, t.x, t.z, ring, 0.0);
             }
+            // VH-STILL-2: an approach that has not closed by `progress_m` in `give_up_stall_s`
+            // (its point unreachable: a hound stood at a hole's edge 5.5 m off a calf it saw
+            // every tick, its other rules never run) is broken off as a test is.
+            if mem.test == TestPhase::Approach && now.saturating_sub(mem.progress_tick) as f64 * DT >= tac.give_up_stall_s {
+                return break_off(fauna, i, view, own, tac, pk, h, geometry, mem, &t, &group);
+            }
             mem.test = TestPhase::Approach;
             fauna.side.hounds.insert(a.id, mem);
             label(fauna, a.id, "test", subject);
@@ -2852,26 +2860,7 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
                         commit(fauna, i, own, &q, tac);
                         return chase(fauna, i, view, own, tac, pk, h, geometry, memory(fauna, a.id)).unwrap_or(Actions { forward: 0.0, turn: 0.0, feed: 1.0 });
                     }
-                    None => {
-                        // The break-off: the group shunned, the howl, rest.
-                        let until = now + cubarium_voxel::ticks_at_least_one(tac.shun_s);
-                        let tid = t.id;
-                        mem.drop_target();
-                        for k in &group {
-                            mem.shun(k.id, until);
-                        }
-                        mem.shun(tid, until);
-                        mem.gave_up_tick = now;
-                        mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([t.x, t.z], |q| [q.x, q.z]);
-                        fauna.side.hounds.insert(a.id, mem);
-                        fauna.ledger_mut().hound_give_ups += 1;
-                        bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
-                        bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
-                        let call = call_kind(fauna, i, REGROUP_HOWL);
-                        teach(fauna, a.id, "test", "give_up", subject, call);
-                        let den = fauna.pack(own).map(|p| p.den).unwrap_or(a.site);
-                        return rest_off(fauna, i, view, tac, pk, h, geometry, mem, den);
-                    }
+                    None => return break_off(fauna, i, view, own, tac, pk, h, geometry, mem, &t, &group),
                 }
             }
             label(fauna, a.id, "test", subject);
@@ -2883,6 +2872,32 @@ fn test_step(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, ow
             timed(fauna, tac, &a, geometry, h, &t, &mem, ring, act)
         }
     }
+}
+
+/// **A test's break-off** ([`test_step`]): the group shunned for `shun_s`, the give-up
+/// stamped and counted, the howl, rest.
+#[allow(clippy::too_many_arguments)]
+fn break_off(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, own: u64, tac: &Tactics, pk: &Pack, h: &crate::Hunter, geometry: &crate::Body, mut mem: Hound, t: &Track, group: &[Track]) -> Actions {
+    let a = fauna.animals[i];
+    let now = fauna.tick;
+    let ring = view.config.wrap_m();
+    let until = now + cubarium_voxel::ticks_at_least_one(tac.shun_s);
+    let tid = t.id;
+    mem.drop_target();
+    for k in group {
+        mem.shun(k.id, until);
+    }
+    mem.shun(tid, until);
+    mem.gave_up_tick = now;
+    mem.gave_up_at = retreat_from(fauna, i, tac, ring).map_or([t.x, t.z], |q| [q.x, q.z]);
+    fauna.side.hounds.insert(a.id, mem);
+    fauna.ledger_mut().hound_give_ups += 1;
+    bookkeep_give_up(fauna, i, own, lineage_of(fauna, tid).unwrap_or(usize::from(t.lineage)));
+    bookkeep_end(fauna, i, own, tid, crate::ChaseEnd::BrokeOff);
+    let call = call_kind(fauna, i, REGROUP_HOWL);
+    teach(fauna, a.id, "test", "give_up", Subject::of_track(t), call);
+    let den = fauna.pack(own).map(|p| p.den).unwrap_or(a.site);
+    rest_off(fauna, i, view, tac, pk, h, geometry, mem, den)
 }
 
 /// The committed options' scores (logits; `−∞` masked) for hound `i` on target `p`, with the
