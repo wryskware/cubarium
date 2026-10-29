@@ -544,7 +544,7 @@ impl Window {
             if sample {
                 let freezes = fauna.config().founder(f).vigilance.mode
                     == cubarium_voxel_fauna::VigilMode::Freeze;
-                self.read(f, a, fauna.steer_of(a.id), freezes);
+                self.read(f, a, fauna.steer_of(a.id), freezes, fauna.lying_up(a.id));
             }
             if a.state != State::Asleep {
                 self.awake[f.index()] = true;
@@ -570,8 +570,8 @@ impl Window {
     /// excuse only on the patrol's steer) read then as exposed, and two lanternjaws in ambush
     /// all window failed long-check branch s1 as frozen. A body without a controller still
     /// gets a steer source (`Steer::Rest`) when its turn comes, so it is sampled.
-    pub(crate) fn read(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, steer: Option<cubarium_voxel_fauna::Steer>, freezes: bool) {
-        let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes);
+    pub(crate) fn read(&mut self, f: Founder, a: &cubarium_voxel_fauna::Animal, steer: Option<cubarium_voxel_fauna::Steer>, freezes: bool, lying_up: bool) {
+        let reason = cubarium_voxel_fauna::still_reason_of(a, steer, freezes, lying_up);
         if steer.is_none() && reason.is_none() {
             return;
         }

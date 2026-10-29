@@ -8053,6 +8053,15 @@ impl Fauna {
         self.side().hounds.get(&id)
     }
 
+    /// **STILL-REST-2, a readout**: whether Veilhound `id` is lying up wounded by HOUND-WOUND's
+    /// rule as VH-MEND left it: in the lie-up (`side.lying_up`, [`Tactics::lie_up_wound`] until
+    /// healed under `hunt_again_wound`), not got up by hunger ([`Hound::desperate`],
+    /// [`Tactics::desperate_s`]) and with no hunt in hand ([`Hound::target`]). The rule's own
+    /// state, last set at its controller's decision; nothing on the sim path reads it.
+    pub fn lying_up(&self, id: u64) -> bool {
+        crate::live::AsSee::see(self).lying_up(id)
+    }
+
     /// VH-FIX's readout (the engagement trace): what Veilhound `id` makes of each prey it
     /// senses now, `(prey id, assessment)` (§4.3). Bookkeeping: no rule reads it.
     pub fn hound_values(&self, id: u64) -> Vec<(u64, Assess)> {

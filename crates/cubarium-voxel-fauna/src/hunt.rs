@@ -1264,6 +1264,12 @@ pub(crate) fn catch_step(
     // A vine locks heading. The ground/crown catch's turn-in-place answer cannot
     // orient this body, and in Climb it cannot strike at all. Only hold a vine
     // perch to feed when a prey is already in the actual strike capsule.
+    // STILL-REST: climbing (a stem as a vine) it neither turns (the climb holds its heading)
+    // nor strikes (only a body on its feet or perched does), so the wait below held a hungry
+    // seedporter on a stem for good, turning in place against a littershredder beside it.
+    if a.mobility.mode == crate::MobilityMode::Climb {
+        return None;
+    }
     if matches!(a.mobility.mode, crate::MobilityMode::Climb | crate::MobilityMode::Perched)
         && a.mobility.perch.is_some_and(|p| matches!(p.anchor, crate::PerchAnchor::Vine(_)))
     {
@@ -1308,7 +1314,14 @@ fn catch_wait_target(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, view:
             // SP-FREEZE2: only a prey its strike can meet in height. A bellwing sipping in
             // the crown overhead is within reach on the map and never strikable: the wait
             // for it held a hungry body turning in place under the stand for minutes.
-            (back <= d && d <= reach && crate::step::in_strike_band(view, a, geometry, h, o, &pg)).then_some((d, dx, dz, o.id))
+            // STILL-REST: and one whose lunge, once faced, reaches it. A bellwing hanging under
+            // an overhang past a ledge's lip met every test above, and the lunge, which cannot
+            // step off the lip, never did: a hungry seedporter stood faced at it for minutes.
+            (back <= d
+                && d <= reach
+                && crate::step::in_strike_band(view, a, geometry, h, o, &pg)
+                && crate::step::faced_lunge_meets(&fauna.config, view, a, geometry, h, o))
+                .then_some((d, dx, dz, o.id))
         })
         .min_by(|x, y| x.0.total_cmp(&y.0).then(x.3.cmp(&y.3)))
 }

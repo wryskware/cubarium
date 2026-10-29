@@ -477,6 +477,80 @@ fn ready_remainders_pool_per_lineage_and_emerge_whole_adults_with_nothing_to_lit
     close(fauna.view().larvae.pool_of(BW).count, 0.25, "and the pool keeps the new rest");
 }
 
+/// **STILL-REST: an adult emerges where a flyer fits, and flies off.** Three vaulttrees hold
+/// one ready larva each: one on the open plain, one on the world's front row (`z = 0`), one at
+/// the foot of a rock step that rises beside its stem through its crown's lowest foliage. At
+/// the next turn of the clock each adult emerges at a pose a flyer may be put at
+/// ([`crate::flight::placement`]: clear of solid and inside the world); the one on the open
+/// plain where it always did, over its stem at its crown's lowest foliage; and held at full
+/// forward, each flies off. (The probe: bellwings emerged with their discs in the rock beside
+/// the stem flew in place from emergence until they starved, the air refusing every move.)
+#[test]
+fn an_adult_emerges_where_a_flyer_fits_and_flies_off() {
+    let mut world = world(48, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let open = vaulttree(&mut flora, &world, 20, 8);
+    let edge = vaulttree(&mut flora, &world, 30, 0);
+    let foot = vaulttree(&mut flora, &world, 40, 8);
+    let low_of = |flora: &Flora, id: u64| {
+        let fv = flora.view();
+        let s = fv.stands.iter().find(|s| s.id == id).expect("the stand");
+        crate::larva::crown_band(&fv, s).expect("a crown").0
+    };
+    // The rock step east of the foot tree's stem, from the soil to a voxel over its crown's
+    // lowest foliage.
+    let top_row = (low_of(&flora, foot.1) / V).ceil() as u32 + 1;
+    for z in 6..=10 {
+        for y in 3..=top_row {
+            world.apply(WorldCommand::SetMaterial { x: 41, y, z, material: Material::Rock });
+        }
+    }
+    let mut cfg = with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    });
+    cfg.founders[BW.index()].active = crate::Activity::Always;
+    let mut fauna = Fauna::new(cfg);
+    let (body, target) = emerge(&fauna);
+    let inc = incubation(&fauna);
+    for (site, id) in [open, edge, foot] {
+        put(&mut fauna, LarvaHost::Stand(id), site, None, (1.0, target, inc + 1.0));
+    }
+    let born = field_step(&mut fauna, &world, &mut flora);
+    assert_eq!(born.len(), 3, "fixture: one adult on each tree");
+    let phys = *fauna.config().founder(BW);
+    let flight = phys.flight.expect("the bellwing flies");
+    let view = world.view();
+    for (site, id) in [edge, foot] {
+        let over = Pose { x: (f64::from(site.x) + 0.5) * V, z: (f64::from(site.z) + 0.5) * V, heading_rad: 0.0, y_m: low_of(&flora, id) };
+        assert!(crate::flight::placement(&view, &phys, &flight, body, &over).is_none(), "fixture: over the stem at {site:?} a flyer does not fit");
+    }
+    for a in &born {
+        assert!(
+            crate::flight::placement(&view, &phys, &flight, body, &a.pose).is_some(),
+            "the adult at {:?} emerged where a flyer may not be put: {:?}",
+            a.site,
+            a.pose
+        );
+    }
+    let at_open = born.iter().find(|a| a.site.x == open.0.x && a.site.z == open.0.z).expect("the open tree's adult");
+    close(at_open.pose.x, (f64::from(open.0.x) + 0.5) * V, "the open tree's adult over its stem (x)");
+    close(at_open.pose.z, (f64::from(open.0.z) + 0.5) * V, "the open tree's adult over its stem (z)");
+    close(at_open.pose.y_m, low_of(&flora, open.1), "the open tree's adult at its crown's lowest foliage");
+    for a in &born {
+        hold(&mut fauna, a.id, 1.0, 0.0);
+    }
+    let starts: Vec<(u64, Pose)> = born.iter().map(|a| (a.id, a.pose)).collect();
+    for _ in 0..crate::TICK_HZ {
+        fauna.step(&world, &mut flora);
+    }
+    for (id, p) in starts {
+        let q = animal(&fauna, id).pose;
+        let moved = (q.x - p.x).hypot(q.z - p.z);
+        assert!(moved > 0.0, "the adult that emerged at {p:?} never moved in a second at full forward");
+    }
+}
+
 // ------------------------------------------------------------------ 6. a host's loss
 
 /// **A host's death drops its larvae to litter** (§7): the vaulttree is cleared; at the next
@@ -1264,3 +1338,6 @@ fn a_laying_bellwings_scores_ride_her_cohort_to_her_emerging_young() {
         assert_eq!(a.temperament, mother, "a young bellwing has its mother's scores");
     }
 }
+
+#[path = "still_rest_emerge_indep_tests.rs"]
+mod still_rest_emerge_indep;

@@ -30,6 +30,8 @@
 //!   over its own foraging, by the fruit walk's route and climb (`step::glider::to_mother`),
 //!   so it reaches her up a tree too; in contact it holds still and nurses. A sated young
 //!   forages on its own within `leash_m` of her and goes back past it. Fleeing still wins.
+//!   STILL-REST: hungry counts only while she has milk to give (her reserve above her floor):
+//!   a young beside a mother at her floor forages on its own within the leash, as a sated one.
 //! - **Its mother in its senses.** It weighs her on every remote sensing on top of its
 //!   lineage's `kin_tracks` (the seedporter weighs one: the nearest of its kind, usually its
 //!   twin, so its mother was almost never in its record), and it **remembers** where it last
@@ -398,7 +400,7 @@ pub(crate) fn weighs_as_mother(fauna: &(impl crate::live::AsSee + ?Sized), i: us
 /// **What a dependent young does about its mother** this controller sample ([`mother_goal_own`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MotherGoal {
-    /// In contact and hungry: it holds still beside her and nurses.
+    /// In contact and hungry, and she has milk to give: it holds still beside her and nurses.
     Hold,
     /// It goes to her: where it senses her, or where it last did. Her centre on the ring and
     /// her base height, metres, her base over the support under her, and that support face.
@@ -408,7 +410,8 @@ pub(crate) enum MotherGoal {
 /// **The mother as its food source** (module note) for the body at `i`, `ring` the world's
 /// x circumference: `None` leaves it to its heuristic — not a dependent young, the leash
 /// off, its mother dead, out of its senses longer than `mother_memory_s`, or sated within
-/// `leash_m` of her (and sated in contact). It reads its own percept record and keeps the
+/// `leash_m` of her (and sated in contact); a young whose mother has no milk to give
+/// ([`gives`], STILL-REST) counts as sated. It reads its own percept record and keeps the
 /// memory of her ([`crate::Fauna::mother_seen`]); reaching where it last sensed her without
 /// sensing her ends that memory. In contact it feels her (SP-FOLLOW-2, [`felt`]), so a
 /// mother it touches is never taken for one who has left.
@@ -450,7 +453,11 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     }
     let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (m.x, m.z));
     let d = dx.hypot(dz).hypot(m.y_m - a.pose.y_m);
-    let hungry = reserve_room(fauna, i) > 0.0;
+    // STILL-REST: hungry for her milk while she has some to give. A mother at her floor
+    // ([`gives`]) passes nothing, so a hungry young held beside her starved there (a young
+    // on her stem, in contact, fourteen minutes still); now it forages on its own within the
+    // leash, as a sated one does, and comes back to her past it.
+    let hungry = reserve_room(fauna, i) > 0.0 && gives(fauna, mother);
     if d <= t.nurse_radius_m {
         if sensed {
             return hungry.then_some(MotherGoal::Hold);
@@ -463,6 +470,19 @@ pub(crate) fn mother_goal_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
         return None;
     }
     Some(MotherGoal::Go { x: m.x, z: m.z, y_m: m.y_m, lift_m: m.lift_m, site: m.site })
+}
+
+/// Whether body `mother` has milk to give now: a living body with a nursing table whose
+/// reserve stands above her floor (`nurse_reserve_floor` × her reserve cap), the line
+/// [`nurse`] never passes reserve below.
+fn gives(fauna: &(impl crate::live::AsSee + ?Sized), mother: u64) -> bool {
+    let fauna = &fauna.see();
+    let Ok(g) = fauna.animals.binary_search_by_key(&mother, |b| b.id) else { return false };
+    let g = &fauna.animals[g];
+    table_of_body(&fauna.config, g).is_some_and(|t| {
+        let floor = t.nurse_reserve_floor.max(0.0) * crate::body::effective_config(&fauna.config, g).reserve_of(g.body);
+        t.nurse_efficiency > 0.0 && g.reserve > floor
+    })
 }
 
 /// **Touch** (SP-FOLLOW-2): the track of its mother, by id, that the body at `i` feels in

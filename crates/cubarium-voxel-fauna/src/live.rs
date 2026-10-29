@@ -660,6 +660,12 @@ impl<'a> See<'a> {
         self.side.steer().get(&id).copied()
     }
 
+    /// [`crate::Fauna::lying_up`] as this reader sees it.
+    pub(crate) fn lying_up(&self, id: u64) -> bool {
+        self.side.lying_up().contains_key(&id)
+            && self.side.hounds().get(&id).is_none_or(|h| !h.desperate && h.target.is_none())
+    }
+
     /// `f` on the layer's read surface ([`crate::Fauna::view`]) over this reader's bodies: the
     /// frozen rows as they are, a lane's bodies copied out (in id order).
     pub(crate) fn with_view<R>(&self, f: impl FnOnce(&crate::FaunaView<'_>) -> R) -> R {

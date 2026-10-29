@@ -941,7 +941,8 @@ fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
 }
 
 /// One emerging adult: on its vine where it clings ([`crate::flight::vine_cling`]),
-/// flying in the crown of its vaulttree, else perched on the face below.
+/// flying in the crown of its vaulttree, else perched on the face below; off a cling, at the
+/// nearest pose clear of the rock ([`crate::flight::clear_pose`]).
 #[allow(clippy::too_many_arguments)]
 fn emerge(
     fauna: &mut crate::live::Cx<'_>,
@@ -984,6 +985,19 @@ fn emerge(
                 aloft = y > ground + crate::flight::EPS;
             }
         }
+    }
+    // STILL-REST: clear of the rock, none lower ([`crate::flight::clear_pose`]); a cling is
+    // placed already.
+    if cling.is_none()
+        && let Some(flight) = phys.flight
+        && let Some(p) = crate::flight::clear_pose(view, &phys, &flight, body, pose, false)
+        && p != pose
+    {
+        if let Some(below) = crate::flight::support_below(view, p.x, p.z, p.y_m) {
+            site = below;
+            aloft = p.y_m > crate::surface_m(below.y, v) + crate::flight::EPS;
+        }
+        pose = p;
     }
     let mut a = crate::step::newborn(fauna, (crate::Species::Frondgrazer, Some(lineage)), (site, pose), body, parcel, lifespan, mother);
     if let Some(face) = cling {
