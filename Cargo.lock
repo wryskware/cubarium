@@ -1093,6 +1093,7 @@ dependencies = [
  "cubarium-voxel-flora",
  "cubarium-voxel-sim",
  "serde",
+ "serde_json",
  "toml",
 ]
 
