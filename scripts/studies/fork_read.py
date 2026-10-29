@@ -375,6 +375,17 @@ def pairs(job, base=None, tip=None):
     return (base, tip), result, args
 
 
+def unpaired(job, base, tip):
+    """The library units that only one arm (or neither) has a run for: never paired, always reported."""
+    saves = (manifest(job).get("args", {}).get("start_library") or {}).get("saves") or {}
+    lacking = {}
+    for unit in saves:
+        gone = [arm for arm in (base, tip) if not roots(job, arm, unit)]
+        if gone:
+            lacking[unit] = gone
+    return lacking
+
+
 # -- the band ------------------------------------------------------------------------------------
 
 def default_band(args):
@@ -407,7 +418,8 @@ def sigma_of(cell, scale="rel"):
 
 
 def pairs_needed(sigma, delta_=DELTA):
-    return None if sigma is None else max(1, math.ceil((2 * sigma / delta_) ** 2))
+    """(2 sigma / delta)^2 pairs for a change delta; undefined (None) when no noise was measured."""
+    return None if not sigma else max(1, math.ceil((2 * sigma / delta_) ** 2))
 
 
 def outside(change, cell, k):
@@ -532,6 +544,10 @@ def read(job, band_path=None, k=2.0, patterns=None, base=None, tip=None):
                                f"{band['pair_count']['partial']} partial pairs)" if band else " MISSING: no band column"))
     if band and band.get("verdict"):
         p(f"band verdict: {band['verdict']}")
+    lacking = unpaired(job, base, tip)
+    result["unpaired"] = lacking
+    if lacking:
+        p("unpaired (not read): " + ", ".join(f"{u} (no {' or '.join(arms)} run)" for u, arms in sorted(lacking.items())))
     if not found:
         p("no pair yet: no unit has both arms' runs in this job folder")
     for pair in found:
