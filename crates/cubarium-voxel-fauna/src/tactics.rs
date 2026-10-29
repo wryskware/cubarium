@@ -3360,6 +3360,10 @@ pub(crate) fn old_tactic(c: &mut crate::FaunaConfig) {
 mod tactics_tests;
 
 #[cfg(test)]
+#[path = "vh_still_indep_tests.rs"]
+mod vh_still_indep_tests;
+
+#[cfg(test)]
 #[path = "vh_wayhome_indep_tests.rs"]
 mod vh_wayhome_indep_tests;
 
