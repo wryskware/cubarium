@@ -719,6 +719,17 @@ pub struct HostedStats {
     pub walk_diag: Option<cubarium_gpu::wgpu_backend::WalkDiagSample>,
     /// FRAME-HANDOFF: frames handed over in a shared slot (the rest were read back).
     pub handoff_frames: u64,
+    /// RENDER-METER: cumulative costs/counts and lifetime maxima; measurement only.
+    pub present_wait_ms: f64,
+    pub present_wait_max_ms: f64,
+    pub present_calls: u64,
+    pub pack_hold_ms: f64,
+    pub pack_hold_max_ms: f64,
+    pub pack_max_ms: f64,
+    pub whole_paths: u64,
+    pub remeshed_chunks: u64,
+    pub mesh_all_reclasses: u64,
+    pub full_uploads: u64,
 }
 
 /// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
@@ -1197,6 +1208,7 @@ impl Shared {
         if st.generation != snap.generation {
             return Packed::Stale;
         }
+        let held = Instant::now();
         self.apply_particles(&mut st.sink);
         let started = Instant::now();
         let staged = st.sink.stage_snapshot(snap);
@@ -1218,7 +1230,10 @@ impl Shared {
             self.unlit.store(pending || st.sink.light_fading(), Ordering::SeqCst);
             packed = if pending { Packed::AwaitingLight } else { Packed::Done };
         }
+        let full = staged && st.sink.renderer.waiting_carried().is_some_and(|c| c.full);
+        let hold_ms = held.elapsed().as_secs_f64() * 1e3;
         drop(guard);
+        meter_event("pack", pack_ms, hold_ms);
         if staged && let Ok(mut k) = self.clock.lock() {
             // The frames run on from the tick just packed, as far as the ticks it moved.
             let tick = snap.tick();
@@ -1232,8 +1247,14 @@ impl Shared {
             }
         }
         if let Ok(mut s) = self.stats.lock() {
+            (s.pack_hold_ms, s.pack_hold_max_ms) = crate::render_meter::sample(s.pack_hold_ms, s.pack_hold_max_ms, hold_ms);
+            s.pack_max_ms = s.pack_max_ms.max(pack_ms);
+            s.full_uploads += u64::from(full);
             s.pack_ms += pack_ms;
             s.packs += u64::from(staged);
+            if staged && crate::sink::gpu::pack_timer::enabled() && s.packs % 10 == 0 {
+                eprintln!("RENDER_LAPS {:?}", crate::sink::gpu::pack_timer::phases());
+            }
         }
         packed
     }
@@ -1266,7 +1287,14 @@ impl Shared {
     /// One pass of the presenter: hand back finished frames, and draw a new one if one is
     /// due and the picture would change. Returns whether frames are in flight.
     fn present(&self, due: bool) -> Result<bool> {
+        let waiting = Instant::now();
         let mut guard = self.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
+        let wait_ms = waiting.elapsed().as_secs_f64() * 1e3;
+        if let Ok(mut s) = self.stats.lock() {
+            (s.present_wait_ms, s.present_wait_max_ms) = crate::render_meter::sample(s.present_wait_ms, s.present_wait_max_ms, wait_ms);
+            s.present_calls += 1;
+        }
+        meter_event("present", wait_ms, 0.0);
         let Some(st) = guard.as_mut() else { return Ok(false) };
         self.apply_particles(&mut st.sink);
         // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
@@ -1772,8 +1800,12 @@ impl Shared {
                 st.free_picked = sub.probed.then_some(fs.pointer);
                 st.sink.frames += 1;
                 if let Ok(mut s) = self.stats.lock() {
+                    s.whole_paths += u64::from(sub.tiles.is_none());
+                    s.remeshed_chunks += sub.remesh.map_or(0, |r| r.chunks as u64);
+                    s.mesh_all_reclasses += u64::from(sub.mesh_all);
                     s.free_wall_ms += sub.wall_ms;
                     s.free_uploads += u64::from(sub.uploaded);
+                    if sub.uploaded { meter_event("upload", 0.0, 0.0); }
                     s.free_uploads_owed += u64::from(sub.upload_owed);
                     #[cfg(feature = "rtx")]
                     if let Some(b) = sub.rtx {
@@ -3539,5 +3571,14 @@ mod locked_elevation_indep {
                 assert!((locked[i] - fixed[i]).abs() < 1e-4, "s {s} rise {rise}: locked {locked:?}, fixed {fixed:?}");
             }
         }
+    }
+}
+
+// Event samples preserve individual maxima/quantiles even when several packs land between app frames.
+fn meter_event(event: &str, ms: f64, hold_ms: f64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some()) {
+        let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        eprintln!("RENDER_METER {}", serde_json::json!({"event":event,"wall_s":wall_s,"ms":ms,"hold_ms":hold_ms}));
     }
 }

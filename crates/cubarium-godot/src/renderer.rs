@@ -794,6 +794,17 @@ impl WorldRenderer {
             d.set("copy_ms", &s.copy_ms.to_variant());
             d.set("pack_ms", &s.pack_ms.to_variant());
             d.set("packs", &(s.packs as i64).to_variant());
+            d.set("present_wait_ms", s.present_wait_ms);
+            d.set("present_wait_max_ms", s.present_wait_max_ms);
+            d.set("present_calls", s.present_calls as i64);
+            d.set("pack_hold_ms", s.pack_hold_ms);
+            d.set("pack_hold_max_ms", s.pack_hold_max_ms);
+            d.set("pack_max_ms", s.pack_max_ms);
+            d.set("whole_paths", s.whole_paths as i64);
+            d.set("remeshed_chunks", s.remeshed_chunks as i64);
+            d.set("mesh_all_reclasses", s.mesh_all_reclasses as i64);
+            d.set("full_uploads", s.full_uploads as i64);
+
             d.set("upload_bytes", &(s.upload_bytes as i64).to_variant());
             d.set("uploads", &(s.uploads as i64).to_variant());
             d.set("snapshot_ms", &s.snapshot_ms.to_variant());

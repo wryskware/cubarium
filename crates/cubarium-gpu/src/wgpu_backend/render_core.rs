@@ -1578,6 +1578,11 @@ impl RenderCore {
         self.sync_meshes_with(gpu, renderer, cells, true)
     }
 
+    /// Whether the next mesh sync reclasses the whole volume (measurement only).
+    pub fn mesh_all_stale(&self) -> bool {
+        matches!(self.mesh_stale, MeshStale::All) && self.mesh.is_some()
+    }
+
     /// [`Self::sync_meshes`] on a frame's path (DIG-PATH, Astra's review D5): the remeshed
     /// chunks' vertex writes are queued, never waited on; the frame's own submission carries
     /// them ahead of the raster and the acceleration structure builds that read them. (A

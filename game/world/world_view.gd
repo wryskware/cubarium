@@ -1034,6 +1034,7 @@ func _write_frame_log(delta: float) -> void:
 	var s1: Dictionary = renderer.stats() if renderer != null else {}
 	var s0 := _frame_log_prev
 	_frame_log_prev = s1
+	var status: Dictionary = session.status() if session != null else {}
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var nf: float = d.call("pass_fixed_n")
 	var nfree: float = d.call("pass_free_n")
@@ -1080,6 +1081,16 @@ func _write_frame_log(delta: float) -> void:
 		"free_water_listed": d.call("free_water_listed") / maxf(nfree, 1.0) if nfree > 0.0 else 0.0,
 		"passes": passes,
 	}
+	for key in ["packs", "pack_ms", "snapshots", "snapshot_ms", "free_uploads", "free_uploads_owed", "free_frames", "present_wait_ms", "present_calls", "pack_hold_ms", "whole_paths", "remeshed_chunks", "mesh_all_reclasses", "full_uploads"]:
+		line[key] = d.call(key)
+	for key in ["present_wait_max_ms", "pack_hold_max_ms", "pack_max_ms"]:
+		line[key] = s1.get(key, 0.0)
+	line["tick"] = status.get("tick", 0)
+	line["session_stepped"] = status.get("stepped", 0)
+	line["feed_updates"] = status.get("feed_updates", 0)
+	line["step_ms"] = status.get("step_ms", 0.0)
+	line["feed_ms"] = status.get("feed_ms", 0.0)
+	line["pass_free_n"] = nfree
 	_frame_log.store_line(JSON.stringify(line))
 
 
