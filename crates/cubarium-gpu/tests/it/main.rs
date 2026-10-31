@@ -13,3 +13,6 @@ pub use shader_inline::*;
 
 mod core_3070_independent;
 mod rb_untangle_mesh_core;
+
+mod rb3_mesh_cpu;
+mod rb3_gpu_mutations;

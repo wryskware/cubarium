@@ -33,6 +33,9 @@ mod split;
 #[path = "hosted_frame_rb_untangle_tests.rs"]
 mod rb_untangle;
 
+#[path = "hosted_frame_rb3_independent_tests.rs"]
+mod rb3_gpu;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }

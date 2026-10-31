@@ -20,6 +20,9 @@ mod rb_untangle_3;
 #[path = "prepared_rb_untangle_4_tests.rs"]
 mod rb_untangle_4;
 
+#[path = "prepared_rb3_independent_tests.rs"]
+mod rb3_cpu;
+
 /// 16 × 8 × 8: two 8³ bricks side by side in x (brick 0 at x 0..8, brick 1 at x 8..16).
 const DIMS: (u32, u32, u32) = (16, 8, 8);
 
