@@ -43,13 +43,18 @@ Four facts drive the rest:
      and they belong to cubarium-48.
 2. **Rain doubles the tick.**
    - Measured: in game 133 → 260 ms; headless wet vs dry 125 vs 79.
-   - The cause is in the world model (§3, idea 1). Rain lands as free water on the top open cell
-     of **every column, every tick** (`crates/cubarium-voxel/src/water.rs:15-17,554`). Each
-     column the ground can't fully absorb within the tick keeps a transit film, about 0.0025 mm
-     (`water.rs:66-73`).
-   - Wet cells keep the lateral solver and the sleep check busy across the whole map. The same
-     changes mark every terrain chunk for redrawing: 41,711 remeshed chunks in a minute of rain,
-     against 4,641 dry.
+   - **Correction (same night).** Films don't flow. Since WATER-FILM (36f35ea9), a cell standing
+     on a floor keeps a retention film against horizontal flow: 2 mm on rock, 4 mm on soil. Only
+     the excess spreads (`water.rs:214-236`, `Config::film_retention_rock_m` / `_soil_m`). Below
+     0.125 µm, water hanging over void makes no sideways offers either.
+   - What rain still does: it lands on the top open cell of **every column, every tick**
+     (`crates/cubarium-voxel/src/water.rs:15-17,554`). That changes every column's water every
+     tick, so no column can count as asleep, and the substeps still visit each wet cell to soak
+     it in, let it fall and check its retention. The same changes mark terrain chunks for
+     redrawing: 41,711 remeshed chunks in a minute of rain, against 4,641 dry.
+   - The older wet-vs-dry study also shows the animals costing far more in wet weather (act
+     54–83 vs 22–24 ms, senses 25–44 vs 18–23, pre-SHRED-EAT). Its arms differ in ecology as
+     well as in rain, so it can't split the cause. The rain arms in §6 split it.
 3. **Animals set the pace, and their cost is in their searches, not their numbers.**
    - **Bodies and decisions:** about 1,300 bodies. Walkers decide every 0.25 s and flyers
      (bellwings, about 280) every tick (`crates/cubarium-voxel-fauna/src/manifest.rs:1269-1271`).
@@ -91,9 +96,11 @@ on different costs:
 ### Idea 1. Rain goes into the ground where the ground can take it
 
 - **Today:** each tick's rain is placed as free water on every column's sky cell. Infiltration
-  then takes what it can inside the substep, and what's left, a film of about 0.0025 mm, stays
-  free water. That's physically right. The way it's computed is what costs: 262k columns change
-  every tick.
+  then takes what it can inside the substep. Retention holds any film under 2–4 mm in place
+  (WATER-FILM), so the water itself barely moves. The cost is that 262k columns *change* every
+  tick: each is visited, none can sleep, and each change reaches the picture. §6's rain arms
+  measure how much of the rain cost this actually is. If the animals' reaction to rain turns out
+  to be most of it, this idea shrinks.
 - **The idea:** where a column's top soil can absorb this tick's rain (most soil, most of the
   time), credit the rain straight into that soil bucket. Create free water only for the part it
   refuses: rock, saturated ground and roofs. That part is the runoff, which is the part that
