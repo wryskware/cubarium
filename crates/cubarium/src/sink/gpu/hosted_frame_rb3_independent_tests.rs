@@ -25,19 +25,30 @@ fn fixture_with_height(height: u32) -> (Config, World, VoxelGpuSink<Offscreen>) 
             set(&mut world, x, 1, z, Material::Soil);
         }
     }
-    let cfg = VoxelConfig {
+    // The render core draws only the lit tier; the sky is never baked, so no sky-worker
+    // readiness loop gates the frames.
+    let mut cfg = VoxelConfig {
         textures: false,
         vine_tiles: false,
-        lighting: Lighting::Flat,
+        lighting: Lighting::Lit,
         sim: cubarium_session::SimParams {
             world: c.clone(),
             ..Default::default()
         },
         ..VoxelConfig::default()
     };
+    cfg.light.volumetric = false;
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, 0, &c).unwrap();
-    let mut sink = VoxelGpuSink::offscreen_with(&cfg, proj, None, OffscreenOptions::default())
-        .expect("lab GPU required");
+    let mut sink = VoxelGpuSink::offscreen_with(
+        &cfg,
+        proj,
+        None,
+        OffscreenOptions {
+            sky: super::super::super::SkyBake::Never,
+            ..Default::default()
+        },
+    )
+    .expect("lab GPU required");
     let (flora, fauna) = bare();
     assert!(sink.stage_world(&world, &flora, &fauna));
     sink.set_clock(0, 0.0);
