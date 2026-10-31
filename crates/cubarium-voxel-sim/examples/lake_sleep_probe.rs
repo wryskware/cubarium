@@ -6,7 +6,7 @@
 //! over the **pool columns** (a column holding a full cell): how many it changed by more than
 //! `eps=` cells, and how unevenly — over every face between two pool columns, the difference of
 //! the two columns' changes, which is the head difference that phase alone puts across the face
-//! (`> 1e-6`, the free-flow deadband, drives the pipes). Then the lake faces' surface
+//! (a drive above `Config::free_flow_deadband`, `1e-4` cells by default, drives the pipes). Then the lake faces' surface
 //! differences after the tick, the solver's sleep counts, and the water step's time.
 //!
 //! `lake_sleep_probe [config=FILE.toml] [set=KEY=VALUE ...] [seed=1] [warm=18000] [save=FILE]

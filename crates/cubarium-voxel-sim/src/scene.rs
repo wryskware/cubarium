@@ -1,7 +1,7 @@
 //! The hand-authored test scene: `--scene authored`.
 //!
-//! `cubarium-voxel`'s generator is Package A's work. Until it lands — and afterwards, as
-//! a fixture that does not move when the generator is retuned — this builds a strip out
+//! As a fixture that does not move when `cubarium-voxel`'s generator is retuned,
+//! this builds a strip out
 //! of [`World::empty`] plus `SetMaterial` and `AddWater`, with exactly the features the
 //! presenter has to get right:
 //!

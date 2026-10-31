@@ -29,7 +29,7 @@
 //! - `fed_rest_hungry_max=X` (0.5): maximum hungry fraction of resting samples.
 //!
 //! - The water step is the tool's [`crate::SimConfig::experiment`] (`water_every=` on
-//!   the run line, 4 by default); the status line reports the world's.
+//!   the run line, 1 by default); the status line reports the world's.
 //! - `resume=DIR`: continue `DIR` from its latest checkpoint with its own arguments
 //!   ([`resume_args`]). Branching from any checkpoint is `load=DIR/ckpt/mNNNNNN`.
 //!

@@ -32,7 +32,8 @@
 //! `design/handoffs/voxel-phase-overlap-2026-09-24.md`) cuts exactly one link: the plants
 //! and animals read the [`LaggedWorld`], the world as it stood when the tick began, so
 //! `Water(t) ‖ (Flora(t) → Fauna(t))` run side by side on the multi-threaded executor and
-//! the plants' drink is applied at a barrier after both.
+//! the plants' drink is withdrawn after the water and bio reads, and booked after both legs.
+//! At one thread, biology reads the live world before water; no water arrays are copied.
 //!
 //! Inside the bio leg the plant tick overlaps too
 //! (`design/7_Research/tick-stage-dependencies-2026-10-04.md`, proposals 1 and 2): the
@@ -139,12 +140,13 @@ pub struct VoxelWorld(pub cubarium_voxel::World);
 /// **The overlapped tick's read copy** (`design/handoffs/voxel-phase-overlap-2026-09-24.md`):
 /// the world as it stood when the tick began — after the previous tick's water, its
 /// barrier and whatever a host commanded between ticks. At the start of every overlapped
-/// tick the live world's water arrays are **swapped** into it
+/// tick with more than one thread the live world's water arrays are **swapped** into it
 /// ([`World::take_readable_from`](cubarium_voxel::World::take_readable_from)), which costs
 /// nothing, and the water leg's first act copies them back
 /// ([`World::restore_water_from`](cubarium_voxel::World::restore_water_from)) while the
 /// plants and animals already read this: the copy is on the water leg, not ahead of
-/// both. It is never stepped or commanded. Made on the first overlapped tick.
+/// both. It is never stepped or commanded. Made on the first overlapped tick; the
+/// one-thread path reads the live world before water runs instead.
 ///
 /// **Between the swap and the restore the live [`VoxelWorld`]'s water is stale**: a
 /// host's own system in the overlapped tick that reads it belongs in
@@ -159,8 +161,8 @@ pub struct LaggedWorld(pub cubarium_voxel::World);
 pub struct Lend(pub cubarium_voxel::WaterLend);
 
 /// The overlapped tick's planned drink between the plant step and the barrier: taken out
-/// of the plant layer when its step ends, withdrawn from the live world as soon as both
-/// the water leg and the plant step are done — beside the animal step — and handed back
+/// of the plant layer after its reads, withdrawn from the live world as soon as both
+/// the water leg and the bio reads are done — beside the rest of the bio leg — and handed back
 /// to the layer at the barrier ([`cubarium_voxel_flora::DrinkPlan`]).
 #[derive(Resource, Default)]
 pub struct PendingDrink(pub Option<cubarium_voxel_flora::DrinkPlan>);
@@ -177,19 +179,16 @@ struct BioStage {
 #[derive(Resource)]
 pub struct FloraLayer(pub Flora);
 
-/// How the tick is *executed*. Nothing in here is ecology: no rule, number, preset or
-/// phase order reads it, and two runs at different thread counts are the same run to
-/// within float reassociation.
+/// How the tick is *executed*: worker counts, water/bio overlap and water fidelity.
+/// Thread counts change execution only, to within float reassociation; overlap changes
+/// when biology reads water, and coarse water changes the solver cadence.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct SimConfig {
-    /// Worker threads for the in-phase splits. `1` runs every phase serially and never
-    /// touches the pool at all; the default is [`cubarium_voxel::thread_override`] when a
-    /// tool pinned one (`threads=`, `CUBARIUM_THREADS`), else
+    /// Worker threads for the in-phase splits. `1` keeps that work on the caller;
+    /// the default is [`cubarium_voxel::thread_override`] when a tool pinned one (`threads=`, `CUBARIUM_THREADS`), else
     /// [`std::thread::available_parallelism`].
     ///
-    /// **Placeholder** (`design/backlog.md` §1): nothing measured a best value, and the
-    /// bench addendum in `design/7_Research/voxel-tick-profile-2026-09-18.md` is the only
-    /// evidence there is about which count pays.
+    /// Pool-split measurements are recorded on [`SimConfig::overlap_split`].
     pub threads: usize,
     /// **Overlap the water with the plants and animals** (default on;
     /// `design/handoffs/voxel-phase-overlap-2026-09-24.md`). On, the live tick runs
@@ -277,7 +276,8 @@ impl SimConfig {
         }
     }
 
-    /// `threads` workers for every phase, with the default [`SimConfig::overlap`].
+    /// `threads` in-phase workers, subject to [`SimConfig::overlap_split`] and the
+    /// process-global compute pool, with the default [`SimConfig::overlap`].
     pub fn with_threads(threads: usize) -> SimConfig {
         SimConfig {
             threads,
@@ -371,9 +371,9 @@ pub enum TickPhase {
     /// [`Fauna::step`]. On the overlapped tick: the rest of the plant step, then the
     /// animals' writes.
     Fauna,
-    /// The overlapped tick's barrier, after both legs: the plants' planned drink applied
-    /// to the live world. On every schedule, after the fauna leg: the animals' barrier
-    /// (ECS-S1b: their entities spawned and despawned to match the roster, and the two
+    /// The overlapped tick's barrier, after both legs: the withdrawn drink booked in
+    /// the plant layer and any shortfall settled. On every schedule, after the fauna leg:
+    /// the animals' barrier (ECS-S1b: their entities spawned and despawned to match the roster, and the two
     /// left equal).
     Settle,
     /// Colony P1 (CONTRACT): **the colony's Commit** ([`cubarium_voxel_colony::commit::commit`]),
@@ -401,9 +401,11 @@ pub struct WaterLeg;
 pub struct Tick;
 
 /// The label of the **overlapped** live tick ([`SimConfig::overlap`]): `Begin` (and the
-/// read copy), then `Water` beside the bio leg, then `Settle`, `Advance` and `Sample`.
+/// read copy, or serial biology), then `Water` beside the bio leg, then `Settle`,
+/// `Commit`, `Advance` and `Sample`.
 /// The bio leg: [`TickPhase::Flora`] is the plants' and animals' starts, then their
-/// reads side by side; [`TickPhase::Fauna`] is the rest of the plant step, then the
+/// reads side by side; [`TickPhase::Colony`] runs the colony boundary;
+/// [`TickPhase::Fauna`] is the rest of the plant step, then the
 /// animals' writes. The planned drink is withdrawn once both the water and the reads are
 /// done, beside [`TickPhase::Fauna`].
 /// [`Sim::step`] runs it instead of [`Tick`] while overlap is on.
