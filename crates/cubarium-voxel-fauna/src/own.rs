@@ -633,6 +633,11 @@ pub(crate) trait Rules: Layer {
     fn walking_to(&mut self, id: u64, key: u64, kind: crate::Steer);
     /// The roost ledges ([`crate::step::ledges_of`]).
     fn ledges(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<crate::Ledge>;
+    /// FAUNA-MAPS M1: the roost ledges whose `kind` end lies within `reach_m` of `at`, in the
+    /// list's order, off the forage index ([`crate::step::ledges_pick`]); `None` when the index
+    /// was not built from the list as it stands (read the whole list). The list is brought up
+    /// as [`Rules::ledges`] does (a frozen decision that finds it cold bails).
+    fn ledges_near(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, at: (f64, f64), reach_m: f64, kind: crate::maps::forage::Kind) -> Option<Vec<crate::Ledge>>;
     /// A write to shared state or another body: now on the live layer, deferred on a
     /// decision ([`Own::claim`]).
     fn defer(&mut self, c: impl FnOnce(&mut Cx<'_>) + Send + 'static);
@@ -667,6 +672,10 @@ impl Rules for Cx<'_> {
     }
     fn ledges(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<crate::Ledge> {
         crate::step::ledges_of(self, view, fv)
+    }
+    fn ledges_near(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, at: (f64, f64), reach_m: f64, kind: crate::maps::forage::Kind) -> Option<Vec<crate::Ledge>> {
+        crate::step::ledges_fresh(self, view, fv);
+        crate::step::ledges_pick(self, view, at, reach_m, kind)
     }
     fn defer(&mut self, c: impl FnOnce(&mut Cx<'_>) + Send + 'static) {
         c(self)
@@ -731,6 +740,17 @@ impl Rules for Own<'_> {
                 Vec::new()
             }
         }
+    }
+    fn ledges_near(&mut self, view: &cubarium_voxel::VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>, at: (f64, f64), reach_m: f64, kind: crate::maps::forage::Kind) -> Option<Vec<crate::Ledge>> {
+        if let Base::Live(f) = &mut self.base {
+            crate::step::ledges_fresh(&mut **f, view, fv);
+            return crate::step::ledges_pick(f, view, at, reach_m, kind);
+        }
+        if crate::step::ledges_current(self.base.get()).is_none() {
+            // Cold: the whole-list read bails, as `Rules::ledges` does.
+            return None;
+        }
+        crate::step::ledges_pick(self.base.get(), view, at, reach_m, kind)
     }
     fn defer(&mut self, c: impl FnOnce(&mut Cx<'_>) + Send + 'static) {
         self.claim(c)

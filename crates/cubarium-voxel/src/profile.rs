@@ -824,6 +824,12 @@ pub mod oracle {
         FruitReach => "fruit_reach",
         // FAUNA-GROW-4: the roam reflex's scored faces, reach tested first (`roam_faces`).
         RoamFaces => "roam_faces",
+        // FAUNA-MAPS-1: the forage index's answers against the scans they replaced: the
+        // glider's fruit by sight (stands, wall faces, larva faces, remembered food by key),
+        // its tree check (stands, vine hosts), and its roost and refuge (stands, ledges).
+        ForageFruit => "forage_fruit",
+        ForageCheck => "forage_check",
+        ForageRoost => "forage_roost",
     }
 
     impl Check {

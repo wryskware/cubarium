@@ -123,6 +123,7 @@ mod par;
 /// FAUNA-PAR: one body's write side on a frozen view of the layer.
 pub(crate) mod own;
 pub mod side;
+pub mod maps;
 mod route_l0;
 pub use route_l0::{Rebuild as RouteRebuild, RouteL0, RouteUpdate};
 pub use pack::centre as pack_centre;
@@ -2961,6 +2962,10 @@ pub struct FaunaConfig {
     /// point, inspections and the failed-visit mark.
     #[serde(default)]
     pub light: LightConfig,
+    /// **The shared maps** (FAUNA-MAPS, [`maps::MapsConfig`]): the forage index's switch,
+    /// block and safety rebuild.
+    #[serde(default)]
+    pub maps: maps::MapsConfig,
     /// **ROUTE-WALK, the walking graph's clearance**, metres: the slack added to a lineage's
     /// adult footprint radius when its live route graph (pack routes, the patrol, hunting;
     /// [`encounter::RouteGraph::for_walking`]) judges where the body stands and steps. 0: the
@@ -3065,6 +3070,7 @@ impl Default for FaunaConfig {
             perception: PerceptionConfig::default(),
             scent: ScentConfig::default(),
             light: LightConfig::default(),
+            maps: maps::MapsConfig::default(),
             // ROUTE-WALK: the bare disc, as the motor walks; lines keep the founding's 3 cm.
             route_clearance_m: 0.0,
             route_line_clearance_m: 0.03,
@@ -5557,6 +5563,10 @@ pub struct FaunaCore {
     /// terrain and the cover: not saved.
     #[serde(skip)]
     pub(crate) ledges: (Option<u64>, Vec<Ledge>),
+    /// FAUNA-MAPS: the shared maps behind the searches ([`maps`]), built at the controller
+    /// stage's warm-up. Derived: not saved, rebuilt after a load.
+    #[serde(skip)]
+    pub(crate) maps: maps::Maps,
     /// WADE-OUT's readout per lineage: the ways out walked to their end. Session state.
     #[serde(skip)]
     pub(crate) wade_outs: [u64; Founder::COUNT],
@@ -7244,6 +7254,7 @@ impl FaunaCore {
             lead_give_ups: [0; Founder::COUNT],
             herd_tally: [HerdTally::default(); Founder::COUNT],
             ledges: (None, Vec::new()),
+            maps: maps::Maps::default(),
         })
     }
 

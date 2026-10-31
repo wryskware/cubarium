@@ -2062,7 +2062,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6162 rows)
+**`fauna.*`** (6164 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8206,6 +8206,8 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.light.forget_s` | 3600.0 | s | (0, inf) | 300–21600 log | - | placeholder | S3b: a learned expectation relaxes back to innate with this time constant |
 | `fauna.light.expect_min` | 0.1 | probability | [0, 1] | 0–0.5 | - | placeholder | S3b: a still beacon whose class is expected to pay less than this is not approached |
 | `fauna.light.loom_tau_s` | 1.0 | s | [0, inf) | 0.2–3 | - | placeholder | S3b: a moving body looms only while it would reach the eye within this (distance / closing speed; 0: any moving body) |
+| `fauna.maps.forage_block_m` | 1.0 | m | (0, inf) | 0.25–4 log | - | placeholder | FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps |
+| `fauna.maps.forage_safety_refresh_s` | 10.0 | s | [0, inf) | 1–120 log | - | placeholder | FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read) |
 | `fauna.founding.arrival_body` | 1.0 | fraction of adult body | [0, 1] | 0.3–1 | - | decision | a seeded founder arrives at this fraction of its adult body |
 | `fauna.founding.arrival_reserve` | 1.0 | fraction of reserve cap | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its reserve cap |
 | `fauna.founding.arrival_stomach` | 1.0 | fraction of stomach capacity K | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its stomach capacity, of its first food |

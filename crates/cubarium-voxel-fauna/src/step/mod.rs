@@ -176,7 +176,7 @@ mod glider;
 pub(crate) mod places;
 #[cfg(test)]
 pub(crate) use glider::{better_roost, safe_crown, Roost};
-pub(crate) use glider::{ledges_of, ledges_current, off_graph_exit_own};
+pub(crate) use glider::{ledges_of, ledges_current, ledges_fresh, ledges_pick, off_graph_exit_own};
 #[cfg(test)]
 pub(crate) use glider::fruit_candidates;
 pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, hand_picker, leafy_vine_in_reach};

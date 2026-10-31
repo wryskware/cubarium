@@ -357,6 +357,8 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
             let _ = ledges_of(fauna, view, fv);
         }
     }
+    // FAUNA-MAPS: the forage index over the plants and ledges just warmed.
+    crate::maps::warm(fauna, view, fv, &seen);
 }
 
 /// **One due body's write side** (step 3's reflexes and held actions), on `fauna`'s base:

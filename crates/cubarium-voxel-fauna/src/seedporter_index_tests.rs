@@ -79,7 +79,7 @@ fn fruit_offers_linear(fauna: &Fauna, i: usize, view: &VoxelView<'_>, fv: &Flora
         // column in its body rows at the foot, as for vine fruit), where its mouth reaches
         // them ([`glider_larva_in_reach`]). It was the vine's anchor face alone, so a body
         // beside a vine's low faces did not see larvae its mouth would reach there.
-        let vine_faces = larva_vine_faces(fauna, view, fv, &a, &phys, origin, near, (fx, fz), cos_half);
+        let vine_faces = larva_vine_faces(fauna, view, fv, &a, &phys, origin, near, (fx, fz), cos_half, None);
         for (host, h) in fauna.larvae.hosts() {
             let Some((_, tissue)) = crate::larva::visible(fauna, *host) else {
                 continue;
@@ -281,7 +281,7 @@ fn assert_same(fauna: &Fauna, view: &VoxelView<'_>, fv: &FloraView<'_>, what: &s
         for search in [glider.check_search_m, 2.0, 9.0, 40.0] {
             let keep = |s: &cubarium_voxel_flora::Stand| climbable(fv, s, &glider);
             assert_eq!(
-                stands_within(view, fv, &a, search, keep),
+                stands_within(fauna.see().core(), view, fv, &a, &glider, search, crate::maps::forage::Oracle::Check, keep),
                 stands_within_linear(view, fv, &a, search, keep),
                 "{what}: body {} stands within {search}", a.id
             );
@@ -318,5 +318,78 @@ fn column_scans_equal_the_linear_passes() {
             fauna.step_with(&world, &mut flora, 1);
         }
         assert!(offers > 0, "seed {seed}: some offers seen");
+    }
+}
+
+/// **FAUNA-MAPS M1: the forage index's answers equal the scans** it replaced, for every
+/// seedporter of the wide plain at its own pose through real ticks and at random poses and
+/// headings across the seam: the fruit by sight and the climbable stands (against the linear
+/// passes above), the vine hosts of the tree check (against the x strip), and the roost ledges
+/// in reach (against every ledge of the list), with the index warmed for the tick and checked
+/// to answer.
+#[test]
+fn the_forage_index_answers_as_the_scans() {
+    for seed in [11, 909] {
+        let (mut world, mut flora, mut fauna) = scene(seed);
+        let mut rng = Rng(seed);
+        let all_due = [true; Founder::COUNT];
+        let mut ledges_seen = 0;
+        for tick in 0..30 {
+            world.step();
+            flora.step(&mut world);
+            {
+                let (view, fv) = (world.view(), flora.view());
+                let _ = crate::step::ledges_of(fauna.core_mut(), &view, &fv);
+                crate::maps::warm(fauna.core_mut(), &view, &fv, &all_due);
+                let climb = fauna.config.founder(Founder::Seedporter).glider.expect("a glider").climb_min_stand_m;
+                assert!(fauna.see().core().maps.forage.plants(&view, &fv, climb), "seed {seed} tick {tick}: the warmed index answers");
+                let check = |fauna: &Fauna, what: &str| {
+                    assert_same(fauna, &view, &fv, what);
+                    let see = fauna.see();
+                    let ix = &see.core().maps.forage;
+                    let mut seen = 0;
+                    for i in 0..fauna.animals().len() {
+                        let a = fauna.animals()[i];
+                        let phys = *fauna.config.founder(Founder::Seedporter);
+                        for search in [2.0, 9.0, 40.0] {
+                            let order = |p: &(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>)), q: &(f64, crate::larva::LarvaHost, (u64, Site, Option<VineFace>))| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
+                            let mut new = vine_hosts_from(&see, &view, &fv, &a, &phys, search, Some(ix));
+                            let mut old = vine_hosts_from(&see, &view, &fv, &a, &phys, search, None);
+                            new.sort_by(order);
+                            old.sort_by(order);
+                            assert_eq!(new, old, "{what}: body {} vine hosts within {search}", a.id);
+                            // The ledges with a foot (a top) in reach, in the list's order.
+                            let list = &see.core().ledges.1;
+                            for (kind, end) in [(crate::maps::forage::Kind::LedgeFoot, true), (crate::maps::forage::Kind::LedgeTop, false)] {
+                                let got = crate::step::ledges_pick(see.core(), &view, (a.pose.x, a.pose.z), search, kind).expect("the index was built from this read");
+                                let ring = view.config.wrap_m();
+                                let want: Vec<crate::Ledge> = list.iter().copied().filter(|l| {
+                                    let (dx, dz) = ring.delta((a.pose.x, a.pose.z), crate::pack::centre(if end { l.foot } else { l.top }, V));
+                                    dx.hypot(dz) <= search
+                                }).collect();
+                                let order_ok = got.windows(2).all(|w| list.iter().position(|l| *l == w[0]) < list.iter().position(|l| *l == w[1]));
+                                assert!(order_ok, "{what}: ledges in the list's order");
+                                assert!(want.iter().all(|l| got.contains(l)), "{what}: body {} a ledge in reach {search} missing", a.id);
+                                seen += want.len();
+                            }
+                        }
+                    }
+                    seen
+                };
+                ledges_seen += check(&fauna, &format!("seed {seed} tick {tick}"));
+                if tick % 10 == 0 {
+                    let mut moved = fauna.clone();
+                    moved.each_body_mut(|a| {
+                        a.pose.x = rng.unit() * f64::from(W) * V;
+                        a.pose.z = (0.5 + rng.unit() * f64::from(D - 1)) * V;
+                        a.pose.heading_rad = rng.unit() * std::f64::consts::TAU;
+                        a.site.x = (a.pose.x / V) as u32 % W;
+                    });
+                    ledges_seen += check(&moved, &format!("seed {seed} tick {tick} moved"));
+                }
+            }
+            fauna.step_with(&world, &mut flora, 1);
+        }
+        assert!(ledges_seen > 0, "seed {seed}: fixture: some ledges in reach");
     }
 }
