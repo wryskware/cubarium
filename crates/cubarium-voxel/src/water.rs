@@ -84,8 +84,8 @@
 //! the aquifer's whole stock, and the room at the destination. The seep emerges at the
 //! named cell and, if that is brim full, in the void cells above it, so a spring under
 //! standing water still reaches the surface; a solid stops it there. Whatever it could
-//! not push out **stays in the aquifer**: a full or roofed spring cell means zero
-//! discharge and an unchanged store, never water lost.
+//! not push out **stays in the aquifer**: discharge stops only when no reachable void
+//! has room before a solid or the world top blocks the vertical delivery, never losing water.
 //!
 //! **With the virtual pipes** the spring (seep, stream and the Core's pump alike) is
 //! delivered every substep, a substep's share at a time, at the head that substep sees, and
