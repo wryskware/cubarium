@@ -5,7 +5,8 @@
 set -eu
 for u in cubarium.service cubarium-window.service; do
   if systemctl --user is-active --quiet "$u"; then
-    exec hyprctl dispatch focuswindow 'title:^cubarium'
+    addr=$(hyprctl clients | awk '/^Window .* -> cubarium/{print $2; exit}')
+    exec hyprctl dispatch "hl.dsp.focus({ window = \"address:0x$addr\" })"
   fi
 done
 exec systemd-run --user --unit=cubarium-window --collect \
