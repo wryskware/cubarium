@@ -3,9 +3,9 @@
 //! JSON dump of the model's own numbers instead of keeping copies. This checks that the
 //! dump reads back as exactly those numbers.
 //!
-//! **This does not compile until the API below exists.** It lives in the host crate
-//! because the dump needs both the flora (species) and the fauna (founders), and only
-//! `cubarium` depends on both. The example that writes `assets/voxel-models/source.json`
+//! **The API sketch below records the original test contract.** It lives in the host crate
+//! because the dump needs both the flora (species) and the fauna (founders).
+//! The example that writes `assets/voxel-models/source.json`
 //! serialises this same value with `serde_json`. The test never reads that checked-in
 //! file, because pinning a generated file is what `WORKING_POLICY.md` rules out; it
 //! round-trips the in-memory dump.
