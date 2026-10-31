@@ -14,6 +14,9 @@ use cubarium_gpu::voxel::{apply_upload, write_upload};
 #[path = "prepared_rb_untangle_tests.rs"]
 mod rb_untangle;
 
+#[path = "prepared_rb_untangle_3_tests.rs"]
+mod rb_untangle_3;
+
 /// 16 × 8 × 8: two 8³ bricks side by side in x (brick 0 at x 0..8, brick 1 at x 8..16).
 const DIMS: (u32, u32, u32) = (16, 8, 8);
 
@@ -318,7 +321,7 @@ fn pending_meshes_stay_bounded_while_the_free_camera_is_away() {
         pending.merge(&CoreShape::Bricks(vec![(k % 2) as u32]), None, vec![([(k % 5) as u32, 0, 0], quads(k, 5))], true);
     }
     assert_eq!(pending.waiting(), (5, 25), "one mesh per chunk, quads counted once");
-    let b = pending.batch(u64::MAX, DIMS);
+    let b = pending.batch(u64::MAX, DIMS, false);
     let tags: Vec<_> = b.meshes.iter().map(|(c, m)| (c[0], tag_of(m))).collect();
     assert_eq!(tags, vec![(0, 995), (1, 996), (2, 997), (3, 998), (4, 999)], "the newest per chunk, in arrival order");
     assert_eq!(b.boxes, brick_boxes(&[0, 1], 16, 8, 8), "each brick once");
@@ -332,7 +335,7 @@ fn pending_meshes_stay_bounded_while_the_free_camera_is_away() {
     assert!(pending.is_empty(), "chunk meshes kept while whole meshes are owed");
     pending.merge(&CoreShape::Nothing, Some(Box::new(whole(9))), Vec::new(), true);
     assert!(!pending.owed && !pending.asked);
-    let b = pending.batch(u64::MAX, DIMS);
+    let b = pending.batch(u64::MAX, DIMS, false);
     assert!(b.whole.is_some(), "the whole meshes");
 }
 
@@ -350,28 +353,34 @@ fn without_core_meshes_nothing_waits_and_a_bare_full_pack_owes_whole_meshes() {
     assert!(pending.is_empty() && pending.owed, "a full pack without meshes left the old ones waiting");
 }
 
-/// **P1.3: a frame installs a bounded share.** Four chunk meshes of 10 quads wait; a budget of
-/// 25 hands over the first two, then the next two, then nothing; a mesh over the budget alone
-/// goes alone (a frame always makes progress); whole meshes go alone in their frame, the chunk
-/// meshes after them the next frame. Rejects a frame installing everything, none, or out of
-/// order.
+/// **P1.3: a frame installs a bounded share** (RB-UNTANGLE-3: of whole groups). Four chunk
+/// meshes of 10 quads, on chunks three apart (no two touch: four groups), wait; a budget of
+/// 25 hands over the first two groups, then the next two, then nothing; a group over the
+/// budget by itself is handed over alone to be staged (a frame always makes progress, and
+/// the group is still shown at once); whole meshes go alone in their frame, the chunk meshes
+/// after them the next frame; nothing at all while the core is still staging. Rejects a frame
+/// installing everything, none, out of order, or a group split across frames.
 #[test]
 fn a_frame_installs_a_bounded_share_in_order() {
     let mut pending = PendingMeshes::default();
-    let four: Vec<_> = (0..4u32).map(|k| ([k, 0, 0], quads(k as usize, 10))).collect();
+    let four: Vec<_> = (0..4u32).map(|k| ([3 * k, 0, 0], quads(k as usize, 10))).collect();
     pending.merge(&CoreShape::Nothing, None, four, true);
-    let take = |p: &mut PendingMeshes, budget| p.batch(budget, DIMS).meshes.iter().map(|(c, _)| c[0]).collect::<Vec<_>>();
-    assert_eq!(take(&mut pending, 25), vec![0, 1]);
+    let take = |p: &mut PendingMeshes, budget| p.batch(budget, DIMS, false).meshes.iter().map(|(c, _)| c[0]).collect::<Vec<_>>();
+    assert_eq!(take(&mut pending, 25), vec![0, 3]);
     assert_eq!(pending.waiting(), (2, 20));
-    assert_eq!(take(&mut pending, 25), vec![2, 3]);
+    assert_eq!(take(&mut pending, 25), vec![6, 9]);
     assert!(take(&mut pending, 25).is_empty());
-    pending.merge(&CoreShape::Nothing, None, vec![([5, 0, 0], quads(5, 40)), ([6, 0, 0], quads(6, 1))], true);
-    assert_eq!(take(&mut pending, 25), vec![5], "the big mesh alone");
+    pending.merge(&CoreShape::Nothing, None, vec![([15, 0, 0], quads(5, 40)), ([18, 0, 0], quads(6, 1))], true);
+    assert!(pending.batch(25, DIMS, true).is_empty(), "work handed over while the core stages");
+    let b = pending.batch(25, DIMS, false);
+    assert!(b.meshes.is_empty(), "the big group shown beside others");
+    assert_eq!(b.staged.as_ref().map(|g| g.iter().map(|(c, _)| c[0]).collect::<Vec<_>>()), Some(vec![15]), "the big group alone, staged");
+    assert_eq!(take(&mut pending, 25), vec![18]);
     pending.merge(&CoreShape::Nothing, Some(Box::new(whole(1))), Vec::new(), true);
-    pending.merge(&CoreShape::Nothing, None, vec![([7, 0, 0], quads(7, 1))], true);
-    let b = pending.batch(25, DIMS);
+    pending.merge(&CoreShape::Nothing, None, vec![([21, 0, 0], quads(7, 1))], true);
+    let b = pending.batch(25, DIMS, false);
     assert!(b.whole.is_some() && b.meshes.is_empty(), "the whole alone in its frame");
-    assert_eq!(take(&mut pending, 25), vec![7], "the chunk meshes made after it, next");
+    assert_eq!(take(&mut pending, 25), vec![21], "the chunk meshes made after it, next");
 }
 
 /// **P2.4 and whole meshes through absorption.** An older packet's whole meshes survive a
@@ -435,30 +444,38 @@ fn the_light_is_unfinished_while_either_part_bakes() {
     assert!(light_unfinished(&p, &PrepCtx::default()));
 }
 
-/// **P2.5: a plant pick's stand reaches its pick.** The presenter publishes pick 5 (no stand)
-/// and then asks; the pack thread answers at its pack's end and the pick gets the stand in its
-/// cell. With nothing asked, no answer is given. A question for pick 5 answered after pick 6
-/// replaced it lands nowhere. Rejects an answer lost because the question raced the pick, or
-/// one written into a newer pick.
+/// **P2.5 / P2.6: a plant pick's stand reaches its own pick, never another.** The presenter
+/// publishes pick serial 5 of world 1 (no stand) and then asks; the pack thread answers and the
+/// pick gets the stand in its cell. With nothing asked, no answer is given. Two probes of one
+/// frame (the same frame tag 9) publish picks 6 and then 7 (a sky pick): pick 6's question
+/// answered after 7 replaced it lands nowhere, nor does an answer asked in another world.
+/// Rejects an answer lost because the question raced the pick, or one written into a newer
+/// pick of the same frame or another world's.
 #[test]
 fn a_plant_picks_stand_reaches_its_pick() {
     let ask = StandAsk::default();
-    let slot = Mutex::new(None::<(u64, Option<u64>)>);
+    // (serial, frame tag, stand), and the world shown.
+    let slot = Mutex::new(None::<(u64, u64, Option<u64>)>);
+    let world = 1u64;
     let stands = |cell: [u32; 3]| Some(u64::from(cell[0]) * 100);
-    let put = |tag: u64, stand: Option<u64>| {
+    let put = |serial: u64, generation: u64, stand: Option<u64>| {
         let mut s = slot.lock().unwrap();
-        if let Some(p) = s.as_mut().filter(|p| p.0 == tag) {
-            p.1 = stand;
+        if let Some(p) = s.as_mut().filter(|p| p.0 == serial && generation == world) {
+            p.2 = stand;
         }
     };
     assert!(!ask.answer(stands, put), "an answer with nothing asked");
-    *slot.lock().unwrap() = Some((5, None));
-    ask.ask(5, [3, 0, 0]);
+    *slot.lock().unwrap() = Some((5, 9, None));
+    ask.ask(5, world, [3, 0, 0]);
     assert!(ask.waiting());
     assert!(ask.answer(stands, put));
-    assert_eq!(*slot.lock().unwrap(), Some((5, Some(300))));
-    ask.ask(5, [4, 0, 0]);
-    *slot.lock().unwrap() = Some((6, None));
+    assert_eq!(*slot.lock().unwrap(), Some((5, 9, Some(300))));
+    *slot.lock().unwrap() = Some((6, 9, None));
+    ask.ask(6, world, [4, 0, 0]);
+    *slot.lock().unwrap() = Some((7, 9, None));
     ask.answer(stands, put);
-    assert_eq!(*slot.lock().unwrap(), Some((6, None)), "pick 5's answer landed in pick 6");
+    assert_eq!(*slot.lock().unwrap(), Some((7, 9, None)), "pick 6's answer landed in pick 7 of the same frame");
+    ask.ask(7, world + 1, [4, 0, 0]);
+    ask.answer(stands, put);
+    assert_eq!(*slot.lock().unwrap(), Some((7, 9, None)), "another world's answer landed");
 }

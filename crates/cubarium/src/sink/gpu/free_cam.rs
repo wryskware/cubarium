@@ -728,6 +728,13 @@ impl<M> FreeFlight<M> {
         self.upload_done.as_ref().is_none_or(|d| d.load(Ordering::Acquire))
     }
 
+    /// Tests: the last upload still running on the GPU (`true`) or done (`false`): a busy
+    /// upload slot refuses the next upload.
+    #[cfg(test)]
+    pub(crate) fn hold_upload(&mut self, busy: bool) {
+        self.upload_done = Some(Arc::new(AtomicBool::new(!busy)));
+    }
+
     /// Forget which version the bricks are at: the next upload rebuilds them whole (the walk
     /// drew in between, or the world was replaced).
     pub fn forget_uploads(&mut self) {
@@ -909,6 +916,8 @@ pub struct FreeSubmit {
     /// of a sink packing for itself), and the meshes the pack thread made, written here.
     pub shape_tiles: usize,
     pub installed: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
+    /// RB-UNTANGLE-3: quads an install going in over frames wrote, not shown yet.
+    pub staged_quads: u64,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
@@ -1042,7 +1051,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // (`upload_done`), so its upload slot is never reused early. The walk's raster is
             // now behind the world; the upload-only frame left it marked stale.
             self.renderer.retire_frame();
-            out.uploaded = true;
+            if self.renderer.waiting_carried().is_some() {
+                // RB-UNTANGLE-3: a slice of a whole volume went up; the pack waits for the
+                // frame carrying its last (the volume flips there): owed, drawn again.
+                out.upload_owed = true;
+            } else {
+                out.uploaded = true;
+            }
         }
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         let version = Some(self.renderer.content_version());
@@ -1057,7 +1072,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // packing for itself (tools) makes its own here, under the shape bricks alone.
         let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
         let split = self.split().is_some();
-        let batch = self.take_mesh_batch();
+        // RB-UNTANGLE-3 (Astra P2.5): the pack's meshes only once every texel staged is on its
+        // way to the GPU (no pack waits: this frame's upload, or the fixed view's, carried it),
+        // so new meshes never draw over old voxels; an install going in over frames goes on.
+        let texels_in = self.renderer.waiting_carried().is_none();
+        let staging = self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging());
+        let batch = if texels_in { self.take_mesh_batch(staging) } else { None };
         match &mut self.core {
             None => {
                 // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
@@ -1139,10 +1159,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // RB-UNTANGLE-2: the pack thread's meshes, this frame's share: a whole world alone, or
         // the class boxes and chunk meshes within `INSTALL_QUADS`. Dropped while the core has
         // no meshes (its first build below classes the texels as they are now).
-        if let Some(b) = batch.filter(|b| !b.is_empty())
-            && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, b.whole.map(|w| *w), &b.boxes, b.meshes)?
+        if let Some(b) = batch.filter(|b| !b.is_empty() || staging)
+            && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, b.into_work(cubarium_gpu::wgpu_backend::mesh_core::INSTALL_QUADS))?
         {
-            out.installed = Some(r);
+            out.installed = Some(r.shown);
+            out.staged_quads = r.staged_quads;
+            if r.no_room
+                && let Some(s) = self.split.as_mut()
+            {
+                // RB-UNTANGLE-3: no room in the pool for a group (past the device's limit):
+                // whole meshes, a pool laid out afresh, instead of meshing the world here.
+                s.meshes.drop_for_whole();
+            }
         }
         // MESH-GLYPHS' meshes from the pack's own cells, after the patch marked them stale, so
         // the async frame reads nothing back (the core's own bring-up would read the volume

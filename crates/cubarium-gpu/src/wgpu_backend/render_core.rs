@@ -298,6 +298,34 @@ pub enum MeshMark<'a> {
     Nothing,
 }
 
+/// RB-UNTANGLE-3: one frame's mesh work for [`RenderCore::install_meshes`].
+#[derive(Default)]
+pub struct MeshWork {
+    /// A whole world's classes and meshes: staged, shown when all are written.
+    pub whole: Option<super::mesh_core::WholeMeshes>,
+    /// One group of chunk meshes too big for a frame: staged likewise.
+    pub staged: Option<Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>>,
+    /// Cell boxes (origin, extent) whose classes to bring up.
+    pub boxes: Vec<([u32; 3], [u32; 3])>,
+    /// Groups of chunk meshes to show this frame, each whole.
+    pub now: Vec<Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>>,
+    /// Quads this frame writes at most (a staged install takes what the groups leave).
+    pub budget: u64,
+}
+
+/// RB-UNTANGLE-3: what [`RenderCore::install_meshes`] did.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshInstalled {
+    /// The chunks shown this frame (groups written, a staged install finished).
+    pub shown: super::mesh_core::Remesh,
+    /// Quads a staged install wrote this frame, not shown yet.
+    pub staged_quads: u64,
+    /// A staged install is still going in.
+    pub staging: bool,
+    /// The pool had no room for a group even grown: it was not written; whole meshes owed.
+    pub no_room: bool,
+}
+
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
@@ -2873,38 +2901,60 @@ impl RenderCore {
         }
     }
 
-    /// RB-UNTANGLE: chunk meshes made off the presenter from `cells` ([`super::mesh_core::MeshPrep`]),
-    /// with the cell boxes whose classes they cover, written into the mesh primary's pool;
-    /// first, when given, a whole world's classes and meshes (RB-UNTANGLE-2,
-    /// [`super::mesh_core::MeshCore::install_whole`]). Nothing when the meshes are not built
-    /// yet (their first build classes `cells` whole) or owe a whole reclass already (which
-    /// makes the same meshes): `None` then.
-    pub fn install_meshes(
-        &mut self,
-        gpu: &Gpu,
-        cells: &[crate::voxel::VoxelTexel],
-        whole: Option<super::mesh_core::WholeMeshes>,
-        boxes: &[([u32; 3], [u32; 3])],
-        meshes: Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>,
-    ) -> Result<Option<super::mesh_core::Remesh>> {
+    /// RB-UNTANGLE-3: **one frame's share of the meshes made off the presenter**
+    /// ([`super::mesh_core::MeshPrep`]) from `cells`, into the mesh primary: a whole world's or
+    /// an oversized group's install begun (staged: written over frames, shown at once), the
+    /// classes brought up over `boxes`, the groups that fit written (each shown whole this
+    /// frame), then the staged install stepped within `budget` quads. `None` when the meshes are
+    /// not built yet (their first build classes `cells` whole) or owe a whole reclass already.
+    pub fn install_meshes(&mut self, gpu: &Gpu, cells: &[crate::voxel::VoxelTexel], work: MeshWork) -> Result<Option<MeshInstalled>> {
+        use super::mesh_core::MeshStage;
         if matches!(self.mesh_stale, MeshStale::All) {
             return Ok(None);
         }
         let Some(mesh) = self.mesh.as_mut() else { return Ok(None) };
         let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
-        let mut out = match whole {
-            Some(w) => mesh.install_whole(gpu, w)?,
-            None => super::mesh_core::Remesh::default(),
-        };
-        if !boxes.is_empty() || !meshes.is_empty() {
-            let r = mesh.install_prepared(gpu, cells, boxes, meshes)?;
-            out.chunks += r.chunks;
-            out.quads += r.quads;
-            out.moved += r.moved;
-            out.mesh_ms += r.mesh_ms;
-            out.upload_ms += r.upload_ms;
+        let mut out = MeshInstalled::default();
+        if let Some(w) = work.whole {
+            mesh.stage(gpu, MeshStage::Whole(w))?;
+        } else if let Some(g) = work.staged {
+            mesh.stage(gpu, MeshStage::Group(g))?;
         }
+        mesh.reload_classes(cells, &work.boxes)?;
+        let mut spent = 0u64;
+        for group in work.now {
+            match mesh.install_group(gpu, group)? {
+                Some(r) => {
+                    spent += r.quads;
+                    out.shown.chunks += r.chunks;
+                    out.shown.quads += r.quads;
+                    out.shown.moved += r.moved;
+                    out.shown.upload_ms += r.upload_ms;
+                }
+                None => {
+                    out.no_room = true;
+                    break;
+                }
+            }
+        }
+        if mesh.staging() && !out.no_room {
+            let step = mesh.step_staged(gpu, work.budget.saturating_sub(spent).max(1))?;
+            out.staged_quads = step.quads;
+            out.no_room |= step.no_room;
+            if let Some(r) = step.shown {
+                out.shown.chunks += r.chunks;
+                out.shown.quads += r.quads;
+                out.shown.moved += r.moved;
+                out.shown.upload_ms += r.upload_ms;
+            }
+        }
+        out.staging = mesh.staging();
         Ok(Some(out))
+    }
+
+    /// RB-UNTANGLE-3: whether the mesh primary has an install still going in over frames.
+    pub fn mesh_staging(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|m| m.staging())
     }
 
     /// RB-UNTANGLE-2: whether the mesh primary's meshes are built (prepared meshes are of use).

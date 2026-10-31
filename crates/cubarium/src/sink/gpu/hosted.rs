@@ -257,11 +257,13 @@ struct Lane<S> {
     posted: Option<S>,
     spare: Option<S>,
     quit: bool,
+    /// RB-UNTANGLE-3: the pack thread has work besides a snapshot ([`PackLane::poke`]).
+    poked: bool,
 }
 
 impl<S> Default for PackLane<S> {
     fn default() -> Self {
-        PackLane { state: Mutex::new(Lane { posted: None, spare: None, quit: false }), moved: Condvar::new() }
+        PackLane { state: Mutex::new(Lane { posted: None, spare: None, quit: false, poked: false }), moved: Condvar::new() }
     }
 }
 
@@ -304,6 +306,10 @@ impl<S> PackLane<S> {
                 if let Some(old) = held.replace(s) {
                     l.spare = Some(old);
                 }
+                l.poked = false;
+                return true;
+            }
+            if std::mem::take(&mut l.poked) {
                 return true;
             }
             let now = Instant::now();
@@ -313,6 +319,13 @@ impl<S> PackLane<S> {
             let slice = deadline.map_or(STAGE_SLICE, |d| (d - now).min(STAGE_SLICE));
             l = self.moved.wait_timeout(l, slice).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+
+    /// RB-UNTANGLE-3 (Astra P1.2): wake the pack thread for work that needs no snapshot
+    /// (whole meshes the presenter asked for while the world is paused): its wait returns.
+    pub fn poke(&self) {
+        self.lock().poked = true;
+        self.moved.notify_all();
     }
 
     /// A snapshot packed (or of a world no longer shown): its buffer back for the copier.
@@ -1050,6 +1063,10 @@ struct Shared {
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The free camera's cursor pick, and the camera and size of its newest frame.
     free_pick: Mutex<Option<FreePick>>,
+    /// RB-UNTANGLE-3 (Astra P2.6): bumped, under `free_pick`'s lock, by every write of a new
+    /// pick (or none) into it: a plant pick's stand answer lands only in the very pick it was
+    /// asked for, never a newer one of the same frame.
+    pick_serial: AtomicU64,
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
@@ -1270,7 +1287,9 @@ impl Shared {
                     self.publish_pick_cells(&side.animal_cells(), &proj, side.params().wrap_z, bits);
                 }
                 let held = Instant::now();
-                self.handover.publish(p);
+                // RB-UNTANGLE-3: with the pack's texels, so a merge past a quarter of the bricks
+                // goes whole from here, never copied out on the presenter.
+                self.handover.publish_with(p, &side.packer.delta.master);
                 let hold_ms = held.elapsed().as_secs_f64() * 1e3;
                 if let Ok(mut s) = self.stats.lock() {
                     (s.pack_hold_ms, s.pack_hold_max_ms) = crate::render_meter::sample(s.pack_hold_ms, s.pack_hold_max_ms, hold_ms);
@@ -1299,15 +1318,33 @@ impl Shared {
         packed
     }
 
+    /// RB-UNTANGLE-3 (Astra P1.2): on the pack thread, whole meshes the presenter asked for
+    /// since they were last made, as of the last packet published: handed over at once
+    /// ([`Handover::publish_whole`]), with no snapshot needed (a paused world posts none).
+    fn whole_chore(&self) {
+        let ctx = self.prep_ctx.lock().map(|c| *c).unwrap_or_default();
+        let Ok(mut guard) = self.pack_side.lock() else { return };
+        let Some(side) = guard.as_mut() else { return };
+        if let Some(w) = side.whole_if_asked(&ctx) {
+            let generation = side.generation;
+            drop(guard);
+            self.handover.publish_whole(generation, w);
+            if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
+                t.unpark();
+            }
+        }
+    }
+
     /// RB-UNTANGLE-2: answer a plant pick's stand question with the pack's own stands; the
     /// answer lands only in the pick it was asked for.
     fn answer_stand(&self, side: &PackSide) {
         self.stand_ask.answer(
             |cell| side.stand_at(cell),
-            |tag, stand| {
+            |serial, generation, stand| {
                 if let Ok(mut slot) = self.free_pick.lock()
+                    && self.pick_serial.load(Ordering::SeqCst) == serial
+                    && generation == side.generation
                     && let Some(p) = slot.as_mut()
-                    && p.tag == tag
                 {
                     p.stand = stand;
                 }
@@ -1349,12 +1386,25 @@ impl Shared {
                 }
             }
         }
+        // RB-UNTANGLE-3 (Astra P1.2): whole meshes the pack made with no packet, once the
+        // packet they are as of is adopted.
+        if let Some(adopted) = st.sink.split().map(|s| s.adopted)
+            && let Some(w) = self.handover.take_whole(st.generation, adopted)
+        {
+            st.sink.put_whole(w);
+        }
         let now = st.sink.clock_s;
         let (pending, wants) = st.sink.sunvis.as_ref().map_or((false, false), |sv| (sv.pending(), sv.wants_world(now)));
-        let meshes = st.sink.core_has_meshes();
         let whole_asked = st.sink.split().map_or(0, |s| s.whole_asked);
-        if let Ok(mut c) = self.prep_ctx.lock() {
-            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants, meshes, whole_asked };
+        let asked_more = self.prep_ctx.lock().map(|mut c| {
+            let more = whole_asked > c.whole_asked;
+            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants, whole_asked };
+            more
+        });
+        // RB-UNTANGLE-3 (Astra P1.2): whole meshes asked: the pack thread is woken for them
+        // now, snapshot or none (a paused world posts none).
+        if asked_more.unwrap_or(false) {
+            self.lane.poke();
         }
         // A plant pick's stand still unanswered: asked here while the pack is idle (never
         // waited for).
@@ -1547,6 +1597,7 @@ impl Shared {
             st.free_picked = None;
             if let Ok(mut p) = self.free_pick.lock() {
                 *p = None;
+                self.pick_serial.fetch_add(1, Ordering::SeqCst);
             }
         }
         let gpu_ms = (!out.is_empty()).then(|| st.sink.renderer.gpu_split(&gpu)).flatten();
@@ -1636,7 +1687,9 @@ impl Shared {
                         settled: lit || st.gave_up,
                         tick: t.floor() as u64, generation: st.generation, ..Default::default()
                     }));
-                    st.drawn_version = Some(st.sink.renderer.content_version());
+                    // RB-UNTANGLE-3: a whole volume still going up in slices draws again next
+                    // pass (its frames carry the slices; the last one flips it).
+                    st.drawn_version = (!st.sink.renderer.slicing()).then(|| st.sink.renderer.content_version());
                     if let Ok(mut s) = self.stats.lock() {
                         s.record_ms += at.elapsed().as_secs_f64() * 1e3;
                     }
@@ -1737,11 +1790,13 @@ impl Shared {
                 },
                 Some(cell) => st.sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
             };
-            if let Ok(mut slot) = self.free_pick.lock() {
+            let serial = self.free_pick.lock().ok().map(|mut slot| {
                 *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
-            }
-            if let Some(cell) = ask {
-                self.stand_ask.ask(tag, cell);
+                self.pick_serial.fetch_add(1, Ordering::SeqCst) + 1
+            });
+            // RB-UNTANGLE-3 (Astra P2.6): asked for this very pick (its serial) of this world.
+            if let (Some(cell), Some(serial)) = (ask, serial) {
+                self.stand_ask.ask(serial, st.generation, cell);
             }
         }
         let n = done.len();
@@ -1894,7 +1949,11 @@ impl Shared {
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.
         let fine_fading = st.sink.fine_animating();
-        if st.free_drawn != Some(key) || fine_fading {
+        // RB-UNTANGLE-3 (Astra P1.1): meshes still waiting for the core, or a whole volume
+        // still going up in slices, keep the frames coming (a still camera on a paused world
+        // included) until they are in.
+        let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing();
+        if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
@@ -1980,6 +2039,7 @@ impl Shared {
                     st.free_picked = Some(fs.pointer);
                     if let Ok(mut p) = self.free_pick.lock() {
                         *p = None;
+                        self.pick_serial.fetch_add(1, Ordering::SeqCst);
                     }
                 }
             }
@@ -2148,6 +2208,8 @@ fn pack_main(shared: &Arc<Shared>) {
     let mut retry = None;
     let mut solid = None;
     while shared.lane.wait(&mut held, retry) {
+        // RB-UNTANGLE-3 (Astra P1.2): whole meshes the presenter asked for, snapshot or none.
+        shared.whole_chore();
         let Some(snap) = held.as_mut() else { continue };
         retry = match shared.pack_snapshot(snap, &mut solid) {
             Packed::Done | Packed::Stale => {
@@ -2248,6 +2310,7 @@ impl Hosted {
             prep_ctx: Mutex::new(PrepCtx::default()),
             pick_proj: Mutex::new(None),
             stand_ask: StandAsk::default(),
+            pick_serial: AtomicU64::new(0),
             resend_planes: AtomicBool::new(false),
         });
         let presenter = {

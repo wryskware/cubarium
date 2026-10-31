@@ -2037,6 +2037,12 @@ mod upload_stats_tests {
     }
 }
 
+/// Whether `n` changed bricks of a volume of `bricks` bricks (`texels` texels) go up as the
+/// whole volume instead ([`write_upload`]): past a quarter of the bricks.
+pub fn bricks_go_whole(n: usize, bricks: usize, texels: usize) -> bool {
+    n * 4 > bricks || n * BRICK_TEXELS > texels
+}
+
 /// Write what `owed` says the images lack from `master` (texture order) into a staging
 /// buffer's `voxels`, and say what it carries in `carried`. The whole volume when it is
 /// owed, or when the owed bricks are over a quarter of them. `voxels` ends as long as what
@@ -2050,9 +2056,7 @@ pub fn write_upload(
     voxels: &mut Vec<VoxelTexel>,
     carried: &mut Carried,
 ) {
-    let whole = owed.full()
-        || owed.list().len() * 4 > owed.bricks()
-        || owed.list().len() * BRICK_TEXELS > master.len();
+    let whole = owed.full() || bricks_go_whole(owed.list().len(), owed.bricks(), master.len());
     voxels.clear();
     if whole {
         voxels.extend_from_slice(master);
@@ -2262,6 +2266,16 @@ impl StagingRing {
             slot,
         };
         self.recorded.push_back(frame);
+        frame
+    }
+
+    /// RB-UNTANGLE-3: a frame is being recorded that leaves the waiting pack waiting (it
+    /// carries a slice of that pack's whole volume into a back image, not the pack): it takes
+    /// a slot only.
+    pub fn record_keeping_pack(&mut self) -> Recorded {
+        let packed = self.packed.take();
+        let frame = self.record();
+        self.packed = packed;
         frame
     }
 
@@ -2940,6 +2954,34 @@ pub(crate) mod tests {
         ring.packed(first);
         assert_eq!(ring.record().staging, Some(first));
         assert_eq!(ring.in_flight(), 1);
+    }
+
+    /// RB-UNTANGLE-3: a frame carrying a slice of a waiting whole volume takes a slot and
+    /// leaves the pack waiting (its buffer still the pack's, not the frame's); the frame
+    /// carrying the last slice takes it. Rejects a slice frame that takes the pack (the
+    /// volume would never flip) or a pack buffer handed to another pack meanwhile.
+    #[test]
+    fn a_slice_frame_leaves_the_pack_waiting() {
+        let mut ring = StagingRing::new(STAGING_RING);
+        let i = ring.for_pack().expect("free");
+        ring.packed(i);
+        let slice = ring.record_keeping_pack();
+        assert_eq!(slice.staging, None);
+        assert_eq!(ring.waiting(), Some(i), "the slice frame took the pack");
+        assert_eq!(ring.for_pack(), Some(i), "the waiting pack's buffer handed to a new pack");
+        ring.retire();
+        let last = ring.record();
+        assert_eq!(last.staging, Some(i));
+        assert_eq!(ring.waiting(), None);
+    }
+
+    /// Whether brick uploads go whole: past a quarter of the bricks, or more texels than the
+    /// volume (a tiny volume), never at a quarter.
+    #[test]
+    fn bricks_go_whole_past_a_quarter() {
+        assert!(!bricks_go_whole(4, 16, 1 << 20));
+        assert!(bricks_go_whole(5, 16, 1 << 20));
+        assert!(bricks_go_whole(1, 16, BRICK_TEXELS - 1));
     }
 
     /// A frame the presenter never took is discarded, and the upload it carried is owed

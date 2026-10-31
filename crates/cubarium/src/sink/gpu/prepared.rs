@@ -135,112 +135,272 @@ pub(super) struct Feed {
 /// chunk meshes are dropped and whole meshes are owed (`owed`: the core draws its old meshes
 /// until they come; while owed, newer chunk meshes are dropped too, the whole supersedes
 /// them). Kept only while the core has meshes: its first build classes the texels itself.
+///
+/// RB-UNTANGLE-3 (seams): the chunk meshes wait in **groups**, each shown whole in one frame.
+/// A packet's meshes split into groups of chunks that touch (faces, edges or corners; x
+/// round the ring, z too on a torus): a seam's two sides always land together. A group that
+/// shares or touches a chunk of a group already waiting joins it (the newer mesh per chunk),
+/// so coalescing never splits a seam either. A frame takes whole groups within its budget; a
+/// group over the budget alone is staged (written over frames, shown at once).
 #[derive(Default)]
 pub(super) struct PendingMeshes {
     whole: Option<Box<WholeMeshes>>,
     bricks: Vec<u32>,
-    meshes: Vec<([u32; 3], ChunkMesh)>,
-    at: rustc_hash::FxHashMap<[u32; 3], usize>,
+    groups: std::collections::VecDeque<Vec<([u32; 3], ChunkMesh)>>,
     quads: u64,
+    /// The world's chunks along each axis and whether z wraps (`None`: neither axis wraps,
+    /// for checks): what "touching" means.
+    grid: Option<([u32; 3], bool)>,
     /// Meshes were dropped (or a full pack came with none): whole meshes are owed.
     pub(super) owed: bool,
     /// The pack was asked for them ([`Split::whole_asked`]).
     pub(super) asked: bool,
 }
 
-/// One frame's mesh work for the core: a whole world (alone in its frame), the class boxes to
-/// bring up, chunk meshes within [`INSTALL_QUADS`].
+/// One frame's mesh work for the core: a whole world to stage (alone in its frame), the
+/// class boxes to bring up, the groups to show now within the budget, one group to stage.
 #[derive(Default)]
 pub(super) struct MeshBatch {
     pub(super) whole: Option<Box<WholeMeshes>>,
     pub(super) boxes: Vec<CellBox3>,
+    /// The groups shown this frame, flattened (checks), and as groups ([`Self::groups`]).
     pub(super) meshes: Vec<([u32; 3], ChunkMesh)>,
+    sizes: Vec<usize>,
+    /// A group over the budget: staged, shown whole once written.
+    pub(super) staged: Option<Vec<([u32; 3], ChunkMesh)>>,
 }
 
 impl MeshBatch {
     pub(super) fn is_empty(&self) -> bool {
-        self.whole.is_none() && self.boxes.is_empty() && self.meshes.is_empty()
+        self.whole.is_none() && self.boxes.is_empty() && self.meshes.is_empty() && self.staged.is_none()
+    }
+
+    /// The groups shown this frame, by their chunks (checks).
+    #[cfg(test)]
+    pub(super) fn group_chunks(&self) -> Vec<Vec<[u32; 3]>> {
+        let mut at = 0;
+        self.sizes
+            .iter()
+            .map(|n| {
+                at += n;
+                self.meshes[at - n..at].iter().map(|(c, _)| *c).collect()
+            })
+            .collect()
+    }
+
+    /// The core's work for this frame ([`RenderCore::install_meshes`]), `budget` quads.
+    pub(super) fn into_work(self, budget: u64) -> cubarium_gpu::wgpu_backend::render_core::MeshWork {
+        let MeshBatch { whole, boxes, mut meshes, sizes, staged } = self;
+        let mut now = Vec::with_capacity(sizes.len());
+        for n in sizes.iter().rev() {
+            now.push(meshes.split_off(meshes.len() - n));
+        }
+        now.reverse();
+        cubarium_gpu::wgpu_backend::render_core::MeshWork { whole: whole.map(|w| *w), staged, boxes, now, budget }
     }
 }
 
+/// Class bricks a frame brings up ([`PendingMeshes::batch`]): 2^21 cells scanned.
+const CLASS_BRICKS: usize = 4096;
+
+/// Whether chunks `a` and `b` touch (or are one): within one chunk on every axis, x round the
+/// ring and z round a torus (`grid`).
+pub(super) fn chunks_touch(a: [u32; 3], b: [u32; 3], grid: Option<([u32; 3], bool)>) -> bool {
+    (0..3).all(|k| {
+        let d = a[k].abs_diff(b[k]);
+        let d = match grid {
+            Some((n, wrap_z)) if k == 0 || (k == 2 && wrap_z) => d.min(n[k].saturating_sub(d)),
+            _ => d,
+        };
+        d <= 1
+    })
+}
+
+fn group_quads(g: &[([u32; 3], ChunkMesh)]) -> u64 {
+    g.iter().map(|(_, m)| m.quads() as u64).sum()
+}
+
 impl PendingMeshes {
+    /// The world the chunks are of (what touching means, round the ring and a torus).
+    pub(super) fn set_grid(&mut self, dims: (u32, u32, u32), wrap_z: bool) {
+        let c = cubarium_gpu::wgpu_backend::mesh_core::mesher::CHUNK;
+        self.grid = Some(([dims.0.div_ceil(c), dims.1.div_ceil(c), dims.2.div_ceil(c)], wrap_z));
+    }
+
     /// An adopted packet's meshes on top of these: `shape` where classes moved, `whole` a
     /// whole world's (which replaces everything waiting), `meshes` chunk meshes (newest per
     /// chunk wins). `core_meshes`: the core has meshes to bring up (otherwise nothing waits).
     pub(super) fn merge(&mut self, shape: &CoreShape, whole: Option<Box<WholeMeshes>>, meshes: Vec<([u32; 3], ChunkMesh)>, core_meshes: bool) {
+        let grid = self.grid;
         if !core_meshes {
-            *self = PendingMeshes::default();
+            *self = PendingMeshes { grid, ..PendingMeshes::default() };
             return;
         }
         if let Some(w) = whole {
-            *self = PendingMeshes { whole: Some(w), ..PendingMeshes::default() };
+            *self = PendingMeshes { whole: Some(w), grid, ..PendingMeshes::default() };
         } else if *shape == CoreShape::Whole {
-            // A full pack with no meshes (made while the core had none): every class may
-            // have moved, so whole meshes are owed (asked again).
-            *self = PendingMeshes { owed: true, ..PendingMeshes::default() };
+            // A full pack with no meshes (made while the pack had no classes yet): every class
+            // may have moved, so whole meshes are owed (asked again).
+            *self = PendingMeshes { owed: true, grid, ..PendingMeshes::default() };
             return;
         }
         if self.owed {
             return;
         }
         if let CoreShape::Bricks(b) = shape {
-            self.bricks.extend_from_slice(b);
-            self.bricks.sort_unstable();
-            self.bricks.dedup();
+            self.add_bricks(b);
         }
-        for (c, m) in meshes {
-            self.quads += m.quads() as u64;
-            match self.at.get(&c) {
-                Some(&k) => {
-                    self.quads -= self.meshes[k].1.quads() as u64;
-                    self.meshes[k].1 = m;
-                }
-                None => {
-                    self.at.insert(c, self.meshes.len());
-                    self.meshes.push((c, m));
-                }
-            }
+        for comp in Self::components(meshes, grid) {
+            self.join(comp);
         }
         if self.quads > PENDING_QUADS {
-            *self = PendingMeshes { owed: true, ..PendingMeshes::default() };
+            *self = PendingMeshes { owed: true, grid, ..PendingMeshes::default() };
         }
     }
 
-    /// This frame's share ([`MeshBatch`]): the whole world alone if one waits; else every
-    /// class box and the chunk meshes in arrival order up to `budget` quads (one at least).
-    pub(super) fn batch(&mut self, budget: u64, dims: (u32, u32, u32)) -> MeshBatch {
-        let whole = self.whole.take();
-        let (w, h, d) = dims;
-        let boxes = brick_boxes(&std::mem::take(&mut self.bricks), w, h, d);
-        let (mut n, mut q) = (0usize, 0u64);
-        if whole.is_none() {
-            for (_, m) in &self.meshes {
-                let mq = m.quads() as u64;
-                if n > 0 && q + mq > budget {
-                    break;
+    /// RB-UNTANGLE-3 (Astra P2.4): bricks whose classes moved after the whole world a packet
+    /// carries ([`Prepared::after_whole`]): brought up once the whole is in.
+    pub(super) fn add_bricks(&mut self, b: &[u32]) {
+        if self.owed || b.is_empty() {
+            return;
+        }
+        self.bricks.extend_from_slice(b);
+        self.bricks.sort_unstable();
+        self.bricks.dedup();
+    }
+
+    /// `meshes` split into groups of touching chunks (one chunk each at least), in arrival
+    /// order of each group's first chunk.
+    fn components(meshes: Vec<([u32; 3], ChunkMesh)>, grid: Option<([u32; 3], bool)>) -> Vec<Vec<([u32; 3], ChunkMesh)>> {
+        let n = meshes.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        for a in 0..n {
+            for b in a + 1..n {
+                if chunks_touch(meshes[a].0, meshes[b].0, grid) {
+                    let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                    if ra != rb {
+                        parent[ra.max(rb)] = ra.min(rb);
+                    }
                 }
-                q += mq;
-                n += 1;
             }
         }
-        let rest = self.meshes.split_off(n);
-        let meshes = std::mem::replace(&mut self.meshes, rest);
-        self.quads -= q;
-        if n > 0 {
-            self.at = self.meshes.iter().enumerate().map(|(k, (c, _))| (*c, k)).collect();
+        let mut out: Vec<Vec<([u32; 3], ChunkMesh)>> = Vec::new();
+        let mut at: rustc_hash::FxHashMap<usize, usize> = Default::default();
+        for (k, m) in meshes.into_iter().enumerate() {
+            let r = root(&mut parent, k);
+            let slot = *at.entry(r).or_insert_with(|| {
+                out.push(Vec::new());
+                out.len() - 1
+            });
+            out[slot].push(m);
         }
-        MeshBatch { whole, boxes, meshes }
+        out
+    }
+
+    /// Group `comp` in: into the earliest waiting group it shares or touches a chunk of, the
+    /// later such groups joining that one too (newest mesh per chunk); alone otherwise.
+    fn join(&mut self, comp: Vec<([u32; 3], ChunkMesh)>) {
+        let grid = self.grid;
+        let hits: Vec<usize> = (0..self.groups.len())
+            .filter(|&g| self.groups[g].iter().any(|(a, _)| comp.iter().any(|(b, _)| chunks_touch(*a, *b, grid))))
+            .collect();
+        self.quads += group_quads(&comp);
+        let Some(&first) = hits.first() else {
+            self.groups.push_back(comp);
+            return;
+        };
+        let mut later = Vec::new();
+        for &g in hits[1..].iter().rev() {
+            later.push(self.groups.remove(g).expect("a waiting group"));
+        }
+        later.reverse();
+        later.push(comp);
+        let target = &mut self.groups[first];
+        for g in later {
+            for (c, m) in g {
+                match target.iter_mut().find(|(t, _)| *t == c) {
+                    Some(slot) => {
+                        self.quads -= slot.1.quads() as u64;
+                        slot.1 = m;
+                    }
+                    None => target.push((c, m)),
+                }
+            }
+        }
+    }
+
+    /// Whether anything waits for the core (the free camera draws again until it is in).
+    pub(super) fn pending(&self) -> bool {
+        self.whole.is_some() || !self.bricks.is_empty() || !self.groups.is_empty()
+    }
+
+    /// This frame's share ([`MeshBatch`]), nothing while the core is still staging an
+    /// install (`staging`: they go in order). The whole world alone if one waits; else up to
+    /// [`CLASS_BRICKS`] class boxes and whole groups in arrival order up to `budget` quads, or
+    /// the first group alone, staged, when it is over the budget by itself.
+    pub(super) fn batch(&mut self, budget: u64, dims: (u32, u32, u32), staging: bool) -> MeshBatch {
+        let mut out = MeshBatch::default();
+        if staging {
+            return out;
+        }
+        if let Some(w) = self.whole.take() {
+            out.whole = Some(w);
+            return out;
+        }
+        let (w, h, d) = dims;
+        let n = self.bricks.len().min(CLASS_BRICKS);
+        let rest = self.bricks.split_off(n);
+        out.boxes = brick_boxes(&std::mem::replace(&mut self.bricks, rest), w, h, d);
+        let mut q = 0u64;
+        while let Some(g) = self.groups.front() {
+            let gq = group_quads(g);
+            if gq > budget {
+                if q == 0 {
+                    self.quads -= gq;
+                    out.staged = self.groups.pop_front();
+                }
+                break;
+            }
+            if q + gq > budget {
+                break;
+            }
+            q += gq;
+            self.quads -= gq;
+            let g = self.groups.pop_front().unwrap();
+            out.sizes.push(g.len());
+            out.meshes.extend(g);
+        }
+        out
+    }
+
+    /// The pool had no room: what waits is dropped and whole meshes are owed.
+    pub(super) fn drop_for_whole(&mut self) {
+        let grid = self.grid;
+        *self = PendingMeshes { owed: true, grid, ..PendingMeshes::default() };
     }
 
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.whole.is_none() && self.bricks.is_empty() && self.meshes.is_empty()
+        !self.pending()
     }
 
     /// Chunk meshes and quads waiting (checks).
     #[cfg(test)]
     pub(super) fn waiting(&self) -> (usize, u64) {
-        (self.meshes.len(), self.quads)
+        (self.groups.iter().map(Vec::len).sum(), self.quads)
+    }
+
+    /// The groups waiting, as their chunks (checks).
+    #[cfg(test)]
+    pub(super) fn group_chunks(&self) -> Vec<Vec<[u32; 3]>> {
+        self.groups.iter().map(|g| g.iter().map(|(c, _)| *c).collect()).collect()
     }
 }
 
@@ -272,12 +432,23 @@ pub(super) struct Prepared {
     keys: [u64; SLOW_PLANES],
     /// The texels changed since `base`: the whole volume, or these bricks.
     voxels: Vec<VoxelTexel>,
+    /// RB-UNTANGLE-3: with a whole volume, a second copy of it made on the pack thread: the
+    /// renderer's staging store takes it by a swap ([`VoxelGpuSink::adopt`]), so the presenter
+    /// copies no volume. Adopted, it carries the stores it replaced back to the pack thread.
+    stage: Vec<VoxelTexel>,
+    /// Stores the renderer let go of ([`VoxelRenderer::take_released_volume`]), freed with
+    /// the packet on the pack thread.
+    freed: Vec<Vec<VoxelTexel>>,
     pub(super) carried: Carried,
     /// Where cells' mesh classes changed since `base` (the bricks the core's classes are
     /// brought up under), the chunk meshes that made (prepared here off the presenter), and
     /// a whole world's classes and meshes when the pack made them (a full pack whose meshes
     /// the presenter draws, or meshes it asked for again): installed first.
     pub(super) shape: CoreShape,
+    /// RB-UNTANGLE-3 (Astra P2.4): with `shape` whole, the bricks whose classes moved after
+    /// that whole (a whole packet absorbed into a later incremental one): brought up after
+    /// the whole meshes are in.
+    pub(super) after_whole: Vec<u32>,
     meshes: Vec<([u32; 3], ChunkMesh)>,
     whole: Option<Box<WholeMeshes>>,
     /// The slow planes whose keys moved since `base` (roof, sky, glow, canopy: the whole
@@ -306,6 +477,19 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    /// RB-UNTANGLE-3: a whole volume's second copy for the renderer's store, made here on the
+    /// pack thread when it lacks one ([`Prepared::stage`]).
+    fn make_stage_copy(&mut self) {
+        if !self.carried.full {
+            self.stage = Vec::new();
+            return;
+        }
+        if self.stage.len() != self.voxels.len() {
+            self.stage.clear();
+            self.stage.extend_from_slice(&self.voxels);
+        }
+    }
+
     /// Take in `older`, a packet published before this one and never adopted, so this one
     /// carries everything since `older`'s base. Its bricks this one lacks are current (every
     /// brick changed after `older` was published is in this one), as are its planes and
@@ -314,10 +498,31 @@ impl Prepared {
     /// past [`MAX_NOTES`] are dropped (those planes copy whole).
     pub(super) fn absorb(&mut self, mut older: Prepared, dims: (u32, u32, u32)) {
         let (w, h, d) = dims;
+        let volume = w as usize * h as usize * d as usize;
+        // RB-UNTANGLE-3: an older whole volume under this packet's bricks: its stage copy takes
+        // the same bricks (what `carry_displaced` makes of its voxels), never a fresh copy.
+        if older.carried.full && !self.carried.full && older.stage.len() == volume {
+            let mut stage = std::mem::take(&mut older.stage);
+            cubarium_gpu::voxel::apply_upload(&self.voxels, &self.carried, w, h, d, &mut stage);
+            self.stage = stage;
+        }
         cubarium_gpu::voxel::carry_displaced(&mut older.voxels, &older.carried, &mut self.voxels, &mut self.carried, w, h, d);
         self.base = older.base;
         self.absorbed += 1 + older.absorbed;
         let newer_full = self.shape == CoreShape::Whole;
+        // RB-UNTANGLE-3 (Astra P2.4): an older whole with this packet's class bricks after it
+        // keeps those bricks (brought up after the whole), never loses them to the whole.
+        match (&older.shape, &self.shape) {
+            (CoreShape::Whole, CoreShape::Bricks(b)) => {
+                let mut after = std::mem::take(&mut older.after_whole);
+                after.extend_from_slice(b);
+                after.sort_unstable();
+                after.dedup();
+                self.after_whole = after;
+            }
+            (CoreShape::Whole, CoreShape::Nothing) => self.after_whole = std::mem::take(&mut older.after_whole),
+            _ => {}
+        }
         let mut shape = older.shape;
         shape.merge(std::mem::take(&mut self.shape));
         self.shape = shape;
@@ -377,6 +582,10 @@ struct Slot {
     returned: Option<Box<Prepared>>,
     /// Packets adopted, for the pack thread to free or reuse.
     spent: Vec<Box<Prepared>>,
+    /// RB-UNTANGLE-3 (Astra P1.2): whole meshes the pack made when asked with no snapshot to
+    /// prepare, of the world as of packet `.0` (the last published): handed out only once
+    /// that packet is adopted, or taken in by the next publication.
+    whole: Option<(u64, Box<WholeMeshes>)>,
     generation: u64,
     /// The last packet published (taken or not), and the dims packets absorb at.
     last: u64,
@@ -391,19 +600,28 @@ struct Claim {
     packet: Box<Prepared>,
     older: Option<Box<Prepared>>,
     returned: Option<Box<Prepared>>,
+    whole: Option<Box<WholeMeshes>>,
     dims: (u32, u32, u32),
 }
 
 impl Claim {
     /// The new packet with the waiting ones absorbed: the newest published first, then the
     /// one handed back (older still).
+    /// Whole meshes made between the older packets and this one (as of this one's base)
+    /// supersede the older packets' chunk meshes; this one's own come after them.
     fn merged(self) -> Box<Prepared> {
-        let Claim { mut packet, older, returned, dims } = self;
+        let Claim { mut packet, older, returned, whole, dims } = self;
+        let whole = whole.filter(|_| packet.whole.is_none() && packet.shape != CoreShape::Whole);
+        let own = if whole.is_some() { std::mem::take(&mut packet.meshes) } else { Vec::new() };
         if let Some(o) = older {
             packet.absorb(*o, dims);
         }
         if let Some(r) = returned {
             packet.absorb(*r, dims);
+        }
+        if let Some(w) = whole {
+            packet.whole = Some(w);
+            packet.meshes = own;
         }
         packet
     }
@@ -429,10 +647,73 @@ impl Handover {
     /// handed back). Its seq and base are set here. A packet of another world than the slot's
     /// is dropped. The lock is held twice, each time for a few pointer moves; the absorbing
     /// (and the freeing of what it replaces) runs between, on this thread.
+    #[cfg(test)]
     pub(super) fn publish(&self, p: Box<Prepared>) {
         if let Some(claim) = self.claim(p) {
-            self.place(claim.merged());
+            let mut p = claim.merged();
+            p.make_stage_copy();
+            self.place(p);
         }
+    }
+
+    /// [`Self::publish`], on the pack thread holding the world's texels as of `p`
+    /// (`master`): a merged packet whose bricks the renderer would send as the whole volume
+    /// anyway (past a quarter of them) goes as the whole volume, made here, so the presenter
+    /// never copies a volume out of its own texels.
+    pub(super) fn publish_with(&self, p: Box<Prepared>, master: &[VoxelTexel]) {
+        if let Some(claim) = self.claim(p) {
+            let (w, h, d) = claim.dims;
+            let mut p = claim.merged();
+            let (bw, bh, bd) = cubarium_gpu::voxel::brick_dims(w, h, d);
+            let bricks = (bw * bh * bd) as usize;
+            if !p.carried.full && master.len() == w as usize * h as usize * d as usize && cubarium_gpu::voxel::bricks_go_whole(p.carried.bricks.len(), bricks, master.len()) {
+                p.voxels.clear();
+                p.voxels.extend_from_slice(master);
+                p.carried = Carried { full: true, bricks: Vec::new() };
+                p.stage.clear();
+            }
+            p.make_stage_copy();
+            self.place(p);
+        }
+    }
+
+    /// RB-UNTANGLE-3 (Astra P1.2): whole meshes the pack thread made with no packet to carry
+    /// them (asked while the world is paused), of the world as of the last packet published:
+    /// into that packet if it still waits (they supersede its chunk meshes), else kept for
+    /// the presenter to take once it has adopted that packet ([`Self::take_whole`]).
+    pub(super) fn publish_whole(&self, generation: u64, w: Box<WholeMeshes>) {
+        let stale = {
+            let mut guard = self.lock();
+            let s = &mut *guard;
+            if s.generation != generation {
+                Some((Some(w), Vec::new()))
+            } else {
+                let last = s.last;
+                let target = match (&mut s.packet, &mut s.returned) {
+                    (Some(p), _) if p.seq == last => Some(p),
+                    (None, Some(r)) if r.seq == last => Some(r),
+                    _ => None,
+                };
+                match target {
+                    Some(p) => {
+                        p.whole = Some(w);
+                        Some((None, std::mem::take(&mut p.meshes)))
+                    }
+                    None => s.whole.replace((last, w)).map(|(_, old)| (Some(old), Vec::new())),
+                }
+            }
+        };
+        drop(stale);
+    }
+
+    /// The presenter: whole meshes made with no packet ([`Self::publish_whole`]) once the
+    /// packet they are as of is the last adopted (`adopted`) of world `generation`.
+    pub(super) fn take_whole(&self, generation: u64, adopted: u64) -> Option<Box<WholeMeshes>> {
+        let mut s = self.lock();
+        if s.generation != generation || s.whole.as_ref().is_none_or(|(at, _)| *at != adopted) {
+            return None;
+        }
+        s.whole.take().map(|(_, w)| w)
     }
 
     /// Number `p` and take the waiting packets out (`None`: another world's, dropped).
@@ -448,7 +729,8 @@ impl Handover {
         p.base = s.last - 1;
         let (older, returned) = (s.packet.take(), s.returned.take());
         s.absorbed += u64::from(older.is_some()) + u64::from(returned.is_some());
-        Some(Claim { packet: p, older, returned, dims: s.dims })
+        let whole = s.whole.take().map(|(_, w)| w);
+        Some(Claim { packet: p, older, returned, whole, dims: s.dims })
     }
 
     /// Put a merged packet in the slot (dropped, after the lock, if the world changed since
@@ -538,25 +820,30 @@ impl Handover {
 /// stands are the pack thread's; the presenter never waits for them. It publishes the pick
 /// first (no stand yet) and then asks ([`Self::ask`]); whoever holds the pack's state next
 /// answers ([`Self::answer`]): the pack thread at the end of a pack, or the presenter's next
-/// pass when the pack is idle. The answer lands only in the pick it was asked for (its tag).
+/// pass when the pack is idle. RB-UNTANGLE-3 (Astra P2.6): the question carries the pick's
+/// own serial (unique per pick published, never a frame's tag, which several probes of one
+/// frame share) and its world's generation; the answer lands only in that pick of that
+/// world.
 #[derive(Default)]
 pub(super) struct StandAsk {
-    q: Mutex<Option<(u64, [u32; 3])>>,
+    q: Mutex<Option<(u64, u64, [u32; 3])>>,
 }
 
 impl StandAsk {
-    /// Ask for the stand in `cell` of the pick tagged `tag` (already published).
-    pub(super) fn ask(&self, tag: u64, cell: [u32; 3]) {
+    /// Ask for the stand in `cell` of the pick numbered `serial` (already published) in world
+    /// `generation`.
+    pub(super) fn ask(&self, serial: u64, generation: u64, cell: [u32; 3]) {
         if let Ok(mut q) = self.q.lock() {
-            *q = Some((tag, cell));
+            *q = Some((serial, generation, cell));
         }
     }
 
     /// Answer the question waiting, if any: `stand_at` names the stand, `put` gives it to the
-    /// pick tagged so (it drops it if a newer pick replaced that one). Whether one was waiting.
-    pub(super) fn answer(&self, stand_at: impl FnOnce([u32; 3]) -> Option<u64>, put: impl FnOnce(u64, Option<u64>)) -> bool {
-        let Some((tag, cell)) = self.q.lock().ok().and_then(|mut q| q.take()) else { return false };
-        put(tag, stand_at(cell));
+    /// pick (serial, generation; it drops it unless that pick of that world is still the one
+    /// shown). Whether one was waiting.
+    pub(super) fn answer(&self, stand_at: impl FnOnce([u32; 3]) -> Option<u64>, put: impl FnOnce(u64, u64, Option<u64>)) -> bool {
+        let Some((serial, generation, cell)) = self.q.lock().ok().and_then(|mut q| q.take()) else { return false };
+        put(serial, generation, stand_at(cell));
         true
     }
 
@@ -582,9 +869,7 @@ pub(super) struct PrepCtx {
     pub(super) sunvis_pending: bool,
     /// The light shafts want a world snapshot for a rebake.
     pub(super) sunvis_wants_world: bool,
-    /// RB-UNTANGLE-2: the free camera's core has meshes (a full pack then brings the whole
-    /// world's, made here), and how many times the presenter has asked for whole meshes.
-    pub(super) meshes: bool,
+    /// RB-UNTANGLE-2: how many times the presenter has asked for whole meshes.
     pub(super) whole_asked: u64,
 }
 
@@ -621,9 +906,40 @@ pub(super) struct PackSide {
     spare: Vec<VoxelTexel>,
 }
 
+/// The 8³ bricks covering chunks `meshes` (16³ cells each) of a `dims` world, sorted.
+fn chunk_bricks(meshes: &[([u32; 3], ChunkMesh)], (w, h, d): (u32, u32, u32)) -> Vec<u32> {
+    let per = cubarium_gpu::wgpu_backend::mesh_core::mesher::CHUNK / BRICK;
+    let (bw, bh, bd) = cubarium_gpu::voxel::brick_dims(w, h, d);
+    let mut out = Vec::new();
+    for (c, _) in meshes {
+        for z in c[2] * per..((c[2] + 1) * per).min(bd) {
+            for y in c[1] * per..((c[1] + 1) * per).min(bh) {
+                for x in c[0] * per..((c[0] + 1) * per).min(bw) {
+                    out.push((z * bh + y) * bw + x);
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 impl PackSide {
     pub(super) fn params(&self) -> VoxelParams {
         self.params
+    }
+
+    /// RB-UNTANGLE-3 (Astra P1.2): the whole world's meshes when the presenter asked for them
+    /// since they were last made (`ctx`), as of the last packet prepared; made here, on the
+    /// pack thread, with or without a snapshot to prepare.
+    pub(super) fn whole_if_asked(&mut self, ctx: &PrepCtx) -> Option<Box<WholeMeshes>> {
+        if ctx.whole_asked <= self.whole_done {
+            return None;
+        }
+        let mesh = self.mesh.as_ref()?;
+        self.whole_done = ctx.whole_asked;
+        Some(Box::new(mesh.whole()))
     }
 
     /// Wait up to `timeout` for the sky plane being baked (tests: a prepared packet that
@@ -779,10 +1095,18 @@ impl PackSide {
         let cells: &[[u8; 4]] = bytemuck::cast_slice(&packer.delta.master);
         let (shape, mut meshes) = if full {
             match self.mesh.as_mut() {
-                Some(mesh) => mesh.reload_all(cells),
-                None => self.mesh = Some(MeshPrep::new([w, h, d], p.wrap_z, cells)),
+                // RB-UNTANGLE-3: a full pack's classes are compared with the last ones: only
+                // the chunks whose meshes moved are meshed (none for water or colour), their
+                // bricks the presenter's classes come up under.
+                Some(mesh) => {
+                    let meshes = mesh.reload_all(cells);
+                    if meshes.is_empty() { (CoreShape::Nothing, meshes) } else { (CoreShape::Bricks(chunk_bricks(&meshes, (w, h, d))), meshes) }
+                }
+                None => {
+                    self.mesh = Some(MeshPrep::new([w, h, d], p.wrap_z, cells));
+                    (CoreShape::Whole, Vec::new())
+                }
             }
-            (CoreShape::Whole, Vec::new())
         } else {
             let mut bricks = std::mem::take(&mut packer.delta.shape);
             bricks.sort_unstable();
@@ -799,15 +1123,15 @@ impl PackSide {
             }
         };
         // RB-UNTANGLE-2: the whole world's meshes, made here so the presenter never classes or
-        // meshes the world: for a full pack whose meshes the presenter draws, and whenever it
-        // asks (it dropped meshes). They supersede this pack's chunk meshes.
+        // meshes the world, whenever it asks (it dropped meshes). They supersede this pack's
+        // chunk meshes.
         let mut whole = None;
-        if (full && ctx.meshes) || ctx.whole_asked > self.whole_done {
-            if let Some(mesh) = &self.mesh {
-                whole = Some(Box::new(mesh.whole()));
-                meshes.clear();
-            }
+        if ctx.whole_asked > self.whole_done
+            && let Some(mesh) = &self.mesh
+        {
             self.whole_done = ctx.whole_asked;
+            whole = Some(Box::new(mesh.whole()));
+            meshes.clear();
         }
         lap!("meshes");
         let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
@@ -852,8 +1176,11 @@ impl PackSide {
             absorbed: 0,
             keys,
             voxels,
+            stage: Vec::new(),
+            freed: Vec::new(),
             carried,
             shape,
+            after_whole: Vec::new(),
             meshes,
             whole,
             planes,
@@ -964,6 +1291,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let tops = std::mem::take(&mut self.tops);
         self.tops = (tops.0, tops.1.clone());
         self.split = Some(Split { light_pending: packer.light_pending(), ..Split::default() });
+        if let Some(s) = self.split.as_mut() {
+            s.meshes.set_grid((p.width, p.height, p.depth), p.wrap_z);
+        }
+        // RB-UNTANGLE-3 (Astra P1.3): whole volumes go up in slices, the last complete one
+        // drawing meanwhile.
+        self.renderer.set_sliced_whole(true);
         let mut owed = BrickOwed::new(p.width, p.height, p.depth);
         // Nothing owed yet: the twin's texels are the packer's.
         owed.taken(&Carried { full: true, bricks: Vec::new() });
@@ -1046,9 +1379,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let front = &self.packer.delta.master;
         let glyphs = &self.packer.glyphs;
         let packet = &mut *p;
+        let volume = w as usize * h as usize * d as usize;
+        let mut swapped = false;
         self.renderer.stage(packet.keys, |out| {
             if packet.carried.full {
                 out.owed.mark_full();
+                // RB-UNTANGLE-3 (Astra P1.3): the pack's second copy of the volume becomes the
+                // store (a swap); the store it replaces goes back with the packet.
+                if packet.stage.len() == volume {
+                    std::mem::swap(out.voxels, &mut packet.stage);
+                    out.carried.full = true;
+                    out.carried.bricks.clear();
+                    swapped = true;
+                }
             } else {
                 for &b in &packet.carried.bricks {
                     out.owed.mark(b);
@@ -1080,8 +1423,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     _ => dst.copy_from_slice(src),
                 }
             }
-            cubarium_gpu::voxel::write_upload(front, w, h, d, out.owed, out.voxels, out.carried);
+            if !swapped {
+                cubarium_gpu::voxel::write_upload(front, w, h, d, out.owed, out.voxels, out.carried);
+            }
         });
+        if let Some(v) = self.renderer.take_released_volume() {
+            p.freed.push(v);
+        }
         self.renderer.update_weather(p.weather.0, p.weather.1);
         if let Some(floor) = p.fog_floor {
             self.renderer.set_fog_floor(floor);
@@ -1103,6 +1451,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         split.light_pending = light_pending;
         split.adopted = p.seq;
         split.meshes.merge(&p.shape, p.whole.take(), std::mem::take(&mut p.meshes), core_meshes);
+        split.meshes.add_bricks(&p.after_whole);
         let ms = started.elapsed().as_secs_f64() * 1e3;
         split.adoptions += 1;
         split.adopt_ms += ms;
@@ -1141,15 +1490,33 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().is_some_and(|(c, _)| c.has_meshes())
     }
 
-    pub(super) fn take_mesh_batch(&mut self) -> Option<MeshBatch> {
+    /// This frame's share of the meshes waiting ([`PendingMeshes::batch`]); `staging`: the
+    /// core is still staging an install (nothing more until it is in).
+    pub(super) fn take_mesh_batch(&mut self, staging: bool) -> Option<MeshBatch> {
         let p = self.renderer.params();
         let s = self.split.as_mut()?;
         if s.meshes.owed && !s.meshes.asked {
             s.meshes.asked = true;
             s.whole_asked += 1;
         }
-        Some(s.meshes.batch(INSTALL_QUADS, (p.width, p.height, p.depth)))
+        Some(s.meshes.batch(INSTALL_QUADS, (p.width, p.height, p.depth), staging))
     }
+
+    /// RB-UNTANGLE-3 (Astra P1.1): mesh work still owed the free camera's core (meshes
+    /// waiting, or an install going in over frames): its frames keep coming until it is done.
+    pub(super) fn mesh_work_pending(&self) -> bool {
+        self.split.as_ref().is_some_and(|s| s.meshes.pending()) || self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging())
+    }
+
+    /// RB-UNTANGLE-3 (Astra P1.2): whole meshes the pack made with no packet, as of the packet
+    /// last adopted ([`Handover::take_whole`]).
+    pub(super) fn put_whole(&mut self, w: Box<WholeMeshes>) {
+        let core_meshes = self.core_has_meshes();
+        if let Some(s) = self.split.as_mut() {
+            s.meshes.merge(&CoreShape::Nothing, Some(w), Vec::new(), core_meshes);
+        }
+    }
+
 }
 
 #[cfg(test)]
@@ -1164,8 +1531,11 @@ impl Prepared {
             absorbed: 0,
             keys: [0; SLOW_PLANES],
             voxels,
+            stage: Vec::new(),
+            freed: Vec::new(),
             carried,
             shape: CoreShape::Nothing,
+            after_whole: Vec::new(),
             meshes: Vec::new(),
             whole: None,
             planes: Default::default(),

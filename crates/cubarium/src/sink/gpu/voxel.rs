@@ -655,7 +655,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         });
     }
 
-    pub(super) fn replace_renderer(&mut self, next: VoxelRenderer) {
+    pub(super) fn replace_renderer(&mut self, mut next: VoxelRenderer) {
+        // RB-UNTANGLE-3: a split sink's renderers take whole volumes in slices.
+        next.set_sliced_whole(self.split.is_some());
         let mut old = std::mem::replace(&mut self.renderer, next);
         old.destroy(&self.gpu);
         self.figure_tick = None;

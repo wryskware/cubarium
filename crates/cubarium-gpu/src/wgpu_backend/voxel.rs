@@ -118,6 +118,17 @@ pub struct VoxelRenderer {
     staging: Staging,
     /// The ring buffer whose pack left a whole volume in `staging.voxels`, while it does.
     staging_whole: Option<usize>,
+    /// RB-UNTANGLE-3: **whole volumes go up in slices** ([`Self::set_sliced_whole`]): a pack
+    /// carrying the whole volume waits while the frames carry it, `back_z` planes at a time
+    /// into `back`, and the frame that carries its last slice copies `back` over the volume
+    /// on the GPU (one copy: every frame before it draws the last complete volume, every
+    /// frame from it the new one). `released`: a whole volume's store once its frame ran,
+    /// for the owner to free off this thread ([`Self::take_released_volume`]).
+    sliced_whole: bool,
+    slice_bytes: u64,
+    back: Option<Plane>,
+    back_z: u32,
+    released: Option<Vec<VoxelTexel>>,
     /// UPLOAD-RING-2: the ring buffer whose pack `staging.voxels` holds, and the one whose
     /// pack `staging.held` holds while a recorded frame still carries it.
     store_of: Option<usize>,
@@ -473,7 +484,57 @@ impl VoxelRenderer {
     /// being read by a frame that has not retired — the caller keeps the world owed and
     /// packs it next tick rather than doing the work and throwing it away.
     pub fn can_stage(&self) -> bool {
-        self.ring.for_pack().is_some()
+        self.ring.for_pack().is_some() && !self.slicing()
+    }
+
+    /// RB-UNTANGLE-3: carry whole volumes up in slices across frames into a back image,
+    /// flipped onto the volume in one GPU copy once complete ([`Self::slicing`]), instead of
+    /// in one frame. Costs a second volume image on the GPU. Off by default.
+    pub fn set_sliced_whole(&mut self, on: bool) {
+        self.sliced_whole = on;
+        if !on {
+            self.back = None;
+            self.back_z = 0;
+        }
+    }
+
+    /// RB-UNTANGLE-3: the volume's planes (z) one frame carries of a whole volume going up in
+    /// slices: as many as fit [`SLICE_BYTES`] (at least one). A volume that fits whole goes in
+    /// one frame as before.
+    pub fn slice_planes(&self) -> u32 {
+        let plane = u64::from(self.params.width) * u64::from(self.params.height) * 4;
+        u32::try_from(self.slice_bytes / plane.max(1)).unwrap_or(u32::MAX).max(1)
+    }
+
+    /// RB-UNTANGLE-3: the bytes of volume one frame carries while a whole volume goes up in
+    /// slices (tests and diagnostics; [`SLICE_BYTES`] otherwise).
+    pub fn set_slice_bytes(&mut self, bytes: u64) {
+        self.slice_bytes = bytes.max(1);
+    }
+
+    /// RB-UNTANGLE-3: whether a whole volume is going up in slices: the waiting pack carries
+    /// the whole volume, sliced uploads are on and the volume takes more than one slice.
+    /// Meanwhile nothing new is staged ([`Self::can_stage`]) and the frames draw the last
+    /// complete volume; the waiting pack stays waiting ([`Self::waiting_carried`]) until the
+    /// frame that carries its last slice.
+    pub fn slicing(&self) -> bool {
+        self.sliced_whole
+            && self.dirty
+            && self.slice_planes() < self.params.depth
+            && self.ring.waiting().is_some_and(|i| self.carried[i].full)
+    }
+
+    /// RB-UNTANGLE-3: how far the whole volume going up in slices has got: planes carried, of
+    /// the depth.
+    pub fn slicing_progress(&self) -> (u32, u32) {
+        (self.back_z, self.params.depth)
+    }
+
+    /// RB-UNTANGLE-3: a whole volume's staging store its frame no longer needs, once sliced
+    /// uploads are on ([`Self::set_sliced_whole`]): the caller frees it (or reuses it) off the
+    /// presenting thread.
+    pub fn take_released_volume(&mut self) -> Option<Vec<VoxelTexel>> {
+        self.released.take()
     }
 
     /// **WALK-SKIP** (`[render] walk_skip`): start each pixel's walk past the empty air in
@@ -516,7 +577,10 @@ impl VoxelRenderer {
                 && frame.staging == self.staging_whole
                 && !self.ring.for_pack_waiting()
             {
-                self.staging.voxels = Vec::new();
+                let v = std::mem::take(&mut self.staging.voxels);
+                if self.sliced_whole {
+                    self.released = Some(v);
+                }
                 self.staging_whole = None;
             }
             // Nothing can drop this frame any more: the pack it carried need not be held.
@@ -542,6 +606,8 @@ impl VoxelRenderer {
     /// never reach the GPU, because recording cleared the dirty flag.
     pub fn discard_frame(&mut self) {
         self.timing.discard();
+        // RB-UNTANGLE-3: a slice it carried may never run: the whole volume starts again.
+        self.back_z = 0;
         // Its map pass never ran, nor perhaps its copies: rebuild the whole map next frame.
         self.walk_skip.invalidate();
         if let Some(Some(format)) = self.present_frames.pop_back() {
@@ -1155,6 +1221,11 @@ impl VoxelRenderer {
             present_frames: Default::default(),
             staging,
             staging_whole: None,
+            sliced_whole: false,
+            slice_bytes: SLICE_BYTES,
+            back: None,
+            back_z: 0,
+            released: None,
             store_of: None,
             held_of: None,
             ring: StagingRing::new(STAGING_RING),
@@ -1460,6 +1531,8 @@ impl VoxelRenderer {
             self.held_of = Some(j);
         }
         self.store_of = Some(into);
+        // RB-UNTANGLE-3: a new pack: a whole volume going up in slices starts again.
+        self.back_z = 0;
         let (write, regions) = self.slow.pack_regions(STORE, keys);
         let b = &mut self.staging;
         self.pose_tables[into] = PoseTable::EMPTY;
@@ -1508,6 +1581,33 @@ impl VoxelRenderer {
         true
     }
 }
+/// RB-UNTANGLE-3: planes `z0..z1` of the waiting whole volume `src` into the back image
+/// (made the first time, like `volume`), through this frame's upload slot.
+#[allow(clippy::too_many_arguments)]
+fn write_slice(
+    gpu: &Gpu,
+    back: &mut Option<Plane>,
+    volume: &wgpu::Texture,
+    src: &[VoxelTexel],
+    (w, h, d): (u32, u32, u32),
+    writer: &mut super::upload::Upload<'_>,
+    encoder: &mut wgpu::CommandEncoder,
+    z0: u32,
+    z1: u32,
+) -> Result<()> {
+    let back = back.get_or_insert_with(|| plane(gpu, "voxels (back)", (w, h, d), volume.dimension(), volume.format(), false));
+    let plane_texels = w as usize * h as usize;
+    ensure!(src.len() >= d as usize * plane_texels, "the staging store does not hold the whole volume its pack carries");
+    writer.texture(
+        encoder,
+        &back.texture,
+        wgpu::Origin3d { x: 0, y: 0, z: z0 },
+        extent((w, h, z1 - z0)),
+        4,
+        bytemuck::cast_slice(&src[z0 as usize * plane_texels..z1 as usize * plane_texels]),
+    )
+}
+
 impl VoxelRenderer {
     /// UPLOAD-RING-2: the held pack's bytes go; a brick store's room stays for the next swap,
     /// a whole volume's goes back.
@@ -1522,6 +1622,10 @@ impl VoxelRenderer {
 }
 /// The [`SlowPlanes`] buffer the one staging store is ([`Staging`]).
 const STORE: usize = 0;
+/// RB-UNTANGLE-3: the bytes of a whole volume one frame carries while it goes up in slices
+/// ([`VoxelRenderer::slice_planes`]): 32 MiB, an eighth of a 512 × 256 × 512 world (eight
+/// frames), the whole of a world up to 32 MiB (one frame, as before).
+pub const SLICE_BYTES: u64 = 32 << 20;
 /// Texels of brick room the staging store keeps however few bricks a pack carries: 4 MiB.
 const STAGING_KEEP: usize = 1 << 20;
 /// UPLOAD-RING: a ring slot holds this share of the volume's bricks (packed tight,
@@ -1691,14 +1795,30 @@ impl VoxelRenderer {
         // Whatever was packed is this frame's to upload, and its buffer is this frame's
         // until it retires. A frame that uploads nothing still takes a place in the
         // ring's order, so retirements and frames stay one to one.
-        let frame = self.ring.record();
+        // RB-UNTANGLE-3: a whole volume going up in slices: this frame carries the next slice
+        // into the back image and leaves the pack waiting, unless the slice is its last.
+        let slice = self.slicing().then(|| {
+            let z0 = self.back_z.min(dd);
+            let z1 = (z0 + self.slice_planes()).min(dd);
+            (z0, z1, z1 >= dd)
+        });
+        let frame = match slice {
+            Some((_, _, false)) => self.ring.record_keeping_pack(),
+            _ => self.ring.record(),
+        };
         self.plant_recorded[frame.slot] = false;
         self.frame_uploads[frame.slot] = (0, 0);
         self.present_frames.push_back(None);
         let upload_started = std::time::Instant::now();
         let mut writer = self.uploads.begin(gpu, frame.slot)?;
         let upload = self.dirty && frame.staging.is_some();
-        self.dirty = false;
+        self.dirty = slice.is_some_and(|s| !s.2);
+        if let Some((z0, z1, last)) = slice
+            && !last
+        {
+            write_slice(gpu, &mut self.back, &self.world[0].texture, &self.staging.voxels, (w, h, dd), &mut writer, encoder, z0, z1)?;
+            self.back_z = z1;
+        }
         // Which of the roof and the atlas this upload carries: only the ones the images
         // do not already hold.
         let (slow, boxes) = match frame.staging {
@@ -1719,6 +1839,10 @@ impl VoxelRenderer {
         // upload only ever comes with a change.
         let redraw = !self.raster_current || self.sunvis.owed();
         self.raster_current = !self.upload_only;
+        // RB-UNTANGLE-3: a whole volume still going up in slices owes the frame that flips it.
+        if slice.is_some_and(|s| !s.2) {
+            self.raster_current = false;
+        }
         // Upload-only frames (RC-GODOT) keep every upload `redraw` gates and skip the draws.
         let draw = redraw && !self.upload_only;
         self.redrew = draw;
@@ -1816,7 +1940,25 @@ impl VoxelRenderer {
                 b.voxels.len() >= if carried.full { self.params.voxel_count() } else { carried.bricks.len() * BRICK_TEXELS },
                 "the staging store does not hold what its frame carries"
             );
-            if carried.full {
+            if carried.full && let Some((z0, z1, true)) = slice {
+                // RB-UNTANGLE-3: the last slice, then the back image over the volume at once.
+                let back = self.back.as_ref().expect("a sliced volume has its back image");
+                let plane = w as usize * h as usize;
+                writer.texture(
+                    encoder,
+                    &back.texture,
+                    wgpu::Origin3d { x: 0, y: 0, z: z0 },
+                    extent((w, h, z1 - z0)),
+                    4,
+                    bytemuck::cast_slice(&b.voxels[z0 as usize * plane..z1 as usize * plane]),
+                )?;
+                encoder.copy_texture_to_texture(
+                    back.texture.as_image_copy(),
+                    self.world[0].texture.as_image_copy(),
+                    extent((w, h, dd)),
+                );
+                self.back_z = 0;
+            } else if carried.full {
                 writer.texture(
                     encoder,
                     &self.world[0].texture,
@@ -2111,6 +2253,9 @@ impl VoxelRenderer {
         self.dummy_depth.texture.destroy();
         for plane in &self.world {
             plane.texture.destroy();
+        }
+        if let Some(b) = self.back.take() {
+            b.texture.destroy();
         }
         self.sunvis.texture.destroy();
         if let Some(b) = &mut self.bloom {
