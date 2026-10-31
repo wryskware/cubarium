@@ -297,6 +297,22 @@ def test_snaprun_builds_in_a_slot_and_copies_the_artifact(fx):
     assert run("flock", "-n", "-x", fx.slots / "0.lock", "true").returncode == 0
 
 
+def test_a_short_sha_builds_at_its_full_commit(fx):
+    # A spec naming its commit by a short sha builds there, and the slot and meta record the full sha.
+    script = 'mkdir -p "$CARGO_TARGET_DIR/release" && cat a/src/lib.rs > "$CARGO_TARGET_DIR/release/app"'
+    done, out = snaprun_cli(fx, fx.c2[:9], "--artifact", "app=release/app", "--", "sh", "-c", script)
+    assert done.returncode == 0, done.stderr
+    assert (out / "artifact" / "app").read_text() == "// a two\n"
+    assert git(fx.slots / "0", "rev-parse", "HEAD") == fx.c2
+    assert json.loads((out / "artifact" / "meta.json").read_text())["commit"] == fx.c2
+
+
+def test_full_commit_leaves_unknown_names_alone(fx):
+    assert snaprun.full_commit(fx.repo, fx.c1[:10]) == fx.c1
+    assert snaprun.full_commit(fx.repo, fx.c1) == fx.c1
+    assert snaprun.full_commit(fx.repo, "0" * 12) == "0" * 12
+
+
 def test_all_slots_busy_fails_after_the_bound_without_making_a_tree(fx):
     held, _ = ready_lease(fx, fx.c1, count=1)
     try:
