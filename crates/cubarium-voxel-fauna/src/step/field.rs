@@ -10,7 +10,8 @@ use super::*;
 /// and the scent field. It writes no body, so it needs the roster current (the driver's
 /// `Bodies::to_frozen`) and leaves the sync as it found it. The four fields share nothing but
 /// what they read, so on a due tick they update side by side on the pool with `threads`
-/// ([`crate::par::run`]), each to the bits its own serial update gives.
+/// ([`crate::par::run`]), with each cue diffusion split over disjoint node ranges on the same pool.
+/// Source folds and active-list order remain serial, preserving every bit.
 pub(super) fn field(
     fauna: &mut FaunaCore,
     bodies: &Bodies<'_, '_>,
@@ -30,7 +31,7 @@ pub(super) fn field(
     {
         let mut jobs: Vec<crate::par::Job<'_, ()>> = Vec::with_capacity(4);
         if let Some(s) = senses {
-            jobs.extend(s.update_jobs(view, &fv));
+            jobs.extend(s.update_jobs(view, &fv, threads));
         }
         if let Some(field) = scent.as_mut() {
             let (animals, config, fv) = (bodies.roster(), &fauna.config, &fv);

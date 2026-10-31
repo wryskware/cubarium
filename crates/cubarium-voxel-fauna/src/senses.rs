@@ -500,6 +500,15 @@ impl DetritusField {
     /// One field update. Returns the largest per-node absolute change (the settling
     /// criterion).
     pub(crate) fn update(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>) -> f64 {
+        self.update_with_threads(view, fv, 1)
+    }
+
+    fn update_with_threads(
+        &mut self,
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        threads: usize,
+    ) -> f64 {
         self.ensure_graph(view);
         let graph = std::sync::Arc::clone(&self.graph);
         // A fresh epoch marks this update's working set; on wrapping, clear the marks.
@@ -527,8 +536,7 @@ impl DetritusField {
                     };
                     let n = n as usize;
                     // Ground is one entry per site, so a face is a source once.
-                    self.emit[n] =
-                        (detritus_of(g) / self.cue.emit_reference).min(1.0) * UPDATE_S;
+                    self.emit[n] = (detritus_of(g) / self.cue.emit_reference).min(1.0) * UPDATE_S;
                     self.seen[n] = epoch;
                     self.work.push(n as u32);
                 }
@@ -541,7 +549,11 @@ impl DetritusField {
                 let capacity = fv.config.film_capacity_per_m2 * voxel_m * voxel_m;
                 // TASTE: by its edible film, above the grazing refuge; a face grazed to the
                 // refuge is no source.
-                for g in fv.ground.iter().filter(|g| g.film > 0.0 && fv.edible_film(g) > 0.0) {
+                for g in fv
+                    .ground
+                    .iter()
+                    .filter(|g| g.film > 0.0 && fv.edible_film(g) > 0.0)
+                {
                     let Some(n) = graph.node(i64::from(g.site.x), g.site.y, g.site.z) else {
                         continue;
                     };
@@ -557,7 +569,7 @@ impl DetritusField {
                 // mycelium when the species offers it to grazers.
                 for st in fv.stands.iter().filter(|st| {
                     fv.config.species(st.species).trophic
-                            == cubarium_voxel_flora::Trophic::Saprotroph
+                        == cubarium_voxel_flora::Trophic::Saprotroph
                 }) {
                     let edible = fv.edible_foliage(st) + fv.edible_mycelium(st);
                     if !(edible > 0.0) {
@@ -608,44 +620,112 @@ impl DetritusField {
             self.prime[n] = (self.value[n] + self.emit[n]) * decay;
         }
 
-        // Order 3: convex nearest-neighbour diffusion. A missing/blocked neighbour
-        // (a direction with no node) reflects the local value, so the mix is always over
-        // four directions. A connected neighbour outside the working set holds nothing.
-        // Diffusion reads only `prime`, so each node's new value is written in place.
+        // Diffusion reads frozen prime/seen and writes disjoint node ranges on the
+        // existing compute pool. Sparse working sets keep the original work-list sweep;
+        // scanning the whole graph for those would cost more than the split saves.
         let mut max_change = 0.0f64;
         self.active.clear();
-        for &n in &self.work {
-            let n = n as usize;
-            let p = self.prime[n];
-            let z = (graph.cell[n] / graph.width as usize) % graph.depth as usize;
-            let mut total = 0.0;
-            for (k, (_, dz)) in DIRS.into_iter().enumerate() {
-                let nz = z as i64 + dz;
-                let wrap = cubarium_voxel::Wrap { width: graph.width, depth: graph.depth, wrap_z: graph.wrap_z };
-                let nb_value = if wrap.z(nz).is_none() {
-                    p // the world's non-wrapping z boundary reflects
-                } else {
-                    match graph.neighbors[n][k] {
-                        NO_NODE => p, // blocked/missing support reflects the local value
-                        m if self.seen[m as usize] == epoch => self.prime[m as usize],
-                        _ => 0.0,
+        if cfg!(feature = "parallel")
+            && threads > 1
+            && self.work.len() >= graph.len() / 4
+            && self.work.len() >= 256
+        {
+            let prime = &self.prime;
+            let seen = &self.seen;
+            let cue = self.cue;
+            let per = crate::par::ranges(graph.len(), threads, 256)[0]
+                .len()
+                .max(1);
+            // Keep the threshold decision itself: inferring it from the stored value
+            // would change behaviour for a zero/negative threshold or a NaN update.
+            let mut keep = vec![false; graph.len()];
+            let mut jobs: Vec<crate::par::Job<'_, f64>> = Vec::new();
+            for (part, (values, flags)) in self
+                .value
+                .chunks_mut(per)
+                .zip(keep.chunks_mut(per))
+                .enumerate()
+            {
+                let graph = &graph;
+                jobs.push(Box::new(move || {
+                    let mut change = 0.0f64;
+                    for (offset, (value, flag)) in values.iter_mut().zip(flags).enumerate() {
+                        let n = part * per + offset;
+                        if seen[n] != epoch {
+                            continue;
+                        }
+                        let updated =
+                            Self::diffused(graph, prime, seen, epoch, cue.diffuse_fraction, n);
+                        change = change.max((updated - *value).abs());
+                        *flag = updated >= cue.threshold;
+                        *value = if *flag { updated } else { 0.0 };
                     }
-                };
-                total += nb_value;
+                    change
+                }));
             }
-            let mean = total / 4.0;
-            let updated = (1.0 - self.cue.diffuse_fraction) * p + self.cue.diffuse_fraction * mean;
-            let old = self.value[n];
-            max_change = max_change.max((updated - old).abs());
-            // Order 4: discard below the threshold.
-            if updated >= self.cue.threshold {
-                self.value[n] = updated;
-                self.active.push(n as u32);
-            } else {
-                self.value[n] = 0.0;
+            for change in crate::par::run(threads, jobs) {
+                max_change = max_change.max(change);
+            }
+            // Work order determines the next update's active-list order. Preserve it
+            // even though workers visited nodes in dense index order.
+            self.active
+                .extend(self.work.iter().copied().filter(|&n| keep[n as usize]));
+        } else {
+            for &n in &self.work {
+                let n = n as usize;
+                let updated = Self::diffused(
+                    &graph,
+                    &self.prime,
+                    &self.seen,
+                    epoch,
+                    self.cue.diffuse_fraction,
+                    n,
+                );
+                max_change = max_change.max((updated - self.value[n]).abs());
+                if updated >= self.cue.threshold {
+                    self.value[n] = updated;
+                    self.active.push(n as u32);
+                } else {
+                    self.value[n] = 0.0;
+                }
             }
         }
         max_change
+    }
+
+    /// One node, with the serial direction and floating-point operation order.
+    fn diffused(
+        graph: &Connectivity,
+        prime: &[f64],
+        seen: &[u32],
+        epoch: u32,
+        fraction: f64,
+        n: usize,
+    ) -> f64 {
+        let p = prime[n];
+        let z = (graph.cell[n] / graph.width as usize) % graph.depth as usize;
+        let mut total = 0.0;
+        for (k, (_, dz)) in DIRS.into_iter().enumerate() {
+            let nz = z as i64 + dz;
+            let wrap = cubarium_voxel::Wrap {
+                width: graph.width,
+                depth: graph.depth,
+                wrap_z: graph.wrap_z,
+            };
+            let nb_value = if wrap.z(nz).is_none() {
+                p // the world's non-wrapping z boundary reflects
+            } else {
+                match graph.neighbors[n][k] {
+                    NO_NODE => p, // blocked/missing support reflects the local value
+                    m if seen[m as usize] == epoch => prime[m as usize],
+                    _ => 0.0,
+                }
+            };
+            total += nb_value;
+        }
+        let mean = total / 4.0;
+        let updated = (1.0 - fraction) * p + fraction * mean;
+        updated
     }
 }
 
@@ -809,18 +889,24 @@ impl Senses {
     /// [`Senses::update`] as three independent jobs, one per field (ECS-S6): the detritus,
     /// fungal and film fields share nothing but what they read (the world and the plants), so
     /// the step runs them side by side ([`crate::par::run`]) and each comes out as its own
-    /// serial update would leave it, whatever the thread count.
-    pub(crate) fn update_jobs<'a>(&'a mut self, view: &'a VoxelView<'a>, fv: &'a FloraView<'a>) -> [crate::par::Job<'a, ()>; 3] {
+    /// serial update would leave it, whatever the thread count. Each large cue sweep
+    /// uses disjoint node ranges on that same pool; sparse sweeps stay serial.
+    pub(crate) fn update_jobs<'a>(
+        &'a mut self,
+        view: &'a VoxelView<'a>,
+        fv: &'a FloraView<'a>,
+        threads: usize,
+    ) -> [crate::par::Job<'a, ()>; 3] {
         let Senses { field, fungal, film, .. } = self;
         [
             Box::new(move || {
-                field.update(view, fv);
+                field.update_with_threads(view, fv, threads);
             }),
             Box::new(move || {
-                fungal.update(view, fv);
+                fungal.update_with_threads(view, fv, threads);
             }),
             Box::new(move || {
-                film.update(view, fv);
+                film.update_with_threads(view, fv, threads);
             }),
         ]
     }
@@ -3365,3 +3451,7 @@ crate::memory::owner!(Senses { vectors [] maps [chem_trend] fields [field, funga
 crate::memory::owner!(LightMemo { vectors [col_start, faces] maps [] fields [] });
 crate::memory::owner!(ConeOccupancy { vectors [cells, pools, bodies] maps [] fields [] });
 crate::memory::owner!(HeldCone { vectors [stands, ground, claims] maps [] fields [occ] });
+
+#[cfg(test)]
+#[path = "field_split_tests.rs"]
+mod field_split_tests;
