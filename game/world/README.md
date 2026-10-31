@@ -1,8 +1,8 @@
 # `game/world/`: the world view (H1, D-0005)
 
 `WorldView` (`world_view.tscn`, `class_name WorldView`) shows the world drawn by the Rust
-renderer: `cubarium-gpu`'s voxel walk with its lighting, sky and weather, at the
-pixel-scale raster, exactly as `cubarium voxel` draws it (`design/handoffs/hybrid-renderer-2026-10-07.md`).
+renderer: the render core with a locked orthographic camera for live worlds, and the fixed
+voxel walk for candidates (`design/handoffs/hybrid-renderer-2026-10-07.md`).
 The mesh view of package B is in `legacy/`, runnable for comparison until Wrysk has seen
 this one.
 
@@ -10,19 +10,21 @@ this one.
 
 - `WorldRenderer` (Rust, `crates/cubarium-godot/src/renderer.rs`) wraps
   `cubarium::sink::gpu::voxel::hosted::Hosted`.
-- **The session's loop** packs the world into the renderer through a `LoopHook`
-  (`crates/cubarium-session/src/hook.rs`), once a loop period when it moved, as
-  `run_voxel` does.
+- **The session's loop** copies a snapshot through a `LoopHook`
+  (`crates/cubarium-session/src/hook.rs`), once a loop period when the world moved.
+  It does not build the view feed for the live game.
+- **The pack thread** prepares packets and publishes them through a one-slot hand-over
+  (`crates/cubarium/src/sink/gpu/prepared.rs`); the presenter alone owns GPU state and makes
+  each version visible with its matching texels, classes and meshes.
 - **A presenter thread** draws a frame when the picture would change (at most 60 a
   second): the frame clock (tick plus the fraction toward the next), the view's turn round
-  the ring, the highlight; then copies the raster into one of two read-back slots
-  (`cubarium-gpu`'s `target::readback::ReadbackRing`). It polls the slots and never waits
-  on the GPU. A finished frame goes into a newest-wins mailbox.
-- **This node** takes the newest frame each `_process` into an `ImageTexture` and draws it
-  through a canvas shader that is the desktop window's present pass (`present.frag`,
-  `WindowFit`): the raster fitted to the view with black bars, each screen pixel the area
-  average of the raster under it in linear light (the nearest upscale at a whole scale).
-- `px_per_voxel = "auto"` covers the view's size as the desktop window does
+  the ring, the highlight. Finished frames go into a newest-wins mailbox, through shared
+  GPU slots when enabled or read-back bytes on the CPU path.
+- **This node** takes the newest frame each `_process`: shared GPU slots are copied into a
+  `Texture2DRD` after a byte-for-byte self-check, with an `ImageTexture` for the CPU path.
+  Core frames fill the view; fixed-view frames use the desktop window's fit shader
+  (`present.frag`, `WindowFit`), with bars and area averaging in linear light.
+- For the fixed view, `px_per_voxel = "auto"` covers the view's size as the desktop window does
   (`cover_px_per_voxel`); a config that fixes it (the wide world's 4) keeps it.
 
 ## API
@@ -30,7 +32,7 @@ this one.
 | | |
 |---|---|
 | `attach(session)` / `detach()` | draw a live `CubariumSession`: the renderer hooks into its loop (one view per session). `detach` keeps the last frame |
-| `show_view(view)` | draw a candidate: `candidate_ref(i)` (or `candidate_view(i)`) names its session and index (`source`, `candidate`), and the candidate's own world is rendered once. With input off (a thumbnail) it is staged in its turn, one thumbnail at a time across the app, first asked first drawn (each one's sky plane takes every core but one), and its renderer is freed, off Godot's thread, after the first frame. With input on (opened large) it starts at once |
+| `show_view(view)` | draw a candidate: `candidate_ref(i)` (or `candidate_view(i)`) names its session and index (`source`, `candidate`), and the candidate's own world is rendered without ticking. With input off (a thumbnail), up to two stage together until their first fast picture. With `still_lighting = "refined"` (the default), exact sky shading follows and eases in; `"fast"` stops at the first picture. Its renderer is freed once the frame is `settled`. With input on (opened large) it starts at once |
 | `problem() -> String` | why nothing is drawn yet: the renderer refused to start or reported an error before its first frame (the picker shows it on the card) |
 | `input_enabled` | false: no pointer or pan input |
 | `reset_framing()` | the whole strip in view, the ring unturned |
@@ -40,20 +42,25 @@ this one.
 | `config_path` | another presentation config (set before `attach`/`show_view`) |
 | `pick(point)`, `animal_screen(id)`, `screen_to_raster(p)`, `raster_to_screen(r)` | for tools and tests |
 
-**Panning**: mouse drag, arrows/WASD, gamepad left stick, eased. `x` turns round the ring
+**Live camera**: starts locked orthographic. Q/E turn to the next cardinal side, T toggles
+the top view, V frees or locks the camera, and drag, keys, stick and wheel pan or zoom.
+Unlocked, right or middle drag orbits.
+
+**Fixed-view panning and zoom**: mouse drag, arrows/WASD, gamepad left stick, eased. `x` turns round the ring
 without end. The renderer turns its raster by whole pixels (a uniform in `voxel.frag`
 that offsets the walk's column, so screen-space effects such as the bloom have no seam);
 this node shifts the frame by the fraction left over, with `x` wrapping, so the camera
-glides while the world's pixels stay locked to each other. `y` never moves: the fit
-always shows the whole strip.
+glides while the world's pixels stay locked to each other. The wheel zooms toward the
+pointer (1–4×); zoomed in, `y` pans within the strip, and Home restores the overview.
 
-**Animals** (H2): drawn by the renderer's model pass, not stamped into the voxels —
+**Fixed-view animals** (H2): drawn by the renderer's model pass, not stamped into the voxels —
 each its baked model in a tile at the raster's scale, placed between pixels at its
 interpolated place, turned freely, lit by the walk's light, depth-tested against the walk
 (`crates/cubarium-gpu/src/figures.rs`). `[figures]` in the presentation config picks
 `animals = "models" | "stamped"`, `turn = "free" | "steps"` and the fades.
 
-**Picking**: screen point → raster pixel (the fit and the shift inverted) → the ray through
+**Picking in the live core** uses its surface output, including animal, plant stand and
+voxel hits. **Fixed-view picking**: screen point → raster pixel (the fit and the shift inverted) → the ray through
 it against the frame's figures (`FigurePick`), the nearest cell in front of the terrain's
 own hit (`PickMap::terrain_z`); failing that, the figure with a cell nearest within 5
 screen pixels. With `animals = "stamped"`: the renderer's slab walk inverted over the last

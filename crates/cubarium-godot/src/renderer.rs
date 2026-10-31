@@ -1,7 +1,8 @@
 //! **`WorldRenderer`**: the Rust renderer (`cubarium-gpu` and its pack, D-0005) drawing a
 //! session's world into frames the world view shows. A thin class over
-//! [`cubarium::sink::gpu::voxel::hosted::Hosted`]: the renderer runs on the session's loop
-//! and a presenter thread of its own, and Godot takes the newest frame when it likes.
+//! [`cubarium::sink::gpu::voxel::hosted::Hosted`]: the session's loop copies snapshots, a
+//! pack thread prepares packets for a one-slot hand-over, and the presenter alone owns GPU
+//! state. Godot takes the newest frame when it likes; the live game needs no view feed.
 
 use std::path::PathBuf;
 use std::sync::Arc;

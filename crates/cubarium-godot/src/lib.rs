@@ -1,9 +1,12 @@
-//! **The Godot extension**: one class, `CubariumSession`, over [`cubarium_session::Session`].
+//! **The Godot extension**: `CubariumSession` over [`cubarium_session::Session`],
+//! `WorldRenderer` for the Rust renderer, and `VoxelMesher` / `VoxelModels` for the legacy mesh view.
 //!
-//! Thin on purpose: every call is one session call, and every value crosses as a generic
-//! conversion — serde values become Dictionaries and Arrays, the view feed's columns become
+//! Session data crosses as a generic conversion — serde values become Dictionaries and
+//! Arrays, the view feed's columns become
 //! packed arrays. A new species, stat or query needs no change here; only a new *kind* of
-//! visible state adds a field to the feed (and one line below).
+//! visible state adds a field to the feed and its conversion. The live game renders through
+//! `WorldRenderer`'s loop hook and leaves the view feed off; `subscribe_view()` enables it
+//! for readers such as the legacy mesh view.
 //!
 //! Edits and live colony/pick queries wait for a command point (at most five seconds);
 //! founding, loading and saving run off Godot's thread and

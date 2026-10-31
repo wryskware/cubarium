@@ -1,10 +1,10 @@
 class_name WorldView
 extends Control
 ## **The world, drawn by the Rust renderer** (H1 of design/handoffs/hybrid-renderer-2026-10-07.md,
-## D-0005): `cubarium-gpu`'s voxel walk, its lighting and sky, at the pixel-scale raster,
-## shown full-size under the UI with the desktop window's fit and nearest upscale. The
-## renderer runs on the session's loop and a presenter thread of its own
-## (`WorldRenderer`); this node takes its newest frame each `_process`.
+## D-0005): the render core for live worlds, the fixed voxel walk for candidates.
+## Core frames fill the view; fixed-view frames use the desktop fit and nearest upscale. The
+## session loop copies snapshots for a pack thread; a presenter alone owns the GPU state
+## (`WorldRenderer`). This node takes its newest frame each `_process`.
 ##
 ## API (the shell's contract, design/handoffs/godot-direction-2026-10-07.md):
 ## - `attach(session)` draws a live `CubariumSession` (the renderer hooks into its loop);
@@ -43,7 +43,7 @@ extends Control
 ## the fractional camera movement and zoom without changing the world projection.
 ##
 ## **Free camera** (RC-GODOT, roadmap §8 Q9; the keys and speeds are a study choice, the
-## UI is Wrysk's): V toggles it (`set_free_camera`); today's view stays the default. The
+## UI is Wrysk's): V toggles the live camera's lock (`set_camera_locked`). The
 ## Rust renderer draws the world through its render core from a camera it eases toward the
 ## one asked: right or middle drag orbits (turn and tilt), the wheel zooms toward the
 ## focus, Alt+wheel steps the max visible level, WASD/arrows, the left stick and the
@@ -831,8 +831,8 @@ func stop_follow() -> void:
 		renderer.free_follow(-1)
 
 
-## Draw through the free camera (true) or today's view (false). A torus world is free camera
-## only (WRAP-APP, his 2026-10-23 call): there `false` is refused and the V key does nothing.
+## Draw through the render core (true) or the fixed view (false). A torus or a live view
+## using `set_core_only` refuses `false`; V toggles the camera lock instead.
 func set_free_camera(on: bool) -> void:
 	if not on and free_only():
 		on = true
@@ -844,8 +844,7 @@ func set_free_camera(on: bool) -> void:
 	queue_redraw()
 
 
-## Whether the world shown has no fixed view (a torus world): the renderer says so once the
-## world is staged.
+## Whether the world shown has no fixed view (a torus, or a renderer using `set_core_only`).
 func free_only() -> bool:
 	return renderer != null and renderer.has_method("free_only") and renderer.free_only()
 

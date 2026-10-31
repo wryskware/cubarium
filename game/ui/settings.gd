@@ -1,5 +1,5 @@
 extends Control
-## The Settings page: how the animals move. **Movement**: Smooth (they glide between
+## The Settings page: animal motion, zoom scope and rendering choices. **Movement**: Smooth (they glide between
 ## ticks) or Stepped (they hop a voxel at a time and turn in steps, as the old stamped
 ## animals did). **Subpixel** placement, for Smooth only: on, they glide between pixels;
 ## off, they move a whole pixel at a time. A change applies to the running world at once
@@ -10,7 +10,8 @@ extends Control
 ## view): Movement is a two-stop NeonDotSlider, Subpixel a NeonCheckbox, greyed under
 ## Stepped; Particle effects a four-stop NeonDotSlider (Off / Low / Medium / High), the
 ## same control as Movement, stored by the shell under [view] (`particles_changed`); the
-## renderer eases a change in and out. Fine models a NeonCheckbox and Fine detail a two-stop
+## renderer eases a change in and out. Zoom scope is a NeonCheckbox, stored under [view]
+## (`scope_changed`). Fine models a NeonCheckbox and Fine detail a two-stop
 ## NeonDotSlider (Normal / Fine: a fine voxel's pixels at 1080 rows), and Animal style a two-stop
 ## NeonDotSlider (Skin / Live: how rigged fine animals draw), all stored under [view]. The
 ## fields scroll under the fixed heading when they are taller than the panel (UI-LOAD, Wrysk

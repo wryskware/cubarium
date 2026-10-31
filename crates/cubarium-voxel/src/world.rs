@@ -1183,7 +1183,8 @@ pub fn thread_override() -> Option<usize> {
     }
 }
 
-/// The world. Stepped at [`crate::TICK_HZ`]; pure given its inputs.
+/// The world. Stepped at [`crate::TICK_HZ`]; the local day clock can read wall time
+/// unless supplied through [`World::set_wall_clock`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct World {
     /// Saved beside the state as a named-field document (`crate::savedoc`), not in its
@@ -2170,8 +2171,9 @@ impl World {
     }
 
     /// Advance one tick: weather and rain, evaporation, infiltrate/fall/exchange substeps,
-    /// drainage, the water table, spring discharge and the outlet. [`World::step_with`]
-    /// takes a thread count explicitly.
+    /// drainage, the water table, spring discharge and the outlet, then the tick counter.
+    /// Exchange and the later water phases run only when [`World::water_due`]; the others
+    /// run every tick. [`World::step_with`] takes a thread count explicitly.
     pub fn step(&mut self) {
         self.step_with(default_threads());
     }
@@ -2330,13 +2332,13 @@ impl World {
         self.tick += 1;
     }
 
-    /// **Training-only coarse water** (`design/handoffs/voxel-live-world-training-2026-09-24.md`,
+    /// **Coarse water** (`design/handoffs/voxel-live-world-training-2026-09-24.md`,
     /// "Fast water"): the lateral and groundwater phases — the exchange, drainage, the
     /// water table, the spring and the outlet — run on one tick in `every`, as one step of
     /// `every` ticks' worth at the same per-second rates, while the vertical phases — rain,
     /// evaporation, infiltration and fall — still run every tick. `1` is the live tick and
-    /// the only value a world is built or decoded with; the ambient host refuses anything
-    /// else. The exchange relaxes once per coarse step, so free water spreads sideways
+    /// the value a world is built or decoded with; the host may override it from its
+    /// config. The exchange relaxes once per coarse step, so free water spreads sideways
     /// `every` times slower in simulated time.
     ///
     /// Honoured by [`World::step_with`] and by `cubarium-voxel-sim`'s schedule.
