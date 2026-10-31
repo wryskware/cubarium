@@ -1,12 +1,12 @@
 //! Cubarium host library: clock, deterministic fixture scenes, output sinks, the
-//! preview's cube ray-caster, and the persistent M2 world loop (state directory,
-//! checkpoint worker, presentation). The binary in `src/main.rs` is a thin wrapper
-//! around [`run`]; everything else lives here so the integration tests can exercise it
+//! preview's cube ray-caster, the persistent M2 world loop (state directory,
+//! checkpoint worker, presentation), and the voxel ecosystem loop. The binary in
+//! `src/main.rs` wraps [`run`]; everything else lives here so the integration tests can exercise it
 //! without a subprocess.
 //!
 //! See `crates/cubarium/README.md` for the command contract this implements. The host
-//! owns no geometry: every spatial operation goes through `cubarium-surface` and every
-//! pixel through `cubarium-render`.
+//! uses `cubarium-surface` for surface geometry and `cubarium-render` for CPU pixels;
+//! the voxel presenter owns its projection, with GPU output through `cubarium-gpu`.
 
 #![forbid(unsafe_code)]
 

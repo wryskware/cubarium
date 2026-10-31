@@ -96,9 +96,8 @@
 //!
 //! The same, one layer later: an animal is voxels too ([`super::animal`]), stamped in this
 //! traversal at each cell's own `(x, y, z)`, after the plant of its cell and before that
-//! cell's water. Until the art direction lands it is an **interim** glyph — a 2x1x2 block
-//! in a placeholder colour — and the presenter draws it with the plainest stamp in this
-//! file on purpose.
+//! cell's water. The animal grid uses baked models when supplied, with procedural glyphs
+//! as the fallback, and carries sleep, idle and hunker poses.
 //!
 //! Terrain's own face culling never consults the plants, and it does not need to: a
 //! plant is opaque and always draws after whatever it covers, so the only thing a cull

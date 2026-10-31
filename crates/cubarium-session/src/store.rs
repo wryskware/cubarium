@@ -103,10 +103,10 @@ pub fn write_whole(dir: &Path, path: &Path, bytes: &[u8]) -> bool {
 /// Atomically write a snapshot to `dir` and prune older snapshots.
 ///
 /// The bytes reach the disk before the rename makes them the snapshot: a
-/// `world-N.voxel` is either whole or absent, even across a power cut, and a crash
-/// mid-write leaves only a `tmp-` file nothing reads. The plant and animal layers
-/// (`flora-N.bin`, `fauna-N.bin`) are written first, so a world file never appears
-/// before the layers that go with it; `meta.json` last, describing the newest.
+/// `world-N.voxel` is replaced whole, and a crash mid-write leaves only a `tmp-` file
+/// nothing reads. The containing directory is not synced after rename. The plant and
+/// animal layer writes (`flora-N.bin`, `fauna-N.bin`) are attempted first; their failure
+/// does not prevent the world write. `meta.json` is attempted last if the world landed.
 ///
 /// Returns whether the world file landed.
 pub fn save_voxel_snapshot(dir: &Path, world: &World, layers: Option<(&Flora, &Fauna)>) -> bool {

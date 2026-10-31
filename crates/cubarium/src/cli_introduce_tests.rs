@@ -1,6 +1,6 @@
 //! P1 (predation substrate), tests first: the `--introduce lanternjaw:N` development
 //! control (`design/predation-and-flight-2026-09-28.md` §2.9; brief P1 item 8 and case
-//! 13). Red by design until the implementation commit adds, in `cli.rs`:
+//! 13). The implementation in `cli.rs` provides:
 //!
 //! - `Voxel::introduce: Vec<String>` behind `--introduce <LINEAGE:N>` (repeatable, the
 //!   ambient run's), and `Voxel::introductions(&self) -> anyhow::Result<Vec<(Founder,

@@ -13,7 +13,7 @@
 //! **Nothing here decides what the picture contains.** Every threshold, every phase hash,
 //! every opacity ramp and every bend comes from `art_present`, so the CPU and GPU images
 //! cannot disagree about *what* to draw. What they can disagree about is rasterisation,
-//! which is the thing worth measuring — see `tests/gpu_fidelity.rs`.
+//! which is the thing worth measuring.
 //!
 //! # Why a second presenter rather than the runner's
 //!

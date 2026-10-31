@@ -1,9 +1,11 @@
-# cubarium host — M1 contract
+# cubarium host — command contract
 
-The host owns the clock, output sinks, and development scenes. It never contains
-geometry: every spatial operation goes through `cubarium-surface`, every pixel
-through `cubarium-render`. M1 ships geometry fixtures, not an ecosystem, and the
-fixtures are explicit development modes.
+The host owns the clock, output sinks, development scenes, and ecosystem loops.
+Surface geometry uses `cubarium-surface`, CPU pixels use `cubarium-render`, and
+the voxel presenter owns its projection with GPU output through `cubarium-gpu`.
+The M1 geometry fixtures remain an explicit development mode (`demo`); `run`
+hosts the persistent M2 world and `voxel` hosts the voxel ecosystem. `voxel`
+defaults to the CPU-rendered `web` sink; GPU output requires `--sink gpu`.
 
 ## Command
 
@@ -36,7 +38,7 @@ rendering at `--fps` (default 60). Between ticks the presenter interpolates
 each organism along the path it traveled in the last tick (its `moved`
 segments, which already carry faces), so 60 fps output shows continuous motion
 from a 20 Hz world; fields are not interpolated. Real time drives both from one monotonic clock. If the host
-stalls, run at most four catch-up ticks, then drop render work and log the lag
+stalls, run at most four catch-up ticks, then service owed frames and log the lag
 once per second at most. Sleeping between frames must not busy-wait. Ticks are
 never fast-forwarded after a suspend: on resume the clock re-bases and reports
 the pause. Rendering shows the state of the last completed tick (render views are
@@ -86,8 +88,8 @@ one tick and never extrapolates.
   Front; Left, Front, Right, Back in a row; black elsewhere), every `--every`
   frames, plus `final.png` on exit.
 
-Frames reaching every sink are the identical `Frame` bytes produced by one
-`Canvas::encode` per rendered frame.
+Frames reaching pixel sinks are the identical `Frame` bytes produced by one
+`Canvas::encode` per rendered frame. GPU sinks render world views directly.
 
 ## Scenes
 
@@ -133,7 +135,7 @@ fixture capture and the world share one look.
 ## M2 addition — `run`
 
 ```
-cubarium run [--config world.toml] [--state state/] [--sink preview|shim|png|web|none]
+cubarium run [--config world.toml] [--state state/] [--sink preview|shim|png|web|gpu|none]
              [--speed N] [--seconds N] [--seed N] [--fresh] [--require-resume]
              [--telemetry FILE] [--addr ..] [--out ..] [--every N] [--scale N]
              [--fps N] [--web-port N] [--mirror-web] [--care]
@@ -143,7 +145,7 @@ cubarium run [--config world.toml] [--state state/] [--sink preview|shim|png|web
 | --- | --- | --- |
 | `--config` | built-in defaults | TOML `WorldConfig` (missing fields take defaults; unknown fields are errors) |
 | `--state` | `state` | Directory for snapshots and the journal |
-| `--sink` | `preview` | As for `demo`; `none` runs headless |
+| `--sink` | `preview` | As for `demo`, plus `gpu` for GPU rendering and `none` for simulation without rendering |
 | `--speed` | `1` | Simulated seconds per wall second; `0` means as fast as possible (headless only) |
 | `--seconds` | `0` | Stop after this much *simulated* time (0 = until closed; required for `png`) |
 | `--seed` | from config | Overrides `config.seed` when creating a fresh world |

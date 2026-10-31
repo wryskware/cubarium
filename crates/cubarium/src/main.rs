@@ -1,5 +1,5 @@
-//! Cubarium host binary. M1 scope: fixed clock, geometry fixture scenes, preview window,
-//! shim output, PNG captures. See `crates/cubarium/README.md` for the command contract.
+//! Cubarium host binary: geometry fixtures (`demo`), the persistent M2 world (`run`),
+//! and the voxel ecosystem (`voxel`). See `crates/cubarium/README.md` for the command contract.
 
 use std::process::ExitCode;
 
