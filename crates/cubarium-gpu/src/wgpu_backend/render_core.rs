@@ -2958,6 +2958,18 @@ impl RenderCore {
     /// RB-UNTANGLE-4 (pre-split, Astra): **the renderer was replaced** (a detail zoom): the
     /// bricks are built from the new renderer's volume from now on, never the destroyed one's.
     /// The caller rebuilds them whole at the next upload.
+    ///
+    /// RB-UNTANGLE-5 (Astra P2): every resource the core holds of a renderer is bound afresh
+    /// here; the rest it takes from the renderer each frame:
+    /// - the bricks' build group (the volume) and the mesh primary's volume: rebound;
+    /// - the animal pass's model cells (`Life::fig_data`) and its projection numbers: rebound
+    ///   ([`life::Life::rebind`]);
+    /// - per frame, never held: the world group ([`VoxelRenderer::world_inputs`]: every pass,
+    ///   the sky cut and the hardware sun's probe), the figures and the plant pass's buffers
+    ///   ([`VoxelRenderer::life_inputs`]: the plant groups are made each frame or cached by
+    ///   buffer identity), the fine pass's data, the particle book, the clock and the look;
+    /// - layouts and pipelines: the world layout is shared by its entries on the device
+    ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
@@ -2966,6 +2978,15 @@ impl RenderCore {
         if let Some(m) = self.mesh.as_mut() {
             m.rebind(renderer);
         }
+        self.life.rebind(gpu, renderer);
+    }
+
+    /// RB-UNTANGLE-5 (checks): the mesh primary's live pool held at what it holds, as at the
+    /// device's buffer limit ([`super::mesh_core::MeshCore::hold_pool_at_limit`]): the next
+    /// staged chunk finds no room. False with no meshes built yet.
+    #[doc(hidden)]
+    pub fn hold_mesh_pool_at_limit(&mut self) -> bool {
+        self.mesh.as_mut().map(|m| m.hold_pool_at_limit()).is_some()
     }
 
     /// RB-UNTANGLE-4: whether the mesh primary reads `renderer`'s volume (checks).

@@ -648,6 +648,10 @@ pub struct MeshCore {
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
+    /// RB-UNTANGLE-5 (checks): the live pool held at this many vertices, as on a device whose
+    /// buffer limit it had reached ([`MeshCore::hold_pool_at_limit`]); lifted when the pool is
+    /// laid out afresh.
+    pool_room_cap: Option<u32>,
     /// Only the traced water consumes the extra pass's lent floors.
     traced_water: bool,
     /// FAR-512: the shade and extra passes' work counters (`mesh_shade.wgsl` `msCount`).
@@ -1724,6 +1728,7 @@ impl MeshCore {
             pending: None,
             shade_cap: ShadeCap::OFF,
             floor_room_cap: 0,
+            pool_room_cap: None,
             traced_water: false,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
@@ -1789,7 +1794,7 @@ impl MeshCore {
     /// pass the device's buffer limit (the caller repacks).
     fn grow(&mut self, gpu: &Gpu, need: u32) -> Result<bool> {
         let want = u64::from(self.used) + u64::from(need);
-        let Ok(capacity) = pool_plan(want, gpu.device.limits().max_buffer_size) else { return Ok(false) };
+        let Ok(capacity) = pool_plan(want, self.pool_limit(gpu)) else { return Ok(false) };
         if capacity <= self.capacity {
             return Ok(false);
         }
@@ -1862,7 +1867,7 @@ impl MeshCore {
                 end += u64::from(cap) * 4;
             }
         }
-        if end > u64::from(self.capacity) {
+        if end > u64::from(self.pool_room()) {
             let need = u32::try_from(end - u64::from(self.used)).unwrap_or(u32::MAX);
             if !self.grow(gpu, need)? {
                 return Ok(None);
@@ -1932,6 +1937,27 @@ impl MeshCore {
             None => pending.classes.extend(boxes.iter().map(|&b| (b, self.solid.classes_of(cells, b)))),
         }
         Ok(())
+    }
+
+    /// RB-UNTANGLE-5 (checks): **the live pool takes nothing past what it holds**, as on a
+    /// device whose buffer limit it had reached: no room past the vertices used, no growing
+    /// (a staged chunk then finds no room: [`StagedStep::no_room`]). Lifted when the pool is
+    /// laid out afresh (whole meshes installed or flipped, a repack).
+    #[doc(hidden)]
+    pub fn hold_pool_at_limit(&mut self) {
+        self.pool_room_cap = Some(self.used);
+    }
+
+    /// The live pool's room, vertices: its capacity (held lower by [`Self::hold_pool_at_limit`]).
+    fn pool_room(&self) -> u32 {
+        self.pool_room_cap.map_or(self.capacity, |c| c.min(self.capacity))
+    }
+
+    /// The bytes of positions the live pool may grow to: the device's buffer limit (held at
+    /// the vertices used by [`Self::hold_pool_at_limit`]).
+    fn pool_limit(&self, gpu: &Gpu) -> u64 {
+        let device = gpu.device.limits().max_buffer_size;
+        self.pool_room_cap.map_or(device, |c| device.min(u64::from(c) * 12))
     }
 
     /// RB-UNTANGLE-4: a replacement renderer's volume read from now on ([`super::render_core::RenderCore::rebind`]).
@@ -2004,7 +2030,7 @@ impl MeshCore {
                     let cap = need + need / 4 + 16;
                     let base = match take_free(&mut self.free, cap) {
                         Some(base) => base,
-                        None if self.used + cap * 4 <= self.capacity || self.grow(gpu, cap * 4)? => {
+                        None if self.used + cap * 4 <= self.pool_room() || self.grow(gpu, cap * 4)? => {
                             self.used += cap * 4;
                             self.used - cap * 4
                         }
@@ -2048,6 +2074,7 @@ impl MeshCore {
                 self.capacity = w.capacity;
                 self.used = w.used;
                 self.free = w.free;
+                self.pool_room_cap = None;
                 self.slots = w.slots;
                 self.cells = w.cells;
                 #[cfg(feature = "rtx")]
@@ -2119,6 +2146,7 @@ impl MeshCore {
     fn repack_with(&mut self, gpu: &Gpu, meshes: Vec<ChunkMesh>) -> Result<()> {
         // RB-UNTANGLE-3: a group staged into the old pool has nowhere to go.
         self.pending = None;
+        self.pool_room_cap = None;
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
         let capacity = pool_plan(total, gpu.device.limits().max_buffer_size)?;
         self.free.clear();
@@ -2214,7 +2242,7 @@ impl MeshCore {
             let old = (slot.base, slot.cap);
             let base = match take_free(&mut self.free, cap) {
                 Some(base) => base,
-                None if self.used + cap * 4 <= self.capacity => {
+                None if self.used + cap * 4 <= self.pool_room() => {
                     self.used += cap * 4;
                     self.used - cap * 4
                 }

@@ -576,6 +576,9 @@ pub(super) struct Life {
     fig_composite: wgpu::RenderPipeline,
     fig_images_layout: wgpu::BindGroupLayout,
     comp_layout: wgpu::BindGroupLayout,
+    /// RB-UNTANGLE-5: `fig_data`'s layout, to bind a replacement renderer's models ([`Life::rebind`]).
+    data_layout: wgpu::BindGroupLayout,
+    /// The renderer's figure models (binding 0, the renderer's buffer) and the core's own.
     fig_data: wgpu::BindGroup,
     fig_buffers: [wgpu::Buffer; 4],
     plant: Option<PlantPipelines>,
@@ -975,6 +978,7 @@ impl Life {
             fig_composite: pipes.fig_composite.clone(),
             fig_images_layout: pipes.fig_images_layout.clone(),
             comp_layout: pipes.comp_layout.clone(),
+            data_layout: pipes.data_layout.clone(),
             fig_data,
             fig_buffers,
             plant: pipes.plant.clone(),
@@ -993,6 +997,40 @@ impl Life {
             full_layer_b: false,
             full_layer_a: false,
         })
+    }
+
+    /// RB-UNTANGLE-5 (Astra P2): **the renderer was replaced** (a detail zoom): the animal pass
+    /// reads the new renderer's model cells (new models are put there), and takes its geometry
+    /// (`s`, `rise`, `base`, the cords' reach) and the plants' supersample as a pass made for
+    /// it would. The plant compute groups cached by the old renderer's buffers are let go
+    /// (they could never be picked again: keyed by buffer identity). Everything else this
+    /// pass reads of a renderer it takes each frame ([`VoxelRenderer::life_inputs`]).
+    pub(super) fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        let p = renderer.params();
+        let (_, figure_pass, plant_pass) = renderer.life_inputs();
+        self.fig_data = group(gpu, "core animal data", &self.data_layout, &[
+            (0, figure_pass.models_buffer().as_entire_binding()),
+            (1, self.fig_buffers[0].as_entire_binding()),
+            (2, self.fig_buffers[1].as_entire_binding()),
+            (3, self.fig_buffers[2].as_entire_binding()),
+            (4, self.fig_buffers[3].as_entire_binding()),
+        ]);
+        self.plant_data_compute_groups.clear();
+        self.s = p.s;
+        self.rise = p.rise;
+        self.base = p.base;
+        self.cord_reach = p.drape_cords.reach(p.s);
+        let full = plant_pass.map_or(1, |pl| pl.motion().supersample.clamp(1, plants::MAX_SUPERSAMPLE));
+        if full != self.plant_aa_full {
+            // A cap in force stays in force (at most the new supersample).
+            let capped = self.plant_aa < self.plant_aa_full;
+            self.plant_aa_full = full;
+            let aa = if capped { self.plant_aa.min(full) } else { full };
+            if aa != self.plant_aa {
+                self.plant_aa = aa;
+                self.release_targets();
+            }
+        }
     }
 
     /// FREE-CAM-OOM: drop the images, buffers and groups sized by the picture (made again on

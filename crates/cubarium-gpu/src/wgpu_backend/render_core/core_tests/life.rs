@@ -1002,3 +1002,47 @@ fn an_animal_under_a_plant_is_hidden() {
     assert_eq!(kind(over(&view, &hidden, (20, 6, 12))), 2, "the plant is drawn");
     rig.no_errors();
 }
+
+/// **RB-UNTANGLE-5 (Astra P2): a model put after a zoom draws in the rebound core.** A core
+/// draws its renderer (no models yet); a renderer of the same world replaces it (the detail
+/// zoom's path: the core rebound, the old renderer destroyed); then a model is put into the
+/// new renderer's model pass and an animal of it set in the open. The rebound core draws the
+/// animal (surface kind 3, naming its frame figure) at exactly the pixels a core made afresh
+/// on the new renderer does. Rejects an animal pass still reading the replaced renderer's
+/// model cells (the animal never shows).
+#[test]
+fn a_model_put_after_a_zoom_draws_in_the_rebound_core() {
+    let Some(mut rig) = life_rig(false) else { return };
+    let scene = Scene::empty().floor();
+    rig.load(&scene);
+    let mut core = rig.core();
+    let view = CoreCamera::orthographic([20.5, 3.0, 9.5], 0.0, 90.0, 16.0).view(PIC);
+    rig.shot(&mut core, &view, life());
+
+    let p = rig.r.params();
+    let next = VoxelRenderer::new(&rig.gpu, p.clone(), &VoxelTextures::empty(p.s, p.rise)).expect("renderer");
+    let mut old = std::mem::replace(&mut rig.r, next);
+    rig.target = Headless::new(&rig.gpu, &rig.r).expect("headless target");
+    core.rebind(&rig.gpu, &rig.r);
+    old.destroy(&rig.gpu);
+
+    one_cell_model(&mut rig);
+    rig.r.set_figures(FigureFrame {
+        figures: vec![figure(1, tile([20.5, 2.0, 9.5], 0), None, 0.0)],
+        palette: palette(&[[0.7, 0.1, 0.03]]),
+        ..Default::default()
+    });
+    rig.load(&scene);
+    core.rebuild_bricks(&rig.gpu).expect("bricks rebuilt");
+    let got = rig.shot(&mut core, &view, life());
+    let mut fresh = rig.core();
+    let want = rig.shot(&mut fresh, &view, life());
+    let animal = |s: &Shot| -> Vec<(usize, u32)> {
+        s.surface.iter().enumerate().filter(|(_, s)| kind(**s) == 3).map(|(p, s)| (p, s[0])).collect()
+    };
+    let (got, want) = (animal(&got), animal(&want));
+    assert!(want.len() >= 9, "fixture: a fresh core draws {} animal pixels", want.len());
+    assert!(!got.is_empty(), "the rebound core draws no animal: it reads the replaced renderer's models");
+    assert_eq!(got, want, "the rebound core's animal differs from a fresh core's");
+    rig.no_errors();
+}

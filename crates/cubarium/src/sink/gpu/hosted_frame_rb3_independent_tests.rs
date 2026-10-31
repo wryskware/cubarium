@@ -7,6 +7,10 @@ use super::super::super::{
 use super::*;
 use cubarium_gpu::wgpu_backend::{mesh_core::MeshPrep, render_core::MeshWork};
 
+/// RB-UNTANGLE-5: Astra's fourth review's fixes (this module's fixtures).
+#[path = "hosted_frame_rb_untangle_5_tests.rs"]
+mod rb_untangle_5;
+
 fn fixture() -> (Config, World, VoxelGpuSink<Offscreen>) {
     fixture_with_height(16)
 }

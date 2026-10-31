@@ -1160,13 +1160,6 @@ impl Shared {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.baseline_s.store(proj.s, Ordering::SeqCst);
         let sink_complete = sink.renderer.front_complete() || sink.split().is_none();
-        // RB-UNTANGLE-4 (Astra P2.6): a new world: no pick of the old one stays, nor its serial
-        // (an answer still in flight lands nowhere), nor its question.
-        if let Ok(mut p) = self.free_pick.lock() {
-            *p = None;
-            self.pick_serial.fetch_add(1, Ordering::SeqCst);
-        }
-        self.stand_ask.clear();
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
         timing(format_args!("r{trace} installed ({}x{} raster, lighting pending {})", proj.raster_w, proj.raster_h, sink.light_pending()));
         self.warm_progress.complete(ticket, Stage::World);
@@ -1207,6 +1200,16 @@ impl Shared {
             if self.quit.load(Ordering::SeqCst) {
                 Some(state)
             } else {
+                // RB-UNTANGLE-4 (Astra P2.6): a new world: no pick of the old one stays, nor its
+                // serial (an answer still in flight lands nowhere), nor its question.
+                // RB-UNTANGLE-5 (Astra P2): cleared under the sink's lock, in the swap: an old
+                // world's presenter pass publishes its picks under this lock too, so none can
+                // land after the clear (every later pass draws the new world).
+                if let Ok(mut p) = self.free_pick.lock() {
+                    *p = None;
+                    self.pick_serial.fetch_add(1, Ordering::SeqCst);
+                }
+                self.stand_ask.clear();
                 s.replace(state)
             }
         });
@@ -1345,6 +1348,20 @@ impl Shared {
             if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
                 t.unpark();
             }
+        }
+    }
+
+    /// RB-UNTANGLE: a plant pick's stand in `cell` read at once off the idle pack side, when
+    /// that side packs world `generation` (`Some(stand)`); `None` when it must be asked
+    /// ([`StandAsk`]): the side is busy, or (RB-UNTANGLE-5, Astra P2) it is another world's
+    /// (the pack side and the presenter's world are swapped apart, so an old side's stands
+    /// never answer a new world's pick). No pack side at all: no stand.
+    fn stand_now(&self, generation: u64, cell: [u32; 3]) -> Option<Option<u64>> {
+        let side = self.pack_side.try_lock().ok()?;
+        match side.as_ref() {
+            None => Some(None),
+            Some(s) if s.generation == generation => Some(s.stand_at(cell)),
+            Some(_) => None,
         }
     }
 
@@ -1813,9 +1830,9 @@ impl Shared {
                 // RB-UNTANGLE: the stands are the pack thread's; never waited for. Idle, it is
                 // asked here; busy, the question is left for it (RB-UNTANGLE-2: after the
                 // pick is published, so the answer always finds its pick).
-                Some(cell) if st.sink.split().is_some() => match self.pack_side.try_lock() {
-                    Ok(side) => side.as_ref().and_then(|s| s.stand_at(cell)),
-                    Err(_) => {
+                Some(cell) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
+                    Some(stand) => stand,
+                    None => {
                         ask = Some(cell);
                         None
                     }

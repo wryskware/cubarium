@@ -924,7 +924,8 @@ pub struct FreeSubmit {
     pub staged_quads: u64,
     /// RB-UNTANGLE-4: no frame was drawn because none would be whole: the volume of a fresh
     /// renderer is not complete yet, or the core's meshes are behind its texels (whole meshes
-    /// owed). The last frame stays shown; the work (uploads, staging) went on.
+    /// owed), or (RB-UNTANGLE-5) the core's first meshes would be made from cells newer than
+    /// the volume shows. The last frame stays shown; the work (uploads, staging) went on.
     pub withheld: bool,
     /// RB-UNTANGLE-4: the free camera holds the world's newest pack back (its meshes are still
     /// being staged); it goes up with them.
@@ -1138,7 +1139,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let behind = core_meshes && self.split.as_ref().is_some_and(|s| s.texels_ahead);
         let fresh = split && !self.renderer.front_complete();
-        if behind || fresh {
+        // RB-UNTANGLE-5 (Astra P1): the core's first meshes are made from the pack's CPU cells
+        // (`packer.delta.master`), which hold the version last adopted; while that version's
+        // texels still wait (a whole volume going up in slices, or a pack not yet carried) the
+        // GPU volume shows an older one. No first meshes, nor a frame of them, until the two
+        // match; the uploads above go on meanwhile.
+        let first_meshes_ahead = split
+            && matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. })
+            && !self.core_has_meshes()
+            && self.renderer.waiting_carried().is_some();
+        if behind || fresh || first_meshes_ahead {
             // No frame of mixed versions, nor of an incomplete volume: the last one stays.
             out.withheld = true;
             if out.uploaded {
@@ -1172,6 +1182,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
                 self.core = Some((core, version));
                 flight.bricks_at = version;
+                // Its bricks are built whole: nothing owed from a frame withheld before it.
+                flight.bricks_owed = false;
             }
             Some((_, built)) if out.uploaded || flight.bricks_owed => {
                 // Patched under the carried bricks when the bricks were at this flight's last
