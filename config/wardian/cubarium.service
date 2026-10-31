@@ -1,5 +1,5 @@
 [Unit]
-Description=Cubarium voxel terrarium (wide, lit tier), fullscreen on the wardian display
+Description=Cubarium app, fullscreen on the wardian display
 After=graphical-session.target
 PartOf=graphical-session.target
 # Display mode and the launcher's window share one state directory: never both.
@@ -9,10 +9,7 @@ Conflicts=cubarium-window.service
 Type=simple
 WorkingDirectory=%h/cubarium
 Environment=RUST_LOG=info
-# CPUs, arguments and state come from config/hosts/wardian.env.
-ExecStart=%h/cubarium/scripts/run-live.sh wardian
-# The window has no app id for a Hyprland rule to match, so fullscreen it once it maps.
-ExecStartPost=-%h/cubarium/config/wardian/fullscreen.sh
+ExecStart=%h/cubarium/scripts/run-game.sh --fullscreen
 KillSignal=SIGINT
 TimeoutStopSec=30
 Restart=on-failure

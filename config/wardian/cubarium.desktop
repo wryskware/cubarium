@@ -1,8 +1,13 @@
 [Desktop Entry]
 Type=Application
 Name=Cubarium
-Comment=The voxel terrarium in a window
+Comment=Cubarium app (wardian checkout)
 Exec=@HOME@/.local/bin/cubarium-window
 Icon=@HOME@/.local/share/icons/cubarium.png
 Terminal=false
 Categories=Game;Simulation;
+Actions=new-world;
+
+[Desktop Action new-world]
+Name=New world
+Exec=@HOME@/.local/bin/cubarium-window -- --new

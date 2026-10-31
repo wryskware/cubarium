@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Desktop mode: cubarium in an ordinary window, as the transient user unit cubarium-window
+# Desktop mode: the Cubarium app (scripts/run-game.sh) in an ordinary window, as the transient user unit cubarium-window
 # (one at a time; logs in `journalctl --user -u cubarium-window`). If display mode or a
 # window is already running, focus it instead.
 set -eu
 for u in cubarium.service cubarium-window.service; do
   if systemctl --user is-active --quiet "$u"; then
-    addr=$(hyprctl clients | awk '/^Window .* -> cubarium/{print $2; exit}')
+    addr=$(hyprctl clients | awk '/^Window .* -> [Cc]ubarium/{print $2; exit}')
     exec hyprctl dispatch "hl.dsp.focus({ window = \"address:0x$addr\" })"
   fi
 done
 exec systemd-run --user --unit=cubarium-window --collect \
   -p WorkingDirectory="$HOME/cubarium" -p KillSignal=SIGINT -p TimeoutStopSec=30 \
-  -E RUST_LOG=info "$HOME/cubarium/scripts/run-live.sh" wardian
+  -E RUST_LOG=info "$HOME/cubarium/scripts/run-game.sh" "$@"
