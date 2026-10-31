@@ -1,7 +1,7 @@
 //! **Dig and dump** (J-DIG-BUILD; colony P1 §2.6, §2.10, §2.11): a colonist digs a Dig
 //! designation's cells one by one from a standing face within reach, and carries what it dug —
 //! **stone** (rock cells) to a store, **spoil** (soil cells, with the dug faces' life riding in
-//! their parcels) to a Dump designation's cells — then digs on.
+//! their parcels) to plan soil fills, Dump cells, then covered piles — then digs on.
 //!
 //! **Its machine** (one job works its designation until no cell of it is left to dig):
 //! 1. **Choose a cell** ([`next_cell`]): the highest still-solid cell of the designation (never
@@ -14,7 +14,8 @@
 //!    `dig_built_s` for a built wall or door), then a **`Dig`** op and **`Await`** its receipt.
 //!    The flush excavates the face first (FLORA-TAKE's `excavate`, booked `colony_*_out`), so
 //!    a dug soil cell's stock is the cell and its face's parcel; the stock lands in the hands.
-//! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil to the nearest reachable free Dump cell (`Dump`, one cell an op, the rest coming back
+//! 3. **`Deliver`**: stone to the nearest store with room (`StoreIn`); spoil to a reachable
+//!    free plan soil fill, else a Dump cell, else a covered pile (`Dump`, one cell an op, the rest coming back
 //!    to the hands, after `dump_s` of work at a standing face clear of the cell); with nowhere
 //!    to put it, carry it back and set down inside the last dig cell (`SetDown`, a loose item).
 //!    If the return is unreachable or stops making route progress, set down at the body instead.

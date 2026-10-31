@@ -11,7 +11,8 @@
 //! `TravelToRest` are the job's: it holds the body's actions (feed 0). Eating, sleeping, fleeing
 //! and drinking are the body's: the job holds nothing. **Fleeing preempts any phase**: the job
 //! keeps its carry and its phase, keeps its reservations for `yield_hold_s`, then releases
-//! them, and resumes from its phase when the flight ends.
+//! them, and reweighs its order when the flight ends: it resumes from its phase if accepted,
+//! otherwise declines it. A load in hand goes on to delivery without reweighing.
 //!
 //! The generation rises whenever the job changes kind (assigned, done, dropped, set by a dev
 //! op): an op asked for under an older generation is refused at Commit.
