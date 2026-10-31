@@ -1,6 +1,6 @@
 //! FINE-SKIN-APP (2026-10-24): **a rigged fine animal's pose from what the sim says it does**,
-//! for any drawing of a rigged model (Arm SKIN's bending voxels today, Arm LIVE's re-voxelised
-//! mesh next): each body's skinning rows ([`crate::frig::Rows`], model frame, world voxels)
+//! for any drawing of a rigged model (Arm SKIN's bending voxels or Arm LIVE's re-voxelised
+//! mesh): each body's skinning rows ([`crate::frig::Rows`], model frame, world voxels)
 //! this frame.
 //!
 //! - **What it does**: moving (its drawn ground speed, smoothed, above a threshold in body

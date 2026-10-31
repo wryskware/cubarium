@@ -5,11 +5,13 @@
 //
 // - `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit` (for the chunks whose water changed):
 //   the quads of every face of the water volume open to air, one a cell face, for the raster.
-// - `waterShade` (every pixel, after the life passes): the samples the raster found water at,
+// - `waterTiles` copies dry tiles and lists tiles with water; `waterShade` (one workgroup
+//   per listed tile, after the life passes): the samples the raster found water at,
 //   grouped by the face texel they met (each group shaded once, as terrain texels are): the
 //   volume walk from that entry to the sample's own terrain, the entry's surface terms (the
-//   mirror traced once a pixel), each sample's water over its own floor colour, and the
-//   pixel's coverage-weighted mean. The life layer (drawn just before) goes under the water
+//   mirror traced along each sample's reflected ray, with matching hits reused), each
+//   sample's water over its own floor colour, and the pixel's coverage-weighted mean. Cases
+//   the shared caches cannot handle go to `waterExtra` (indirect). The life layer (drawn just before) goes under the water
 //   where it is behind the surface and over it where it is in front.
 
 // --- the surface builder ---------------------------------------------------------------------

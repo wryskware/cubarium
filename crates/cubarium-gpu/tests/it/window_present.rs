@@ -1,5 +1,5 @@
-//! The desktop window's present pass on the GPU: `present.frag` with a [`WindowFit`]'s
-//! push constants, drawn into an offscreen image and read back.
+//! The desktop window's present pass on the GPU: `present.wgsl` with a [`WindowFit`]'s
+//! uniform data, drawn into an offscreen image and read back.
 //!
 //! The fit's arithmetic is tested on the CPU in `present.rs`; this is the one check that
 //! the shader's window branch agrees with it — bars black, a whole upscale exactly the

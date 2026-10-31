@@ -7,7 +7,8 @@
 //! the sRGB hex `design/appearance.md` "Palette" was reviewed in, decoded to linear
 //! light by the same transfer function `cubarium_render::srgb_decode` uses. The
 //! shaders read this block and carry no constants of their own, so a review-tuning
-//! session changes one Rust file and both renderers move together.
+//! session changes this Rust file for the GPU renderer; the CPU constants must be updated
+//! separately.
 
 use bytemuck::{Pod, Zeroable};
 

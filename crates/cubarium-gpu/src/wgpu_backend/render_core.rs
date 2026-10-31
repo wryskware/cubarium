@@ -4,7 +4,8 @@
 //!
 //! It draws the walk's own world inputs ([`VoxelRenderer::world_inputs`]) from a
 //! [`camera::CoreCamera`], so a renderer that has drawn a frame can be looked at from
-//! anywhere; the walk itself is untouched. Four compute passes (`shaders/rcore*.wgsl`):
+//! anywhere; the walk itself is untouched. The main stages mix compute and raster passes
+//! (`shaders/rcore*.wgsl` and `shaders/mesh*.wgsl`):
 //!
 //! 1. **primary**: one ray at each pixel's centre, a DDA over the cells that skips empty
 //!    16^3 and 4^3 bricks ([`RenderCore::rebuild_bricks`], [`RenderCore::update_tiles`]);
@@ -171,7 +172,8 @@ pub struct CoreLook {
     /// How falling water is drawn: Wrysk's pick, the soft sheet, by default (RC-STREAM).
     pub stream: StreamLook,
     /// WATER-V2: the water drawn from the frame (screen space, [`screen_water`]) with these
-    /// numbers, in place of today's traced water; `None` (the default) draws today's.
+    /// numbers, in place of today's traced water; `None` (the default) draws today's unless
+    /// `water_weather` supplies the screen-water numbers.
     pub water_screen: Option<screen_water::ScreenWater>,
     /// Free-camera weather mapping; takes precedence over a fixed screen preset.
     pub water_weather: Option<screen_water::WeatherWater>,
@@ -182,7 +184,8 @@ pub struct CoreLook {
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
 /// shade passes' `rcSun`) finds what stops it. Both give the march's picture; only the cost
-/// differs. The ray primary, the water passes and the life passes march either way.
+/// differs. The ray primary and animal passes march; the water passes and, unless disabled
+/// with `RenderCore::set_plant_hardware_sun`, the plant shade share the mesh hardware sun.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SunPath {
     /// The brick march, on every device: the reference.
@@ -424,7 +427,8 @@ impl CoreTimes {
 /// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
 /// shade and extra passes (`mesh_shade.wgsl` `MS_N_*`), the plant passes (`rcore_plant.wgsl`
 /// `PL_N_*`) and the laps and instances drawn. Sun queries are the hardware's where
-/// `hardware_sun` (the mesh passes; the plants always march).
+/// `hardware_sun` (the mesh passes); plant queries use hardware too unless disabled with
+/// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
