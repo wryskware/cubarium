@@ -57,14 +57,19 @@ impl Host {
         self.host.feed();
     }
 
-    /// What the loop sent so far, through the ingest into the hub, then a reader's take.
-    fn take(&mut self) -> View {
+    /// What the loop sent so far, through the ingest into the hub.
+    fn ingest(&mut self) {
         let (tx, rx) = mpsc::channel();
         for m in self.rx.try_iter() {
             tx.send(m).unwrap();
         }
         drop(tx);
         ingest_main(rx, &self.session.shared, 4096);
+    }
+
+    /// What the loop sent so far, through the ingest into the hub, then a reader's take.
+    fn take(&mut self) -> View {
+        self.ingest();
         self.session.take_view()
     }
 
@@ -190,4 +195,31 @@ fn a_late_subscription_starts_with_a_whole_view_and_unsubscribing_stops_the_feed
     }
     assert!(h.run().tracker.is_none(), "the last unsubscribe drops the tracker");
     assert_eq!(h.run().feed_updates, before, "no feed work after the last unsubscribe");
+}
+
+#[test]
+fn takes_between_a_subscribe_and_its_whole_view_hand_out_nothing() {
+    // One subscription from the options; the reader has taken the install view.
+    let mut h = host(true);
+    h.host.install_mode(prepared(), 0, None, false);
+    assert!(h.take().full);
+    // A delta built before the new subscription, still in flight when it begins.
+    h.tick();
+    h.session.subscribe_view();
+    let early = h.session.take_view();
+    assert!(!early.full && early.chunks.is_empty() && early.frame.is_none(), "nothing before the loop answers");
+    h.ingest();
+    let late = h.session.take_view();
+    assert!(!late.full && late.chunks.is_empty() && late.frame.is_none(), "an older delta landing late is held back");
+    // The loop's next period answers with the whole view; that is the first take with content.
+    h.tick();
+    let v = h.take();
+    let [cx, cy, cz] = v.chunk_dims;
+    assert!(v.full, "the first take with content is full");
+    assert_eq!(v.chunks.len() as u32, cx * cy * cz, "every chunk");
+    let (chunks, frame) = h.whole_now();
+    assert!(v.chunks == chunks, "the chunks are the world as it stands");
+    assert_eq!(v.frame.as_deref(), Some(&frame));
+    h.tick();
+    assert!(!h.take().full, "then deltas again");
 }

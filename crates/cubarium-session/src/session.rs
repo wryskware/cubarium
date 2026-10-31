@@ -291,6 +291,9 @@ struct Hub {
     chunk_dims: [u32; 3],
     voxel_m: f64,
     full: bool,
+    /// A subscription began and its whole view has not reached the hub yet: takes hand
+    /// out nothing (no stale chunks, no delta without its base) until it lands.
+    awaiting_full: bool,
     chunks: FxHashMap<u32, ChunkData>,
     frame: Option<Arc<Frame>>,
     events: VecDeque<LifeEvent>,
@@ -312,6 +315,7 @@ impl Hub {
             chunk_dims: [0; 3],
             voxel_m: 0.0,
             full: false,
+            awaiting_full: false,
             chunks: FxHashMap::default(),
             frame: None,
             events: VecDeque::new(),
@@ -1204,11 +1208,23 @@ impl Session {
 
     /// **Ask for the view feed** (RB-FEED). The loop builds the feed only while at least one
     /// subscription is held; each call adds one, [`Session::unsubscribe_view`] drops one.
-    /// Every subscription that begins on a running world makes the loop's next period send
-    /// every chunk and the frame (a reader takes the view destructively, so a new subscriber
-    /// starts from a whole view even while another subscription is held): the first
-    /// [`Session::take_view`] after it lands is full.
+    /// Every subscription makes the loop's next period send every chunk and the frame. Until
+    /// that whole view reaches the hub, [`Session::take_view`] hands out no chunks and no
+    /// frame, so the first take with content after subscribing is full: never a delta without
+    /// its base, nor chunks left from an earlier subscription.
+    ///
+    /// [`Session::take_view`] is destructive, so the view has **one reader**. Several
+    /// subscriptions keep the feed running, but two readers taking in turn split the deltas
+    /// between them; a second reader needs its own session view (none exists today).
     pub fn subscribe_view(&self) {
+        // Mark the hub first: a whole view built for an earlier request may still clear the
+        // mark, and that is fine (it is whole); one built for this request lands after.
+        if let Ok(mut h) = self.shared.hub.lock() {
+            h.awaiting_full = true;
+            h.chunks.clear();
+            h.frame = None;
+            h.full = false;
+        }
         self.shared.feed_subscribers.fetch_add(1, Ordering::SeqCst);
         self.shared.feed_full.store(true, Ordering::SeqCst);
     }
@@ -1231,6 +1247,15 @@ impl Session {
         let Ok(mut h) = self.shared.hub.lock() else {
             return View::default();
         };
+        if h.awaiting_full {
+            return View {
+                generation: h.generation,
+                dims: h.dims,
+                chunk_dims: h.chunk_dims,
+                voxel_m: h.voxel_m,
+                ..View::default()
+            };
+        }
         let chunks = std::mem::take(&mut h.chunks);
         let full = std::mem::replace(&mut h.full, false);
         let view = View {
@@ -2340,6 +2365,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.chunk_dims = chunk_dims;
                 h.voxel_m = voxel_m;
                 h.full = true;
+                h.awaiting_full = false;
                 h.chunks.clear();
                 for c in chunks {
                     let k = c.at[0] + chunk_dims[0] * (c.at[1] + chunk_dims[1] * c.at[2]);
@@ -2355,6 +2381,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.chunks.clear();
                 h.frame = None;
                 h.full = false;
+                h.awaiting_full = false;
                 h.dims = [0; 3];
                 h.chunk_dims = [0; 3];
                 h.vitals.clear();
@@ -2366,6 +2393,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 if generation == h.generation {
                     h.chunk_dims = chunk_dims;
                     h.full = true;
+                    h.awaiting_full = false;
                     h.chunks.clear();
                     for c in chunks {
                         let k = c.at[0] + chunk_dims[0] * (c.at[1] + chunk_dims[1] * c.at[2]);
