@@ -602,18 +602,27 @@ impl PlantTracker {
         self.prev_plants.clear();
         let mut affected: Vec<u32> = Vec::new();
         let mut aff = vec![false; self.pslots.len()];
+        // RB-PACK-2 (Astra P2): the plants whose record before this gather is kept, apart
+        // from `aff`: an earlier dirty cell newly a plant's sets `aff` for it, and its own
+        // leaving cells later still need the record they leave with.
+        let mut kept = vec![false; self.pslots.len()];
         // Each dirty cell: what it was and what it is.
         let mut news: Vec<(u32, Option<u32>, Option<u32>)> = Vec::with_capacity(dirty.len());
         for &g in &dirty {
             let old = self.cur.binary_search_by_key(&g, |c| c.g).ok().map(|p| self.cur[p]);
             if let Some(c) = old
                 && c.slot != 0
-                && !aff[c.slot as usize]
             {
-                aff[c.slot as usize] = true;
-                affected.push(c.slot);
-                let p = &self.pslots[c.slot as usize];
-                self.prev_plants.insert(p.plant.stand, p.plant);
+                let si = c.slot as usize;
+                if !aff[si] {
+                    aff[si] = true;
+                    affected.push(c.slot);
+                }
+                if !kept[si] {
+                    kept[si] = true;
+                    let p = &self.pslots[si];
+                    self.prev_plants.insert(p.plant.stand, p.plant);
+                }
             }
             let new = if matches!(stands.at_index(g), Part::Trunk(_) | Part::Crown { .. }) {
                 let (x, y, z) = stands.xyz(g);
@@ -1342,6 +1351,66 @@ mod tests {
         assert!(leaving.iter().all(|&(at, dying)| dying && at >= t1), "every cell leaves, from the tick on");
         assert!(leaving.iter().all(|&(at, _)| scale(t1, at, true) == 1.0), "all of it still shown at the tick");
         assert!(leaving.iter().all(|&(at, _)| scale(t1 + FADE + 1e-3, at, true) == 0.0), "gone after the fade");
+    }
+
+    /// RB-PACK-2 (Astra P2): the change-only gather keeps the record of every plant a cell
+    /// leaves, even when an earlier dirty cell (in grid order) has just become that same
+    /// plant's. A stand that grows gains crown cells in columns before those where its old
+    /// crown leaves, then goes while those leave: at each tick the change-only tracker's list,
+    /// each cell's place, plant record and leaving flag, is the whole gather's.
+    #[test]
+    fn a_plant_that_gains_a_cell_before_it_loses_others_keeps_their_record_through_its_removal() {
+        use cubarium_voxel_flora::Stand;
+        let mut r = Rig::new(still_order());
+        r.stands.set_incremental(true);
+        let c = r.world.view().config.clone();
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let mut whole = PlantTracker::new(still_order(), FADE, w, h, d);
+        whole.set_whole(true);
+        let (mut wpal, mut wlist) = (Palette::new(), PlantList::default());
+        type Row = ([u32; 3], [u32; 3], bool);
+        let rows = |list: &PlantList| -> Vec<Row> {
+            let mut v: Vec<Row> = list
+                .cells
+                .iter()
+                .map(|&c| {
+                    let (xyz, plant, _, dying, _) = unpack_cell(c);
+                    let p = list.plants.get(plant as usize).copied().unwrap_or_default();
+                    (xyz, [p.x.to_bits(), p.amp.to_bits(), p.lag.to_bits()], dying)
+                })
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let mut step = |r: &mut Rig, tick: u64, now: f64, stands: &[Stand], what: &str| -> Vec<Row> {
+            let view = r.world.view();
+            let fv = FloraView { stands, ..r.flora.view() };
+            r.stands.rebuild(&view, fv);
+            r.tracker.detect(&view, fv, &r.stands, &r.master, |_| false, &mut r.palette, tick, now);
+            whole.detect(&view, fv, &r.stands, &r.master, |_| false, &mut wpal, tick, now);
+            r.tracker.build(&mut r.palette, false, &mut r.list);
+            whole.build(&mut wpal, false, &mut wlist);
+            let (a, b) = (rows(&r.list), rows(&wlist));
+            assert_eq!(a, b, "{what}: the change-only gather's list, the whole gather's");
+            a
+        };
+        let mut stand = r.flora.view().stands[0];
+        let wood = stand.wood;
+        stand.wood = 0.4 * wood;
+        let small = step(&mut r, 1, 0.0, &[stand], "planted small");
+        stand.wood = wood;
+        let grown = step(&mut r, 2, 0.05, &[stand], "grown");
+        // The fixture is the case: in grid order (column by column, `z` then `x`, then up) a
+        // cell arrives before one that leaves.
+        let g = |c: [u32; 3]| (c[2], c[0], c[1]);
+        let left: Vec<[u32; 3]> = grown.iter().filter(|c| c.2).map(|c| c.0).collect();
+        assert!(!left.is_empty(), "fixture: the growth leaves cells");
+        assert!(
+            grown.iter().any(|c| !c.2 && !small.iter().any(|t| t.0 == c.0) && left.iter().any(|&l| g(l) > g(c.0))),
+            "fixture: a cell arrives before one that leaves"
+        );
+        let leaving = step(&mut r, 3, 0.1, &[], "removed while the growth's cells still leave");
+        assert!(leaving.iter().all(|c| c.2 && c.1 != [0; 3]), "every cell leaving with its plant's record");
     }
 }
 

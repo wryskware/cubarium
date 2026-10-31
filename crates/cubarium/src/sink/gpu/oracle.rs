@@ -127,10 +127,18 @@ pub struct TickReport {
 /// RB-PACK: the change-only pack's side of the live game's path — the session thread's
 /// [`SnapshotCopier`], the pack thread's [`Mirror`] — so the oracle holds what the app packs
 /// (the snapshot's water, soil and stands) to the full pack of the live world.
+///
+/// RB-PACK-2 (Astra P1): the full side packs the **live world**, not the snapshot, so a
+/// copy that lost a water or soil update cannot agree with itself; the mirror's water and
+/// buckets are also held to the world's directly ([`Mirror::differs_from`]). The ground
+/// cover's conversion to tufts, which the copier does on the way, the full side does with a
+/// tuft list of its own fed the same ticks (`full_tufts`), as the live sink does
+/// (`VoxelGpuSink::stage_view`).
 struct Snapshots {
     copier: SnapshotCopier,
     mirror: Mirror,
     snap: PackSnapshot,
+    full_tufts: crate::voxel::tufts::Tufts,
 }
 
 #[doc(hidden)]
@@ -209,6 +217,7 @@ impl PackOracle {
             copier: SnapshotCopier::new(sweep),
             mirror: Mirror::default(),
             snap: PackSnapshot::default(),
+            full_tufts: Default::default(),
         });
         self
     }
@@ -356,8 +365,8 @@ impl PackOracle {
         self.delta.set_film_now(Some(now));
         let mut report = TickReport::default();
 
-        // Through snapshots, both packs read the snapshot the app's pack would: the copy's
-        // own lags (the tufts' sweep, the soil copy's cadence) are the copy's, not the pack's.
+        // Through snapshots, the change-only pack reads the snapshot the app's pack would
+        // and the full pack the live world (RB-PACK-2): the copy is held to the world.
         super::super::pack_timer::start();
         let (mut copy_ms, mut mirror_ms) = (0.0, 0.0);
         if let Some(s) = &mut self.snapshots {
@@ -367,6 +376,11 @@ impl PackOracle {
             let t = Instant::now();
             s.mirror.apply(&mut s.snap);
             mirror_ms = t.elapsed().as_secs_f64() * 1e3;
+            if !self.timing
+                && let Some(e) = s.mirror.differs_from(view)
+            {
+                return Err(format!("tick {}: the snapshot's copy is not the world's: {e}", view.tick));
+            }
         }
         let started = Instant::now();
         if !self.timing {
@@ -374,16 +388,16 @@ impl PackOracle {
             let mut out = self.full_planes
                 .staging([true; SLOW_PLANES], &mut self.full_owed, &mut self.full_carried, &mut styles_key);
             out.plants = Some(&mut self.full_plants);
-            match &self.snapshots {
+            match &mut self.snapshots {
                 None => {
                     self.full.prepare(view, flora, fauna, candle_s);
                     self.full.fill(view, w, h, d, out);
                 }
                 Some(s) => {
-                    let (sv, sf, sa) = s.mirror.views(&s.snap);
-                    let hint = s.mirror.hint(&s.snap);
-                    self.full.prepare_with(&sv, sf, sa, candle_s, hint);
-                    self.full.fill_with(&sv, w, h, d, out, hint);
+                    let c = view.config;
+                    let flora = s.full_tufts.view(flora, c.width, c.depth);
+                    self.full.prepare(view, flora, fauna, candle_s);
+                    self.full.fill(view, w, h, d, out);
                 }
             }
         }
@@ -391,8 +405,11 @@ impl PackOracle {
 
         let started = Instant::now();
         super::super::pack_timer::start();
-        if self.snapshots.is_some() {
+        if let Some(s) = &self.snapshots {
             super::super::pack_timer::count!("copy", copy_ms);
+            for &(name, ms) in s.snap.copy_parts() {
+                super::super::pack_timer::count!(name, ms);
+            }
             super::super::pack_timer::count!("mirror", mirror_ms);
         }
         let mut styles_key = 0;

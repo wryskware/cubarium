@@ -12,6 +12,7 @@
 //! `--save DIR` loads an app save (`world-N.voxel`, the session store's names) the way the app
 //! does, as `pack_profile --save` does, and steps it with the app's sim settings.
 //! `--edit-every N` digs a pit and builds a stack every `N` ticks (`pack_profile`'s edits).
+//! `--clear` ends the save's rain event before the first tick (cloud rain is the world's).
 //! `--timing` packs the change-only side alone and checks nothing: a CPU timing of the pack.
 //! `--snapshot` (RB-PACK) packs the change-only side as the app does, through snapshots of the
 //! live world ([`PackOracle::through_snapshots`]), with the config's pore sweep or `--sweep N`.
@@ -47,6 +48,7 @@ fn main() -> Result<()> {
     let mut snapshot = false;
     let mut sweep: Option<u32> = None;
     let mut timing = false;
+    let mut clear = false;
     let (mut seed, mut found_ticks, mut ticks, mut shower_at, mut px) = (1u64, 0u64, 1200u64, None, None);
     let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut it = std::env::args().skip(1);
@@ -61,6 +63,7 @@ fn main() -> Result<()> {
             "--snapshot" => snapshot = true,
             "--sweep" => sweep = Some(v()?.parse()?),
             "--timing" => timing = true,
+            "--clear" => clear = true,
             "--seed" => seed = v()?.parse()?,
             "--found-ticks" => found_ticks = v()?.parse()?,
             "--ticks" => ticks = v()?.parse()?,
@@ -102,6 +105,10 @@ fn main() -> Result<()> {
             Sim::new(world, flora, fauna, SimConfig::with_threads(threads), Some(senses))
         }
     };
+    if clear {
+        let ended = sim.world_mut().force_rain(cubarium_voxel::weather::RainMode::Clear);
+        eprintln!("pack_oracle: rain event ended: {ended}");
+    }
     // A save carries its own world: the projection and the packs are of its shape.
     cfg.sim.world = sim.world().view().config.clone();
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;

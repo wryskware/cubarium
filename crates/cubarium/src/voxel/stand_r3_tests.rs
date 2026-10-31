@@ -137,3 +137,84 @@ fn stand_owners_and_parts_stay_in_step_through_plants_and_removals_across_the_se
     step(&mut delta, &mut flora, clear(31, 1), "every stand removed");
     assert_eq!(delta.cells().count(), 0, "nothing left standing");
 }
+
+/// RB-PACK-2 (Astra P2): a stand asked for a third foliage state while it fades between two
+/// first finishes the fade it is in and then starts the next; the change-only rebuild, whose
+/// fast path keeps a stand whose value has not moved, must not stop it settled short of the
+/// state its foliage asks for. With a nonzero fade, A → B → C with the stand's value still
+/// from C's request on: the change-only grid's foliage track and cells stay the full
+/// rebuild's at every rebuild, and both end settled in C.
+#[test]
+fn a_fade_asked_onward_mid_fade_reaches_the_third_state_with_the_stand_unchanged() {
+    use super::model::{PlantModel, PlantStep};
+    let world = world();
+    let leaf = Tag::Foliage(MAX_FOLIAGE_LAYERS as u8);
+    let cell = |offset: [i32; 3], tag: Tag| ModelCell { offset, material: 0, tag };
+    let trunk = [cell([0, 0, 0], Tag::Trunk), cell([0, 1, 0], Tag::Trunk), cell([0, 2, 0], Tag::Trunk)];
+    // State 0 holds three leaves, state 1 two, state 2 one.
+    let state = |leaves: &[[i32; 3]]| -> Vec<ModelCell> {
+        trunk.iter().copied().chain(leaves.iter().map(|&o| cell(o, leaf))).collect()
+    };
+    let mut lib = ModelLibrary::default();
+    lib.insert_plant(
+        Species::Vaulttree,
+        PlantModel {
+            steps: vec![PlantStep {
+                height_m: 1.0,
+                radius_m: 1.0,
+                variants: vec![state(&[[-1, 2, 0], [1, 2, 0], [0, 3, 0]])],
+                states: vec![vec![state(&[[-1, 2, 0], [1, 2, 0]])], vec![state(&[[0, 3, 0]])]],
+            }],
+            ..Default::default()
+        },
+    );
+    let mut cfg = FloraConfig::default();
+    let sc = cfg.species_mut(Species::Vaulttree);
+    sc.foliage_state_below = vec![0.6, 0.3];
+    sc.foliage_state_hysteresis = 0.0;
+    let mut flora = Flora::new(cfg.clone());
+    let wood = flora.config().species(Species::Vaulttree).wood_max;
+    assert!(flora.apply(&world, Command::Seed { x: 12, z: 1, species: Species::Vaulttree, wood }), "fixture: planted");
+    let mut stand = flora.view().stands[0];
+    let alpha = cfg.species(Species::Vaulttree).alpha;
+    let id = stand.id;
+
+    let (mut delta, mut full) = (grid(true), grid(false));
+    for s in [&mut delta, &mut full] {
+        s.set_foliage_fade_s(1.0);
+    }
+    let t0 = std::time::Instant::now();
+    let mut rebuild = |stand: Stand, at_s: f64, what: &str| -> model::FoliageTrack {
+        let list = [stand];
+        let fv = FloraView { stands: &list, config: &cfg, ..flora.view() };
+        for s in [&mut delta, &mut full] {
+            s.set_film_now(Some(t0 + std::time::Duration::from_secs_f64(at_s)));
+            s.rebuild_with(&world.view(), fv, &lib);
+        }
+        let (a, b) = (delta.foliage.get(&id).map(|e| e.0), full.foliage.get(&id).map(|e| e.0));
+        assert_eq!(a, b, "{what}: the change-only rebuild's foliage track, the full rebuild's");
+        for z in 0..D {
+            for x in 0..W {
+                for y in 0..H {
+                    let (p, q) = (delta.at(i64::from(x), i64::from(y), z), full.at(i64::from(x), i64::from(y), z));
+                    assert_eq!(std::mem::discriminant(&p), std::mem::discriminant(&q), "{what}: cell ({x}, {y}, {z})");
+                }
+            }
+        }
+        a.expect("a stand with states has a track")
+    };
+    stand.foliage = alpha * stand.wood;
+    assert!(!rebuild(stand, 0.0, "full foliage").is_fading(), "fixture: settled in A");
+    stand.foliage = 0.5 * alpha * stand.wood;
+    let t = rebuild(stand, 0.1, "asked for B");
+    assert!((t.from, t.to) == (0, 1), "fixture: fading A -> B, {t:?}");
+    stand.foliage = 0.1 * alpha * stand.wood;
+    let t = rebuild(stand, 0.2, "asked for C mid-fade");
+    assert!((t.from, t.to) == (0, 1), "fixture: still finishing A -> B first, {t:?}");
+    // From here the stand's value no longer moves: the change-only rebuild's fast path.
+    let t = rebuild(stand, 1.5, "A -> B done");
+    assert!(t.to != 0, "fixture: past A, {t:?}");
+    rebuild(stand, 1.6, "on toward C");
+    let t = rebuild(stand, 3.5, "C reached");
+    assert_eq!((t.from, t.to), (2, 2), "settled in C, the state its foliage asks for");
+}

@@ -2828,6 +2828,8 @@ impl Packer {
             Some(lib) => {
                 self.stands.rebuild_with(view, flora, lib);
                 lap!("stands");
+                // RB-PACK-2: the stand styles held, against the strip's 65,535 cap.
+                count!("#stand styles", self.stands.style_count());
                 if self.figures {
                     self.animals.rebuild_without_living(view, fauna);
                 } else {

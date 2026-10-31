@@ -347,3 +347,7 @@ fn a_dig_across_both_seams_of_a_torus_is_patched_and_draws_a_full_pack() {
 // Independent change-only pack contracts; kept under the existing CPU test module.
 #[path = "rb_pack.rs"]
 mod rb_pack;
+
+// RB-PACK-2: the snapshot's soil copy.
+#[path = "rb_pack_2.rs"]
+mod rb_pack_2;

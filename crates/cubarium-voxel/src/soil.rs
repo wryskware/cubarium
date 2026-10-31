@@ -695,6 +695,33 @@ impl Soil {
         }
     }
 
+    /// RB-PACK-2: bring this store's buckets to `src`'s in soil columns `cols` only (each
+    /// column's whole slot range and its run count) and take `src`'s saturated rows: for a
+    /// reader whose journal says no other column moved. False, and nothing written, unless
+    /// both stores have the same layout (grid, layering, every column's slot range): copy the
+    /// whole store then ([`Clone::clone_from`]). A column past the grid is skipped.
+    pub fn copy_columns_from(&mut self, src: &Soil, cols: impl IntoIterator<Item = usize>) -> bool {
+        if (self.width, self.depth, self.height, self.voxel.to_bits()) != (src.width, src.depth, src.height, src.voxel.to_bits())
+            || self.layering != src.layering
+            || self.bounds != src.bounds
+            || self.slots.len() != src.slots.len()
+            || self.col_len.len() != src.col_len.len()
+            || self.col_start != src.col_start
+        {
+            return false;
+        }
+        self.sat_rows = src.sat_rows;
+        for col in cols {
+            if col >= self.col_len.len() {
+                continue;
+            }
+            let r = self.col_start[col] as usize..self.col_start[col + 1] as usize;
+            self.slots[r.clone()].copy_from_slice(&src.slots[r]);
+            self.col_len[col] = src.col_len[col];
+        }
+        true
+    }
+
     /// Run `r`'s row `y`: whether it is in the saturated zone, or its layer and the layer's
     /// unsaturated row count.
     #[inline]
@@ -1151,6 +1178,41 @@ mod tests {
                 assert_eq!(got[y as usize], s.fill(m, 0, y), "row {y}, saturated rows {sat}");
             }
         }
+    }
+
+    /// RB-PACK-2: copying the columns that moved brings a store of the same layout to the
+    /// source's (equal, saturated rows too) and leaves the other columns alone; a store of
+    /// another layout is refused untouched.
+    #[test]
+    fn copying_the_moved_columns_makes_a_same_layout_store_equal() {
+        let c = Config { width: 3, ..cfg() };
+        let m = &c.materials;
+        let mat = column(&c, &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil)]);
+        let src = |w: f64| {
+            let mut s = Soil::build(&c, &mat);
+            let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
+            for col in 0..3 {
+                s.pour_column(m, col, &vec![w * (col + 1) as f64 * unit / 4.0; c.height as usize]);
+            }
+            s
+        };
+        let (old, mut new) = (src(0.2), src(0.2));
+        new.pour_column(m, 1, &vec![0.9 * m.pore_capacity(Material::Soil) * c.voxel_volume(); c.height as usize]);
+        new.sat_rows = 3;
+        let mut copy = old.clone();
+        assert!(copy.copy_columns_from(&new, [1, 99]));
+        assert_eq!(copy, new, "column 1 and the saturated rows were all that moved");
+        let mut part = old.clone();
+        assert!(part.copy_columns_from(&new, [0]));
+        assert_ne!(part, new, "column 1 not copied");
+        assert_eq!(part.col_runs(1), old.col_runs(1));
+        assert_eq!(part.fill(m, 1, 15), old.fill(m, 1, 15), "column 1 as it was");
+        // Another grid: two columns, not three.
+        let c2 = cfg();
+        let other = Soil::build(&c2, &column(&c2, &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil)]));
+        let mut refused = other.clone();
+        assert!(!refused.copy_columns_from(&new, [1]), "another layout");
+        assert_eq!(refused, other, "untouched");
     }
 
     #[test]
