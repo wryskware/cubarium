@@ -155,6 +155,11 @@ impl<'h, V: Clone> Handle<'h, '_, V> {
         self.touch().as_mut()
     }
 
+    /// The slot itself, written from now on (on a staged record first taken from the base).
+    pub(crate) fn slot_mut(self) -> &'h mut Option<V> {
+        self.touch()
+    }
+
     pub(crate) fn entry_with(self, make: impl FnOnce() -> V) -> &'h mut V {
         self.touch().get_or_insert_with(make)
     }
@@ -636,6 +641,15 @@ pub(crate) trait Rules: Layer {
     fn percept_mut(&mut self, id: u64) -> &mut crate::Percept;
     /// The carcass faces of this tick ([`Fauna::carcass_sites`]).
     fn carcass_sites_now(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<cubarium_voxel_flora::Site>;
+    /// Hunter `id`'s route field to node `goal` ([`Cx::hunt_path`]): its own side entry
+    /// (`side.hunt_paths`); on a decision only its own body's.
+    fn hunt_path(
+        &mut self,
+        graph: &std::sync::Arc<crate::encounter::RouteGraph>,
+        id: u64,
+        goal: usize,
+        max_steps: u32,
+    ) -> std::sync::Arc<rustc_hash::FxHashMap<usize, u32>>;
 }
 
 impl Rules for Cx<'_> {
@@ -662,6 +676,15 @@ impl Rules for Cx<'_> {
     }
     fn carcass_sites_now(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>) -> Vec<cubarium_voxel_flora::Site> {
         self.carcass_sites(fv).to_vec()
+    }
+    fn hunt_path(
+        &mut self,
+        graph: &std::sync::Arc<crate::encounter::RouteGraph>,
+        id: u64,
+        goal: usize,
+        max_steps: u32,
+    ) -> std::sync::Arc<rustc_hash::FxHashMap<usize, u32>> {
+        Cx::hunt_path(self, graph, id, goal, max_steps)
     }
 }
 
@@ -727,6 +750,43 @@ impl Rules for Own<'_> {
                 Vec::new()
             }
         }
+    }
+    /// FAUNA-MAPS stage 1: the hunter's field in its own side entry, on either base (a live
+    /// base applies it with the body's other entries), the cache's counters a claim.
+    fn hunt_path(
+        &mut self,
+        graph: &std::sync::Arc<crate::encounter::RouteGraph>,
+        id: u64,
+        goal: usize,
+        max_steps: u32,
+    ) -> std::sync::Arc<rustc_hash::FxHashMap<usize, u32>> {
+        assert_eq!(id, self.id, "a decision writes only its own route field");
+        let check = self.base.get().route_field_check;
+        let mut stats = crate::FieldStats::default();
+        let field = {
+            let mut slot = OneField { id, slot: side!(self, hunt_paths).slot_mut() };
+            FaunaCore::field_cached(&mut slot, &mut stats, check, crate::FieldCache::Hunt, graph, id, goal, max_steps)
+        };
+        if stats != crate::FieldStats::default() {
+            claim!(self, move |f: &mut Cx<'_>| f.route_stats.hunt_fields.absorb(&stats));
+        }
+        field
+    }
+}
+
+/// One body's route-field slot as a [`crate::FieldStore`] (its own side entry).
+struct OneField<'s> {
+    id: u64,
+    slot: &'s mut Option<crate::PackPath>,
+}
+
+impl crate::FieldStore for OneField<'_> {
+    fn get_mut(&mut self, id: &u64) -> Option<&mut crate::PackPath> {
+        if *id == self.id { self.slot.as_mut() } else { None }
+    }
+    fn insert(&mut self, id: u64, p: crate::PackPath) {
+        debug_assert_eq!(id, self.id);
+        *self.slot = Some(p);
     }
 }
 

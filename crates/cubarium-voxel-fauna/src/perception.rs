@@ -1076,12 +1076,18 @@ fn interim_prey(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>
 
 /// **The funnel's approached stage**: hunter `a` sets out after prey `prey` (a pack target,
 /// a draw, a patrol's engage); counted once per episode ([`Percept::first`]).
-pub(crate) fn approach(fauna: &mut crate::live::Cx<'_>, hunter: u64, prey: u64) {
-    let Some(hf) = fauna.animal_by_id(hunter).and_then(|a| a.founder) else { return };
-    let Some(pf) = fauna.animal_by_id(prey).and_then(|a| a.founder) else { return };
-    let (now, window) = (fauna.tick, funnel_window(&fauna.config));
-    if fauna.side.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
-        fauna.ledger_mut().funnel[hf.index()][pf.index()][APPROACHED] += 1;
+///
+/// On either base ([`crate::own::Rules`], FAUNA-MAPS stage 1): the hunter's own record is its
+/// write, the funnel's count a claim.
+pub(crate) fn approach<L: crate::own::Rules + ?Sized>(fauna: &mut L, hunter: u64, prey: u64) {
+    let (hf, pf, now, window) = {
+        let layer = fauna.layer();
+        let Some(hf) = layer.animal_by_id(hunter).and_then(|a| a.founder) else { return };
+        let Some(pf) = layer.animal_by_id(prey).and_then(|a| a.founder) else { return };
+        (hf, pf, layer.tick, funnel_window(&layer.config))
+    };
+    if fauna.percept_mut(hunter).first(APPROACHED, prey, now, window) {
+        fauna.defer(move |f| f.ledger_mut().funnel[hf.index()][pf.index()][APPROACHED] += 1);
     }
 }
 

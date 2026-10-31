@@ -6163,6 +6163,19 @@ pub struct FieldStats {
     pub checked: u64,
 }
 
+impl FieldStats {
+    /// Add `o`'s counts and seconds (a decision's, applied as a claim: FAUNA-MAPS stage 1).
+    pub(crate) fn absorb(&mut self, o: &FieldStats) {
+        self.builds += o.builds;
+        self.build_s += o.build_s;
+        self.same += o.same;
+        self.kept += o.kept;
+        self.renumbered += o.renumbered;
+        self.old_builds += o.old_builds;
+        self.checked += o.checked;
+    }
+}
+
 /// PATH-S5: which route-field cache ([`Fauna::route_field`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FieldCache {
