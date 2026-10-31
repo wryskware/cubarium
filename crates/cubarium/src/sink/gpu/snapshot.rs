@@ -242,6 +242,12 @@ impl PackSnapshot {
         self.soil_copy
     }
 
+    /// The soil buckets it holds, for tests.
+    #[cfg(test)]
+    pub(crate) fn soil_buckets(&self) -> &cubarium_voxel::soil::Soil {
+        &self.soil
+    }
+
     /// RB-PACK-2: the last fill's parts (name, ms), when the pack's phases are measured.
     pub fn copy_parts(&self) -> &[(&'static str, f64)] {
         &self.copy_parts
@@ -580,7 +586,8 @@ impl SnapshotCopier {
     }
 
     /// RB-PACK-2: bring `snap`'s soil buckets to `view`'s, whatever the snapshot held: left
-    /// alone when they are of this fill's journal key already; else the columns the soil's
+    /// alone when they are of this fill's journal key already and the journal answers that
+    /// nothing changed since it (RB-PACK-3); else the columns the soil's
     /// journal says moved since the copy the snapshot holds, when it can say and the world,
     /// terrain and layout are the same; else whole (`whole`: a new world). Numbered whenever
     /// they move, so a mirror takes only a newer copy. A view without soil gives empty
@@ -594,7 +601,11 @@ impl SnapshotCopier {
             return;
         };
         let at = self.soil_key.map(|key| SoilAt { key, world, terrain: view.terrain_version });
-        if !whole && at.is_some() && snap.soil_at == at {
+        // RB-PACK-3: an equal key says nothing unless the journal can say: an unfitted one
+        // (a clone before its first water phase) marks no write and keeps its key. Left
+        // alone only on the journal's own empty answer since that key; `None` copies.
+        let unmoved = || at.is_some_and(|a| view.soil_water_changes_since(a.key).is_some_and(|ch| ch.is_empty()));
+        if !whole && at.is_some() && snap.soil_at == at && unmoved() {
             self.soil_how = 0.0;
             return;
         }

@@ -351,3 +351,8 @@ mod rb_pack;
 // RB-PACK-2: the snapshot's soil copy.
 #[path = "rb_pack_2.rs"]
 mod rb_pack_2;
+
+// RB-PACK-3: the soil copy with an unfitted journal, and recycled snapshots through
+// replacement, relayout and expired history.
+#[path = "rb_pack_3.rs"]
+mod rb_pack_3;

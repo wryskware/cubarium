@@ -4,7 +4,7 @@
 use super::super::*;
 use cubarium_voxel::water;
 
-fn bed() -> World {
+pub(super) fn bed() -> World {
     let c = Config {
         width: 32,
         height: 20,
@@ -30,7 +30,7 @@ fn bed() -> World {
     w
 }
 
-fn soak(w: &mut World, x: u32, z: u32) {
+pub(super) fn soak(w: &mut World, x: u32, z: u32) {
     let volume_m3 = 0.4 * w.config().voxel_volume();
     w.apply(Command::AddWater { x: i64::from(x), y: 10, z, volume_m3 });
     water::infiltrate(w, 1.0, 1);
