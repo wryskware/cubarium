@@ -6,29 +6,46 @@ plant and animal community whose changes have physical causes.
 
 The GPU renderer uses wgpu and hand-written WGSL shaders, the only shader source: edit
 `crates/cubarium-gpu/shaders/*.wgsl` (shared code is imported with `// #import`; see
-`crates/cubarium-gpu/src/wgpu_backend/shader.rs`). The migration on
-`codex/wgpu-renderer` includes desktop presentation, Godot readback and async
+`crates/cubarium-gpu/src/wgpu_backend/shader.rs`). The merged migration
+includes desktop presentation, Godot readback and async
 pipeline warming. See the [renderer handoff](design/handoffs/wgpu-renderer-2026-10-11.md)
 for verification and platform limits.
 
-## Current direction (voxel, 2026-09-20)
+## Current implementation (2026-10-31)
 
-The project is being rebuilt around a shallow **voxel ringworld**, developed and
-tested locally first and adapted to the cube and the Tachyon panel later. The
+The Godot app in `game/` hosts the Rust world renderer through
+`cubarium-godot` and the session API. The voxel simulation lives in
+`cubarium-voxel`, `cubarium-voxel-flora`, `cubarium-voxel-fauna`,
+`cubarium-voxel-colony` and `cubarium-voxel-sim`; colony jobs and terrain
+edits are implemented alongside the ambient ecosystem. `scripts/run-game.sh`
+launches the app; `scripts/run-voxel.sh` launches the standalone development view.
+The older cube and Tachyon launchers remain in the tree; their dated deployment
+notes do not establish what is running on those devices today.
+
+The sim runs at 20 Hz. Its default schedule overlaps water with biology reading
+the previous water state, then settles transfers and commits colony edits.
+Water has virtual pipes, film retention and sleeping columns; see
+[water](design/water.md) for the current rules and defaults. Builds and study
+jobs use [labd](design/lab-daemon.md) under the [working policy](WORKING_POLICY.md).
+
+## Planning and historical milestones
+
+The September rebuild started with a shallow **voxel ringworld**, developed and
+tested locally first. The
 [terrain and ecosystem proposal](design/terrain-and-ecosystem-proposal-2026-09-16.md)
-is the lead planning document. The
+records that planning direction. The
 [ecological-niches reconsideration](design/ecological-niches-reconsideration-2026-09-15.md),
 the [theoretical biosphere](design/theoretical-biosphere-2026-09-16.md) and the
 [voxel ecological sketch](design/voxel-ecology-sketch-2026-09-16.md) sketch the
 community. The [game roadmap](design/game-roadmap-2026-09-16.md) is a
 lower-priority product exploration.
 
-Priority as of this date: the ambient display comes first, the
+Priority in that September plan: the ambient display came first, the
 [senses design](design/handoffs/voxel-senses-handoff-2026-09-18.md) runs alongside
 it, and game mode waits. `design_status` still marks all of this `leaning` or
 `exploration`; nothing here promotes a proposal to a decision.
 
-Voxel sensing phases one and two are complete on the current branch. The
+Voxel sensing phases one and two were completed in September. The
 bounded pipeline now has honest Stage-A starts, two-patch Stage-B arenas,
 recurrent-policy ablations, deterministic baselines and a fed evolutionary
 search. Stage A meets its target for both founders; Stage B does so for the
@@ -45,7 +62,7 @@ Voxel terrain, water and the first plants and animals live in the
 `crates/cubarium-voxel*` crates. The round briefs under `design/handoffs/` and
 the dated notes under `design/7_Research/` record what each round established.
 Start with [design/README.md](design/README.md) for the current map,
-[design/handoffs/README.md](design/handoffs/README.md) for open work, and
+[design/handoffs/README.md](design/handoffs/README.md) for the dated handoff index, and
 [design/backlog.md](design/backlog.md) for deferred features.
 
 ## Run it
@@ -98,7 +115,7 @@ disposable; source history belongs in Git.
 ## The Tachyon panel
 
 The world also runs as a shelf piece on the Tachyon's 1080×1920 panel.
-[docs/tachyon.md](docs/tachyon.md) is the whole story: install, the privilege
+[docs/tachyon.md](docs/tachyon.md) records the legacy installation: the privilege
 split between `cube-screen-shim` and `cubarium`, resume rules, the
 `CUBARIUM_EXTRA_ARGS` look knob, and the `ssh -L` tunnel for the loopback
 viewer. The panel is a live rendering target; the scripts are

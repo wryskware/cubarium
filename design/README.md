@@ -14,8 +14,19 @@ task list.
 
 ## Current (voxel)
 
+- [Root README](../README.md) — current implementation and launchers: the Godot
+  app hosts the Rust renderer and session, with voxel ecology and colony systems.
+- [Water](water.md) — current voxel water rules and defaults, followed by the
+  legacy flat-world design.
+- [labd](lab-daemon.md) — job tooling; operator examples in
+  [scripts/lab/README.md](../scripts/lab/README.md).
+- [Colony roadmap](colony-sim-roadmap-2026-10-19.md) — later planning context;
+  a roadmap entry does not establish implementation.
+
+## September voxel planning
+
 - [Terrain and ecosystem proposal](terrain-and-ecosystem-proposal-2026-09-16.md)
-  — lead planning document: shallow voxel ringworld first, cube/panel later.
+  — original planning document: shallow voxel ringworld first, cube/panel later.
 - [Terrain generation across scales](terrain-generation-plan-2026-09-21.md)
   — proposed staged noise, erosion, settled water, habitat-aware founders,
   regional patch selection and larger live worlds with pan/zoom.
@@ -41,9 +52,10 @@ task list.
   the art direction; every brief that touches look cites it.
 - [Game-art workflow](game-art-workflow.md) — the Godot authoring/bake pipeline.
 
-## Open work
+## Handoffs and deferred work
 
-- [Handoffs and progress](handoffs/README.md) — the current task index.
+- [Handoffs and progress](handoffs/README.md) — September handoff index; dated
+  briefs describe their own checkpoints, not today's task queue.
 - [Senses handoff](handoffs/voxel-senses-handoff-2026-09-18.md) — Wrysk's own
   senses thread.
 - [Cheap-lane chores](handoffs/cheap-lane-chores-2026-09-18.md).
@@ -67,7 +79,7 @@ where later documents still cite them or their reasoning carries; Git holds the
 rest.
 
 - [Flat-world plan](flat-world-plan-2026-09-16.md), [landscape plan](landscape-plan-2026-09-16.md)
-- [Stratified world](stratified-world.md), [water](water.md), [surface topology](surface-topology.md)
+- [Stratified world](stratified-world.md), [surface topology](surface-topology.md)
 - [M2 world spec](m2-world-spec.md), [experiments](experiments.md)
 - [Architecture](architecture.md), [appearance](appearance.md), [environmental inputs](environmental-inputs.md)
 - [Apex dormancy plan](apex-dormancy-plan.md), [ecology-search plan](ecology-search-plan.md),
