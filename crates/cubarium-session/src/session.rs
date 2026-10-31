@@ -59,8 +59,10 @@ pub struct SessionOptions {
     /// Logical CPUs left outside automatically sized sim pools for the host. Applied
     /// before the first Sim initializes the process-global compute pool.
     pub worker_reserve: usize,
-    /// Build the view feed. Off, the loop pays nothing for it and [`Session::take_view`]
-    /// returns only the world's shape.
+    /// Start with one view subscription ([`Session::subscribe_view`]). With no subscriber
+    /// the loop builds no feed and pays nothing for it: [`Session::take_view`] returns only
+    /// the world's shape. Life events, notices and publications flow either way. The live
+    /// app renders through the loop hook and leaves this off (RB-FEED).
     pub feed: bool,
     pub feed_config: FeedConfig,
     /// When snapshots for queries are published.
@@ -266,6 +268,9 @@ enum ToReader {
     },
     Closed,
     Feed { chunks: Vec<ChunkData>, frame: Option<Arc<Frame>>, events: Vec<LifeEvent> },
+    /// The first feed after a view subscription began on a running world: every chunk and
+    /// the frame, replacing whatever the hub held, so the next take is a full view.
+    Subscribed { generation: u64, chunk_dims: [u32; 3], chunks: Vec<ChunkData>, frame: Option<Arc<Frame>> },
     Publication(Box<Snapshot>, Vec<crate::watch::PlantSite>),
     /// The field guide's table from the running world's config ([`crate::guide`]): after a
     /// reset, and again after a console line (which may change the config).
@@ -286,6 +291,9 @@ struct Hub {
     chunk_dims: [u32; 3],
     voxel_m: f64,
     full: bool,
+    /// A subscription began and its whole view has not reached the hub yet: takes hand
+    /// out nothing (no stale chunks, no delta without its base) until it lands.
+    awaiting_full: bool,
     chunks: FxHashMap<u32, ChunkData>,
     frame: Option<Arc<Frame>>,
     events: VecDeque<LifeEvent>,
@@ -307,6 +315,7 @@ impl Hub {
             chunk_dims: [0; 3],
             voxel_m: 0.0,
             full: false,
+            awaiting_full: false,
             chunks: FxHashMap::default(),
             frame: None,
             events: VecDeque::new(),
@@ -338,6 +347,11 @@ struct Shared {
     steps: AtomicU64,
     feed_ns: AtomicU64,
     feed_updates: AtomicU64,
+    /// View subscribers ([`Session::subscribe_view`]): the loop builds the feed while this
+    /// is above zero.
+    feed_subscribers: AtomicUsize,
+    /// A subscription began since the loop last sent a full view: the next period sends one.
+    feed_full: AtomicBool,
     vitals_ns: AtomicU64,
     vitals_peak_ns: AtomicU64,
     /// [`LoopStages`]: nanoseconds the loop spent in each [`LoopStage`], over the session.
@@ -555,6 +569,8 @@ impl Session {
             steps: AtomicU64::new(0),
             feed_ns: AtomicU64::new(0),
             feed_updates: AtomicU64::new(0),
+            feed_subscribers: AtomicUsize::new(options.feed as usize),
+            feed_full: AtomicBool::new(false),
             vitals_ns: AtomicU64::new(0),
             vitals_peak_ns: AtomicU64::new(0),
             stages: Default::default(),
@@ -1190,12 +1206,56 @@ impl Session {
         LoopStages(std::array::from_fn(|i| self.shared.stages[i].load(Ordering::Relaxed)))
     }
 
+    /// **Ask for the view feed** (RB-FEED). The loop builds the feed only while at least one
+    /// subscription is held; each call adds one, [`Session::unsubscribe_view`] drops one.
+    /// Every subscription makes the loop's next period send every chunk and the frame. Until
+    /// that whole view reaches the hub, [`Session::take_view`] hands out no chunks and no
+    /// frame, so the first take with content after subscribing is full: never a delta without
+    /// its base, nor chunks left from an earlier subscription.
+    ///
+    /// [`Session::take_view`] is destructive, so the view has **one reader**. Several
+    /// subscriptions keep the feed running, but two readers taking in turn split the deltas
+    /// between them; a second reader needs its own session view (none exists today).
+    pub fn subscribe_view(&self) {
+        // Mark the hub first: a whole view built for an earlier request may still clear the
+        // mark, and that is fine (it is whole); one built for this request lands after.
+        if let Ok(mut h) = self.shared.hub.lock() {
+            h.awaiting_full = true;
+            h.chunks.clear();
+            h.frame = None;
+            h.full = false;
+        }
+        self.shared.feed_subscribers.fetch_add(1, Ordering::SeqCst);
+        self.shared.feed_full.store(true, Ordering::SeqCst);
+    }
+
+    /// Drop one view subscription ([`Session::subscribe_view`]); the last one stops the feed.
+    /// Without a subscription to drop, nothing changes.
+    pub fn unsubscribe_view(&self) {
+        let _ = self.shared.feed_subscribers.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
+
+    /// Whether the loop builds the view feed: some subscription is held.
+    pub fn view_subscribed(&self) -> bool {
+        self.shared.feed_subscribers.load(Ordering::SeqCst) > 0
+    }
+
     /// The chunks that changed since the last take — every chunk on the first take after a
-    /// world is installed — and the newest frame.
+    /// world is installed or a subscription begins — and the newest frame. Without a
+    /// subscription ([`Session::subscribe_view`]) only the world's shape.
     pub fn take_view(&self) -> View {
         let Ok(mut h) = self.shared.hub.lock() else {
             return View::default();
         };
+        if h.awaiting_full {
+            return View {
+                generation: h.generation,
+                dims: h.dims,
+                chunk_dims: h.chunk_dims,
+                voxel_m: h.voxel_m,
+                ..View::default()
+            };
+        }
         let chunks = std::mem::take(&mut h.chunks);
         let full = std::mem::replace(&mut h.full, false);
         let view = View {
@@ -1871,7 +1931,37 @@ impl Loop {
         self.hook_moved = false;
     }
 
+    /// Start or stop the feed's tracker as subscriptions come and go. A tracker started on a
+    /// running world sends a full view at once (the install path's first feed, built the
+    /// same way), so a late subscriber never gets a delta from nothing.
+    fn follow_subscription(&mut self) {
+        let want = self.shared.feed_subscribers.load(Ordering::SeqCst) > 0;
+        let generation = self.generation;
+        let Some(r) = self.run.as_mut() else { return };
+        if !want {
+            r.tracker = None;
+            return;
+        }
+        let fresh = self.shared.feed_full.swap(false, Ordering::SeqCst);
+        if fresh || r.tracker.is_none() {
+            let at = Instant::now();
+            let (world, flora, fauna) = r.sim.layers();
+            let mut t = Tracker::new(world, self.options.feed_config);
+            t.update_surfaces(world, flora);
+            let chunk_dims = t.dims().1;
+            let chunks = t.take_dirty();
+            let frame = Some(Arc::new(Frame::of(world, flora, fauna)));
+            r.tracker = Some(t);
+            // The full view is the world as it stands: nothing has moved since.
+            r.moved = false;
+            r.feed_ns += at.elapsed().as_nanos() as u64;
+            r.feed_updates += 1;
+            let _ = self.out.send(ToReader::Subscribed { generation, chunk_dims, chunks, frame });
+        }
+    }
+
     fn feed(&mut self) {
+        self.follow_subscription();
         let Some(r) = self.run.as_mut() else { return };
         if !r.moved && r.events.is_empty() {
             return;
@@ -2127,7 +2217,12 @@ impl Loop {
         if !editor { create::open_closed_outlet(&mut sim); }
         self.generation += 1;
         self.shared.load.rebuild(RebuildStep::FirstView);
-        let mut tracker = self.options.feed.then(|| Tracker::new(sim.world(), self.options.feed_config));
+        let subscribed = self.shared.feed_subscribers.load(Ordering::SeqCst) > 0;
+        if subscribed {
+            // The reset carries a full view: a subscription that began before it is served.
+            self.shared.feed_full.store(false, Ordering::SeqCst);
+        }
+        let mut tracker = subscribed.then(|| Tracker::new(sim.world(), self.options.feed_config));
         let chunk_dims = tracker.as_ref().map_or([0; 3], |t| t.dims().1);
         // The first feed travels with the reset, so no reader can take the new world's
         // generation without its chunks.
@@ -2270,6 +2365,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.chunk_dims = chunk_dims;
                 h.voxel_m = voxel_m;
                 h.full = true;
+                h.awaiting_full = false;
                 h.chunks.clear();
                 for c in chunks {
                     let k = c.at[0] + chunk_dims[0] * (c.at[1] + chunk_dims[1] * c.at[2]);
@@ -2285,11 +2381,25 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.chunks.clear();
                 h.frame = None;
                 h.full = false;
+                h.awaiting_full = false;
                 h.dims = [0; 3];
                 h.chunk_dims = [0; 3];
                 h.vitals.clear();
                 if let Ok(mut t) = shared.text.lock() {
                     t.0.clear();
+                }
+            }
+            ToReader::Subscribed { generation, chunk_dims, chunks, frame } => {
+                if generation == h.generation {
+                    h.chunk_dims = chunk_dims;
+                    h.full = true;
+                    h.awaiting_full = false;
+                    h.chunks.clear();
+                    for c in chunks {
+                        let k = c.at[0] + chunk_dims[0] * (c.at[1] + chunk_dims[1] * c.at[2]);
+                        h.chunks.insert(k, c);
+                    }
+                    h.frame = frame;
                 }
             }
             ToReader::Feed { chunks, frame, events } => {
@@ -3772,3 +3882,7 @@ mod watch_reset_tests;
 #[cfg(test)]
 #[path = "wrap_app_tests.rs"]
 mod wrap_app_tests;
+
+#[cfg(test)]
+#[path = "feed_subscription_tests.rs"]
+mod feed_subscription_tests;

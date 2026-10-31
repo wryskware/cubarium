@@ -355,6 +355,7 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `pause()` `resume()` `set_speed(x: float)` `step(n: int)` | run control |
 | `status() -> Dictionary` | `running`, `paused`, `speed`, `tick`, `generation`, `loading`, `saving`, `label`, `last_error`, `step_ms`, `feed_ms` |
 | `query(name: String, args) -> Variant` | `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`, `animal` `{id}`, `history` `{since}`, `guide` (per species: body, diet with sources, prey, height, eaten-by, from the running world's config), `species`, `status`, `candidates`, `founding`, `spec` `{spec}` (its landform kind, `water_level_m` and the water steps), `saves` `{dir}`; `{"error": …}` on a refusal |
+| `subscribe_view()` `unsubscribe_view()` | the view feed is built only while a subscription is held (RB-FEED); each `subscribe_view()` makes the next `take_view()` full |
 | `take_view() -> Dictionary` | see below |
 | `take_events() -> Array` | life events since the last take: `tick`, `animal`, `kind` (born, meal, kill, injured, died, …) and the kind's fields |
 | `take_notices() -> Array` | console replies; `saved`/`save_failed`/`loaded`/`load_failed` with `path` and `meta` |
@@ -392,8 +393,10 @@ session's loop), `show_candidate(session, i)`, `take_frame()`, `set_view_x`,
 ## The view
 
 `take_view()` returns what changed since the last take — every chunk on the first take after
-a world is installed (`full`), and whenever `generation` moves (a load or a promotion: drop
-everything). Changes between takes are unioned, so a slow reader never misses one.
+a world is installed or a `subscribe_view()` (`full`), and whenever `generation` moves (a load
+or a promotion: drop everything). The session builds this feed only while a `subscribe_view()`
+is held; without one `take_view()` carries just the world's shape (the live game draws through
+its renderer and does not subscribe). Changes between takes are unioned, so a slow reader never misses one.
 
 - `dims`, `chunk_dims` (Vector3i), `chunk_size` (16), `voxel_m`.
 - `chunk_coords: PackedInt32Array`, three per chunk `(cx, cy, cz)`; `voxels: PackedByteArray`,

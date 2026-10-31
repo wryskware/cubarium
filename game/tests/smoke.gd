@@ -42,6 +42,7 @@ func _initialize() -> void:
 		state = "done"
 		return
 	session = ClassDB.instantiate("CubariumSession")
+	session.subscribe_view()
 	var refused: String = session.generate_candidates({"config": config, "seed": "5"}, 2)
 	check(refused == "", "two candidates started (%s)" % refused)
 	state = "founding"
