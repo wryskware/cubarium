@@ -420,7 +420,6 @@ pub enum ConeHit {
     Body,
     /// **A bloom** (F1, predation-and-flight §3.6): nectar that can be taken — a
     /// latticevine face in flower, a bloomcrown core with nectar. A flyer's fan class.
-    // F1 stub: declared; no ray reports it yet.
     Bloom,
 }
 
@@ -1724,8 +1723,8 @@ pub struct SeedVoid {
     pub organic: f64,
     pub source: Site,
     pub landed: Site,
-    /// Whether the plant layer banked the seeds (a lanternberry's into the seed bank); a
-    /// latticevine's are voided to litter, lost (no path founds a vine from a seed yet).
+    /// Whether the plant layer banked the seeds in the stand or vine seed bank;
+    /// a rejected deposit goes to litter instead.
     pub banked: bool,
 }
 
@@ -4011,8 +4010,8 @@ pub struct FaunaLedger {
     /// Stem and vine climbs started.
     #[serde(default)]
     pub climbs: u64,
-    /// Gut seeds voided, organic, by source (`[stand, latticevine]`), and the voids. A
-    /// latticevine's seeds are voided to litter (lost: no seed path founds a vine yet).
+    /// Gut seeds voided, organic, by source (`[stand, latticevine]`), and the voids.
+    /// Both sources use their seed banks, falling back to litter if a deposit is rejected.
     #[serde(default)]
     pub seeds_voided_by_source: [f64; 2],
     #[serde(default)]
@@ -4599,8 +4598,8 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().filter(move |a| a.site == site)
     }
 
-    /// Organic matter this layer holds: every animal's structure and reserve, the
-    /// escrowed offspring inside gestating parents, and the eggs standing in the world.
+    /// Organic matter this layer holds: every animal's full stored inventory (including
+    /// escrow), the standing clutches, and the larva field including its ready pools.
     /// This is the stock the ledger's `expected_organic` is checked against, so every
     /// package the layer owns has to be in it or a paid offspring would read as matter
     /// created or destroyed.
@@ -4610,14 +4609,14 @@ impl<'a> FaunaView<'a> {
             + self.larvae.organic()
     }
 
-    /// Mineral in every animal's tissue, its escrow and every standing clutch.
+    /// Mineral in every animal's full stored inventory, every clutch and the larva field.
     pub fn mineral(&self) -> f64 {
         self.animals.iter().map(Animal::stored_mineral).sum::<f64>()
             + self.clutches.iter().map(|c| c.mineral).sum::<f64>()
             + self.larvae.mineral()
     }
 
-    /// Energy in every animal's tissue, its escrow and every standing clutch.
+    /// Energy in every animal's full stored inventory, every clutch and the larva field.
     pub fn energy(&self) -> f64 {
         self.animals.iter().map(Animal::stored_energy).sum::<f64>()
             + self.clutches.iter().map(|c| c.energy).sum::<f64>()

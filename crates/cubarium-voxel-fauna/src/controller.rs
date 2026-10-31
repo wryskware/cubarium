@@ -22,7 +22,7 @@
 //!
 //! The shape-aware GRU runtime itself lives in `crates/cubarium-search`: it plugs in as
 //! a `Controller` whose `drive` runs one GRU forward step over the observation and wraps
-//! the three outputs in [`Response::Logits`], keeping its hidden state as its private
+//! the manifest's outputs in [`Response::Logits`], keeping its hidden state as its private
 //! memory and clearing it in `reset` when a fresh episode starts.
 
 use serde::{Deserialize, Serialize};

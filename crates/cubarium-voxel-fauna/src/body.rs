@@ -8,9 +8,9 @@
 //! value that every consumer takes. It is an upright disc of radius `width / 2` on the
 //! support layer, centred on the [`Pose`](crate::Pose)'s `(x, z)`, standing on the
 //! support face one layer below its centre column, and it needs its own **height** of
-//! void over that face. The forward mouth is the footprint plus a reach of
-//! `0.25 × length` beyond it, and it takes food from the physical band
-//! `[0, 1.33 × height]` over the standing surface — not from a whole-voxel layer count.
+//! void over that face. The forward mouth is the footprint plus the lineage's
+//! `mouth_reach_length_fraction × length` beyond it, and it takes food from the physical
+//! band between its mouth floor and ceiling fractions of height over the standing surface.
 //! Contract v2 writes the same adult dimensions and anchor fractions into the
 //! [`Manifest`](crate::Manifest)'s digest (D1); the geometry is still read from here.
 //!
@@ -18,8 +18,8 @@
 //!
 //! Forward effort sweeps the disc along the heading in bounded sub-steps of at most one
 //! footprint radius, so a wall (a solid voxel at the body layer is at least one voxel
-//! thick) cannot be tunnelled between endpoint checks. `x` wraps; the strip's `z` ends
-//! are hard walls, and since contract v2 (D4) the contact receptors feel them as walls.
+//! thick) cannot be tunnelled between endpoint checks. `x` wraps; on a strip the `z` ends
+//! are hard walls felt by the contact receptors (D4), while on a torus `z` wraps too.
 //!
 //! **The body steps ledges.** A lineage has a step up and a step down in metres on its
 //! [`FounderPhysiology`], converted to whole voxels once at the consumer by
@@ -52,8 +52,7 @@
 //! the standing surface, plus `climb`. **A solid the
 //! body could step onto is not a wall**: a steppable ledge reads as open ground and a
 //! cliff face or a taller wall reads exactly as it did before (the receptor is still one
-//! layer, and the observation vector's shape is unchanged). The bodies are smaller than a
-//! voxel, so a touching solid always covers one of the samples. A sample past the strip's
+//! layer, and the observation vector's shape is unchanged). A sample past the strip's
 //! `z` edge reads solid at any height (D4): the edge of the world is a wall. The
 //! underside receptor reads the support face under the centre.
 //! `Wet` is the standing water at the foot, a valid zero when dry. `Taste` reads only
@@ -2930,7 +2929,7 @@ impl FounderPhysiology {
             // motor are per unit of body, so specific rates equal the grazer's; the reserve
             // ceiling scales with the body. Long-lived and slow: one young per birth (a
             // gestation), the gestation 3× the grazer's and the median lifespan 3× the
-            // grazer's. The young following its parent is not modelled (owed).
+            // grazer's. Young follow their sensed family through `crate::roam` and `crate::herding`.
             Founder::Loftstrider => {
                 let grazer = FounderPhysiology::placeholder(Founder::Browser);
                 let mut core = grazer.core;
@@ -4074,7 +4073,7 @@ fn advance_candidate(
     let depth_m = f64::from(c.depth) * v;
     let mut nx = px + fx * step;
     let mut nz = pz + fz * step;
-    // Wrap on x; the strip's z ends are walls, not wraps.
+    // Wrap on x, and on z for a torus; a strip's z ends clamp as walls.
     nx = nx.rem_euclid(width_m);
     if c.topology.wraps_z() {
         nz = c.wrap_m().canon(nx, nz)?.1;
@@ -7542,7 +7541,9 @@ impl SenseTable {
 ///
 /// The Veilhound's table is **live** since S1; S2 turns on the frondgrazer's, the loftstrider's,
 /// the seedporter's and the littershredder's ([`crate::vigil`]), S3 the bellwing's and the
-/// capgnawer's (their light sense, [`crate::light`]); the others are read by no heuristic yet.
+/// capgnawer's (their light sense, [`crate::light`]). The ripple-snail and colonist also
+/// have live tables; the lanternjaw keeps its interim patrol senses, and the colony uses
+/// its own observation.
 pub fn senses_of(founder: Founder) -> SenseTable {
     use crate::ScentChannel::{Grazer, Hunter, SmallPrey};
     use crate::scent::{SMELL_AT_2_5_M, SMELL_AT_2_M, SMELL_AT_3_5_M, SMELL_AT_6_M};

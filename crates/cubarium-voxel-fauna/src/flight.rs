@@ -1,6 +1,6 @@
 //! **Flight** (F1, `design/predation-and-flight-2026-09-28.md` §3; Brief F1 in
 //! `design/handoffs/voxel-flight-2026-09-28.md`): the geometry a flyer moves, perches and
-//! senses with. The tick's rules (costs, takeoffs, sips) are in `step.rs`; this module
+//! senses with. The tick's rules (costs, takeoffs, sips) are in `step/act.rs`; this module
 //! answers the questions they ask of the world.
 //!
 //! - **The body** is a vertical disc of radius `span / 2`, standing its current height

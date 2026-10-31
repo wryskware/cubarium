@@ -34,8 +34,9 @@
 //! **Fruit** (§3.7): on the due tick with `feed`, the sated bite from the stand it holds
 //! (its stem or crown) or else the nearest fruit in the mouth's reach — a fruiting crown
 //! cell ([`Flora::take_stand_fruit`]) or a latticevine face in fruit
-//! ([`Flora::take_fruit`]) — at fruit's yield. `seeds_per_fruit_organic` of the bite (all
-//! three currencies, pro rata) goes into a **gut seed lot** instead of the gut; the lot is
+//! ([`Flora::take_fruit`]) — swallowed raw for later digestion. `seeds_per_fruit_organic`
+//! of a seed-bearing bite (all three currencies, pro rata) goes into a **gut seed lot**
+//! instead of the stomach; the lot is
 //! voided at the body's support face no sooner than `gut_transit_s` after its last meal:
 //! a stand's seeds into that face's seed bank ([`Flora::deposit_seeds`]), a latticevine's
 //! into its vine seed bank ([`Flora::deposit_vine_seeds`]), which founds a vine at the

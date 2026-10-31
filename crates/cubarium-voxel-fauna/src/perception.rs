@@ -46,8 +46,8 @@
 //! [`crate::SenseTable::kin_tracks`] of its own lineage, and a dependent young its mother
 //! besides (SP-FOLLOW, [`crate::nurse::weighs_as_mother`]).
 //!
-//! Every other lineage's record is filled by the **interim rules** its reflexes ran on before
-//! the senses pass ([`refresh`]), so it behaves as before until S2 and S3 turn its table on:
+//! The ripple-snail and colonist also have live tables. A lineage with its table off
+//! (the lanternjaw) uses the **interim rules** in [`refresh`]:
 //! - threats: the flee rule's — the nearest body that hunts it ([`crate::kind_of`]: moving,
 //!   or within 0.5 m) within `flee_sight_m`, ahead, on a ray of the predation occupancy;
 //! - prey: the lanternjaw patrol's — every body it takes ([`crate::is_prey_of`]) within its
