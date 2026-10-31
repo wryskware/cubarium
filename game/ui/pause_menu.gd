@@ -42,7 +42,7 @@ func _ready() -> void:
 	_world.visible = false
 
 
-## The title hub offers Continue, Load, New world, Settings and Quit; a running world
+## The title hub offers Continue, Load, New world, Map editor, Settings and Quit; a running world
 ## keeps the ordinary pause hub and Resume.
 func open(has_world: bool, continue_slot := "") -> void:
 	startup = not has_world

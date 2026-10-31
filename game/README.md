@@ -300,7 +300,8 @@ all workers inherit the launcher's CPU affinity without widening it. See
 
 ## `CubariumSession`
 
-`CubariumSession.new()` is an empty session. Every call returns at once; drawing candidates,
+`CubariumSession.new()` is an empty session. Edits and live colony/pick queries may wait
+up to 5 s for a command point; their `*_send` forms return tickets at once. Drawing candidates,
 founding, loading and saving run off Godot's thread and report through `status()`,
 `candidates()`, `founding()` and `take_notices()`. Paths are filesystem paths
 (`ProjectSettings.globalize_path(...)`).
@@ -315,7 +316,7 @@ candidates stay to pick from.
 
 **Seeds are Strings** across the binding: Godot's ints are signed 64-bit and seeds are
 unsigned. Every `seed`/`placement_seed` returned is a decimal String; a spec's `seed` may be
-a String (up to 18446744073709551615) or a non-negative int.
+a String (up to 18446744073709551615) or an int (negative values keep their unsigned bit pattern).
 
 | call | what |
 |---|---|
@@ -347,7 +348,7 @@ a String (up to 18446744073709551615) or a non-negative int.
 | `edit({colony: {op: "priority", id, dots}})` | set an existing order's priority dots within the running world's levels |
 | `edit({colony: {op: "cancel", id}})` | cancel a designation or blueprint, release jobs/claims, cancel its pending ops and return supplied stock; built cells retain embodied stock |
 | `edit({colony: {op: "spawn", at, n}})` | dev placement of `n` real colonists near `at` in metres through the existing body placement rules; returns actual count and first animal id |
-| `edit({colony: {op: "blueprint", kind, at, face}})` | CONTRACT shape: `store`, `workbench`, `shelter`, `at` in cells, picked face normal; currently refuses with a reason until J-DIG-BUILD supplies templates |
+| `edit({colony: {op: "blueprint", kind, at, face, wall?}})` | place a `store`, `workbench` or `shelter` blueprint on solid ground; `at` is the floor cell and `face` must be `[0,1,0]`. Build orders open at once. A shelter's optional `wall` is `timber`, `stone` or `earth` (default: `dig.shelter_wall`) |
 | `edit({colony: {op: "unlock", what}})` | CONTRACT shape; currently refuses with a reason because the contract has no unlock state |
 | `query("colony", null)` | live CONTRACT `ColonyReply`: colonists (job, phase, blocked reason, carry, needs, position), designations, stores/lots, loose stocks and terrain backlog (`ops`, `next_flush_tick`) |
 | `query("jobs_at", {cell: [x,y,z], animal: id or -1, stand?: id or -1, face?: 0..5 or -1})` | `{jobs, target, species}` from the same brush filters; `stand` and `face` are `free_pick`'s (PICK-STAND): a stand id names that stand (a crown pick), else a stand rooted on `cell` when its top face (or no face) was hit; a wall cell hit on a covered face, or the air cell in front of one (vines drawn as cells), is the vine; fixed order `fell`, `gather`, `hunt`; target `stand`, `vine`, `animal`, `ground` or `none`; species uses the field guide's name or null. Bare ground and empty space offer no P1 brush jobs |
@@ -367,7 +368,7 @@ with `editor_map`; use `map_save`. Map replies contain `{name, size, width, heig
 voxel_m, topology, provenance: {generator, seed}}`. Fixed sizes use New World's
 `data/catalog.json` (including `w512`); `custom` needs dimensions and is refused by this API.
 
-Colony edits return `{ok, id, ids, count, error}` from `colony/query.rs`: malformed payloads
+Colony edits return `{ok, id, ids, count, error}` from `cubarium-voxel-colony/src/query.rs`: malformed payloads
 return `ok: false`, `id: null`, `ids: []`, `count: 0` and a reason, with nothing applied. Unknown
 fields are refused. An accepted designation's count is its cells/sites/targets; cancellation
 counts one record. `ids` lists every newly created designation (empty for edits that create none).
@@ -404,7 +405,7 @@ its renderer and does not subscribe). Changes between takes are unioned, so a sl
   pore-water plane, each `x` fastest, then `y` (up), then `z` (depth):
   `(lz · 16 + ly) · 16 + lx`. Material: 0 air, 1 bedrock, 2 rock, 3 soil, 4 stone wall,
   5 door, 6 timber wall, 7 earth wall (4 to 7 are built by the colony, never generated). Water: 0–255, the
-  void (free) or pore fraction full; free water is never 0 in a cell that holds any. Cells
+  void (free) or pore fraction full; free water above the feed's `WATER_EPSILON` is never 0. Cells
   past the world's edge read as air.
 - `tick`, `animals` (`ids`, `species`, `pos` (x, y, z metres, three each), `heading`,
   `state`, `mobility`, `stage`, `flags`, `size`), `plants` (`ids`, `species`, `site`

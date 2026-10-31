@@ -3,7 +3,7 @@ class_name NeonBarChart
 extends Control
 ## The live count's bar chart (round 3's field guide): one bar per value, right-aligned,
 ## bars 3 to 6 px wide with 3 px gaps; every bar at bar_alpha except the newest. A bar's
-## height is (value - baseline) * px_per_unit. The next package feeds it live values.
+## height is (value - baseline) * px_per_unit. The field guide feeds it live history values.
 
 @export var values := PackedFloat32Array([4, 4, 5, 5, 5, 6, 6, 6, 5, 5, 6, 7, 7, 7, 8, 8, 7, 7, 7,
 		6, 6, 7, 7, 8, 8, 8, 7, 7, 7, 7, 8, 7, 7, 7, 7, 7]):
