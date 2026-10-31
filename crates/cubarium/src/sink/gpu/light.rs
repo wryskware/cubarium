@@ -1033,22 +1033,35 @@ impl Canopy {
     }
 
     /// How many of a disc's `(dx, dz)` land on column `col` ([`Canopy::each_column`]'s
-    /// count of it): one, or more only for a disc wider than the ring.
-    fn hits(width: u32, disc: &Disc, col: usize) -> usize {
-        let w = i64::from(width);
+    /// count of it): one, or more only for a disc wider than the ring. RB-PACK-2: across the
+    /// `z` seam too when the world wraps in `z`, as `each_column` lands them (a disc by the
+    /// seam reached columns past it in the full build and in the footprints, but its
+    /// change-only recount found it 0 times there: the World 5 oracle's canopy mismatch).
+    fn hits(width: u32, depth: u32, wrap_z: bool, disc: &Disc, col: usize) -> usize {
+        let (w, d) = (i64::from(width), i64::from(depth));
         let (x, z) = ((col as i64) % w, (col as i64) / w);
-        let dz = z - disc.z;
-        if dz.abs() > disc.reach {
-            return 0;
-        }
-        // The smallest dx ≥ −reach with disc.x + dx ≡ x (mod w), then every w on.
-        let mut dx = -disc.reach + (x - disc.x + disc.reach).rem_euclid(w);
-        let mut n = 0;
-        while dx <= disc.reach {
-            if ((dx * dx + dz * dz) as f64) <= disc.r2 {
-                n += 1;
+        let count_dx = |dz: i64| {
+            // The smallest dx ≥ −reach with disc.x + dx ≡ x (mod w), then every w on.
+            let mut dx = -disc.reach + (x - disc.x + disc.reach).rem_euclid(w);
+            let mut n = 0;
+            while dx <= disc.reach {
+                if ((dx * dx + dz * dz) as f64) <= disc.r2 {
+                    n += 1;
+                }
+                dx += w;
             }
-            dx += w;
+            n
+        };
+        if !wrap_z || d <= 0 {
+            let dz = z - disc.z;
+            return if dz.abs() > disc.reach { 0 } else { count_dx(dz) };
+        }
+        // The smallest dz ≥ −reach with disc.z + dz ≡ z (mod d), then every d on.
+        let mut dz = -disc.reach + (z - disc.z + disc.reach).rem_euclid(d);
+        let mut n = 0;
+        while dz <= disc.reach {
+            n += count_dx(dz);
+            dz += d;
         }
         n
     }
@@ -1169,7 +1182,7 @@ impl Canopy {
                 for i in 0..self.discs[slot as usize].len() {
                     let disc = self.discs[slot as usize][i];
                     let (cell, t) = (disc.cell as u16, disc.t);
-                    for _ in 0..Canopy::hits(self.width, &disc, col) {
+                    for _ in 0..Canopy::hits(self.width, self.depth, self.wrap_z, &disc, col) {
                         self.add(col, cell, t);
                     }
                 }
@@ -2771,6 +2784,36 @@ mod tests {
         let at_col = ((8 * (CANOPY_STEPS / 2)) * c.width as usize + 8) * 8;
         let top_cell = u16::from_le_bytes([plane[at_col], plane[at_col + 1]]);
         assert_eq!(i64::from(top_cell), high);
+    }
+
+    /// RB-PACK-2: on a torus a crown by the `z` seam shades the columns past it, and the
+    /// change-only update writes the same plane as the full build (it once counted a disc
+    /// across the seam 0 times when recomputing a column). A ring clips it in both.
+    #[test]
+    fn a_crown_by_the_z_seam_shades_past_it_in_the_update_as_in_the_build() {
+        let c = Config { width: 16, height: 24, depth: 12, ..Config::default() };
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                set(&mut world, x, 0, z, Material::Bedrock);
+                set(&mut world, x, 1, z, Material::Soil);
+            }
+        }
+        let flora = flora(&world, &[(8, 0, Species::Umbrellafrond), (3, 11, Species::Bloomcrown)]);
+        let view = flora.view();
+        let n = c.width as usize * c.depth as usize * CANOPY_STEPS * 4;
+        for wrap in [true, false] {
+            let mut built = Canopy::new(c.width, c.depth).wrapping_z(wrap);
+            let mut plane = vec![0u8; n];
+            built.build(view, &mut plane);
+            let mut updated = Canopy::new(c.width, c.depth).wrapping_z(wrap);
+            let mut inc_plane = vec![0u8; n];
+            updated.update(view, &mut inc_plane, None);
+            assert_eq!(plane, inc_plane, "wrap_z {wrap}: update and build write the same plane");
+            // The fixture: the seam stand's crown reaches row z = depth - 1 only on the torus.
+            let shaded = Canopy::read(&plane, c.width, 8, c.depth - 1, 2) < 1.0;
+            assert_eq!(shaded, wrap, "wrap_z {wrap}: shade past the seam");
+        }
     }
 }
 

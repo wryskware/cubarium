@@ -120,6 +120,10 @@ fn main() -> Result<()> {
             Sim::new(world, flora, fauna, cfg.sim.sim_config(), Some(senses))
         }
     };
+    // A save carries its own world: the projection and the sink are of its shape (as
+    // `pack_oracle` does; without it a save of another shape than the config's overran the
+    // roof table).
+    cfg.sim.world = sim.world().view().config.clone();
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
     let mut sink = VoxelGpuSink::new(
         &cfg,
