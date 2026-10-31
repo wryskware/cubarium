@@ -247,13 +247,13 @@ pub struct Config {
 }
 
 /// **Sleeping water columns** (SLEEPING-WATER, Wrysk 2026-10-18: "camera decides drawing
-/// only"; `cubarium_rules::water::sleep`). A wet column at rest — the exchange moved nothing
-/// out of it or into it and the fall has nothing left in it — for `rest_substeps` in a row is
+/// only"; `cubarium_rules::water::sleep`). A wet column at rest — no stirring exchange
+/// flow (still faces may carry water) and no unsettled fall — for `rest_substeps` in a row is
 /// skipped by the fall and the exchange until something changes it: water proposed into it,
 /// a neighbour moving so that it would propose, rain, infiltration, a seep, a drink, a terrain
-/// edit. Moving water runs at full rate everywhere; nothing here depends on the camera.
-/// Numerics, not ecology: with nothing outside the exchange and the fall touching a sleeper the
-/// water moves exactly as awake; what does touch one moves it at most `eps` before it wakes.
+/// edit. Stirring water runs at full rate everywhere; nothing here depends on the camera.
+/// Numerics, not ecology: external changes wake isolated sleepers past `eps`; sleeping
+/// pools share their changes and use `pool_wake_cells` for local departures from the mean.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterSleep {

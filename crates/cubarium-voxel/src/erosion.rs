@@ -12,8 +12,9 @@
 //! carrying capacity has fallen below the load; and relaxation of sediment steeper than
 //! the angle of repose.
 //!
-//! `x` wraps in every pass. Front and back are walls. **A ring has no exterior drain**:
-//! there is no boundary to seed the flood from and no edge to export to, so the flood is
+//! `x` wraps in every pass; `z` wraps when [`Heightfield::wrap_z`] is set, otherwise
+//! front and back are walls. **Neither topology has an exterior drain**: there is no
+//! boundary to seed the flood from and no edge to export to, so the flood is
 //! seeded at the single lowest column and water that reaches a closed basin stops there
 //! and drops what it carried. Nothing is exported, which is why removed always equals
 //! deposited.
