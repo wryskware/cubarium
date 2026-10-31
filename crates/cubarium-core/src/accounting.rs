@@ -21,10 +21,10 @@
 //! the world (schema 9) rather than recomputed by an observer, because compensating only an
 //! external observer would be discarded by the next restart and is not this fix.
 //!
-//! **The correction begins at migration.** A schema 7 or schema 8 payload opens with zero
+//! **The correction began at migration.** The former schema 7 and 8 migrations opened with zero
 //! corrections, and that zero is not a claim that its raw totals are exact: the bits those
 //! additions already lost are not recoverable from a snapshot. Only flow booked *after* the
-//! migration is compensated.
+//! migration was compensated. The current snapshot reader refuses those older schemas.
 //!
 //! Corrections are signed and may be negative. They are validated (finite corrections,
 //! finite and nonnegative combined totals) and never silently clamped or reset: an invalid

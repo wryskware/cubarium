@@ -5,17 +5,11 @@
 //! care shape** ([`super::care_v1::CareStateV1`]) rather than the live one, which grew
 //! `ActiveShower::dose_permille` in schema 12. **Never change it.**
 //!
-//! The hunter extension is still the live [`HunterState`], because this package did not touch
-//! it. That borrow is exactly the bet schemas 8–11 made about care, and it came due here — so
-//! it is guarded rather than assumed: `tests/care_dose_migration.rs` decodes genuine schema 11
-//! payloads written by the pre-dose binary, and any change to the hunter shape that forgets to
-//! freeze it here fails that test rather than misreading a live world.
-//!
-//! 1. [`decode_snapshot`](super::decode_snapshot) reads a schema 11 payload into this and
-//!    converts, opening any in-flight shower at the standard dose — the only dose that build
-//!    could deliver.
-//! 2. [`project`] goes the other way and **refuses** a world whose active shower is
-//!    nonstandard: the old shape has nowhere to put the amount.
+//! The hunter extension and config still use the live types; this is a historical outer
+//! field list, not a reader for genuine old payloads after those nested shapes change.
+//! [`decode_snapshot`](super::decode_snapshot) refuses schema 11; the former migration
+//! that opened in-flight showers at the standard dose is gone. [`project`] remains and
+//! refuses nonstandard active care doses and enabled or pending quiet pauses.
 
 use serde::{Deserialize, Serialize};
 

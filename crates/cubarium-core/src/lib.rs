@@ -13,7 +13,7 @@
 //! - [`config`]: every rate and bound, serde-loadable, with the spec's initial values as defaults.
 //! - [`rng`]: counter-based keyed draws partitioned by stream.
 //! - [`ids`]: generation-checked organism slots.
-//! - [`genome`]: bounded genome v1 and phenotype decode.
+//! - [`genome`]: bounded genome v2 and phenotype decode.
 //! - [`habitat`]: static habitat and slow weather → light/moisture per cell.
 //! - [`fields`]: `N`, `P`, `D`, `De` and their reactions.
 //! - [`organism`]: organism state, modes, escrow.
