@@ -4,8 +4,7 @@
 //! (the registry's layering), plus any `path=value` sets. The plant layer is then rescaled
 //! to the world's cell as the sim does ([`Params::flora_for_world`]).
 //!
-//! The `base` merge restates `cubarium::voxel::config_chain`
-//! (`crates/cubarium/src/voxel/mod.rs:751`): a file-reading convenience with no number in
+//! The `base` merge is a file-reading convenience with no number in
 //! it, restated so this crate need not link the GPU host.
 
 use std::path::Path;
@@ -14,7 +13,7 @@ use cubarium_voxel_flora::FloraConfig;
 use cubarium_voxel_sim::params::{Layers, Params};
 
 /// A config file's table with its `base` chain merged under it (tables merged key by key,
-/// anything else replaced), as `cubarium::voxel::config_chain` does.
+/// anything else replaced).
 pub fn config_table(path: &Path) -> Result<toml::Table, String> {
     chain(path, 0)
 }
@@ -45,8 +44,7 @@ fn merge(under: &mut toml::Table, over: toml::Table) {
     }
 }
 
-/// The resolved parameter set of a config file, as `succession_study`'s `resolve` builds it
-/// (`crates/cubarium/examples/succession_study.rs:79`): the file's world, then code
+/// The resolved parameter set of a config file: the file's world, then code
 /// defaults with the file's `[flora]`/`[fauna]` and `sets` laid over them.
 pub fn resolve(path: &Path, sets: &[String]) -> Result<Params, String> {
     let mut table = config_table(path)?;

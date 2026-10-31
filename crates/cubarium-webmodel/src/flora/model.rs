@@ -1,6 +1,6 @@
 //! **The producer half as stocks and flows**: per habitat zone, every species' occupied
 //! faces (Levins/Tilman space with the sim's own takeover rules), each held by cohorts of
-//! stands stepped under the sim's own growth law ([`super::stand`]), the seed banks, the
+//! stands stepped under the approximate growth law in [`super::stand`], the seed banks, the
 //! site mineral per occupant, and the dead pools. See `design/webmodel/flora.md` for each
 //! law, its `file:line`, and what its aggregation loses.
 
