@@ -310,8 +310,8 @@ impl Routed {
 /// The soil run a support cell `i` tops, read off the materials: its rows top down (those
 /// over the saturated zone) and whether it is **perched** — its floor is a porous solid
 /// that is not the foundation, so what drains to the bottom of the run stands there
-/// ([`crate::water::drain`] passes it into the run below only at that run's own rate,
-/// rock's ~5 µm/s), rather than recharging the aquifer (on the saturated zone, on bedrock
+/// ([`crate::water::drain`] passes it into the run below at the donating soil's rate,
+/// capped by the receiving layer's room), rather than recharging the aquifer (on the saturated zone, on bedrock
 /// or the world's floor) or dripping into a void under it. `None` for a cell that is not
 /// soil.
 fn soil_run(world: &World, i: usize) -> Option<(Vec<usize>, bool)> {
@@ -623,7 +623,7 @@ fn seep_basin(world: &mut World, b: &Basin, floor: &BasinFloor, add: f64) -> f64
     let vol = c.voxel_volume();
     let mut water = floor.held_m3 + add.max(0.0);
     for &i in &b.cells {
-        world.free[i] = 0.0;
+        world.free.set(i, 0.0);
     }
     let seep: FxHashMap<usize, (f64, bool)> =
         floor.seep.iter().map(|&(i, room, perched)| (i, (room, perched))).collect();
@@ -652,7 +652,7 @@ fn seep_basin(world: &mut World, b: &Basin, floor: &BasinFloor, add: f64) -> f64
         let room = level.len() as f64 * vol;
         let fill = (water.max(0.0) / room).min(1.0);
         for &i in level {
-            world.free[i] = fill;
+            world.free.set(i, fill);
         }
         water -= fill * room;
         if fill < 1.0 {
@@ -689,7 +689,7 @@ fn raise_flat(world: &mut World, b: &Basin, budget: f64) -> f64 {
         let share = (rest / room).min(1.0);
         for &i in &cells[k..end] {
             let add = (1.0 - world.free[i]).max(0.0) * share;
-            world.free[i] += add;
+            world.free.set(i, world.free[i] + add);
             placed += add * vol;
         }
         rest -= room * share;
@@ -1095,13 +1095,13 @@ fn prime_stream(world: &mut World, course: &StreamCourse, basins: &[Basin], show
     }
     let last = wants.last().map(|p| p.0);
     for (i, add) in wants {
-        world.free[i] += add * scale;
+        world.free.set(i, world.free[i] + add * scale);
         placed += add * scale * vol;
     }
     // Rounding between what the source paid and what landed goes to the water, so the
     // books close to the bit (the soil takes exactly its room: `soak` fills nothing else).
     if let Some(i) = last {
-        world.free[i] += (got - placed) / vol;
+        world.free.set(i, world.free[i] + (got - placed) / vol);
     }
     if c.pipes.enabled && got > 0.0 {
         world.pipe_flow.x.resize(plane, 0.0);

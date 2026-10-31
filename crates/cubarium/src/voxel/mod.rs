@@ -2,8 +2,8 @@
 //! pixel art into a ring raster, through the same sinks the rest of the host uses.
 //!
 //! The loop is [`crate::run::drive`]'s shape — one [`Clock`], one `encode_raster` per
-//! rendered frame, one sink — with two differences: the world is a voxel strip rather
-//! than the fixture scenes, and a stdin reader thread lets the run be poked while it is
+//! CPU-rendered frame (or direct GPU rendering), one sink — but the world is a voxel strip
+//! rather than the fixture scenes, and a stdin reader thread lets the run be poked while it is
 //! running (pause, single-step, speed, rain, set a cell's material, save, load, inspect,
 //! outlet, quit).
 //!
@@ -14,8 +14,8 @@
 //!
 //! **`save-terrain` and `l` are terrain only** (Astra R9.6). `World::save`/`World::load` carry the
 //! voxels, the water and the world's own tick, and **nothing** of the plant or animal
-//! layers: there is no atomic world/flora/fauna envelope yet, and the plant layer does not
-//! serialize at all. So `l` is refused in place whenever this run holds ecology state — any
+//! layers. The layered snapshot above saves all three; terrain-only `l` is refused in
+//! place whenever this run holds ecology state — any
 //! stand, any animal, any provisioned ground, any seed bank, any nonzero ecological ledger
 //! — because restoring another world's terrain under living stands would leave them
 //! standing on water and rock they never grew in, with their ledgers still describing the
@@ -31,16 +31,16 @@
 //! [`stand`]. The preview sink is deliberately absent: the minifb window refuses ring
 //! rasters and that refusal is correct.
 //!
-//! The run owns a [`cubarium_voxel_flora::Flora`] beside the world and steps it once
-//! after every world tick, in that order: the plant layer reads the water the core has
-//! just moved and withdraws from it, never the other way round. Its stands are drawn
-//! into the same canvas, in the same traversal, as the terrain and the water.
+//! The run owns a [`cubarium_voxel_flora::Flora`] beside the world. The default [`Sim`]
+//! schedule overlaps water with biology: plants and animals read the world as it stood
+//! at the tick's start, and plant withdrawals settle at the barrier. The CPU presenter
+//! draws its stands into the same canvas traversal as the terrain and the water.
 //!
-//! Since voxel round 5c it owns a [`cubarium_voxel_fauna::Fauna`] too, stepped once after
-//! the plant layer and for the same reason the plant layer follows the world: the animals
-//! eat the foliage the plants have just grown. One coupled tick is `World::step`,
-//! `Flora::step`, `Fauna::step`, and the animals are drawn in the same traversal as
-//! everything else, as the **interim** glyph of [`animal`].
+//! Since voxel round 5c it owns a [`cubarium_voxel_fauna::Fauna`] too. Biology finishes
+//! plant growth before the animals act, so they eat the foliage just grown. With overlap
+//! disabled the schedule chains water, plants and animals. The CPU presenter draws animals
+//! in the same traversal as everything else, using models or glyphs from [`animal`];
+//! the GPU can draw them in a separate model pass.
 
 pub mod animal;
 pub mod appearance;

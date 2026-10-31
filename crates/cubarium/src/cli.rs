@@ -1,4 +1,4 @@
-//! The `cubarium demo` and `cubarium run` command contracts from
+//! The `cubarium demo`, `cubarium run` and `cubarium voxel` command contracts; see
 //! `crates/cubarium/README.md`.
 
 use std::path::PathBuf;
@@ -148,7 +148,7 @@ pub struct Voxel {
     pub founder_heuristic: Vec<String>,
     /// Development control (`design/predation-and-flight-2026-09-28.md` §2.9): put `N`
     /// adult lanternjaws, hungry (reserve at their wake line), into the **ambient** run's world, on faces
-    /// where their prey live: `--introduce lanternjaw:4`; or `N` chorister packs (roster
+    /// where their prey live: `--introduce lanternjaw:4`; or `N` Veilhound packs (roster
     /// R3), each `pack_size` adults on a covered den near the prey: `--introduce
     /// chorister:1`. Repeatable. Refused, with the reason, when no prey component exists.
     #[arg(long, value_name = "LINEAGE:N", conflicts_with = "arena")]

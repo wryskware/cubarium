@@ -79,7 +79,7 @@ pub enum AnimalDraw {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlantDraw {
-    /// Voxels of the world's texture, still, as ever (the default until Wrysk picks).
+    /// Voxels of the world's texture, still, as ever (the enum's fallback; the config uses models).
     #[default]
     Stamped,
     /// The plant pass (`cubarium_gpu::plants`): every plant cell a model voxel, swaying in

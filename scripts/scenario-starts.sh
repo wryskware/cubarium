@@ -11,7 +11,7 @@
 # OUT/<map>/seed-N.log, OUT/summary.tsv (map, seed, state, founding wall seconds,
 # whole wall seconds, mean ms/tick over the run at THREADS threads, default 2) and
 # OUT/DONE once every run has ended.
-# Defaults: 60 settled minutes, seeds "1 2 3", every map in config/scenarios.
+# Defaults: 60 settled minutes, seeds "1 2 3", maps patch, terrarium, range, dry-hills, wet-valley.
 # Run from the repository root (the maps' `base` paths are relative to them).
 #
 # Starts are disposable: a schema bump means regenerate, never migrate. Founders run the

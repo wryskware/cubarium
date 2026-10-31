@@ -8,9 +8,10 @@ decision_refs: []
 
 > **Superseded 2026-09-18.** This is the flat-era M1–M5 plan and its dated
 > status log. It is retained as history, not as current work. Start from the
-> [design map](README.md) and the [handoff index](handoffs/README.md); the
-> voxel [terrain and ecosystem proposal](terrain-and-ecosystem-proposal-2026-09-16.md)
-> is the current direction. Any "live"/"running"/"in progress" statement below
+> [root README](../README.md) for current implementation and the
+> [design map](README.md) for document scope. The [handoff index](handoffs/README.md)
+> and voxel [terrain and ecosystem proposal](terrain-and-ecosystem-proposal-2026-09-16.md)
+> record their September planning context. Any "live"/"running"/"in progress" statement below
 > describes its own date.
 
 Build a series of usable vertical slices. Topology precedes ecology, persistence
@@ -22,9 +23,9 @@ Revised after the [Fable review](7_Research/plan-review-2026-09-11.md).
 [Review dispositions](7_Research/plan-review-response-2026-09-11.md) record
 reasoning and qualifications; the [experiment plan](experiments.md) gives E1–E9
 protocols. These revisions remain `leaning`; completed experiments are recorded
-in the current-status paragraph and the linked research reports below.
+in the dated status paragraphs and the linked research reports below.
 
-## Current development status
+## Historical development status (September 2026)
 
 ### Voxel sensing phase one — 2026-09-18
 
@@ -74,8 +75,8 @@ to implement everything.
 ## Historical implementation record — not current deployment status
 
 The dated entries below describe their own checkpoints and evidence. Statements
-such as "in progress" or "live" in this section are historical; use the table
-above for the current release and remaining gates.
+such as "in progress" or "live" in this section are historical; the table
+above also describes its September checkpoint, not today's release or task queue.
 
 Completed in the planning phase: Git repository initialization, root README and
 ignore rules, `lore-v1` authority configuration, a canon constitution and ledger,

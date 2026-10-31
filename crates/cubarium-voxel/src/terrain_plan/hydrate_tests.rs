@@ -55,7 +55,7 @@ fn perched_secondary_bowl_is_not_filled_to_the_principal_head_or_drained() {
     );
     // A finite deposit in the perched bowl has no principal drain connection.
     let i = c.index(10, 5, 1);
-    world.free[i] = 0.5;
+    world.free.set(i, 0.5);
     world.ledger.user_in += 0.5 * c.voxel_volume();
     world.rebuild_active_sets();
     world.settle(2);

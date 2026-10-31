@@ -1,15 +1,16 @@
-//! **Where seeds land**, zone to zone: each species' dispersal kernel (`seeds::landing`,
-//! `seeds.rs:1168`) sampled over the world's own faces, so the share of a zone's seed rain
+//! **Where seeds land**, zone to zone: each species' dispersal kernel (`seeds::landing` in
+//! `cubarium-voxel-flora`) sampled over the world's own faces, so the share of a zone's seed rain
 //! that reaches each zone is geometry and not a fit.
 //!
-//! The kernels are restated from `seeds.rs`: Drop (`drop_target`, :1299) uniform over the
-//! columns within `hop`; Wind (`wind_offset`, :1337) a Lomax distance at scale
-//! `wind_scale_hops · hop`, shape `wind_shape`; Wald (`wald_offset`, :1284) the inverse
-//! Gaussian; Spores (`spore_target`, :1418) up to `spore_tries` columns within `hop`,
+//! The kernels are restated from `seeds.rs`: Drop (`drop_target`) uniform over the
+//! columns within `hop`; Wind (`wind_offset`) a Lomax distance at scale
+//! `wind_scale_hops · hop`, shape `wind_shape`; Wald (`wald_offset`) the inverse
+//! Gaussian; Spores (`spore_target`) up to `spore_tries` columns within `hop`,
 //! landing where the face's ground gates pass, else lost as litter; the glowcap's dark
-//! spores (`dark_spore_target`, :1464) weigh a face `1 + bias · darkness` and a roofed face
-//! `bias · darkness`; Water (siphonreed) is sampled as a Drop. Every landing is on a
-//! column's highest support face, `x` wrapped, `z` reflected (`reflect`, :1353).
+//! spores (`dark_spore_target`) weigh a face `1 + bias · darkness` and a roofed face
+//! `bias · darkness`; Water (siphonreed) is sampled as a Drop. Landings use a column's
+//! highest support face except for dark spores, which also sample roofed faces. `x` wraps;
+//! Wind and Wald reflect `z`, while Drop, Water and Spores reject out-of-range `z` draws.
 //!
 //! **Aggregation.** Donors are drawn uniformly over a zone's faces, so the matrix knows
 //! the zone's geometry but not where in it the donors stand: clumping of donors near their

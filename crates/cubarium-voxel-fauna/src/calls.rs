@@ -2,8 +2,8 @@
 //!
 //! - **Emission** ([`emit`]): a body of a lineage with call kinds ([`kinds_of`]) emits one, at
 //!   most once per `cooldown_s` per kind, into a short buffer of events (session state, not
-//!   saved). No lineage emits a call yet: a brain's call action or a later package's rules do.
-//! - **Hearing** ([`hear`], once a tick before the senses): each event is heard by the bodies
+//!   saved). Heuristic rules emit through [`emit`] or [`emit_own`].
+//! - **Hearing** ([`hear`], once a tick after the remote senses): each event is heard by the bodies
 //!   of the caller's lineage within `range_m × loudness` of it — collected by its own range,
 //!   not through the nearest-animal candidate cap (`perception.rs`'s `max_candidates`) — through
 //!   the pair's terrain ray: blocked, the loudness is multiplied by the perception's

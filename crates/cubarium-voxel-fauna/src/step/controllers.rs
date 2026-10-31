@@ -48,8 +48,8 @@ pub(super) struct Sensed {
 /// is the frozen copy both passes read. The observe pass runs over the due bodies' minds in
 /// their [`crate::ecs::Brain`]s (moved in from the controller table and back after, in id
 /// order); the write side runs over the due bodies' own `Body` components
-/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]: those bodies scattered from
-/// and gathered back into the roster), then applies, in a lane over the components (ECS-S8a)
+/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]), then applies, in a lane
+/// over the components (ECS-S8a)
 /// and in id order, every decision's side entries, then its claims (by `(id, sequence)`), then
 /// the bailed bodies' serial redo.
 #[allow(clippy::too_many_arguments)]

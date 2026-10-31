@@ -1,5 +1,5 @@
-//! Output sinks. Every sink consumes the identical pixels produced by one canvas encode
-//! per rendered frame — a `Frame` on a cube world, a `Raster` on a ring world.
+//! Output sinks. Pixel sinks consume one canvas encode per rendered frame — a `Frame`
+//! on a cube world, a `Raster` on a ring world. GPU sinks render the world view directly.
 
 pub mod fanout;
 pub mod gpu;

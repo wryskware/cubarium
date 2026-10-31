@@ -2,7 +2,7 @@
 # Throw the panel's world away and let it found a new one. Runs **on the development
 # host**; the board keeps its binary, its art and its config.
 #
-#     ./scripts/tachyon-reseed.sh                 # a new world from a drawn seed
+#     ./scripts/tachyon-reseed.sh                 # a new world, keeping any existing seed pin
 #     ./scripts/tachyon-reseed.sh --seed 12345    # a new world from that seed, and keep it
 #     ./scripts/tachyon-reseed.sh --no-seed       # stop pinning a seed, draw again
 #     TACHYON=root@192.168.68.68 ./scripts/tachyon-reseed.sh

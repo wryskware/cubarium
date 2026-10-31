@@ -55,8 +55,8 @@ pub struct WorldState {
     pub evap_out_total: f64,
     /// Optional care (`design/7_Research/care-contract-2026-09-12.md`): the sequence cursor,
     /// any shower in progress, and the six ledgers the mass, energy and water identities
-    /// carry. Schema 8 is schema 7 plus exactly this field, which is what makes
-    /// [`crate::snapshot::WorldStateV7`] a byte-exact projection.
+    /// carry. Appended in schema 8; [`crate::snapshot::WorldStateV7`] retains the earlier
+    /// outer field list, using the live nested types.
     #[serde(default)]
     pub care: CareState,
     /// Persisted signed Neumaier corrections for `light_in_total` and `heat_out_total`
@@ -64,19 +64,17 @@ pub struct WorldState {
     /// The raw counters above are written exactly as before; the corrected cumulative total
     /// of either ledger is `raw + correction`, read through [`WorldState::energy_ledgers`].
     ///
-    /// **Appended last**: schema 9 is schema 8 plus exactly this field, which is what makes
-    /// [`crate::snapshot::WorldStateV8`] a byte-exact projection. Zero for a world migrated
-    /// from schema 7 or 8: the correction begins at migration and claims no repair of
-    /// rounding already lost.
+    /// Appended in schema 9. The former migrations from 7 or 8 began with zero corrections,
+    /// claiming no repair of rounding already lost. The current snapshot reader refuses
+    /// those schemas rather than migrating them.
     #[serde(default)]
     pub energy_correction: EnergyCorrection,
     /// The opt-in paid hunter extension (`crate::hunter`): the trial profile, its members and
     /// their carried guts, the material and energy it imported, and its own counters.
     ///
-    /// **Appended last**: schema 10 is schema 9 plus exactly this field, which is what makes
-    /// [`crate::snapshot::WorldStateV9`] a byte-exact projection. Empty and inert for a world
-    /// migrated from schema 9, 8 or 7 — a migration never introduces a predator — and empty
-    /// for every world that never opts in.
+    /// Appended in schema 10. Empty and inert for every world that never opts in.
+    /// The former migrations from 7–9 left it empty too; the current snapshot reader
+    /// refuses those schemas rather than migrating them.
     #[serde(default)]
     pub hunters: HunterState,
     /// The opt-in ordinary quiet extension (`crate::quiet`). Appended in schema 13, outside
@@ -88,16 +86,17 @@ pub struct WorldState {
     /// earlier organism, hunter and quiet payload retains its exact wire shape.
     #[serde(default)]
     pub apex_dormancy: ApexDormancyState,
-    /// Independently opt-in adult apex pairing and combat. Schema 14 is still unreleased and
-    /// carries both milestone extensions; schema 13 migrates each one Off.
+    /// Independently opt-in adult apex pairing and combat. Appended in schema 14 beside
+    /// dormancy; the former schema 13 migration opened both Off. Old schemas now refuse.
     #[serde(default)]
     pub apex_encounters: ApexEncounterState,
     /// The opt-in recurrent-policy extension (`crate::neural`). Appended in schema 15, after
-    /// every earlier extension, so [`crate::snapshot::WorldStateV14`] is a byte-exact prefix.
+    /// every earlier extension. [`crate::snapshot::WorldStateV14`] retains that earlier
+    /// outer field list, using the live nested types.
     ///
-    /// Empty by default and empty for every world migrated from schema 14 or earlier: **an
-    /// existing world therefore loads with every organism legacy-controlled**, and an animal
-    /// is neural only because something explicitly inserted an entry for it.
+    /// Empty by default. The former migrations from schema 14 or earlier left it empty;
+    /// those snapshots now refuse. An animal is neural only because something explicitly
+    /// inserted an entry for it.
     #[serde(default)]
     pub neural: NeuralState,
     /// Ecology v1's pools and counters (`crate::fields::EcologyV1State`,

@@ -1,5 +1,5 @@
 //! **Packs** (roster R3, `design/handoffs/voxel-roster-2026-10-01.md` Brief R3;
-//! predation-and-flight §2.10, §2.14; organism-large-animals §5): the chorister's den,
+//! predation-and-flight §2.10, §2.14; organism-large-animals §5): the Veilhound's den,
 //! breeder, pups, provisioning, territory and its scripted pack tactic, plus the
 //! lanternjaw's carcass yield (Fable's decision on the test author's open point).
 //!

@@ -165,7 +165,7 @@ pub fn rolled(world: &World, dx: i64, dz: i64) -> World {
         for i in 0..c.cells() {
             let j = (i / plane) * plane + to_col(i % plane);
             material[j] = world.material[i];
-            w.free[j] = world.free[i];
+            w.free.set(j, world.free[i]);
         }
     }
     let (fx, fz) = (&world.pipe_flow.x, &world.pipe_flow.z);

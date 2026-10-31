@@ -6,7 +6,7 @@
 //! in log space by CMA-ES ([`crate::es::cma`]). Each candidate is first **screened**
 //! ([`super::screen`]): one whose R, S or F falls outside the bands takes a fixed penalty
 //! without a run. The rest are scored on **freshly founded** worlds — the `--world` (the
-//! training preset by default), coarse water — run for a horizon with the brains held at
+//! training preset by default), live water by default — run for a horizon with the brains held at
 //! fixed centres (a lineage given none runs its heuristic), and the score is a
 //! [`penalty`]: zero inside the band, growing with the normalised distance outside it.
 //!

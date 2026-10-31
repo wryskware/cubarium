@@ -1,6 +1,6 @@
-//! Turning a [`FloraView`]'s stands into voxels the presenter can draw, and the six
-//! species' palettes — five of which are decided and one of which, the glowcap's, is
-//! explicitly **interim** (see `GLOWCAP_INTERIM_CAP_SRGB`).
+//! Turning a [`FloraView`]'s stands into voxels the presenter can draw, with baked models
+//! when supplied and procedural glyph palettes otherwise. The glowcap glyph's palette
+//! is explicitly **interim** (see `GLOWCAP_INTERIM_CAP_SRGB`).
 //!
 //! # Why an occupancy grid and not a sprite list
 //!
@@ -13,14 +13,14 @@
 //! decompose the stand into voxels and let each voxel be drawn at the point where a solid
 //! block at *its own* `(x, y, z)` would be drawn.
 //!
-//! So this module builds, once per frame, a sparse-in-spirit dense grid of
+//! So this module builds, once per frame, a sparse grid of
 //! [`Part`] over the world's `(z, x, y)` — the same indexing the roof map uses — and the
 //! presenter reads it per voxel inside its one traversal. Nearer terrain then hides a
 //! trunk because the nearer slab paints later; the trunk hides farther terrain because
 //! its own slab paints later than that one; and water in the trunk's own cell blends over
 //! it because, within a cell, the plant is stamped before the water.
 //!
-//! # The geometry
+//! # The procedural glyph geometry
 //!
 //! A stand on support `(x, y, z)` rises `H = round(crown_height(W))` voxels above the
 //! support's top face: a **trunk** in cells `y + 1 ..= y + H − 1` of the support's own

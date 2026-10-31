@@ -86,7 +86,7 @@ tests: `tests/test_needs.py`.
 
 | Need | How labd sees it | When it can't, the spec writes |
 | --- | --- | --- |
-| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds what `lab bootstrap` installed under its root | `needs = ["nextest"]` |
+| a tool | `cargo nextest` in argv (a `bash -c` string too); hosts list `tools` in `config/lab/hosts.toml`, and a remote host's probe adds labd's installed Rust toolchains and the host's available nextest | `needs = ["nextest"]` |
 | the desktop's rust | a build or cargo-test task, an argv that runs `cargo`, or any nextest task, off the desktop: labd's own `rust-<desktop rustc>` under the host's root (Toolchain below) | `needs = ["rust"]` |
 | local files | `local_only`, `hidden`, a literal `cwd`, argv (or `-c` code) naming local paths `files` doesn't stage, or cargo run in the checkout (command kind) | `local_only = true` |
 | repo content | remote `cargo-test` runs from the commit's source archive, which ships `assets/atelier` (`kinds/build.py`) | — |
@@ -361,7 +361,7 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
 - **Opting out.** `gpu = false` on a spec keeps it and all its tasks unflagged; the spec records the
   signals it overrode (`_gpu`, event `gpu-opt-out`). A flagged job whose `hosts` have no GPU slot is
   refused at submit.
-- **Exclusive GPU tasks by default**, with opt-in sharing on the 5090 as below.
+- **Exclusive GPU tasks by default on the 5090 and 5080**, with opt-in sharing on the 5090 as below; the 3070 always shares by budget.
 - **A GPU fault stops GPU work.** Every tick labd reads the local kernel log for `NVRM: Xid`
   (`journalctl -k -f -n 0`, the desktop's working source since `/dev/kmsg` is closed by
   `kernel.dmesg_restrict`; `/dev/kmsg` is the fallback; `[lab] gpu_watch` = auto | journal | kmsg |
@@ -369,15 +369,17 @@ GPU work, and the desktop froze. None of those jobs had said `gpu = true`.
   (60) and reported as `gpu-watch-unavailable`), and each running local GPU task's stdout, stderr
   and top-level `{out}/*.log` (only what was written since the task started) for device loss
   (`Device is lost`, `device lost`, `VK_ERROR_DEVICE_LOST`, `DeviceLost`). On the first one labd
-  stops every GPU task on that host, frozen and paused ones included (SIGTERM to the whole unit,
+  stops every GPU task on the affected lane, frozen and paused ones included (SIGTERM to the whole unit,
   SIGKILL after `[lab] gpu_stop_grace_s` (10)); they end `failed` with the fault in their reason and
-  their jobs react as to any failed task. It then holds the host's GPU lane closed: no GPU task
-  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). CPU tasks keep running.
+  their jobs react as to any failed task. It then holds that GPU lane closed: no GPU task
+  starts there (they wait as `GPU lane held on HOST ...; lab gpu resume`). An Xid without a recognized
+  PCI bus holds all the host's lanes. CPU tasks and unaffected GPU lanes keep running.
   Events: `gpu-fault` (wakes `lab wait --any-new`), `gpu-task-stopped`, `gpu-resumed`. Later fault
   lines only count as repeats on the hold.
 - **The hold survives a labd restart** (kv `gpu-hold` in the store). `lab gpu status` shows the
   watch, each GPU host, a hold's time, source, log line, stopped tasks and repeats; `lab status`
-  prints a `gpu: HELD` line. `lab gpu resume [HOST]` reopens the lane (every held host by default).
+  prints a `gpu: HELD` line. `lab gpu resume [LANE]` reopens the lane (every held lane by default);
+  lane names are `desktop-5090`, `desktop-5080` and `eidolon-3070` (`desktop` also selects the 5090).
 
 For work that does not need clean timing, set `gpu = true` (or `"5090"`),
 `gpu_share = true` and a positive finite `vram_gb` peak in GiB per task. Shared tasks stack

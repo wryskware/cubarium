@@ -906,14 +906,14 @@ pub fn load_water_why(
         state.schema
     );
     let mut w = terrain.clone();
-    w.free = vec![0.0; n];
+    w.free.replace(vec![0.0; n]);
     for (i, f) in state.free {
         let i = i as usize;
         ensure!(
             i < n && f.is_finite() && f > 0.0 && !w.material[i].is_solid(),
             "water.bin holds free water outside the void"
         );
-        w.free[i] = f;
+        w.free.set(i, f);
     }
     w.soil = state.soil;
     w.pipe_flow = state.pipe_flow;

@@ -9,13 +9,13 @@
 //! Two measurements, each reported as a median and a p95 over its samples:
 //!
 //! A four-core render is deliberately *not* measured here. Parallel rendering arrives
-//! with FW-3's deterministic row-band hook; `Canvas` exposes no band today and
+//! through `Canvas`'s deterministic row-band hook, but this bench uses the serial path and
 //! `ArtPresenter::draw` takes `&mut self`, so anything this bench could time would be a
 //! benchmark-only arrangement that the run loop will never execute. The plan's four-core
 //! column stays pending an FW-3 rerun.
 //!
 //! * **(a) render + encode, one thread** — exactly what `Step::Render` does in the run
-//!   loop (`runner/mod.rs:774-800`): `presenter.draw(view, f, &mut canvas)` followed by
+//!   loop (`runner/mod.rs`): `presenter.draw(view, f, &mut canvas)` followed by
 //!   `canvas.encode(&mut frame)`. The two halves are also reported separately, because
 //!   FW-3 needs to know which half a row-band split would actually shorten.
 //! * **(b) one world tick** — `World::step` alone, and then the whole non-headless tick

@@ -12,14 +12,15 @@
 //! 4. **Light**, from one snapshot of every stand's pre-tick crown: nothing a stand
 //!    grows this tick shades anything this tick.
 //! 5. **Water.** Every stand's demand per voxel is collected first; then each voxel
-//!    issues exactly **one** `Command::WithdrawPore` for the total and the accepted
+//!    contributes exactly **one** entry to `World::withdraw_pores` and the accepted
 //!    volume is split among its demanders proportional to demand. `μ` for income is the
 //!    one read taken before any withdrawal: a stand that got less than it asked for does
 //!    not get a second read. The root box's **saturated fraction** comes off the same
 //!    one read, for step 6's aeration stress. On the overlapped tick
 //!    ([`crate::Flora::step_planned`]) the withdrawals are planned against a read copy and
-//!    applied at the barrier ([`crate::Flora::settle_drink`]), each bounded by what the
-//!    cell still holds after the same tick's water; the shortfall comes off the
+//!    applied at the barrier ([`crate::Flora::settle_drink`]), each bounded by the
+//!    cell's drinkable share after the same tick's water; the core draws from its shared
+//!    soil bucket (or the aquifer for saturated rows). The shortfall comes off the
 //!    observational `water_m3` / `drank_m3` of whoever asked.
 //! 5b. **Substrate**, for the saprotrophs only, and on the same shape as the water: every
 //!    saprotroph's demand on every dead-wood pool of its **mycelium box** is collected
@@ -38,17 +39,21 @@
 //!    dead wood and carrion respire their organic matter out of the system and release
 //!    their mineral to the site's pool at the same fraction; each pool's energy leaves as
 //!    heat at its own current density.
-//!    Then, once per simulated second, **glassfilm** (`film.rs`): growth from light on
+//!    Then, on steps crossing whole simulated seconds, **glassfilm** (`film.rs`), with
+//!    one update covering those seconds: growth from light on
 //!    the site's mineral, upkeep, death to the site's own litter where dry or too deep,
 //!    and spread to less-filmed wet neighbours. Its sky and canopy are read in step 4.
 //! 8. **The seed bank** (`seeds.rs`). A bank holds **whole seeds**, and a banked site is
 //!    tested only on its own slow, staggered check (every 30 s) and on the tick a shower
 //!    ends: a lottery among the species with at least one seed that pass the predicate,
-//!    weighted by seeds, and the winner spends one. This runs *after* the deaths of step
-//!    6, so a gap opened this tick is filled at its site's next check. The same check
+//!    weighted by seeds. By default the winner arms the site and spends one seed at
+//!    the next check if it still passes; `sprout_after_arming = false` sprouts at once.
+//!    This runs *after* the deaths of step 6, so a gap opened this tick can be recruited
+//!    into at the site's later checks. The same check
 //!    then kills whole seeds by attrition (to litter) and sends a bin past its species'
 //!    `seed_max_age_s` to litter whole.
-//! 9. **Propagules** (§4.8, `seeds.rs`), from one snapshot of donors and recipients. A
+//! 9. **Propagules** (§4.8, `seeds.rs`): read-only targets are planned in parallel, then
+//!    donors commit in order; substrate-sensitive targets are read during that sweep. A
 //!    whole package is either a **runner** daughter on a free neighbouring face (the
 //!    species' `clonal_share`) or one seed, landed by the species' [`crate::Dispersal`]
 //!    mode into the arrival bin whose window covers this tick.
@@ -64,7 +69,7 @@
 //! read side, so on a plant tick the animals sense the stands as the previous step left
 //! them, less what this step's prep removed.
 //!
-//! Dropped from v1 by the brief: fruit (3c), downhill transport of litter (3f) and
+//! Still absent: downhill transport of litter (3f) and
 //! nutrient diffusion (3g).
 //!
 //! # Transfers, which happen between ticks
@@ -85,7 +90,7 @@
 //! decomposition step of half the old stock, releases `1.0 · 0.5/2.0` = **0.25 of mineral
 //! immediately**. That is the inherited well-mixed-pool rule, it conserves every currency
 //! exactly, and it is pinned by
-//! `tests/glowcap.rs::decomposition_delays_organic_matter_and_not_the_mineral_of_a_mixed_pool`
+//! `tests/it/glowcap.rs::decomposition_delays_organic_matter_and_not_the_mineral_of_a_mixed_pool`
 //! rather than changed.
 //!
 //! Dead wood keeps its energy, per §5: `e_v` per unit of it goes into
@@ -2133,10 +2138,11 @@ impl std::fmt::Debug for DrinkPlan {
 }
 
 impl DrinkPlan {
-    /// The world's half: one `WithdrawPore` per planned voxel, in ascending voxel order —
-    /// the order the chained tick withdraws in — each bounded by what the cell holds above
-    /// its wilting point **now**. Books the world's `transpiration_out` (and, under a
-    /// closed budget, the atmosphere) as each command does, and keeps every receipt for
+    /// The world's half: one batched withdrawal, with entries in ascending voxel order —
+    /// the order the chained tick withdraws in — each bounded by the cell's drinkable
+    /// share **now**, drawn from its shared soil bucket or the saturated row's aquifer.
+    /// Books the world's `transpiration_out` (and, under a closed budget, the atmosphere)
+    /// once for the batch, and keeps every receipt for
     /// [`crate::Flora::finish_drink`]. Touches no plant.
     pub fn withdraw(&mut self, world: &mut World) {
         let DrinkScratch {

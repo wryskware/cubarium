@@ -1,21 +1,14 @@
-//! Turning a [`FaunaView`]'s animals into voxels the presenter can draw — and, until the
-//! art direction says otherwise, the **interim glyph** it draws them as.
+//! Turning a [`FaunaView`]'s animals into voxels the presenter can draw, from baked
+//! models when supplied or procedural glyphs as a fallback.
 //!
-//! # The interim glyph, and why it is interim
+//! # Models, glyphs and poses
 //!
-//! A frondgrazer is a 2×1×2 block of voxels in one placeholder colour, standing on the
-//! support face the model says it stands on. That is the round's brief
-//! (`design/handoffs/voxel-round5bc-consumers-briefs-2026-09-17.md`): **the look of the
-//! voxel world is Wrysk's own art-direction thread**, the agent-made consumer study at
-//! 68a8215 is paused and not canon, and nothing here proposes a shape or a palette for a
-//! consumer. When `design/voxel-art-direction.md` lands, a follow-up package replaces this
-//! module's geometry and its one colour with what that document specifies; everything else
-//! — the grid, the part/style path, the presenter hook, the GPU part id — stays.
+//! [`model_cells`] selects baked geometry for the animal's founder and growth stage;
+//! without a model, [`cells_of_local`] builds its glyph on the support face. The grid,
+//! part/style path and presenter hook serve both.
 //!
-//! So this file deliberately holds no articulation, no facing, no legs, no animation and
-//! no sub-tick motion. An animal is on one face per tick
-//! (`cubarium_voxel_fauna::step`), and how a body moves between faces is the art thread's
-//! question, with `pace-in-body-lengths` applying to it then.
+//! Heading places the body, and sleep, idle and hunker poses ease between ticks.
+//! [`Animals::advance_poses`] also tracks feeding aim and meal flashes.
 //!
 //! # Why an occupancy grid, again
 //!

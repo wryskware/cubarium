@@ -3,17 +3,18 @@
 //! The loop owns nothing the world needs: it advances `World::step`, hands encoded
 //! snapshots to the checkpoint worker, appends telemetry and (when
 //! `capacity.field_dump_seconds` asks for them) field dumps, and — unless headless —
-//! turns each published [`RenderView`] into one `Canvas::encode` per rendered frame.
+//! turns each published [`RenderView`] into one `Canvas::encode` per CPU-rendered frame
+//! or passes it to the GPU sink.
 //! Wall time enters only through [`crate::clock::Clock`].
 //!
 //! Stopping. A clean stop — the simulated `--seconds` limit, the preview window being
-//! closed, or the shared stop flag being set — always writes a final snapshot before the
+//! closed, or the shared stop flag being set — queues a final snapshot before the
 //! process exits. The binary sets that flag from a SIGINT handler (see [`crate::run`]),
 //! so Ctrl-C leaves the loop between ticks and takes the ordinary shutdown path. The
 //! flag is only ever read here, once per loop iteration; the loop never blocks for long
 //! enough to make the latency visible. A stop that is *not* clean (a second Ctrl-C,
-//! `SIGKILL`, power loss) still loses at most `capacity.checkpoint_seconds` of simulated
-//! time, because every snapshot is written atomically.
+//! `SIGKILL`, power loss) recovers from the newest valid checkpoint; write failures or a
+//! worker falling behind can lose more than `capacity.checkpoint_seconds` of simulated time.
 
 use cubarium_surface::{Scale, Topology};
 use std::path::{Path, PathBuf};

@@ -7,8 +7,8 @@
 //! inbound room reserved.
 //!
 //! **Assignment is one serial pass at the start of the boundary**, before any plan. Idle
-//! colonists go in id order; each takes the nearest open work by route distance that it can
-//! reach, found by one bounded search outward from it (`work_search_steps`, over the
+//! colonists go in id order; each considers reachable open work nearest first by route
+//! distance, taking the first offer it accepts, found by one bounded search outward from it (`work_search_steps`, over the
 //! designations' chunk index and the loose items), never a field per candidate. Ties go to the
 //! lower designation (or item) id. What it reserves is written as it goes, so a later colonist
 //! sees it; the result is frozen and the per-body plans read it. Only kinds whose module is
@@ -136,7 +136,8 @@ pub struct Assigned {
 }
 
 /// **The assignment pass** (module note): `seats` (id order) whose job is idle and who may work
-/// (standing, not fleeing, not asleep) each take their nearest reachable candidate; their new
+/// (standing, not fleeing, not asleep) consider reachable candidates nearest first and take
+/// the first offer they accept; their new
 /// job is written into `seats` (the boundary writes it to the component). The claims and
 /// reservations go into `state` as it goes.
 pub(crate) fn run(f: &Ctx<'_>, state: &mut ColonyState, routes: &mut RouteCache, seats: &mut [Seat]) -> Assigned {

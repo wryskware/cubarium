@@ -4,7 +4,7 @@
 //! hunter of small ground prey, like a scorpion or a centipede. It replaces the P1 ambush's
 //! crown seeking while the world's [`HuntConfig::patrol`] is on, over the lanternjaw's
 //! heuristic only ([`crate::LanternjawPatrol`]), as the pack tactic does over the
-//! chorister's. Its numbers are [`HuntConfig`]'s, every one a plausible start, untuned.
+//! Veilhound's. Its numbers are [`HuntConfig`]'s, every one a plausible start, untuned.
 //!
 //! Each controller sample of a hungry lanternjaw (eating latch on):
 //!

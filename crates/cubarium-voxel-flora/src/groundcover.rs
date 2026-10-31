@@ -55,13 +55,14 @@
 //!   rock-supported cushion thus drinks from the soil pocket beside it and from nothing on
 //!   bare rock; cover beside a wet pocket reads it at its weight. `μ` is the species' ramp of
 //!   the weighted mean available water; the waterlogged share is the weighted share of
-//!   reached buckets at `saturated_pore`; the demand `transpiration · P · μ` is shared over
+//!   reached soil cells at `saturated_pore`; the demand `transpiration · P · μ` is shared over
 //!   the reached cells by weight times drinkable water and joins the stands' and vines'
 //!   per-voxel split (one withdrawal per voxel, proportional shares).
 //! - **Light** from the **individual** crowns only (`step::light_per_stand`): the sky over
 //!   the face times every taller foliage layer of every stand over it, read at the species'
 //!   own layer bands for its per-face base. Cells do not shade each other or themselves (a
-//!   stand never shades itself either), and the field shades nothing in this slice.
+//!   stand never shades itself either). The field shades individual stands on its own
+//!   face (`step::light_per_stand`, GROUNDCOVER-2).
 //! - **Growth**, after the stands' own: a stand's budget per stock — aeration stress,
 //!   curing and dormancy (`cure_step`, per species per cell), income
 //!   (`photosynthesis` on lit foliage, `μ`, aeration and Monod, capped by the pool's draw

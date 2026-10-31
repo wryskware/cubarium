@@ -2,13 +2,14 @@
 //! film on shallow submerged ground, the fourth pool on [`Ground`] (`film`,
 //! `film_mineral`, `film_energy`).
 //!
-//! It steps once per simulated second ([`FILM_EVERY`] flora ticks, `dt` scaled), after
+//! It updates after each plant step that crosses a simulated second ([`FILM_EVERY`]
+//! flora ticks), with `dt` covering all crossed seconds, after
 //! decomposition, so what dies to litter this tick decomposes from the next. Per site
 //! holding film, from the film it held when the step began:
 //!
 //! - **Eligible** while the standing water over its support face is at least
 //!   `film_wet_min_depth_m` (and above 0) and at most `film_max_depth_m`. Shallower water
-//!   is a **residue** and the site is dry: what a drained shower or a stopped film leaves
+//!   is a **residue** and the site is dry unless land-wet: what a drained shower or a stopped film leaves
 //!   on a ledge, below the depth the water solver still spreads, often under an overhang
 //!   where evaporation never reaches it, so without the threshold such a ledge would read
 //!   wet forever.
@@ -29,7 +30,7 @@
 //!   sites rather than keeping an exponential sliver.
 //! - **Land-wet ground** (SNAIL-FIX, [`FilmWet::Land`]): a face with no more than a residue
 //!   over it whose pore fill is at least `film_land_moisture_min` grows film at
-//!   `film_land_growth_per_s · sky light · film · (1 − film / K_land)`,
+//!   `film_land_growth_per_s · s(sky light × daylight) · film · (1 − film / K_land)`,
 //!   `K_land = film_land_capacity_per_m2 · cell area`; film above `K_land` there dies back
 //!   at `film_dry_death_per_s` to litter; it gives and receives spread (receiving up to
 //!   `K_land`). Drier than that it is a dry site. Film is a pool, not a cover slot.

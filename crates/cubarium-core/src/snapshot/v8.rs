@@ -6,15 +6,11 @@
 //! fields in this order, so editing it silently misreads every live snapshot the care builds
 //! wrote.
 //!
-//! It has the same two jobs [`super::v7`] has:
-//!
-//! 1. [`decode_snapshot`](super::decode_snapshot) reads a schema 8 payload into it and
-//!    converts to the current [`WorldState`] with `energy_correction =
-//!    EnergyCorrection::default()` — zero, because the low-order bits that world's raw
-//!    counters already lost cannot be recovered from a snapshot (`crate::accounting`).
-//! 2. [`project`] goes the other way, dropping only `energy_correction`, so a world that was
-//!    migrated from schema 8 and stepped forward re-encodes to exactly the bytes the
-//!    pre-correction build would have written, `care` included.
+//! [`project`] retains the pre-correction outer field list for projection checks,
+//! dropping all later extensions. It reuses the live config and other nested types,
+//! except the frozen care shape. Nonstandard active care doses and enabled or pending
+//! quiet pauses do not project. [`decode_snapshot`](super::decode_snapshot) refuses
+//! schema 8; it no longer migrates this mirror.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,9 +57,9 @@ pub struct WorldStateV8 {
     pub care: CareStateV1,
 }
 
-/// The schema 8 projection of a current state: every field but `energy_correction` — or
-/// `None` when the world's active shower carries a nonstandard dose, which this shape cannot
-/// represent and must not silently drop (`super::care_v1::project`).
+/// The schema 8 outer fields of a current state, omitting every later extension — or
+/// `None` for enabled or pending quiet pauses or a nonstandard active shower dose
+/// (`super::care_v1::project`). The config and other non-care nested types stay live.
 pub fn project(state: &WorldState) -> Option<WorldStateV8> {
     // An enabled ordinary quiet policy, or a held pause, has no image in a shape that predates
     // the extension: dropping a live timer would make two behaviourally different worlds compare

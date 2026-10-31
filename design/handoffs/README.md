@@ -4,6 +4,8 @@ last_reviewed: 2026-09-22
 decision_refs: []
 ---
 
+> Later: this September task index predates the Godot app, colony systems and enabled sleeping water; see ../../README.md.
+
 # Handoffs and progress
 
 The current task index, not a design decision. Read the repository instructions,

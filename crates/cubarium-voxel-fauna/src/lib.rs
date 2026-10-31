@@ -1,9 +1,9 @@
-//! Consumers on the voxel strip: the founder lineages — the littershredder, the
-//! frondgrazer (the browser) and the lanternjaw — living as [`Animal`]s beside a
+//! Consumers on the voxel strip: the founder lineages, including the littershredder,
+//! frondgrazer (the browser) and lanternjaw, living as [`Animal`]s beside a
 //! [`cubarium_voxel_flora::Flora`] on a [`cubarium_voxel::World`].
 //!
-//! This crate never draws, never reads the clock and never touches the world's stores: it
-//! reads the world through [`cubarium_voxel::VoxelView`] (support faces, heights, water
+//! This crate never draws and never touches the world's stores: it reads the simulated
+//! clock and the world through [`cubarium_voxel::VoxelView`] (support faces, heights, water
 //! depth, the `x` wrap) and changes the plant layer only through its bounded transfers
 //! ([`cubarium_voxel_flora::Flora::take_foliage_in_layers`], `take_litter`,
 //! `take_carrion` and [`cubarium_voxel_flora::Flora::deposit`]).
@@ -15,8 +15,8 @@
 //!
 //! A body carries a [`Founder`] marker that selects its physiology
 //! ([`FounderPhysiology`], looked up through [`effective_config`]) and its controller: a
-//! [`Controller`] is sampled at the tick's controller stage ([`step`]'s order), its three
-//! bounded actions are held, and the body resolves paid heading motion, contact and taste
+//! [`Controller`] is sampled at the tick's controller stage ([`step`]'s order), its local
+//! and body actions are held, and the body resolves paid heading motion, contact and taste
 //! receptors and local feeding through real transfers — [`body`]'s and [`controller`]'s
 //! docs carry the rules. A founder with no controller installed rests.
 
@@ -423,7 +423,6 @@ pub enum ConeHit {
     Body,
     /// **A bloom** (F1, predation-and-flight §3.6): nectar that can be taken — a
     /// latticevine face in flower, a bloomcrown core with nectar. A flyer's fan class.
-    // F1 stub: declared; no ray reports it yet.
     Bloom,
 }
 
@@ -1727,8 +1726,8 @@ pub struct SeedVoid {
     pub organic: f64,
     pub source: Site,
     pub landed: Site,
-    /// Whether the plant layer banked the seeds (a lanternberry's into the seed bank); a
-    /// latticevine's are voided to litter, lost (no path founds a vine from a seed yet).
+    /// Whether the plant layer banked the seeds in the stand or vine seed bank;
+    /// a rejected deposit goes to litter instead.
     pub banked: bool,
 }
 
@@ -3689,27 +3688,24 @@ pub struct FaunaLedger {
     pub eaten_organic_in: f64,
     pub eaten_mineral_in: f64,
     pub eaten_energy_in: f64,
-    /// Organic matter respired: maintenance, the undigested fraction of a bite, the
-    /// founder's paid motor respiration, and anything assimilated that a full body and a
-    /// full reserve could not hold. Mineral never crosses this boundary.
+    /// Organic matter respired: upkeep, motor work, digestion overflow, failed gestation,
+    /// hunts, healing and provisioning loss. Undigested food goes to the gut instead.
+    /// Mineral never crosses this boundary.
     ///
-    /// The four split counters below sum to this **to the bit** — every booking adds the
-    /// same addend to the total and to one split at the same point — so a driver reads
-    /// an interval's or an episode's upkeep, motor, digestion and failed-gestation
-    /// charges apart without a second ledger. The ES pilot's score needs the motor term
-    /// apart from upkeep (`design/voxel-senses-phase1-tests.md` §2).
+    /// Upkeep, motor, digestion, failed gestation, hunts and healing have split counters.
+    /// Provisioning loss is included only in this total and the provisioning readouts,
+    /// so the respiration splits alone do not sum to the total.
     pub respired_out: f64,
     /// The `respired_out` share that was basal upkeep.
     pub respired_maintenance_out: f64,
     /// The `respired_out` share that was the founder's paid motion.
     pub respired_motor_out: f64,
-    /// The `respired_out` share that was digestion: the undigested fraction of a bite and
-    /// assimilated matter neither the body nor the reserve could hold.
+    /// The `respired_out` share that was digestion: absorbed matter that overflows the
+    /// reserve, or that mineral cannot fund as tissue and the fuel store cannot hold.
     pub respired_digestion_out: f64,
     /// The `respired_out` share that was an **interrupted gestation**:
     /// `gestation_loss_fraction` of the escrow of a parent that could not pay its next
-    /// instalment or died carrying one. The fourth split, and the only one that is not
-    /// something a living body spent on itself.
+    /// instalment or died carrying one.
     pub respired_gestation_out: f64,
     /// The energy that left with it, at the density of the stock it left.
     pub heat_out: f64,
@@ -4022,8 +4018,8 @@ pub struct FaunaLedger {
     /// Stem and vine climbs started.
     #[serde(default)]
     pub climbs: u64,
-    /// Gut seeds voided, organic, by source (`[stand, latticevine]`), and the voids. A
-    /// latticevine's seeds are voided to litter (lost: no seed path founds a vine yet).
+    /// Gut seeds voided, organic, by source (`[stand, latticevine]`), and the voids.
+    /// Both sources use their seed banks, falling back to litter if a deposit is rejected.
     #[serde(default)]
     pub seeds_voided_by_source: [f64; 2],
     #[serde(default)]
@@ -4610,8 +4606,8 @@ impl<'a> FaunaView<'a> {
         self.animals.iter().filter(move |a| a.site == site)
     }
 
-    /// Organic matter this layer holds: every animal's structure and reserve, the
-    /// escrowed offspring inside gestating parents, and the eggs standing in the world.
+    /// Organic matter this layer holds: every animal's full stored inventory (including
+    /// escrow), the standing clutches, and the larva field including its ready pools.
     /// This is the stock the ledger's `expected_organic` is checked against, so every
     /// package the layer owns has to be in it or a paid offspring would read as matter
     /// created or destroyed.
@@ -4621,14 +4617,14 @@ impl<'a> FaunaView<'a> {
             + self.larvae.organic()
     }
 
-    /// Mineral in every animal's tissue, its escrow and every standing clutch.
+    /// Mineral in every animal's full stored inventory, every clutch and the larva field.
     pub fn mineral(&self) -> f64 {
         self.animals.iter().map(Animal::stored_mineral).sum::<f64>()
             + self.clutches.iter().map(|c| c.mineral).sum::<f64>()
             + self.larvae.mineral()
     }
 
-    /// Energy in every animal's tissue, its escrow and every standing clutch.
+    /// Energy in every animal's full stored inventory, every clutch and the larva field.
     pub fn energy(&self) -> f64 {
         self.animals.iter().map(Animal::stored_energy).sum::<f64>()
             + self.clutches.iter().map(|c| c.energy).sum::<f64>()
@@ -8839,7 +8835,7 @@ impl FaunaLedger {
 
     /// The one place a departure's cause is counted, so the totals and the per-lineage
     /// split cannot drift: the same body books the same addend into both at the same
-    /// point, exactly as [`FaunaLedger::respired_out`]'s three splits do.
+    /// point.
     pub(crate) fn book_departure(&mut self, a: &Animal, cause: Departure) {
         self.deaths_by_cause[cause.index()] += 1;
         if let Some(founder) = a.founder {

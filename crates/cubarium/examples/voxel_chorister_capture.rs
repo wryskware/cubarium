@@ -1,4 +1,4 @@
-//! `voxel_chorister_capture`: a chorister pack in the live world (roster R3), headless GPU
+//! `voxel_chorister_capture`: a Veilhound pack in the live world (roster R3), headless GPU
 //! stills.
 //!
 //! ```text

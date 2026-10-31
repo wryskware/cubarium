@@ -1,7 +1,7 @@
 //! **Meadow levers** (`design/webmodel/meadow.md`): candidate mechanisms that could give the
 //! grass a lasting share of the drained ground while the woody species still spread. Each
-//! is a **scenario lever of the model, not a sim knob**: the sim has none of them today
-//! (the doc cites what it has instead). Every lever is off at its default, so a model built
+//! is a **scenario lever of the model, not a sim knob**; `contest=sim` approximates the
+//! sim's coexistence rule described below. Every lever is off at its default, so a model built
 //! with [`Meadow::default`] is the calibrated model unchanged.
 //!
 //! - **a. crop** — grazers crop woody seedlings as they graze the sward: a hazard on each

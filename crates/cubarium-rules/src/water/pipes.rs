@@ -21,14 +21,17 @@
 //! With `z_f` the face's sill (the higher of the two floors), each side's surface clamped up
 //! to it (`η' = max(η, z_f)`: water below a sill does not see the face, and a free overfall
 //! sees the sill, not the pool far below), the flow depth `h_f = max(η'_a, η'_b) − z_f`, the
-//! slope `S = (η'_a − η'_b) / Δx` and the bed's Manning roughness `n`:
+//! slope `S = (η'_a − η'_b) / Δx` and the bed's Manning roughness `n`, the update uses
+//! conducting depth `h` after retention and centred discharge `q_θ` (the in-line mean is
+//! `q_line`, [`PipeParams::theta`] sets the weight):
 //!
 //! ```text
-//! q ← (q + g h_f Δt S) / (1 + g Δt n² |q| / h_f^(7/3))
+//! q_θ = θ q + (1 − θ) q_line
+//! q ← (q_θ + g h Δt S) / (1 + g Δt n² |q_θ| / h^(7/3) + d Δt)
 //! ```
 //!
-//! — the local-inertial momentum equation with friction taken semi-implicitly, so friction
-//! can never reverse a flow — plus a linear damping `d Δt` in the denominator that is full in
+//! — the local-inertial momentum equation with flux centring and semi-implicit friction,
+//! using the conducting depth after retention (below). Linear damping `d` is full in
 //! deep water and fades below [`PipeParams::damping_depth`], where friction already rules. `q` then crosses as a volume `q Δx Δt` debited from the column
 //! upstream of it and credited to the one downstream, **the same number on both sides**.
 //! Water reaching a column whose surface stands below the sill enters it **at the sill row**
@@ -54,7 +57,8 @@
 //!
 //! **Steps.** One call is one hydraulic substep of the tick, split into as many pipe steps as
 //! the Courant bound `Δt (|u| + sqrt(g h)) ≤ cfl · Δx` asks, over the fastest face of the last
-//! step and the deepest active column now ([`PipeParams::cfl`], [`PipeParams::max_steps`]).
+//! call and the deepest active column now, capped at [`PipeParams::max_steps`]
+//! ([`PipeParams::cfl`]).
 //!
 //! # Determinism and parallelism
 //!
@@ -262,6 +266,9 @@ pub struct Surface<'a> {
     pub sky: &'a [u32],
     pub qx: &'a mut [f64],
     pub qz: &'a mut [f64],
+    /// Where the step marks the cells whose free water it changes ([`super::marks`]);
+    /// [`super::Marks::none`] marks nothing.
+    pub marks: super::Marks<'a>,
 }
 
 /// The per-column buffers the passes hand each other, sized on first use. Nothing here is
@@ -341,8 +348,9 @@ fn east_west(width: usize, c: usize) -> (usize, usize) {
 /// **One hydraulic substep of the pipes**, `dt` seconds, on `exec`. `speed` is the last
 /// call's [`PipeReport::speed`]. With `sleep` ([`super::sleep`]), a sleeping column takes
 /// part only if it is looked at (`heads`); any column that gives or takes water is marked
-/// (`gave`, `took`; `woke` for a sleeper), so a column with a face still flowing never
-/// counts as at rest.
+/// (`gave`, `took`; `woke` for a sleeper) when the face exceeds its still thresholds
+/// ([`PipeParams::still_head`], [`PipeParams::still_speed`], [`PipeParams::still_wake`]).
+/// Flow over a still face can count as at rest.
 pub fn step(
     exec: &Exec<'_>,
     s: Surface<'_>,
@@ -371,6 +379,7 @@ pub fn step(
         sky,
         qx,
         qz,
+        marks: jm,
         ..
     } = s;
     let mut rep = PipeReport::default();
@@ -391,7 +400,7 @@ pub fn step(
         let fast = faces(exec, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
         rep.speed = rep.speed.max(fast);
         limit(exec, grid, sc, p, sub);
-        apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep);
+        apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep, jm);
     }
     rep
 }
@@ -614,12 +623,18 @@ struct Column<'a, 'f> {
     plane: usize,
     height: usize,
     col: usize,
+    /// The bands of this column's rows the apply wrote ([`super::marks`]).
+    marks: super::Marks<'a>,
+    changed: u32,
 }
 
 impl Column<'_, '_> {
     #[inline]
     fn set(&mut self, y: usize, old: f64, new: f64) {
         self.free.store(y * self.plane + self.col, new);
+        if self.marks.is_on() && new.to_bits() != old.to_bits() {
+            self.changed |= self.marks.rows(y);
+        }
         if (old > 0.0) != (new > 0.0) {
             let word = &mut self.words[y / MASK_ROWS];
             let bit = 1u128 << (y % MASK_ROWS);
@@ -687,6 +702,7 @@ fn apply(
     dt: f64,
     sleep: Option<&mut SleepPass<'_>>,
     rep: &mut PipeReport,
+    jm: super::Marks<'_>,
 ) {
     let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height);
     let k = dt / (p.voxel_m * p.voxel_m);
@@ -792,6 +808,8 @@ fn apply(
                 plane,
                 height,
                 col: c,
+                marks: jm,
+                changed: 0,
             };
             let net = surf - out;
             let tc = if on[c] == 1 { top[c] } else { sky[c] };
@@ -805,6 +823,7 @@ fn apply(
                 left += col.add(row, v);
             }
             delta += col.delta;
+            jm.put(c, col.changed);
             moved += out;
             if left > 0.0 {
                 unplaced.push((c as u32, left));

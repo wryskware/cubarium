@@ -22,12 +22,12 @@ use super::*;
 ///    spend it. A parent that cannot pay an instalment — or that dies carrying one —
 ///    loses `gestation_loss_fraction` of the escrowed organic matter to respiration and
 ///    gets the rest back, mineral included.
-/// 3. **Birth.** At term one newborn is built out of the escrow exactly as the old rule
-///    built one out of the reserve, and `birth_interval_s` of refractory follows.
+/// 3. **Birth.** At term the escrow is split among its `young` newborns, and
+///    `birth_interval_s` of refractory follows.
 /// 4. **Laying** ([`crate::BirthMode::Eggs`]). A whole clutch is paid out of the reserve
 ///    in one tick and left on the face the parent stands on, which must hold litter;
 ///    otherwise nothing happens and nothing is paid. Then the same refractory.
-/// 5. **Incubation.** Eggs pay no upkeep. A clutch whose face is gone or under water
+/// 5. **Incubation.** Ordinary eggs pay no upkeep; dormant eggs pay [`egg_upkeep`]. A clutch whose face is gone or under water
 ///    deeper than the lineage's `drown_depth_m` goes to carrion where it lies; at
 ///    `incubation_s` the rest hatch together into `body_min` juveniles holding what
 ///    their egg had left.

@@ -140,6 +140,12 @@ fn a_torus_and_its_rolled_copy_draw_the_same_picture() {
         let mut core = RenderCore::new(&rig.gpu, &rig.r).expect("default render core");
         let mut these = Vec::new();
         for primary in [Primary::Ray, MESH_4X] {
+            // HAZE-CULL (merge 73aa0470, Wrysk 10-25 "no one can see the difference of 5
+            // pixels") culls fully hazed laps under MSAA too, and MSAA resolves before haze,
+            // so which laps go is anchored to the world's lap grid and moves edge samples
+            // with the roll. This test is about the seam: keep every lap under MSAA, as
+            // before HAZE-CULL; the ray primary keeps the default cull.
+            core.set_cull_haze_laps(!matches!(primary, Primary::Mesh { samples } if samples > 1));
             for v in wrap_views() {
                 let cam = camera(v, shift);
                 these.push(draw(&rig, &mut core, &scene, &cam.view(PIC), look(primary)));

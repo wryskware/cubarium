@@ -41,7 +41,8 @@ Four facts drive the rest:
      it competes with the world-picture packing for cores and locks (RB-UNTANGLE).
    - Those two fixes alone could take the game from 3 to roughly 7–15 ticks/s. They're in flight
      and they belong to cubarium-48.
-2. **Rain doubles the tick.**
+2. **Rain doubles the tick.** (Superseded by §6: natural rain barely costs anything; the bench's
+   "rain" is a 10 cm whole-map flood pulse.)
    - Measured: in game 133 → 260 ms; headless wet vs dry 125 vs 79.
    - **Correction (same night).** Films don't flow. Since WATER-FILM (36f35ea9), a cell standing
      on a floor keeps a retention film against horizontal flow: 2 mm on rock, 4 mm on soil. Only
@@ -61,6 +62,10 @@ Four facts drive the rest:
      That is about 480 decisions a tick.
    - **What the rules cost:** about 40 ms of CPU a tick, so roughly 80 µs per decision (wet,
      field-on arm: glider_fruit 9.3, roam_reflex 6.3, warm 4.3, warm_water 2.5, …).
+   - Correction from the shared-maps plan (`design/fauna-shared-maps-plan-2026-10-31.md` §1):
+     glider_fruit is the **seedporter's** rule (37 bodies, about 1.07 ms a call: a strip scan of
+     about half the world's stands), not the bellwing's. The `warm*` rows are the cache warm-up
+     before the parallel pass, not a warmth search.
    - **What a decision does:** it searches the faces near it for water, shore, food, nests and
      roost spots (`step/controllers.rs`: `water_faces`, `shore_faces`, `roam_faces`,
      `FACE_TRIES`).
@@ -147,8 +152,11 @@ on different costs:
 - **Gain:** senses, rules and windows are about 25–30 of the animals' 36 ms on the current dry
   world. If two-thirds of that becomes map reads, the animals go from 36 to roughly 12–18 ms.
   Refreshing the maps costs about 1–3 ms of CPU per map spread over its clock.
-- **Build:** medium. Do it one rule at a time, starting with the most expensive (glider_fruit,
-  roam_reflex, warm*, water and shore), each checked against today's choices on a saved world.
+- **Build:** medium. Do it one rule at a time, starting with the most expensive, each checked
+  against today's choices on a saved world. The staged plan is
+  `design/fauna-shared-maps-plan-2026-10-31.md`: five maps, −13 to −18 ms wall in total, so the
+  animals go from 38 to about 20–25 ms and the tick from 51 to about 33–38 ms. At that point
+  water sets the tick.
 - **Risk:** low. It's a cache of what the rules already compute. Staleness of a few seconds
   matters for prey and predators, so those keep their live senses.
 - **Fits the rules:** no group blackboard (a map is world state, not shared intent). It shapes
@@ -161,7 +169,8 @@ on different costs:
   their rates (`water.rs:517-544`, `World::set_water_every`).
 - **The idea:** do that on purpose everywhere.
   - Flyers decide every 0.25 s like walkers. Bellwings deciding every tick is about half of all
-    decisions, and glider_fruit is the most expensive rule.
+    decisions. (The most expensive single rule, glider_fruit, is the seedporter's; see the
+    correction in §1.)
   - Soil drainage, the water table and the spring run at 1 Hz with exact elapsed-time rates.
   - Maintenance (upkeep, guts, ageing) runs at 1 Hz.
   - Plants keep their clock or go to about 10 s; their rates are per hour.
@@ -287,9 +296,51 @@ comparable.
   against 15–40 ms for the surface solver (exchange) that every wet surface keeps busy. That is
   why idea 1 pays.
 
-## 6. The probe (submitted 2026-10-31)
+## 6. The probe (ran 2026-10-31)
 
-One labd job, all arms on one host group, on current main: dry vs steady rain, threads
-3 / 6 / 12, flyers at 0.25 s, everyone at 1 s, and the groundcover field on where it can be
-switched on a loaded world. Output: `runs/sim-10x-probe-2026-10-31/run/arms.tsv`. The readings
-go here when it lands.
+- **Job:** labd 1031-045320-sim-10x-probe-46e1, branch `sim-10x-probe` c000f1f8 (never merged).
+- **World:** World 5 (the app save the render bench uses, tick 67,153: 1,090 animals, 151k
+  stands), stepped headless at 10 threads on one L3 group, about 2 sim-min per arm.
+- **Caveat:** the desktop was heavily loaded throughout (load average 23–58 on 32 threads). Read
+  differences under about 10 % as noise. The two base arms bound the drift: 71.0 and 73.8.
+- **Output:** `runs/sim-10x-probe-2026-10-31/run/arms.tsv`.
+
+| arm | ms a tick | fauna | flora | water leg | exchange | sense | reflex |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base dry, 10 threads | 71.0 / 73.8 | 39.5 / 45.1 | 15.6 / 17.0 | 48.1 | 26.1 / 24.9 | 21.3 / 24.4 | 12.1 / 13.7 |
+| steady downpour | 71.5 | 31.3 | 14.0 | 54.8 | 21.5 | 17.1 | 9.2 |
+| the bench's rain pulse | 162.7 (253 → 117) | 97.1 | 12.2 | 139.5 | 101.6 | 66.3 | 41.1 |
+| dry, 6 threads | 65.9 | 35.8 | 15.4 | 44.5 | 23.1 | 19.2 | 10.7 |
+| dry, 3 threads | 87.1 | 35.7 | 18.4 | 66.0 | 37.4 | 19.2 | 10.4 |
+| bellwings decide at 0.25 s | 82.2 | 42.8 | 19.4 | 53.2 | 28.4 | 20.4 | 13.8 |
+| every animal decides at 1 s | 68.5 | 28.6 | 17.2 | 45.1 | 23.6 | 9.9 | 5.0 |
+
+What it says:
+1. **Natural rain costs almost nothing on the tick.** A steady downpour adds about 7 ms to the
+   water leg (48 → 55), and the animals get a little cheaper (fewer abroad). The tick is
+   unchanged, because the plants-and-animals leg (about 55 ms) is the longer one.
+   - **Correction to §1.** "Rain doubles the tick" came from two artefacts of the render bench.
+     - Its rain window is a console `r 2621.44` pulse (`game/tests/render_meter.gd:51-52`): one
+       tick spreads that volume over every sky cell. The world took 411 m³, about 10 cm of
+       standing water on every column at once.
+     - The pulse costs 253 ms a tick at first, easing to 117 ms as the water drains. It also
+       drowned three-quarters of the stands within about 2 sim-min (151k → 39k).
+     - World 5 was saved mid-downpour, so the bench's "dry" window was really raining.
+   - So idea 1 (rain into the ground) is worth about 7 ms of the water leg in real rain, not
+     half the tick. It matters only once the water leg is the long one.
+2. **The water leg is already nearly as long as the bio leg on this world:** 48 ms dry against
+   about 55. After the shared maps (−13 to −18 ms of animal work), water sets the tick. Water's
+   cost is the exchange (about 25 ms dry), which is idea 5's territory (GPU water) more than
+   idea 1's.
+3. **Threads barely help past 6.** Animals cost the same at 3, 6 and 10 threads (35.7, 35.8,
+   39.5–45). Water scales from 3 to 6 threads (66 → 45) and then stops. The host load inflates
+   the 10-thread arms, so a quiet-host re-run should confirm this. Taken at face value, the
+   animal step is bound by its serial parts and barriers, not by cores. More cores buy nothing
+   without idea 4's restructuring (tiles), or without removing serial lanes as FAUNA-MAPS part 1
+   does.
+4. **Bellwings deciding every tick is not a real cost.** At 0.25 s, sense and fauna don't move
+   beyond the noise, and windows fall by about 3 ms. That small-world smoke hint did not hold.
+   The flyer half of idea 3 buys about nothing; keep it only as a knob.
+5. **Every animal deciding 4× less often** (1 s, not approved; a behaviour change) cuts senses
+   about 55 % and the animals' step by about 30 % (40–45 → 29). That is the size of the "decide
+   less often" lever, if it is ever wanted.
