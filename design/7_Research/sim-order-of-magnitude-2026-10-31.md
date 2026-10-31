@@ -344,3 +344,28 @@ What it says:
 5. **Every animal deciding 4× less often** (1 s, not approved; a behaviour change) cuts senses
    about 55 % and the animals' step by about 30 % (40–45 → 29). That is the size of the "decide
    less often" lever, if it is ever wanted.
+6. **Threads on a quieter host (eidolon, 2026-10-31).** World 5, dry. One L3 group of 12 threads;
+   the other group was running census forks (load 15–17). Source:
+   `runs/sim-10x-scaling-2026-10-31/run/scaling.tsv`.
+
+   | threads | tick | animals | sense | reflex | plants | water |
+   |---:|---:|---:|---:|---:|---:|---:|
+   | 2 | 116.1 | 44.2 | 24.4 | 12.3 | 21.8 | 92.6 |
+   | 4 | 83.7 | 45.8 | 24.8 | 12.6 | 17.2 | 60.6 |
+   | 6 | 77.4 | 46.0 | 24.6 | 13.1 | 15.9 | 54.3 |
+   | 12 | 72.9 / 72.3 | 51.2 / 50.7 | 27.1 / 26.9 | 14.4 / 14.3 | 14.2 | 49.0 / 48.4 |
+
+   - **The animals' step does not scale at all, from 2 threads to 12.** It is about 45 ms on 2
+     and about 51 ms on 12.
+     - The thread count does reach it. Its per-body passes run on bevy's compute pool, which
+       `prepare_compute_pool(threads)` sizes (`crates/cubarium-voxel-sim/src/lib.rs:315`), via
+       `par_iter_mut` (`crates/cubarium-voxel-fauna/src/ecs.rs:338`, `:444`).
+     - Senses alone are about 25 ms at every count.
+     - So the animal step is bound by work that runs on one thread, or by something shared,
+       not by cores. Removing the serial lane (shared maps stage 1) was one such part; most of
+       it is still unexplained.
+   - **Water scales to about 4 threads, then flattens** (93 → 61 → 54 → 49).
+   - **Plants scale a little** (22 → 14).
+   - This is the main obstacle to "massively parallelize". Before tiles (idea 4) or GPU water
+     (idea 5), find out why senses and reflexes don't speed up with cores. Per-body rules on a
+     frozen view should be embarrassingly parallel.
