@@ -343,3 +343,7 @@ fn a_dig_across_both_seams_of_a_torus_is_patched_and_draws_a_full_pack() {
     }
     assert!(boxes.iter().all(|b| b.z.end <= c.depth && b.x.end <= c.width), "a box past the world: {boxes:?}");
 }
+
+// Independent change-only pack contracts; kept under the existing CPU test module.
+#[path = "rb_pack.rs"]
+mod rb_pack;
