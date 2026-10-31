@@ -1,13 +1,15 @@
-//! **The view feed**: what a presentation (Godot) draws from, built on the loop's thread
-//! after the ticks of each clock period and handed off without a lock the loop could wait
-//! on.
+//! **The view feed**: what subscribed presentations (such as Godot's legacy mesh view)
+//! draw from, built on the loop's thread after the ticks of each clock period and handed
+//! off without a lock the loop could wait on. With no subscribers it is not built; the
+//! live game renders through a loop hook instead.
 //!
 //! **Terrain and water** come as chunks of [`CHUNK`]³ voxels. A chunk is
 //! `3 · CHUNK³` bytes, three planes one after the other — material, free water, pore
 //! water — each in `x`-fastest, then `y` (up), then `z` (into the depth) order:
 //! `local = (lz · CHUNK + ly) · CHUNK + lx`. Cells past the world's edge (a size that is
 //! not a multiple of [`CHUNK`]) read as air and dry. Material is
-//! [`cubarium_voxel::Material`]'s discriminant (air 0, bedrock 1, rock 2, soil 3); free
+//! [`cubarium_voxel::Material`]'s discriminant (air 0, bedrock 1, rock 2, soil 3, stone
+//! wall 4, door 5, timber wall 6, earth wall 7); free
 //! water is the void fraction full, 0–255, and never 0 for a cell that holds any
 //! (`> WATER_EPSILON`); pore water is the pore fraction full, 0–255.
 //!
@@ -716,7 +718,7 @@ pub struct View {
 
 impl View {
     /// A whole view of the world in hand: every chunk and its frame. What a candidate's
-    /// thumbnail is drawn from.
+    /// legacy mesh thumbnail is drawn from; the Rust renderer reads the candidate directly.
     pub fn whole(world: &World, flora: &Flora, fauna: &Fauna, generation: u64) -> View {
         let mut t = Tracker::new(world, FeedConfig::default());
         t.update_surfaces(world, flora);

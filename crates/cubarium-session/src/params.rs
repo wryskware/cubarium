@@ -43,9 +43,9 @@ pub struct SimParams {
     #[serde(skip_serializing_if = "toml::Table::is_empty")]
     pub fauna: toml::Table,
     /// Worker threads for the in-phase splits of the tick
-    /// (`cubarium_voxel_sim::SimConfig::threads`); `0` means
-    /// [`cubarium_voxel::default_threads`]. Execution only — it reaches no rule, no
-    /// number and no picture. **Placeholder** (`design/backlog.md` §1).
+    /// (`cubarium_voxel_sim::SimConfig::threads`); `0` uses the environment override,
+    /// else the inherited CPU allowance minus the host reserve (at least one worker).
+    /// Execution only — it reaches no rule, no number and no picture.
     pub threads: usize,
     /// **The display's coarse water** ([`cubarium_voxel::World::set_water_every`],
     /// `cubarium_voxel_sim::SimConfig::water_every`): the lateral and groundwater phases
@@ -250,9 +250,8 @@ impl SimParams {
         .map_err(|e| anyhow::anyhow!("the parameter set: {e}"))
     }
 
-    /// The tick schedule's execution settings. `0` threads is "decide for me", and the
-    /// decision is the voxel crate's: `default_threads` is every core the OS reports but
-    /// one, so the thread that presents is not competing with the tick for the last core.
+    /// The tick schedule's execution settings, with one logical CPU reserved. Explicit
+    /// config and environment thread counts win; otherwise at least one worker is used.
     pub fn sim_config(&self) -> SimConfig {
         self.sim_config_with_reserve(1)
     }
