@@ -61,9 +61,15 @@ fn an_adopted_world_draws_what_the_locked_pack_drew() {
             side.wait_sky(Duration::from_millis(20));
         }
     };
+    // RB-UNTANGLE-6: each dig takes the two top cells of plateau columns `x`, `x + 1` (rock
+    // at y 2..=2 + min(x / 2, 4)), opening a pit this camera looks into. Cells inside the
+    // plateau are walled in (or open only to +x, and every ray here runs toward +x): a dig
+    // there draws nothing new on any renderer, and a lost edit would pass unseen.
     let dig = |world: &mut World, x: u32| {
-        set(world, x, 4, 9, Material::Air);
-        set(world, x + 1, 4, 9, Material::Air);
+        let top = 2 + (x / 2).min(4);
+        assert_eq!(top, 2 + ((x + 1) / 2).min(4), "fixture: the dig spans two plateau heights");
+        set(world, x, top, 9, Material::Air);
+        set(world, x + 1, top, 9, Material::Air);
     };
     let pour = |world: &mut World, x: u32| {
         let full = c.voxel_volume() * 2.0;
@@ -569,10 +575,21 @@ fn a_zoom_between_free_frames_rebinds_the_core() {
     let b = main.free_frame(&view, look, SIZE, true).unwrap().rgba;
     let off = differing(&a, &b);
     assert_eq!(off, 0, "after the zoom the free frames differ in {off} px");
-    set(&mut world, 6, 4, 9, Material::Air);
-    set(&mut world, 7, 4, 9, Material::Air);
+    // RB-UNTANGLE-6: the plateau's top cells at x 6..7 (rock at y 2..=5), a pit this camera
+    // looks into. The cells below them are walled in by rock and draw nothing new on any
+    // renderer.
+    set(&mut world, 6, 5, 9, Material::Air);
+    set(&mut world, 7, 5, 9, Material::Air);
     adopt_world(&world, &mut sink, &mut side, &handover);
     stage(&mut main, &world);
+    // A fresh renderer of the dug world, zoomed the same way, shows the dig: an a2 equal to
+    // a below is a lost edit, never an unseen one.
+    let Some(mut fresh) = lit_sink(&c) else { return };
+    stage(&mut fresh, &world);
+    let next = fresh.projected_renderer(&cfg, proj).expect("a zoomed renderer");
+    fresh.replace_renderer(next);
+    let want = fresh.free_frame(&view, look, SIZE, true).unwrap().rgba;
+    assert!(differing(&a, &want) > 0, "fixture: the dig shows nowhere in a fresh renderer's zoomed frame");
     let a2 = loop {
         if let (_, Some(out)) = free_once(&mut sink, &mut flight, &view, look) {
             break out;
