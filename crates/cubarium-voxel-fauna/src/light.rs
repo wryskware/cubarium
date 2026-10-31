@@ -371,6 +371,18 @@ pub struct Beacons {
     /// off. 0 for a glowcap; 1 for a hand-placed (test) beacon.
     scent: Vec<f64>,
     index: Option<BeaconNode>,
+    /// FAUNA-MAPS M2 (PLANT-CLOCK): where the plant layer's change list stood at the last read.
+    /// While the build's key holds and the list reaches back to
+    /// it, a new tick re-reads only the built entries whose stand or vine faces it names: every
+    /// other one is, to the bit, what the last read found.
+    touch: Option<(cubarium_voxel_flora::TouchCursor, usize)>,
+    /// How many of `sources` lead with a [`Source::Stand`] (ascending in `at`, as built).
+    stand_sources: usize,
+    /// Every vine bloom member's `(slot, entry)`, by slot.
+    by_slot: Vec<(u32, u32)>,
+    /// Statistics: ticks read from the change list, and ticks read whole.
+    pub(crate) listed: u64,
+    pub(crate) whole: u64,
 }
 
 /// What a full beacon build read the plant layer under (REFLEX-FIX): while it holds, the
@@ -581,17 +593,62 @@ fn top_layer(fv: &FloraView<'_>, stand: &cubarium_voxel_flora::Stand) -> Option<
 impl Beacons {
     /// Bring the beacons up to the plant layer: nothing within one plant tick and terrain
     /// version; else the live read of the built beacons while the build's key holds, a
-    /// full build when it does not (struct note).
+    /// full build when it does not (struct note). On the plant clock
+    /// ([`crate::maps::MapsConfig::plant_clock`], [`Beacons::refresh_clocked`]).
+    #[cfg(test)]
     pub(crate) fn refresh(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) {
+        self.refresh_clocked(view, fv, nectar_full, true);
+    }
+
+    /// [`Beacons::refresh`], the live read limited to the change list's entries when
+    /// `plant_clock` is on and the list reaches back to the last read (FAUNA-MAPS M2): the
+    /// same beacons, in the same order, at the same shares.
+    pub(crate) fn refresh_clocked(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, plant_clock: bool) {
         let stamp = (fv.tick, view.terrain_version);
         if self.stamp == Some(stamp) {
             return;
         }
         self.stamp = Some(stamp);
         let key = BuildKey::of(view, fv, nectar_full);
-        if self.key == Some(key) && self.live_update(fv, nectar_full) {
+        // The cover read last, too: a view built by hand over another is read whole.
+        let cover_at = fv.cover as *const cubarium_voxel_flora::Cover as usize;
+        let listed = if plant_clock && self.key == Some(key) {
+            self.touch.filter(|t| t.1 == cover_at).and_then(|t| fv.touched_since(t.0))
+        } else {
+            None
+        };
+        let touch = Some((fv.touch_cursor(), cover_at));
+        if let Some(listed) = listed {
+            // FAUNA-MAPS-2 oracle `beacons_patch`: today's whole live read on a copy, against
+            // the listed one.
+            let whole = crate::maps::clock_oracle_on().then(|| {
+                let mut copy = self.clone();
+                let ok = copy.live_update(fv, nectar_full);
+                (ok, copy)
+            });
+            let ok = self.patch_listed(fv, nectar_full, listed);
+            if let Some((was_ok, copy)) = whole {
+                let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                let same = ok == was_ok
+                    && (!ok
+                        || (copy.list == self.list
+                            && bits(&copy.scent) == bits(&self.scent)
+                            && copy.live == self.live
+                            && bits(&copy.built_scent) == bits(&self.built_scent)
+                            && copy.built == self.built));
+                crate::maps::clock_book(crate::maps::ClockOracle::BeaconsPatch, same);
+            }
+            if ok {
+                self.listed += 1;
+                self.touch = touch;
+                return;
+            }
+        } else if self.key == Some(key) && self.live_update(fv, nectar_full) {
+            self.whole += 1;
+            self.touch = touch;
             return;
         }
+        self.touch = touch;
         #[cfg(feature = "profile")]
         let _reader_timer = self.key.is_some_and(|k| k.terrain != key.terrain).then(|| {
             let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::Beacons);
@@ -611,91 +668,170 @@ impl Beacons {
         self.scent = scent.clone();
         self.built = list;
         self.built_scent = scent;
+        self.stand_sources = sources.iter().take_while(|s| matches!(s, Source::Stand { .. })).count();
+        self.by_slot.clear();
+        for (i, s) in sources.iter().enumerate() {
+            if let Source::Bloom { first, len } = *s {
+                // A list built by hand (a test) may carry no members: then no key, no listed read.
+                for &(slot, _) in self.members.get(first as usize..(first + len) as usize).unwrap_or(&[]) {
+                    self.by_slot.push((slot, i as u32));
+                }
+            }
+        }
+        self.by_slot.sort_unstable();
         self.sources = sources;
         self.reindex();
+    }
+
+    /// FAUNA-MAPS M2: [`Beacons::live_update`] over the built entries whose stand or vine
+    /// faces `listed` names (the change list since the last read); every other entry is the
+    /// last read's. `false` (the caller builds afresh) as there.
+    fn patch_listed(&mut self, fv: &FloraView<'_>, nectar_full: f64, listed: cubarium_voxel_flora::TouchedSince<'_>) -> bool {
+        let at_of = |s: &Source| match *s {
+            Source::Stand { at, .. } => at,
+            _ => u32::MAX,
+        };
+        let stands = &self.sources[..self.stand_sources];
+        let mut entries: Vec<u32> = Vec::new();
+        for &si in listed.stands {
+            if let Ok(k) = stands.binary_search_by_key(&si, at_of) {
+                entries.push(k as u32);
+            }
+        }
+        for &slot in listed.faces {
+            let from = self.by_slot.partition_point(|&(s, _)| s < slot);
+            entries.extend(self.by_slot[from..].iter().take_while(|&&(s, _)| s == slot).map(|&(_, i)| i));
+        }
+        if entries.is_empty() {
+            return true;
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        let mut moved = false;
+        let mut changed: Vec<usize> = Vec::new();
+        for &i in &entries {
+            let i = i as usize;
+            let was_live = self.live[i] != u32::MAX;
+            match self.reread(fv, nectar_full, i) {
+                None => return false,
+                Some(false) => {}
+                Some(true) => {
+                    moved |= was_live != (self.live[i] != u32::MAX);
+                    changed.push(i);
+                }
+            }
+        }
+        if moved {
+            self.relist();
+        } else {
+            // Only shares moved: each one's place in `list` holds it.
+            for i in changed {
+                let k = self.live[i] as usize;
+                self.list[k] = self.built[i];
+                self.scent[k] = self.built_scent[i];
+            }
+        }
+        true
+    }
+
+    /// Built entry `i` read again at its source, as [`Beacons::live_update`] reads it: `None`
+    /// when it did other than fall or drop out, else whether it changed (its share, or
+    /// dropping out: `live[i]` is then `u32::MAX`, and `list` wants [`Beacons::relist`]).
+    fn reread(&mut self, fv: &FloraView<'_>, nectar_full: f64, i: usize) -> Option<bool> {
+        let full = nectar_full;
+        let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
+        let was_live = self.live[i] != u32::MAX;
+        // `None`: dropped out; `Some(share)`: live at that share.
+        let now = match self.sources[i] {
+            Source::Fixed => return None,
+            Source::Stand { at, site, species, wood_bits } => {
+                let st = fv.stands.get(at as usize)?;
+                if st.site != site || st.species != species {
+                    return None;
+                }
+                let glowcap = species == Species::Glowcap && st.foliage > 0.0;
+                let q = match self.built[i].kind {
+                    BeaconKind::Flower if st.nectar > 0.0 => Some(share(st.nectar)),
+                    // Emptied, a glowcap with caps would turn into a glowcap beacon.
+                    BeaconKind::Flower if glowcap => return None,
+                    BeaconKind::Flower => None,
+                    // A glowcap with nectar would be a flower.
+                    _ if st.nectar > 0.0 => return None,
+                    _ if glowcap => Some(0.0),
+                    _ => None,
+                };
+                // A live stand whose wood moved: its flower head may have moved.
+                if q.is_some() && st.wood.to_bits() != wood_bits {
+                    return None;
+                }
+                q
+            }
+            Source::Bloom { first, len } => {
+                let mut held = 0.0;
+                for &(slot, face) in &self.members[first as usize..(first + len) as usize] {
+                    let cf = fv.cover.in_slot(slot as usize)?;
+                    // A face that moved, or left flower (only a plant step does that).
+                    if cf.face != face || cf.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                        return None;
+                    }
+                    if cf.in_flower() {
+                        held += cf.nectar;
+                    }
+                }
+                (held > 0.0).then(|| share(held))
+            }
+        };
+        match now {
+            Some(q) => {
+                // Back from empty, or fuller than it was: not a withdrawal.
+                if !was_live || q > self.built_scent[i] {
+                    return None;
+                }
+                if q != self.built_scent[i] {
+                    self.built_scent[i] = q;
+                    if self.built[i].kind == BeaconKind::Flower {
+                        self.built[i].power = q.min(1.0);
+                    }
+                    return Some(true);
+                }
+                Some(false)
+            }
+            None => {
+                if was_live {
+                    self.live[i] = u32::MAX;
+                    return Some(true);
+                }
+                Some(false)
+            }
+        }
+    }
+
+    /// `list` and `scent` again from the live built entries, in built order.
+    fn relist(&mut self) {
+        self.list.clear();
+        self.scent.clear();
+        for i in 0..self.built.len() {
+            if self.live[i] != u32::MAX {
+                self.live[i] = self.list.len() as u32;
+                self.list.push(self.built[i]);
+                self.scent.push(self.built_scent[i]);
+            }
+        }
     }
 
     /// Read every built beacon's nectar and caps at its source, as [`Beacons::build`]
     /// reads them; `false` (the caller builds afresh) when anything did other than fall
     /// or drop out.
     fn live_update(&mut self, fv: &FloraView<'_>, nectar_full: f64) -> bool {
-        let full = nectar_full;
-        let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
         let mut changed = false;
         for i in 0..self.built.len() {
-            let was_live = self.live[i] != u32::MAX;
-            // `None`: dropped out; `Some(share)`: live at that share.
-            let now = match self.sources[i] {
-                Source::Fixed => return false,
-                Source::Stand { at, site, species, wood_bits } => {
-                    let Some(st) = fv.stands.get(at as usize) else { return false };
-                    if st.site != site || st.species != species {
-                        return false;
-                    }
-                    let glowcap = species == Species::Glowcap && st.foliage > 0.0;
-                    let q = match self.built[i].kind {
-                        BeaconKind::Flower if st.nectar > 0.0 => Some(share(st.nectar)),
-                        // Emptied, a glowcap with caps would turn into a glowcap beacon.
-                        BeaconKind::Flower if glowcap => return false,
-                        BeaconKind::Flower => None,
-                        // A glowcap with nectar would be a flower.
-                        _ if st.nectar > 0.0 => return false,
-                        _ if glowcap => Some(0.0),
-                        _ => None,
-                    };
-                    // A live stand whose wood moved: its flower head may have moved.
-                    if q.is_some() && st.wood.to_bits() != wood_bits {
-                        return false;
-                    }
-                    q
-                }
-                Source::Bloom { first, len } => {
-                    let mut held = 0.0;
-                    for &(slot, face) in &self.members[first as usize..(first + len) as usize] {
-                        let Some(cf) = fv.cover.in_slot(slot as usize) else { return false };
-                        // A face that moved, or left flower (only a plant step does that).
-                        if cf.face != face || cf.spur != cubarium_voxel_flora::SpurPhase::Flower {
-                            return false;
-                        }
-                        if cf.in_flower() {
-                            held += cf.nectar;
-                        }
-                    }
-                    (held > 0.0).then(|| share(held))
-                }
-            };
-            match now {
-                Some(q) => {
-                    // Back from empty, or fuller than it was: not a withdrawal.
-                    if !was_live || q > self.built_scent[i] {
-                        return false;
-                    }
-                    if q != self.built_scent[i] {
-                        self.built_scent[i] = q;
-                        if self.built[i].kind == BeaconKind::Flower {
-                            self.built[i].power = q.min(1.0);
-                        }
-                        changed = true;
-                    }
-                }
-                None => {
-                    if was_live {
-                        self.live[i] = u32::MAX;
-                        changed = true;
-                    }
-                }
+            match self.reread(fv, nectar_full, i) {
+                None => return false,
+                Some(c) => changed |= c,
             }
         }
         if changed {
-            self.list.clear();
-            self.scent.clear();
-            for i in 0..self.built.len() {
-                if self.live[i] != u32::MAX {
-                    self.live[i] = self.list.len() as u32;
-                    self.list.push(self.built[i]);
-                    self.scent.push(self.built_scent[i]);
-                }
-            }
+            self.relist();
         }
         true
     }
@@ -1094,8 +1230,8 @@ pub(crate) fn refresh_light(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &Flor
         // live decision brings them up as the old rule did.
         match fauna.live_mut() {
             Some(f) => {
-                let full = f.config.scent.nectar_full;
-                f.beacons.refresh(view, fv, full);
+                let (full, clock) = (f.config.scent.nectar_full, f.config.maps.plant_clock);
+                f.beacons.refresh_clocked(view, fv, full, clock);
             }
             None => {
                 fauna.bail();
@@ -1129,8 +1265,8 @@ pub(crate) fn warm_beacons(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &Flo
     if reads {
         #[cfg(feature = "profile")]
         let at = std::time::Instant::now();
-        let full = fauna.config.scent.nectar_full;
-        fauna.beacons.refresh(view, fv, full);
+        let (full, clock) = (fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
+        fauna.beacons.refresh_clocked(view, fv, full, clock);
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBeacons, at, false);
     }
@@ -1591,8 +1727,8 @@ pub(crate) fn smell_nectar(fauna: &mut crate::live::Cx<'_>, a: &Animal, view: &V
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaNectar);
     let v = view.config.voxel_m;
     let Some(eye) = eye_of(&fauna.config, a, v) else { return crate::scent::Plume::default() };
-    let full = fauna.config.scent.nectar_full;
-    fauna.beacons.refresh(view, fv, full);
+    let (full, clock) = (fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
+    fauna.beacons.refresh_clocked(view, fv, full, clock);
     crate::scent::nectar_plume_indexed(fauna, view, eye, a.id, floor)
 }
 
@@ -1612,7 +1748,18 @@ fn smell_nectar_own(fauna: &mut Own<'_>, a: &Animal, view: &VoxelView<'_>, fv: &
     let _timer = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaNectar);
     let v = view.config.voxel_m;
     let Some(eye) = eye_of(&fauna.config, a, v) else { return Some(crate::scent::Plume::default()) };
-    Some(crate::scent::nectar_plume_indexed(fauna, view, eye, a.id, floor))
+    // FAUNA-MAPS M2: a frozen decision's lures are the stage's, laid from the same frozen
+    // roster before the pass (`BodyLights`), instead of a scan of every body per smell.
+    let stage = fauna.config.maps.plant_clock && fauna.is_frozen();
+    let lures = stage
+        .then_some(&fauna.light_bodies)
+        .filter(|b| b.stamp == Some((fauna.tick, view.terrain_version, fauna.see().animals.len())))
+        .map(|b| b.lures.as_slice());
+    if let Some(stage) = lures.filter(|_| crate::maps::clock_oracle_on()) {
+        let roster = crate::light::lures(fauna, view);
+        crate::maps::clock_book(crate::maps::ClockOracle::NectarLures, roster.as_slice() == stage);
+    }
+    Some(crate::scent::nectar_plume_lured(fauna, view, eye, a.id, floor, lures))
 }
 
 /// **The capgnawer's cyan** (D2, module note) over its forager: `asked` is its forager's
@@ -1743,6 +1890,9 @@ pub(crate) fn drawn_to_lure_of(p: Option<&crate::Percept>) -> bool {
 #[cfg(test)]
 #[path = "beacon_live_tests.rs"]
 mod beacon_live_tests;
+#[cfg(test)]
+#[path = "fm2_light_tests.rs"]
+pub(crate) mod fm2_tests;
 
 crate::memory::owner!(Beacons { vectors [built, built_scent, sources, live, list, scent] maps [] fields [index] });
 crate::memory::owner!(BeaconNode { vectors [entries] maps [] fields [children] });

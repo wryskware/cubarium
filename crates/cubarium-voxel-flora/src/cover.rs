@@ -2429,6 +2429,8 @@ impl Flora {
     /// nothing is booked in; the lot's mineral goes to the site's pool (a vine holds
     /// none). `false` leaves the lot banked.
     pub(crate) fn germinate_vine_seed(&mut self, world: &World, site: Site) -> bool {
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let Ok(gi) = self.ground.binary_search_by_key(&site, |g| g.site) else {
@@ -2519,6 +2521,8 @@ impl Flora {
     /// eligible, is owned, or is not next to the root (the module doc's root relation). A
     /// stand on the same site is no obstacle.
     pub fn seed_vine(&mut self, world: &World, seed: VineSeed) -> Option<VineId> {
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let cover = &mut self.cover;
@@ -2585,6 +2589,8 @@ impl Flora {
     /// `leafiness`, its runner and leaf booked as `seeded_*_in`. Refused when `face` is not
     /// eligible, is owned, or is not cover-adjacent to a face `vine` already owns.
     pub fn cover_face(&mut self, world: &World, vine: VineId, face: Face, leafiness: f64) -> bool {
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let cover = &mut self.cover;
@@ -2644,6 +2650,7 @@ impl Flora {
         let cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
+        self.crowns.touched.face(s);
         let f = &mut cover.faces[s];
         let leaf = f.leafiness * vc.leaf_mass;
         if !(leaf > 0.0) {
@@ -2725,6 +2732,7 @@ impl Flora {
         let Some(s) = cover.slot_of(face) else {
             return false;
         };
+        self.crowns.touched.restart();
         let f = &mut cover.faces[s];
         let old = f.nectar + f.fruit;
         f.spur = phase;
@@ -2802,6 +2810,7 @@ impl Flora {
             let f = &mut cover.faces[m];
             if f.spur == SpurPhase::Flower {
                 f.visits = f.visits.saturating_add(1);
+                self.crowns.touched.face(m);
             }
         }
         self.ledger.flower_visits[1] += 1;
@@ -2816,6 +2825,7 @@ impl Flora {
         let cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
+        self.crowns.touched.face(s);
         let f = &mut cover.faces[s];
         if f.spur != phase {
             return None;
@@ -2881,6 +2891,8 @@ impl Flora {
     /// of floor apart while the walls allow it (a second pass fills the rest at the
     /// spacing alone). Returns how many rooted.
     pub fn seed_vine_founders(&mut self, world: &World) -> usize {
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let area = f64::from(c.width) * f64::from(c.depth) * c.voxel_m * c.voxel_m;
@@ -3021,6 +3033,8 @@ impl Flora {
     /// id, or why not: not a soil support face, a vine already rooted there, or no face
     /// beside it to root on.
     pub fn paint_vine(&mut self, world: &World, site: Site, leafiness: f64) -> Result<VineId, String> {
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         if !leafiness.is_finite() {
@@ -3069,6 +3083,8 @@ impl Flora {
     /// **Every latticevine rooted on `site` taken out** (WORLD-EDIT): its faces, reserve and
     /// mineral booked `removed_*_out`. The vines removed.
     pub fn clear_vines_at(&mut self, site: Site) -> usize {
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
+        self.crowns.touched.restart();
         self.cover.ensure_built(self.config.vine_bloom_shape());
         let vc = self.config.latticevine.clone();
         let e = vc.energy_density;

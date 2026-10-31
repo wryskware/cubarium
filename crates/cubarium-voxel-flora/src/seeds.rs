@@ -2082,8 +2082,10 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
         burrs,
         burr_marks,
         field,
+        crowns,
         ..
     } = flora;
+    let touched = &mut crowns.touched;
     let tick = *tick;
     let mut present: Vec<&Carrier> = carriers.iter().collect();
     present.sort_by_key(|c| c.id);
@@ -2104,6 +2106,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             let k = b.species.index();
             ledger.burrs_dropped_at_carcass[k] += 1;
             ledger.burr_carcass_organic[k] += b.organic;
+            touched.ground(site);
             drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, site);
         }
         *burrs = kept;
@@ -2139,6 +2142,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
                     let k = b.species.index();
                     ledger.burrs_dropped[k] += 1;
                     ledger.burr_dropped_organic[k] += b.organic;
+                    touched.ground(c.site);
                     drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, c.site);
                 } else {
                     kept.push(b);
@@ -2219,6 +2223,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
         }
         let e_v = sc.energy_density;
         let k = donor.species.index();
+        touched.stand(si);
         let s = &mut stands[si];
         if gross > 0.0 {
             s.reserve -= gross;

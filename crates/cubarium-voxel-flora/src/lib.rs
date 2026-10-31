@@ -110,6 +110,12 @@ pub mod keys;
 mod step;
 #[doc(hidden)]
 pub mod study;
+mod touched;
+pub use touched::{TouchCursor, Touched, TouchedSince};
+#[cfg(test)]
+mod touched_tests;
+#[cfg(test)]
+mod fm2_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -5050,6 +5056,27 @@ pub struct FloraView<'a> {
     pub field: &'a GroundCover,
 }
 
+impl<'a> FloraView<'a> {
+    /// The end of the change list (FAUNA-MAPS M2, [`Flora::touched`]): a consumer that has read
+    /// this view whole keeps it.
+    pub fn touch_cursor(&self) -> TouchCursor {
+        self.crowns.touched.cursor()
+    }
+
+    /// **What consumers' takes and deposits moved since `cursor`** ([`Touched::since`]), or
+    /// `None` when the list began afresh since, when the crowns promise nothing
+    /// ([`CrownCache::none`], a fresh cache), or when these are not the stands the crowns were
+    /// refreshed over (a view built by hand): the consumer then reads the whole view. A
+    /// consumer that also reads the ground or the cover checks those are the ones it last read.
+    pub fn touched_since(&self, cursor: TouchCursor) -> Option<TouchedSince<'a>> {
+        let c = self.crowns;
+        if c.generation == 0 || c.stands_at != self.stands.as_ptr() as usize || c.crowns.len() != self.stands.len() {
+            return None;
+        }
+        c.touched.since(cursor)
+    }
+}
+
 /// Every layer of `stand`, bottom-up, with its geometry resolved and its stock read.
 ///
 /// The one place a layer's geometry is computed. `config` supplies the species'
@@ -5290,6 +5317,12 @@ pub struct CrownCache {
     near: Vec<u32>,
     /// [`CrownCache::generation`]: 0 until the first refresh.
     generation: u64,
+    /// **The change list** (FAUNA-MAPS M2, [`Touched`]): what consumers' takes and deposits
+    /// moved since this refresh. Observation, not state; a copy starts a new log.
+    pub(crate) touched: Touched,
+    /// The address of the stand list the cache was refreshed over: a view built by hand over
+    /// other stands is not described by [`CrownCache::touched`].
+    stands_at: usize,
 }
 
 /// The source of [`CrownCache::generation`]: unique across every flora in the process.
@@ -5317,6 +5350,8 @@ impl CrownCache {
             col_start: Vec::new(),
             near: Vec::new(),
             generation: 0,
+            touched: Touched::NONE,
+            stands_at: 0,
         };
         &NONE
     }
@@ -5328,6 +5363,9 @@ impl CrownCache {
     /// hand; reuse the previously indexed dimensions when known.
     fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<cubarium_voxel::Wrap>) {
         self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        // Whatever moved the stands, the change list cannot say: it begins afresh here.
+        self.touched.restart();
+        self.stands_at = stands.as_ptr() as usize;
         let voxel_bits = config.voxel_m.to_bits();
         let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
         let mut moved = self.crowns.len() != stands.len();
@@ -6341,6 +6379,13 @@ impl Flora {
         self.crowns.refresh(&self.config, &self.stands, dims);
     }
 
+    /// **The change list** (FAUNA-MAPS M2, [`Touched`]): the stands, ground entries and vine
+    /// faces consumers' takes and deposits moved since the log began (the last crown refresh,
+    /// plant step or unlisted change).
+    pub fn touched(&self) -> &Touched {
+        &self.crowns.touched
+    }
+
     pub fn config(&self) -> &FloraConfig {
         &self.config
     }
@@ -6558,6 +6603,7 @@ impl Flora {
     /// rots as it would have.
     pub fn decompose_dead_pools(&mut self) {
         step::decompose_only(self);
+        self.crowns.touched.restart();
     }
 
     /// Apply a command now. Returns whether it was accepted.
@@ -6758,6 +6804,7 @@ impl Flora {
     pub fn remove_stands(&mut self, at: &[(Site, FaceLayer)]) {
         self.stands.retain(|s| !at.contains(&(s.site, s.place)));
         self.crowns = CrownCache::default();
+        self.crowns.touched.restart();
     }
 
     /// **Run the saved stands under another plant config** (a probe's diagnostic,
@@ -6770,6 +6817,7 @@ impl Flora {
             s.bin_layers(&self.config);
         }
         self.crowns = CrownCache::default();
+        self.crowns.touched.restart();
     }
 
     /// Publish founding light without advancing the ecological clock or any stock.
@@ -6778,11 +6826,13 @@ impl Flora {
         for (stand, light) in self.stands.iter_mut().zip(light) {
             stand.light = light;
         }
+        self.crowns.touched.restart();
     }
 
     /// Founding crops sample time uniformly over flowering, fruit filling/hanging and rest.
     /// Fruit already hanging is imported tissue, booked exactly like the founder itself.
     pub fn stagger_founder_crops(&mut self, world: &World) {
+        self.crowns.touched.restart();
         for stand in &mut self.stands {
             let sc = self.config.species(stand.species);
             if sc.fruit_per_s <= 0.0 || stand.profile_stage < 1 {
@@ -7014,6 +7064,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, FaceLayer::Plant).ok()?;
+        self.crowns.touched.stand(i);
         let organic = want.min(self.stands[i].reserve);
         if !(organic > 0.0) {
             return None;
@@ -7047,6 +7098,7 @@ impl Flora {
     pub fn take_mycelium(&mut self, site: Site, want: f64) -> Option<Taken> {
         if !(want > 0.0) || !want.is_finite() { return None; }
         let i = find_stand(&self.config, &self.stands, site, FaceLayer::Fungus).ok()?;
+        self.crowns.touched.stand(i);
         let organic = want.min(self.view().edible_mycelium(&self.stands[i]));
         if !(organic > 0.0) { return None; }
         let sp = self.stands[i].species;
@@ -7074,6 +7126,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, place).ok()?;
+        self.crowns.touched.stand(i);
         let e_v = self.config.species(self.stands[i].species).energy_density;
         // The induced defence: the bite takes `(1 − defence)` of what was asked, and a
         // bite that took anything raises the defence (below, once it is known). Insects on
@@ -7146,6 +7199,7 @@ impl Flora {
     /// half eaten is the same stuff it was.
     pub fn take_dead_wood(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         let g = &mut self.ground[i];
         let taken = take_pool(
             &mut g.dead_wood,
@@ -7160,6 +7214,7 @@ impl Flora {
     /// its retained energy pro rata — [`Flora::take_dead_wood`]'s rule on the other pool.
     pub fn take_litter(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         let g = &mut self.ground[i];
         let taken = take_pool(
             &mut g.litter,
@@ -7183,6 +7238,7 @@ impl Flora {
     /// was.
     pub fn take_carrion(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         let g = &mut self.ground[i];
         let taken = take_pool(
             &mut g.carrion,
@@ -7210,6 +7266,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, place).ok()?;
+        self.crowns.touched.stand(i);
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.fruit_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];
@@ -7248,6 +7305,7 @@ impl Flora {
         let Ok(i) = find_stand(&self.config, &self.stands, site, place) else {
             return false;
         };
+        self.crowns.touched.stand(i);
         let crop = &mut self.stands[i].crop;
         if crop.phase != CropPhase::Flower {
             return false;
@@ -7274,6 +7332,7 @@ impl Flora {
         if !(organic > 0.0) {
             return false;
         }
+        self.crowns.touched.ground(site);
         let gi = match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => i,
             Err(i) => {
@@ -7319,6 +7378,7 @@ impl Flora {
         if !(organic > 0.0) {
             return false;
         }
+        self.crowns.touched.ground(site);
         let gi = match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => i,
             Err(i) => {
@@ -7361,6 +7421,7 @@ impl Flora {
             return None;
         }
         let i = find_stand(&self.config, &self.stands, site, place).ok()?;
+        self.crowns.touched.stand(i);
         let sc = self.config.species(self.stands[i].species);
         let (fraction, e_v) = (sc.nectar_mineral_fraction.max(0.0), sc.energy_density);
         let stand = &mut self.stands[i];
@@ -7390,6 +7451,7 @@ impl Flora {
     /// `initial_mineral` as a deposit's is, under either [`Provision`]. Returns how many
     /// sites were seeded.
     pub fn seed_film(&mut self, world: &World) -> usize {
+        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let organic = self.config.film_seed_per_m2 * c.voxel_m * c.voxel_m;
@@ -7433,6 +7495,7 @@ impl Flora {
     /// [`Flora::take_litter`]'s rule on the film pool, booked as consumed.
     pub fn take_film(&mut self, site: Site, want: f64) -> Option<Taken> {
         let i = self.ground.binary_search_by_key(&site, |g| g.site).ok()?;
+        self.crowns.touched.ground(site);
         // The refuge ([`FloraConfig::film_graze_refuge`]) is out of a mouth's reach: it
         // takes at most the edible film ([`FloraConfig::edible_film`]), what every sense
         // of film reads.
@@ -7455,6 +7518,7 @@ impl Flora {
         }
         match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => {
+                self.crowns.touched.ground(site);
                 self.ground[i].carcass = Some(carcass);
                 true
             }
@@ -7488,6 +7552,8 @@ impl Flora {
                 return false;
             }
         }
+        self.crowns.touched.ground(from);
+        self.crowns.touched.ground(to);
         let g = &mut self.ground[fi];
         let carried = (g.carrion, g.carrion_mineral, g.carrion_energy, g.carcass.take());
         (g.carrion, g.carrion_mineral, g.carrion_energy) = (0.0, 0.0, 0.0);
@@ -7563,6 +7629,7 @@ impl Flora {
         if organic <= 0.0 && mineral <= 0.0 && energy <= 0.0 {
             return false;
         }
+        self.crowns.touched.ground(site);
         let gi = match self.ground.binary_search_by_key(&site, |g| g.site) {
             Ok(i) => i,
             Err(i) => {
@@ -7856,6 +7923,8 @@ impl Flora {
         use cubarium_voxel::memory::trim_vec;
         let mut saved = trim_vec(&mut self.stands) + trim_vec(&mut self.ground);
         for ground in &mut self.ground { saved += trim_vec(&mut ground.seeds); }
+        // The same stands, perhaps moved: the change list still describes them.
+        self.crowns.stands_at = self.stands.as_ptr() as usize;
         saved + self.field.trim_capacity()
     }
 }

@@ -331,9 +331,10 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
     fauna.warm_routes(view, &walking);
     crate::light::warm_beacons(fauna, view, fv, &seen);
+    // FAUNA-MAPS M2: a frozen nectar smell reads this stage's lures too (`light::smell_nectar_own`).
     if Founder::ALL.iter().any(|&f| {
         let t = fauna.config.founder(f).senses;
-        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0)
+        seen[f.index()] && (t.light_m > 0.0 || t.loom_m > 0.0 || (t.smell_min > 0.0 && fauna.config.maps.plant_clock))
     }) {
         fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
     }

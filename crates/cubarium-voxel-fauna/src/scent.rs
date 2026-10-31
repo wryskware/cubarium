@@ -536,6 +536,20 @@ pub(crate) fn nectar_plume_indexed(
     observer: u64,
     floor: f64,
 ) -> Plume {
+    nectar_plume_lured(fauna, view, p, observer, floor, None)
+}
+
+/// [`nectar_plume_indexed`] with the lit lures given (FAUNA-MAPS M2: a frozen decision's are
+/// the stage's [`crate::light::BodyLights`], laid from the same roster), or `None` to read them
+/// off the reader's bodies.
+pub(crate) fn nectar_plume_lured(
+    fauna: &(impl crate::live::AsSee + ?Sized),
+    view: &VoxelView<'_>,
+    p: (f64, f64, f64),
+    observer: u64,
+    floor: f64,
+    lures: Option<&[crate::light::Beacon]>,
+) -> Plume {
     let fauna = &fauna.see();
     let c = &fauna.config;
     let v = view.config.voxel_m;
@@ -556,8 +570,16 @@ pub(crate) fn nectar_plume_indexed(
         c.scent.threshold.max(0.0),
         MAX_PLUME_RAYS,
     );
-    let lures: Vec<_> = crate::light::lures(fauna, view)
-        .into_iter()
+    let roster;
+    let lit: &[crate::light::Beacon] = match lures {
+        Some(l) => l,
+        None => {
+            roster = crate::light::lures(fauna, view);
+            &roster
+        }
+    };
+    let lures: Vec<_> = lit
+        .iter()
         .filter(|b| b.body != observer && c.light.lure_scent > 0.0 && b.power > 0.0)
         .map(|b| {
             (

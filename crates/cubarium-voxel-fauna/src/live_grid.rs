@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use cubarium_voxel::VoxelView;
-use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Site, Species};
+use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Site, Species, TouchCursor};
 
 use super::{
     BODY_BIT, Band, CellOccupancy, ENV_MASK, ENV_TRUNK, Fine, LayerDisc, POOL_BIT, StandDiscs, bands_of,
@@ -293,6 +293,39 @@ pub(crate) struct LiveGrid {
     pub(crate) relaid: u64,
     /// Patches whose stands were compared in place.
     pub(crate) in_place: u64,
+    /// FAUNA-MAPS M2 (PLANT-CLOCK): where the plant layer's change list stood when the grid
+    /// last read the layer, and the ground list it read (a view built by hand over another is
+    /// read whole): between plant steps a patch re-reads only the stands and ground entries the
+    /// list names since.
+    touch: Option<(TouchCursor, usize)>,
+    /// Patches that read only the change list's entries.
+    pub(crate) touched: u64,
+}
+
+/// One stand's comparison with its record: `None` when the list changed shape there (another
+/// stand in its place, or another disc count), `Some(None)` when its wood and stocks are the
+/// record's to the bit, else its new record and discs.
+type Restand = Option<Option<(usize, Laid, Vec<LayerDisc>)>>;
+
+fn restand(fv: &FloraView<'_>, si: usize, was: &Laid, buf: &mut Vec<cubarium_voxel_flora::StandLayer>) -> Restand {
+    let stand = &fv.stands[si];
+    if was.key != (stand.site, stand.place) || was.species != stand.species {
+        return None;
+    }
+    if was.wood == stand.wood.to_bits() && was.stock == stand.layer_stock.map(f64::to_bits) {
+        return Some(None);
+    }
+    let mut discs = Vec::new();
+    let laid = read_stand(fv, si, buf, &mut discs);
+    if discs.len() != was.discs.len() {
+        return None;
+    }
+    Some(Some((si, laid, discs)))
+}
+
+/// A ground entry's organic stock as the grid keys it.
+fn ground_organic(g: &Ground) -> u64 {
+    (g.litter + g.carrion + g.dead_wood).to_bits()
 }
 
 impl Clone for LiveGrid {
@@ -450,7 +483,8 @@ impl LiveGrid {
         );
         #[cfg(feature = "profile")]
         let mut tm = cubarium_voxel::profile::start(cubarium_voxel::profile::Phase::FaunaWindowRead);
-        if !self.built || self.shape != shape || !self.patch(view, fv, density, threads) {
+        let plant_clock = fauna.config.maps.plant_clock;
+        if !self.built || self.shape != shape || !self.patch(view, fv, density, threads, plant_clock) {
             #[cfg(feature = "profile")]
             let _reader_timer = (self.built && self.shape.0 != shape.0).then(|| {
                 let mut t = cubarium_voxel::profile::reader_timer(cubarium_voxel::profile::Reader::LiveGrid);
@@ -463,6 +497,21 @@ impl LiveGrid {
             self.rebuilds += 1;
         } else {
             self.patches += 1;
+            // FAUNA-MAPS-2 oracle `grid_patch`: the patched stand classes and pools, to the
+            // byte, against a grid rebuilt from nothing (the bodies are laid after this).
+            if crate::maps::clock_oracle_on() {
+                let mut whole = LiveGrid::default();
+                whole.rebuild(view, fv, density, threads);
+                let env = ENV_MASK | POOL_BIT;
+                let same = whole.cells.len() == self.cells.len()
+                    && whole.cells.iter().zip(&self.cells).all(|(a, b)| a & env == b & env)
+                    && whole.ground == self.ground
+                    && whole.pools.slot == self.pools.slot
+                    && whole.pools.col_start == self.pools.col_start
+                    && whole.pools.runs.len() == self.pools.runs.len()
+                    && whole.pools.runs.iter().zip(&self.pools.runs).all(|(a, b)| (a.0, a.1, a.2.to_bits()) == (b.0, b.1, b.2.to_bits()));
+                crate::maps::clock_book(crate::maps::ClockOracle::GridPatch, same);
+            }
         }
         #[cfg(feature = "profile")]
         tm.next(cubarium_voxel::profile::Phase::FaunaWindowLay);
@@ -515,6 +564,7 @@ impl LiveGrid {
         }
         self.ground = ground_keys(fv);
         self.pools = PoolIndex::build(view, fv.ground, density);
+        self.touch = Some((fv.touch_cursor(), fv.ground.as_ptr() as usize));
         self.flat.reset();
         self.volume.reset();
         self.mask.clear();
@@ -567,20 +617,37 @@ impl LiveGrid {
 
     /// Patch the grid from what moved since the last stage; `false` when it must be rebuilt
     /// instead (left as it was).
-    fn patch(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> bool {
+    fn patch(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize, plant_clock: bool) -> bool {
         let c = view.config;
         let width = i64::from(c.width);
         let wrap = c.wrap();
         let plane = c.width as usize * c.depth as usize;
-        // The stands: in place when the list kept its shape (the usual stage: bites and a
-        // plant step's growth), else re-recorded whole. Either way the records are the
-        // new ones from here, and a `false` below rebuilds them all again.
-        let boxes = match self.diff_in_place(fv, threads) {
+        // FAUNA-MAPS M2: between plant steps only consumers' takes and deposits move the layer,
+        // and its change list names every entry they touched; what it does not name is, to the
+        // bit, what the grid last read. A plant step, a command, a terrain edit or any change
+        // the list cannot name begins it afresh, and the grid compares everything, as before.
+        let touched = if plant_clock {
+            self.touch.filter(|t| t.1 == fv.ground.as_ptr() as usize).and_then(|t| fv.touched_since(t.0))
+        } else {
+            None
+        };
+        // The stands: only the listed ones; else in place when the list kept its shape (the
+        // usual stage: bites and a plant step's growth), else re-recorded whole. Either way
+        // the records are the new ones from here, and a `false` below rebuilds them all again.
+        let listed = touched.and_then(|t| self.diff_touched(fv, t.stands));
+        let by_list = listed.is_some();
+        let boxes = match listed {
             Some(boxes) => {
-                self.in_place += 1;
+                self.touched += 1;
                 boxes
             }
-            None => self.diff_general(fv, threads),
+            None => match self.diff_in_place(fv, threads) {
+                Some(boxes) => {
+                    self.in_place += 1;
+                    boxes
+                }
+                None => self.diff_general(fv, threads),
+            },
         };
         // The dirty columns.
         self.mask.resize(plane, false);
@@ -658,9 +725,14 @@ impl LiveGrid {
                 bits &= bits - 1;
             }
         }
-        // Ground: the pools' tops in place while no pool's cells moved, else the runs
-        // re-indexed and the columns whose runs moved re-laid.
-        if !self.ground_in_place(view, fv, density, threads) {
+        // Ground: the pools' tops in place while no pool's cells moved (only the listed
+        // entries when the stands were), else the runs re-indexed and the columns whose runs
+        // moved re-laid.
+        let in_place = match touched.filter(|_| by_list) {
+            Some(t) => self.ground_touched(view, fv, density, t.ground),
+            None => self.ground_in_place(view, fv, density, threads),
+        };
+        if !in_place {
             let ground = ground_keys(fv);
             let pools = PoolIndex::build(view, fv.ground, density);
             // The columns whose runs moved: the old and new entries walked side by side
@@ -701,6 +773,7 @@ impl LiveGrid {
             self.ground = ground;
         }
         self.field = fv.field.cursor();
+        self.touch = Some((fv.touch_cursor(), fv.ground.as_ptr() as usize));
         if dirty.is_empty() {
             return true;
         }
@@ -780,19 +853,9 @@ impl LiveGrid {
                         let mut changed = Vec::new();
                         let mut buf = Vec::new();
                         for si in r {
-                            let (stand, was) = (&fv.stands[si], &old[si]);
-                            if was.key != (stand.site, stand.place) || was.species != stand.species {
-                                return None;
+                            if let Some(c) = restand(fv, si, &old[si], &mut buf)? {
+                                changed.push(c);
                             }
-                            if was.wood == stand.wood.to_bits() && was.stock == stand.layer_stock.map(f64::to_bits) {
-                                continue;
-                            }
-                            let mut discs = Vec::new();
-                            let laid = read_stand(fv, si, &mut buf, &mut discs);
-                            if discs.len() != was.discs.len() {
-                                return None;
-                            }
-                            changed.push((si, laid, discs));
                         }
                         Some(changed)
                     })
@@ -805,9 +868,41 @@ impl LiveGrid {
         if parts.iter().any(Option::is_none) {
             return None;
         }
+        Some(self.commit_changed(parts.into_iter().flatten().flatten()))
+    }
+
+    /// FAUNA-MAPS M2: [`LiveGrid::diff_in_place`] over the stands `listed` (the plant layer's
+    /// change list since the grid last read it: possibly repeated, in any order) instead of
+    /// every stand. Every stand it does not list is, to the bit, the one the grid recorded, so
+    /// the boxes are the whole comparison's. `None`, nothing touched, as there.
+    fn diff_touched(&mut self, fv: &FloraView<'_>, listed: &[u32]) -> Option<Vec<(i64, i64, i64)>> {
+        let n = fv.stands.len();
+        if n != self.stands.len() || n == 0 {
+            return None;
+        }
+        let mut order: Vec<u32> = listed.to_vec();
+        order.sort_unstable();
+        order.dedup();
+        let mut changed = Vec::new();
+        let mut buf = Vec::new();
+        for si in order {
+            let si = si as usize;
+            if si >= n {
+                return None;
+            }
+            if let Some(c) = restand(fv, si, &self.stands[si], &mut buf)? {
+                changed.push(c);
+            }
+        }
+        Some(self.commit_changed(changed))
+    }
+
+    /// Overwrite the changed stands' records and discs where they lie; the boxes whose columns
+    /// moved.
+    fn commit_changed(&mut self, changed: impl IntoIterator<Item = (usize, Laid, Vec<LayerDisc>)>) -> Vec<(i64, i64, i64)> {
         let box_of = |l: &Laid| (i64::from(l.key.0.x), i64::from(l.key.0.z), l.span);
         let mut boxes = Vec::new();
-        for (si, mut laid, discs) in parts.into_iter().flatten().flatten() {
+        for (si, mut laid, discs) in changed {
             let was = &self.stands[si];
             let slot = was.discs.start as usize..was.discs.end as usize;
             if !same_discs(&self.discs[slot.clone()], &discs) {
@@ -818,7 +913,7 @@ impl LiveGrid {
             laid.discs = was.discs.clone();
             self.stands[si] = laid;
         }
-        Some(boxes)
+        boxes
     }
 
     /// The stands re-recorded whole against the old records, chunk by chunk across the
@@ -867,6 +962,101 @@ impl LiveGrid {
         boxes
     }
 
+    /// FAUNA-MAPS M2: [`LiveGrid::ground_in_place`] over the ground entries on the sites
+    /// `listed` (the change list's) instead of every entry. A deposit on a face with no entry
+    /// gives the layer a new one, and the list names its site: a new entry whose pool lays no
+    /// cell is merged into the keys where it sorts, and one that lays cells is a moved shape.
+    /// `false`, nothing touched, when the shape moved; the caller then re-indexes the runs.
+    fn ground_touched(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, listed: &[Site]) -> bool {
+        let c = view.config;
+        let n_old = self.ground.len();
+        if self.pools.slot.len() != n_old {
+            return false;
+        }
+        let mut sites: Vec<Site> = listed.to_vec();
+        sites.sort_unstable();
+        sites.dedup();
+        // The new entries, in site order, each with its key.
+        let mut fresh: Vec<(Site, u64)> = Vec::new();
+        for &site in &sites {
+            let now = fv.ground.binary_search_by_key(&site, |g| g.site);
+            match (self.ground.binary_search_by_key(&site, |k| k.0), now) {
+                (Ok(_), Ok(_)) | (Err(_), Err(_)) => {}
+                (Err(_), Ok(j)) => {
+                    let g = &fv.ground[j];
+                    if pool_run(c, g, density).is_some() {
+                        return false;
+                    }
+                    fresh.push((site, ground_organic(g)));
+                }
+                // An entry went: only a plant step or a command removes one.
+                (Ok(_), Err(_)) => return false,
+            }
+        }
+        if fv.ground.len() != n_old + fresh.len() {
+            return false;
+        }
+        let merged = (!fresh.is_empty()).then(|| {
+            let mut keys = Vec::with_capacity(fv.ground.len());
+            let mut slot = Vec::with_capacity(fv.ground.len());
+            let mut from = 0;
+            for &(site, organic) in &fresh {
+                let at = self.ground.partition_point(|k| k.0 < site);
+                keys.extend_from_slice(&self.ground[from..at]);
+                slot.extend_from_slice(&self.pools.slot[from..at]);
+                keys.push((site, organic));
+                slot.push(u32::MAX);
+                from = at;
+            }
+            keys.extend_from_slice(&self.ground[from..]);
+            slot.extend_from_slice(&self.pools.slot[from..]);
+            (keys, slot)
+        });
+        let (keys, slots) = match &merged {
+            Some((k, s)) => (k.as_slice(), s.as_slice()),
+            None => (self.ground.as_slice(), self.pools.slot.as_slice()),
+        };
+        // Every entry where the layer has it (a merge that missed an unlisted arrival fails here).
+        if merged.is_some() && !keys.iter().zip(fv.ground).all(|(k, g)| k.0 == g.site) {
+            return false;
+        }
+        let mut moves: Vec<(usize, u64, Option<f64>)> = Vec::new();
+        for &site in &sites {
+            let Ok(gi) = fv.ground.binary_search_by_key(&site, |g| g.site) else { continue };
+            let (key, g) = (&keys[gi], &fv.ground[gi]);
+            if key.0 != g.site {
+                return false;
+            }
+            let organic = ground_organic(g);
+            if key.1 == organic {
+                continue;
+            }
+            let slot = slots[gi];
+            match (slot != u32::MAX, pool_run(c, g, density)) {
+                (false, None) => moves.push((gi, organic, None)),
+                (true, Some(run)) => {
+                    let was = &self.pools.runs[slot as usize];
+                    if (was.0, was.1) != (run.0, run.1) {
+                        return false;
+                    }
+                    moves.push((gi, organic, Some(run.2)));
+                }
+                _ => return false,
+            }
+        }
+        if let Some((keys, slot)) = merged {
+            self.ground = keys;
+            self.pools.slot = slot;
+        }
+        for (gi, organic, top) in moves {
+            self.ground[gi].1 = organic;
+            if let Some(top) = top {
+                self.pools.runs[self.pools.slot[gi] as usize].2 = top;
+            }
+        }
+        true
+    }
+
     /// The ground compared in place: `true` when it kept its sites and no pool's cells
     /// moved, its tops then updated where they lie; `false`, nothing touched, otherwise.
     /// Compared in chunks across the pool: the ground is long and its entries wide.
@@ -890,7 +1080,7 @@ impl LiveGrid {
                             if key.0 != g.site {
                                 return None;
                             }
-                            let organic = (g.litter + g.carrion + g.dead_wood).to_bits();
+                            let organic = ground_organic(g);
                             if key.1 == organic {
                                 continue;
                             }
@@ -1013,10 +1203,7 @@ impl LiveGrid {
 }
 
 fn ground_keys(fv: &FloraView<'_>) -> Vec<(Site, u64)> {
-    fv.ground
-        .iter()
-        .map(|g| (g.site, (g.litter + g.carrion + g.dead_wood).to_bits()))
-        .collect()
+    fv.ground.iter().map(|g| (g.site, ground_organic(g))).collect()
 }
 
 /// Lay one disc's cells that fall in a masked column, keeping the first claim, as
@@ -1250,3 +1437,10 @@ mod wrap_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "live_grid_clock_tests.rs"]
+mod clock_tests;
+#[cfg(test)]
+#[path = "fm2_grid_tests.rs"]
+mod fm2_tests;

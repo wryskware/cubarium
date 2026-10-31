@@ -8,6 +8,12 @@
 //!
 //! Stage 1 (SEEDPORTER-FORAGE) is [`forage`], the where-is index of the seedporter's fruit,
 //! tree-check, roost and refuge searches (M1).
+//!
+//! Stage 2 (PLANT-CLOCK, M2) puts the existing occupancy grid (`senses::LiveGrid`) and beacons
+//! (`light::Beacons`) on the plant clock: between plant steps they re-read only what the plant
+//! layer's change list names. The flower fan's blooms are bucketed by block
+//! (`flight::Blooms`). Its knobs are [`MapsConfig::plant_clock`] and
+//! [`MapsConfig::bloom_block_m`].
 
 pub(crate) mod forage;
 
@@ -37,12 +43,69 @@ pub struct MapsConfig {
     /// stand and face counts, the terrain version, the roost ledges' read) rebuild it on every
     /// plant step, command and terrain edit. 10 s.
     pub forage_safety_refresh_s: f64,
+    /// **M2, the plant clock** on (FAUNA-MAPS stage 2, PLANT-CLOCK): between plant steps the
+    /// occupancy grid and the beacons re-read only the stands, ground entries and vine faces
+    /// the plant layer's change list names (`cubarium_voxel_flora::Touched`) instead of
+    /// comparing the whole layer every stage, and a frozen nectar smell takes the stage's
+    /// lures. Off, everything is compared whole as before. The answers are the same either way
+    /// (the oracle rows `grid_patch`, `beacons_patch`, `nectar_lures`). A switch: no registry
+    /// row.
+    pub plant_clock: bool,
+    /// The flower fan's bloom blocks' side, metres, rounded to whole columns (at least one): a
+    /// ray's hit tests only the blooms whose head reaches its block (oracle row `bloom_hit`).
+    /// 1 m: eight columns at 0.125 m.
+    pub bloom_block_m: f64,
 }
 
 impl Default for MapsConfig {
     fn default() -> MapsConfig {
-        MapsConfig { forage: true, forage_block_m: 1.0, forage_safety_refresh_s: 10.0 }
+        MapsConfig {
+            forage: true,
+            forage_block_m: 1.0,
+            forage_safety_refresh_s: 10.0,
+            plant_clock: true,
+            bloom_block_m: 1.0,
+        }
     }
+}
+
+/// **The oracle rows of M2** (FAUNA-MAPS-2, PLANT-CLOCK; `CUB_ORACLE=1` in a profile build):
+/// each listed patch also runs the whole comparison it replaced and books whether the two
+/// agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClockOracle {
+    /// The occupancy grid's stand and pool bytes after a patch, against a full rebuild.
+    GridPatch,
+    /// The beacons after a patch from the change list, against the whole live read.
+    BeaconsPatch,
+    /// A flower fan's bloom test by block, against the scan of every bloom.
+    BloomHit,
+    /// A frozen nectar smell's lures from the stage's [`crate::light::BodyLights`], against the
+    /// roster's.
+    NectarLures,
+}
+
+/// Whether the oracles run (never without the profile feature).
+#[inline]
+pub(crate) fn clock_oracle_on() -> bool {
+    forage::oracle_on()
+}
+
+/// Book one check of `row`.
+pub(crate) fn clock_book(row: ClockOracle, same: bool) {
+    #[cfg(feature = "profile")]
+    {
+        use cubarium_voxel::profile::oracle::Check;
+        let check = match row {
+            ClockOracle::GridPatch => Check::GridPatch,
+            ClockOracle::BeaconsPatch => Check::BeaconsPatch,
+            ClockOracle::BloomHit => Check::BloomHit,
+            ClockOracle::NectarLures => Check::NectarLures,
+        };
+        cubarium_voxel::profile::oracle::book(check, same);
+    }
+    #[cfg(not(feature = "profile"))]
+    let _ = (row, same);
 }
 
 /// **The shared maps** (a resource on [`FaunaCore`]): derived, not saved.

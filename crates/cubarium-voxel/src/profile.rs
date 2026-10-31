@@ -830,6 +830,15 @@ pub mod oracle {
         ForageFruit => "forage_fruit",
         ForageCheck => "forage_check",
         ForageRoost => "forage_roost",
+        // FAUNA-MAPS-2 (PLANT-CLOCK, M2): the plant layer's change list against the whole
+        // comparisons it replaced: the occupancy grid's bytes after a patch against a full
+        // rebuild, the beacons after a listed patch against today's whole live read, a flower
+        // fan's bucketed bloom test against the scan of every bloom, and a frozen nectar
+        // smell's stage lures against the roster's.
+        GridPatch => "grid_patch",
+        BeaconsPatch => "beacons_patch",
+        BloomHit => "bloom_hit",
+        NectarLures => "nectar_lures",
     }
 
     impl Check {

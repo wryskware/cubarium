@@ -1246,14 +1246,15 @@ fn knob_rows() -> Vec<Row> {
         lk("loom_tau_s", "s", nonneg, "S3b: a moving body looms only while it would reach the eye within this (distance / closing speed; 0: any moving body)").search(0.2, 3.0),
     ]);
 
-    // `fauna.maps.*`: the shared maps behind the searches (FAUNA-MAPS; `fauna.maps.forage` is a
-    // switch: no row). Cache shapes and clocks: no answer depends on them.
+    // `fauna.maps.*`: the shared maps behind the searches (FAUNA-MAPS; `fauna.maps.forage` and
+    // `fauna.maps.plant_clock` are switches: no row). Cache shapes and clocks: no answer depends on them.
     let mk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.maps.{path}"), unit, range, what)
     };
     rows.extend([
         mk("forage_block_m", "m", pos, "FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps").search(0.25, 4.0).log(),
         mk("forage_safety_refresh_s", "s", nonneg, "FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read)").search(1.0, 120.0).log(),
+        mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 
     // `fauna.founding.*`: the seeder's founders.

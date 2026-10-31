@@ -211,6 +211,9 @@ fn advance(flora: &mut Flora, clocked: bool, world_tick: u64) -> Option<u64> {
     if clocked && !plant_tick(world_tick, flora.config.step_every) {
         return None;
     }
+    // A plant step moves what the change list cannot name (FAUNA-MAPS M2): it begins afresh
+    // here, and again at the step's crown refresh, so nothing read in between trusts it.
+    flora.crowns.touched.restart();
     Some(u64::from(std::mem::take(&mut flora.since_step)))
 }
 

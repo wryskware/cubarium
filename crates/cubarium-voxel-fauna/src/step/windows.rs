@@ -136,7 +136,7 @@ pub(crate) fn controllers(
         });
         let carcass = tailed().any(|f| fauna.config.manifest(f).modules.iter().any(|m| m.name == "Carcass"));
         if light {
-            fauna.beacons.refresh(view, &fv, fauna.config.scent.nectar_full);
+            fauna.beacons.refresh_clocked(view, &fv, fauna.config.scent.nectar_full, fauna.config.maps.plant_clock);
         }
         if carcass {
             let _ = fauna.carcass_sites(&fv);
@@ -164,7 +164,7 @@ pub(crate) fn controllers(
     // only while a controller consumes its fan, and lend them to the parallel readers.
     let blooms = due.iter().any(|&i| full_observation[i] && animals[i].founder
         .is_some_and(|f| fauna.config.founder(f).flight.is_some()))
-        .then(|| crate::flight::Blooms::of(&fv));
+        .then(|| crate::flight::Blooms::bucketed(view, &fv, fauna.config.maps.bloom_block_m));
     let mut held = senses.as_deref_mut().and_then(|s| s.take_cone());
     // The predation occupancy is read only while a hunter is in the world.
     let hunters_here = animals
