@@ -912,6 +912,10 @@ impl Plants {
     pub fn staging(&mut self, into: usize) -> &mut PlantList {
         &mut self.staged[into]
     }
+    /// RB-UNTANGLE-2: the list staged into buffer `at`.
+    pub fn staged(&self, at: usize) -> &PlantList {
+        &self.staged[at]
+    }
     pub fn adopt(&mut self, from: usize) {
         // Staging stays intact until its upload retires, so a discarded recording
         // can adopt the same list again without toggling back to the old picture.

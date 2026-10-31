@@ -96,6 +96,11 @@ mod plants;
 pub use plants::PlantSlot;
 use snapshot::{Hint, Mirror, PackSnapshot};
 
+/// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
+#[path = "prepared.rs"]
+mod prepared;
+use prepared::CoreShape;
+
 /// Capacity for the sim driver, the bio leg's coordinator, the pack and presenter.
 /// This bounds both automatic sim pools before they are initialized; explicit worker
 /// counts remain a host override. No CPU identifiers or machine topology are assumed.
@@ -314,6 +319,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// The ground-cover field drawn as tufts when a live view carries it
     /// ([`crate::voxel::tufts`]); a snapshot carries them among its stands already.
     tufts: crate::voxel::tufts::Tufts,
+    /// RB-UNTANGLE: the pack runs on a thread of its own and this sink adopts its packets
+    /// ([`Self::split_pack_side`]); `None` while this sink packs for itself.
+    split: Option<prepared::Split>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -533,6 +541,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             last_phases: Vec::new(),
             behind: None,
             tufts: Default::default(),
+            split: None,
         })
     }
 
@@ -560,6 +569,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
         let models = self.packer.figure_models.voxels();
         next.put_figure_models(0, &models);
+        if self.split.is_some() {
+            // RB-UNTANGLE-2: a split sink's packer is the presenter's twin (no planes, stands,
+            // animals or palette of its own: a one-cell world's). The new renderer takes the
+            // complete prepared state the old one's store holds (the last packet adopted),
+            // its own glyphs (they follow the projection) and the texels.
+            self.stage_replacement(&mut next);
+            next.set_water_visible(self.packer.wet);
+            if let Some(sv) = &mut self.sunvis { sv.restore(&mut next); }
+            return Ok(next);
+        }
         let mut keys = [0; SLOW_PLANES];
         keys[PLANE_ROOF] = self.packer.roof_key;
         keys[PLANE_GLYPHS] = GLYPHS_KEY;
@@ -597,7 +616,55 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         Ok(next)
     }
 
-    pub(super) fn replace_renderer(&mut self, next: VoxelRenderer) {
+    /// RB-UNTANGLE-2: stage `next` (a replacement renderer) from what this sink's renderer's
+    /// store holds: every slow plane at its key (the glyphs this sink's own, at
+    /// [`GLYPHS_KEY`]), the newest style and pose tables, emit curves and plant list, and the
+    /// whole volume from the presenter's texels. Planes are copied only at equal sizes (the
+    /// world's, not the projection's); a store never staged leaves `next` blank but for the
+    /// texels and glyphs, and the next packet's planes ([`prepared::Refused::PlanesMissing`]).
+    fn stage_replacement(&mut self, next: &mut VoxelRenderer) {
+        let p = next.params();
+        let stored = self.renderer.stored();
+        let mut keys = stored.as_ref().map_or([u64::MAX; SLOW_PLANES], |s| s.keys);
+        keys[PLANE_GLYPHS] = GLYPHS_KEY;
+        let front = &self.packer.delta.master;
+        let glyphs = &self.packer.glyphs;
+        next.stage(keys, |out| {
+            out.owed.mark_full();
+            if let Some(s) = &stored {
+                if let (Some(dst), Some(src)) = (out.plants, s.plants) {
+                    dst.clone_from(src);
+                }
+                *out.poses = *s.poses;
+                let n = out.styles.len().min(s.styles.len());
+                out.styles[..n].copy_from_slice(&s.styles[..n]);
+                *out.emit_curves = *s.emit_curves;
+                *out.styles_key = s.keys[PLANE_STYLES];
+            }
+            let from: [&[u8]; 5] = match &stored {
+                Some(s) => [s.roof, glyphs, s.sky, s.canopy, s.glow],
+                None => [&[], glyphs, &[], &[], &[]],
+            };
+            for (i, (dst, src)) in [out.roof, out.glyphs, out.sky, out.canopy, out.glow].into_iter().zip(from).enumerate() {
+                let plane = [PLANE_ROOF, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][i];
+                if out.write[plane] && dst.len() == src.len() {
+                    dst.copy_from_slice(src);
+                }
+            }
+            cubarium_gpu::voxel::write_upload(front, p.width, p.height, p.depth, out.owed, out.voxels, out.carried);
+        });
+    }
+
+    pub(super) fn replace_renderer(&mut self, mut next: VoxelRenderer) {
+        // RB-UNTANGLE-3: a split sink's renderers take whole volumes in slices.
+        next.set_sliced_whole(self.split.is_some());
+        // RB-UNTANGLE-4 (pre-split, Astra): the free camera's core reads the new renderer's
+        // volume from now on (never the destroyed one's), its bricks rebuilt whole at its next
+        // upload.
+        if let Some((core, built)) = self.core.as_mut() {
+            core.rebind(&self.gpu, &next);
+            *built = None;
+        }
         let mut old = std::mem::replace(&mut self.renderer, next);
         old.destroy(&self.gpu);
         self.figure_tick = None;
@@ -1295,7 +1362,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Always false in the flat tier. A capture that must show the finished light stages
     /// again until this is false.
     pub fn light_pending(&self) -> bool {
-        self.packer.light_pending() || self.sunvis.as_ref().is_some_and(|s| s.pending())
+        let packer = match &self.split {
+            Some(s) => s.light_pending,
+            None => self.packer.light_pending(),
+        };
+        packer || self.sunvis.as_ref().is_some_and(|s| s.pending())
     }
 
     /// Wait up to `timeout` for the lit tier's sky plane being computed off this thread,
@@ -1963,6 +2034,9 @@ struct Packer {
     /// The terrain changes packed since the free camera's core last took them
     /// ([`Packer::take_core_terrain`]): what its slicer sky fan recasts.
     core_terrain: CoreTerrain,
+    /// RB-UNTANGLE: where mesh classes changed since the free camera's core last took them
+    /// ([`Packer::take_core_shape`]): the only tiles whose meshes it brings up again.
+    core_shape: CoreShape,
     /// Bumped every time `roof` is rebuilt: the key its plane is uploaded under.
     roof_key: u64,
     /// SKY-PLANES: the roof's and the sky's changes since the renderer last took them, as
@@ -2060,6 +2134,11 @@ struct Delta {
     overflowed: Vec<u32>,
     /// DIG-PATH: the texels whose material a terrain patch changed, composed this pack.
     terrain_cells: Vec<u32>,
+    /// RB-UNTANGLE (Astra flaw 4): the 8³ bricks where a texel's mesh class changed this
+    /// pack (terrain, or a stamped plant or animal part: `mesher::class_of`), and whether the
+    /// last fill was full (every class may have changed).
+    shape: Vec<u32>,
+    last_full: bool,
     /// Scratch for the porous runs a terrain patch rebuilds (the lists swap with these).
     porous_spare: Vec<(u32, u32, u32)>,
     pore_spare: Vec<u8>,
@@ -2242,7 +2321,6 @@ pub(crate) struct Emission {
 }
 
 impl Emission {
-    #[cfg(test)]
     pub(crate) const OFF: Emission = Emission {
         on: false,
         glow: 0.0,
@@ -2399,6 +2477,7 @@ impl Packer {
             tops_patch: None,
             last_terrain: TerrainPack::default(),
             core_terrain: CoreTerrain::Nothing,
+            core_shape: CoreShape::Nothing,
             roof_key: 0,
             plane_notes: Vec::new(),
             glyphs,
@@ -2444,6 +2523,11 @@ impl Packer {
     /// The terrain changes packed since the free camera's core last took them.
     fn take_core_terrain(&mut self) -> CoreTerrain {
         std::mem::take(&mut self.core_terrain)
+    }
+
+    /// Where mesh classes changed since the free camera's core last took them.
+    fn take_core_shape(&mut self) -> CoreShape {
+        std::mem::take(&mut self.core_shape)
     }
 
     fn full_only(mut self) -> Packer {
@@ -3364,8 +3448,19 @@ impl Packer {
     fn fill_with(&mut self, view: &VoxelView<'_>, w: u32, h: u32, d: u32, mut out: VoxelStaging<'_>, hint: Hint<'_>) {
         self.keys_tick += 1;
         let full = !(self.incremental && !self.delta.full);
+        self.delta.last_full = full;
+        // RB-UNTANGLE-2: this pack's shape bricks alone. A sink packing for itself never
+        // cleared them, so a dig's bricks were marked again by every later pack.
+        self.delta.shape.clear();
         if self.incremental && !self.delta.full {
             self.fill_delta(view, w, h, d, hint);
+            let mut shape = std::mem::take(&mut self.delta.shape);
+            shape.sort_unstable();
+            shape.dedup();
+            if !shape.is_empty() {
+                self.core_shape.merge(CoreShape::Bricks(shape.clone()));
+            }
+            self.delta.shape = shape;
             for &(i, _, _) in &self.delta.changed {
                 let i = i as usize;
                 let (x, y, z) = (i % w as usize, (i / w as usize) % h as usize, i / (w as usize * h as usize));
@@ -3373,6 +3468,8 @@ impl Packer {
             }
         } else {
             self.fill_full(view, w, h, d);
+            self.delta.shape.clear();
+            self.core_shape = CoreShape::Whole;
             out.owed.mark_full();
             lap!("full pack");
         }
@@ -3914,6 +4011,12 @@ impl Packer {
         for k in 0..changed.len() {
             let (i, mut t, key) = changed[k];
             let iu = i as usize;
+            // RB-UNTANGLE: a change of mesh class (terrain or a stamped part) is a shape change;
+            // water, wetness and colour never are.
+            if mesher_class(self.delta.master[iu]) != mesher_class(t) {
+                let (x, y, z) = cell_xyz(i, w, h);
+                self.delta.shape.push(cubarium_gpu::voxel::brick_of(w, h, x, y, z));
+            }
             if key.is_some() {
                 let (slot, keyed) = self.acquire(i, key);
                 t.0[3] = slot;
@@ -3947,6 +4050,12 @@ impl Packer {
         self.wet = !delta.wet.is_empty();
         lap!("wet list");
     }
+}
+
+/// The mesh primary's class of a texel ([`cubarium_gpu::wgpu_backend::mesh_core::mesher::class_of`]).
+#[inline]
+fn mesher_class(t: VoxelTexel) -> u8 {
+    cubarium_gpu::wgpu_backend::mesh_core::mesher::class_of(t.0)
 }
 
 /// Whether a texel draws a plant (a part, not an animal's): what a colour swap fades.
@@ -5271,6 +5380,66 @@ mod tests {
         let still = tick(&mut o);
         assert_eq!(still.bricks, Some(0), "nothing changed, no brick");
         assert_eq!(still.copied, [false; SLOW_PLANES], "and no plane");
+    }
+
+    /// **RB-UNTANGLE (Astra flaw 4): a pack says why a texel changed.** Only a change of a
+    /// cell's mesh class (terrain, or a stamped part) is a shape change; water poured on the
+    /// ground changes texels and no class. Worked by hand: water added at (12, 6, 3), an air
+    /// cell over the soil step (soil reaches y = 3 + z = 6 only at z = 3; y 7 is air), changes
+    /// that cell's water byte and its class stays 0; rock set at (24, 12, 3) (air: the roof is
+    /// at y 9, z 0..2) makes it terrain, so its 8³ brick, and that brick alone, is a shape
+    /// change. Rejects water marked as shape, a terrain edit not marked, or a mark elsewhere.
+    #[test]
+    fn a_water_change_is_no_shape_change_and_a_terrain_edit_is() {
+        let c = config();
+        let mut rig = Rig::new(&c);
+        let mut world = world(&c);
+        let flora = Flora::new(FloraConfig::default());
+        let fauna = Fauna::new(FaunaConfig::default());
+        rig.tick(&world, &flora, &fauna, "first");
+        assert!(rig.packer.delta.last_full, "the first pack is full");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Whole, "a full pack may change every class");
+        rig.tick(&world, &flora, &fauna, "still");
+        assert!(rig.packer.delta.shape.is_empty(), "nothing moved, no shape: {:?}", rig.packer.delta.shape);
+        world.apply(Command::AddWater { x: 12, y: 7, z: 3, volume_m3: c.voxel_volume() });
+        rig.tick(&world, &flora, &fauna, "water");
+        assert!(!rig.packer.delta.last_full, "a water change packs change-only");
+        assert!(!rig.packer.delta.changed.is_empty(), "the water changed some texel");
+        assert!(rig.packer.delta.shape.is_empty(), "water alone is no shape change: {:?}", rig.packer.delta.shape);
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "nothing for the core's meshes");
+        set(&mut world, 24, 12, 3, Material::Rock);
+        rig.tick(&world, &flora, &fauna, "rock");
+        let brick = cubarium_gpu::voxel::brick_of(c.width, c.height, 24, 12, 3);
+        assert_eq!(rig.packer.delta.shape, vec![brick], "the new rock's brick alone is a shape change");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Bricks(vec![brick]));
+    }
+
+    /// **RB-UNTANGLE-2 (Astra P2.6): a shape mark retires with the pack that made it.** A sink
+    /// packing for itself (no pack thread): rock set at (24, 12, 3) (air before) is a shape
+    /// change in its brick; the core takes it. Then water alone is poured at
+    /// (12, 7, 3) and packed: the core is handed no shape at all, not the dig's brick again;
+    /// and a pack where nothing moved hands nothing either. Rejects old shape marks reissued by
+    /// later packs (every region ever dug reclassed on every appearance change).
+    #[test]
+    fn a_dig_s_shape_mark_is_not_reissued_by_a_later_water_pack() {
+        let c = config();
+        let mut rig = Rig::new(&c);
+        let mut world = world(&c);
+        let flora = Flora::new(FloraConfig::default());
+        let fauna = Fauna::new(FaunaConfig::default());
+        rig.tick(&world, &flora, &fauna, "first");
+        let _ = rig.packer.take_core_shape();
+        set(&mut world, 24, 12, 3, Material::Rock);
+        rig.tick(&world, &flora, &fauna, "dig");
+        let brick = cubarium_gpu::voxel::brick_of(c.width, c.height, 24, 12, 3);
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Bricks(vec![brick]), "the edit's brick");
+        world.apply(Command::AddWater { x: 12, y: 7, z: 3, volume_m3: c.voxel_volume() });
+        rig.tick(&world, &flora, &fauna, "water");
+        assert!(!rig.packer.delta.changed.is_empty(), "the water changed some texel");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "the dig's mark came back with the water's pack");
+        assert!(rig.packer.delta.shape.is_empty(), "this pack's own shape list kept the old brick");
+        rig.tick(&world, &flora, &fauna, "still");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "a still pack reissued a mark");
     }
 
     /// A frame displaced after a newer pack was made, in the order the presenters make it:

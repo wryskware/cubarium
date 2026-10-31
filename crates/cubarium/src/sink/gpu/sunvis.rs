@@ -602,6 +602,27 @@ impl SunVisDriver {
         }
     }
 
+    /// RB-UNTANGLE: [`Self::after_pack`] on the presenter, with the world snapshot the pack
+    /// thread made when [`Self::world_due`] asked for one (`None`: none was asked, or it came
+    /// too late: the rebake waits for the next).
+    pub(crate) fn after_pack_with(&mut self, now: f64, sun: [f32; 3], snapshot: Option<Snapshot>, renderer: &mut VoxelRenderer) {
+        self.track.update(now, sun);
+        self.land(now, renderer);
+        if let Some(snapshot) = snapshot
+            && self.rebake.world_due(now)
+        {
+            let aim = self.aim(sun);
+            if self.worker.send(Job::World(snapshot, aim)) {
+                self.rebake.started(now, aim, true);
+            }
+        }
+    }
+
+    /// Whether the next pack should bring a world snapshot for a rebake.
+    pub(crate) fn wants_world(&self, now: f64) -> bool {
+        self.rebake.world_due(now)
+    }
+
     pub(crate) fn restore(&mut self, renderer: &mut VoxelRenderer) {
         if let Some(shown) = &self.shown {
             renderer.put_sunvis(&interleave(shown, shown), 1.0);

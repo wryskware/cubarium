@@ -6,6 +6,9 @@ use super::free_cam::{FreeRig, SurfaceHit, step_slice, today_framing};
 use super::*;
 use cubarium_gpu::wgpu_backend::render_core::Projection as CoreProjection;
 
+#[path = "hosted_rb_untangle_cpu_tests.rs"]
+mod rb_untangle;
+
 const RING: u32 = 1000;
 
 fn rig_at(focus: [f32; 3], yaw: f32) -> FreeRig {

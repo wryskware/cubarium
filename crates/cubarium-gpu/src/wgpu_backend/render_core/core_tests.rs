@@ -893,6 +893,101 @@ fn update_tiles_across_the_z_seam_rebuilds_exactly_the_touched_bricks() {
     rig.no_errors();
 }
 
+/// **RB-UNTANGLE-3: a staged install shows whole, at once.** The floor, meshed; two pillars
+/// put up in chunks apart and their chunk meshes made off the core ([`MeshPrep`]), then staged
+/// as one group and written one mesh a frame: until the last is written the pool reads back
+/// the old meshes exactly, then every chunk at once equals a fresh core's meshes of the new
+/// cells. Then the old floor's whole world staged back the same way. Rejects a staged chunk
+/// visible before its group is complete (a seam crack), or a whole pool shown half written.
+#[test]
+fn staged_installs_show_whole_at_once() {
+    use crate::wgpu_backend::mesh_core::{MeshCore, MeshPrep, MeshStage};
+    let Some(mut rig) = rig() else { return };
+    let before = Scene::empty().floor();
+    let mut after = before.clone();
+    after.solid(2, 10, 3, 2);
+    after.solid(30, 10, 20, 2);
+    let cells = |s: &Scene| s.cells.iter().map(|c| c.0).collect::<Vec<[u8; 4]>>();
+    let read = |m: &MeshCore, gpu: &Gpu| m.read_meshes(gpu).unwrap().into_iter().map(|c| (c.positions, c.faces)).collect::<Vec<_>>();
+    rig.load(&after);
+    let reference = rig.core();
+    let want: Vec<_> = MeshCore::new(&rig.gpu, &rig.r, reference.bricks(), reference.sky_cut()).unwrap().fresh_meshes().into_iter().map(|c| (c.positions, c.faces)).collect();
+    rig.load(&before);
+    let mut core = rig.core();
+    core.bring_meshes_up(&rig.gpu, &rig.r).unwrap();
+    let mesh = core.mesh.as_mut().unwrap();
+    let old = read(mesh, &rig.gpu);
+    assert_ne!(old, want, "fixture: the pillars change no mesh");
+    let mut prep = MeshPrep::new([W, H, D], false, &cells(&before));
+    let changed = prep.update(&cells(&after), &[([0, 0, 0], [W, H, D])]);
+    assert!(changed.len() >= 2, "fixture: one chunk changed");
+    mesh.reload_classes(&cells(&after), &[([0, 0, 0], [W, H, D])]).unwrap();
+    mesh.stage(&rig.gpu, MeshStage::Group(changed)).unwrap();
+    let mut steps = 0;
+    loop {
+        let step = mesh.step_staged(&rig.gpu, 1).unwrap();
+        assert!(!step.no_room, "no room in a fresh pool");
+        steps += 1;
+        if step.shown.is_some() {
+            break;
+        }
+        assert!(read(mesh, &rig.gpu) == old, "step {steps}: a staged mesh showed before its group was complete");
+    }
+    assert!(steps >= 2, "fixture: the group went in one frame");
+    assert!(!mesh.staging());
+    assert!(read(mesh, &rig.gpu) == want, "the shown group is not the new cells' meshes");
+
+    let back = MeshPrep::new([W, H, D], false, &cells(&before)).whole();
+    mesh.stage(&rig.gpu, MeshStage::Whole(back)).unwrap();
+    let mut steps = 0;
+    loop {
+        let step = mesh.step_staged(&rig.gpu, 1).unwrap();
+        steps += 1;
+        if step.shown.is_some() {
+            break;
+        }
+        assert!(read(mesh, &rig.gpu) == want, "step {steps}: a whole pool showed half written");
+    }
+    assert!(steps >= 2);
+    assert!(read(mesh, &rig.gpu) == old, "the whole world shown is not the old floor's");
+    assert!(mesh.classes_match(&cells(&before)), "the whole's classes were not taken");
+    rig.no_errors();
+}
+
+/// **RB-UNTANGLE-4 (Astra P2.5): staged classes and their slice caps show with their
+/// version.** The floor, meshed; a pillar (2..=6 high) put up in the cells and only its classes
+/// staged (no mesh: a class-only change). Until the flip, the caps at the pillar's cut equal
+/// the floor's, also when built afresh meanwhile at another cut and again at this one; the
+/// flip takes the classes in and the caps at that cut change, the classes then equal the new
+/// cells'. Rejects classes shown before their version, or a cap built while they were staged
+/// and kept after they changed.
+#[test]
+fn staged_classes_and_their_caps_show_at_the_flip() {
+    let Some(mut rig) = rig() else { return };
+    let before = Scene::empty().floor();
+    let mut after = before.clone();
+    for y in 2..=6 {
+        after.solid(12, y, 9, 1);
+        after.solid(13, y, 9, 1);
+    }
+    let cells = |s: &Scene| s.cells.iter().map(|c| c.0).collect::<Vec<[u8; 4]>>();
+    rig.load(&before);
+    let mut core = rig.core();
+    core.bring_meshes_up(&rig.gpu, &rig.r).unwrap();
+    let mesh = core.mesh.as_mut().unwrap();
+    let floor = mesh.cap_at(&rig.gpu, 4);
+    mesh.stage_classes(&cells(&after), &[([8, 0, 8], [8, 8, 8])]).unwrap();
+    assert!(mesh.staging() && mesh.pending_ready(), "fixture: nothing staged");
+    assert_eq!(mesh.cap_at(&rig.gpu, 4), floor, "a staged class showed in the cap");
+    mesh.cap_at(&rig.gpu, 9);
+    assert_eq!(mesh.cap_at(&rig.gpu, 4), floor, "a cap built meanwhile took the staged classes");
+    assert!(mesh.classes_match(&cells(&before)), "the classes moved before the flip");
+    assert!(mesh.flip_pending().is_some(), "nothing flipped");
+    assert!(mesh.classes_match(&cells(&after)), "the flip did not take the staged classes in");
+    assert_ne!(mesh.cap_at(&rig.gpu, 4), floor, "the cap kept from before the flip is stale");
+    rig.no_errors();
+}
+
 // --- the slicer ------------------------------------------------------------------------------
 
 /// The floor and four pillars up to y 5; with `lid`, a solid lid at y 6..=8 over the whole

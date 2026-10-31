@@ -256,6 +256,39 @@ impl Solid {
         self.cells[i] = class;
     }
 
+    /// The cell indices of box `(o, e)` in [`Self::reload`]'s order (x round the ring, z
+    /// round a torus, clipped otherwise).
+    fn box_indices(&self, (o, e): ([u32; 3], [u32; 3]), mut f: impl FnMut(usize)) {
+        let [w, h, d] = self.dims;
+        let zs: Vec<u32> = if self.wrap_z { (0..e[2].min(d)).map(|dz| (o[2] + dz) % d).collect() } else { (o[2].min(d)..(o[2] + e[2]).min(d)).collect() };
+        let (y0, y1) = (o[1].min(h), (o[1] + e[1]).min(h));
+        for z in zs {
+            for y in y0..y1 {
+                for dx in 0..e[0].min(w) {
+                    f(self.index((o[0] + dx) % w, y, z));
+                }
+            }
+        }
+    }
+
+    /// RB-UNTANGLE-4: the classes `cells` give box `b`, worked out without taking them in
+    /// ([`Self::put_box`] takes them in later, at once).
+    pub fn classes_of(&self, cells: &[[u8; 4]], b: ([u32; 3], [u32; 3])) -> Vec<u8> {
+        assert_eq!(cells.len(), self.cells.len(), "one texel a cell");
+        let mut out = Vec::new();
+        self.box_indices(b, |i| out.push(class_of(cells[i])));
+        out
+    }
+
+    /// RB-UNTANGLE-4: box `b`'s classes set to `classes` ([`Self::classes_of`]).
+    pub fn put_box(&mut self, b: ([u32; 3], [u32; 3]), classes: &[u8]) {
+        let mut idx = Vec::with_capacity(classes.len());
+        self.box_indices(b, |i| idx.push(i));
+        for (i, &c) in idx.into_iter().zip(classes) {
+            self.cells[i] = c;
+        }
+    }
+
     /// Cells set (terrain or stamped).
     pub fn count(&self) -> usize {
         self.cells.iter().filter(|&&c| c != 0).count()

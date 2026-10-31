@@ -187,6 +187,159 @@ pub struct Remesh {
     pub moved: usize,
 }
 
+/// RB-UNTANGLE: **the meshing done off the presenter.** The pack thread keeps its own copy
+/// of the cells' classes ([`Solid`]) beside the cells it composes, and meshes the chunks a
+/// class change reaches as it prepares a world packet; the presenter writes the meshes it is
+/// handed ([`MeshCore::install_prepared`]) and keeps drawing the old ones until then. The
+/// meshes are those [`MeshCore::sync`] would make from the same cells: the same classes,
+/// meshed by the same [`mesher::mesh_chunk`].
+#[derive(Clone)]
+pub struct MeshPrep {
+    solid: Solid,
+}
+
+impl MeshPrep {
+    /// Classes of `cells` (texture order, one texel a cell) of a `dims` world.
+    pub fn new(dims: [u32; 3], wrap_z: bool, cells: &[[u8; 4]]) -> MeshPrep {
+        MeshPrep { solid: Solid::from_cells(dims, cells).with_wrap_z(wrap_z) }
+    }
+
+    /// The world's size.
+    pub fn dims(&self) -> [u32; 3] {
+        self.solid.dims()
+    }
+
+    /// Whether the classes are those of a torus.
+    pub fn wrap_z(&self) -> bool {
+        self.solid.wrap_z()
+    }
+
+    /// Class `boxes` (origin, extent; as [`Solid::reload`]) afresh from `cells` and mesh every
+    /// chunk whose mesh that can change, over the threads available: `(chunk, mesh)`, chunk
+    /// order. Nothing when no class changed.
+    pub fn update(&mut self, cells: &[[u8; 4]], boxes: &[([u32; 3], [u32; 3])]) -> Vec<([u32; 3], ChunkMesh)> {
+        if boxes.is_empty() {
+            return Vec::new();
+        }
+        let chunks = self.solid.reload(cells, Some(boxes));
+        self.mesh_chunks(&chunks)
+    }
+
+    /// RB-UNTANGLE-2: every class afresh from `cells` (a full pack), in place (no second
+    /// class copy while the new one is made). RB-UNTANGLE-3: and the chunks whose meshes
+    /// that changes meshed, as [`Self::update`] (nothing when no class moved: a full pack of
+    /// water or colour alone makes no mesh work).
+    pub fn reload_all(&mut self, cells: &[[u8; 4]]) -> Vec<([u32; 3], ChunkMesh)> {
+        let chunks = self.solid.reload(cells, None);
+        self.mesh_chunks(&chunks)
+    }
+
+    /// RB-UNTANGLE-2: **the whole world's meshes, made here**: a copy of the classes and every
+    /// chunk's mesh, for a mesh primary to take whole ([`MeshCore::install_whole`]) instead
+    /// of classing and meshing the world itself (a full pack, or meshes it had to drop).
+    pub fn whole(&self) -> WholeMeshes {
+        let c = self.solid.chunk_dims();
+        let mut chunks = Vec::with_capacity((c[0] * c[1] * c[2]) as usize);
+        for z in 0..c[2] {
+            for x in 0..c[0] {
+                for y in 0..c[1] {
+                    chunks.push([x, y, z]);
+                }
+            }
+        }
+        WholeMeshes { classes: self.solid.clone(), meshes: self.mesh_chunks(&chunks) }
+    }
+
+    /// `chunks` meshed over the threads available, in order.
+    fn mesh_chunks(&self, chunks: &[[u32; 3]]) -> Vec<([u32; 3], ChunkMesh)> {
+        let solid = &self.solid;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+        if chunks.len() < 8 || threads == 1 {
+            return chunks.iter().map(|&c| (c, mesher::mesh_chunk(solid, c))).collect();
+        }
+        let per = chunks.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = chunks
+                .chunks(per)
+                .map(|part| s.spawn(move || part.iter().map(|&c| (c, mesher::mesh_chunk(solid, c))).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().expect("pack mesher thread")).collect()
+        })
+    }
+
+    /// The classes, for checks.
+    pub fn classes(&self) -> &Solid {
+        &self.solid
+    }
+}
+
+/// RB-UNTANGLE-2: a whole world's classes and every chunk's mesh, made off the presenter
+/// ([`MeshPrep::whole`]).
+pub struct WholeMeshes {
+    pub classes: Solid,
+    pub meshes: Vec<([u32; 3], ChunkMesh)>,
+}
+
+impl WholeMeshes {
+    /// Every quad of every chunk.
+    pub fn quads(&self) -> u64 {
+        self.meshes.iter().map(|(_, m)| m.quads() as u64).sum()
+    }
+}
+
+/// RB-UNTANGLE-3: **meshes going in over several frames, shown at once** ([`MeshCore::stage`]):
+/// a whole world's (a pool of its own, swapped in when every mesh is written), or one group
+/// of chunk meshes too big for a frame (written to fresh room in the pool, the chunks' slots
+/// switched over when the last is written). Until then the old meshes draw.
+pub enum MeshStage {
+    Whole(WholeMeshes),
+    Group(Vec<([u32; 3], ChunkMesh)>),
+}
+
+/// RB-UNTANGLE-3: one frame's step of a staged install ([`MeshCore::step_staged`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StagedStep {
+    /// Quads written this frame.
+    pub quads: u64,
+    /// Every mesh written and the install shown this frame: what it installed.
+    pub shown: Option<Remesh>,
+    /// The pool has no room for the group (past the device's buffer limit): nothing of it is
+    /// shown; whole meshes (a pool laid out afresh) are the way on.
+    pub no_room: bool,
+}
+
+/// RB-UNTANGLE-4: a whole world's pool written for the next version (its classes, slots and
+/// stamped cells beside it): it replaces the live pool at the flip.
+struct WholePool {
+    classes: Solid,
+    positions: wgpu::Buffer,
+    faces: wgpu::Buffer,
+    capacity: u32,
+    used: u32,
+    free: Vec<(u32, u32)>,
+    slots: Vec<Slot>,
+    cells: Vec<(Vec<u32>, Vec<u32>)>,
+}
+
+/// RB-UNTANGLE-4: **the next version's classes and meshes, staged** ([`MeshCore::flip_pending`]):
+/// meshes still to write; those written (a whole world's own pool, or fresh room in the live
+/// pool that no slot names yet); the classes worked out for cell boxes. Nothing of it is drawn
+/// or read (the slice caps included) until the flip makes all of it the core's at once.
+#[derive(Default)]
+struct Pending {
+    whole: Option<WholePool>,
+    queue: std::collections::VecDeque<(usize, ChunkMesh)>,
+    written: Vec<(usize, Slot, (Vec<u32>, Vec<u32>))>,
+    classes: Vec<(([u32; 3], [u32; 3]), Vec<u8>)>,
+    quads: u64,
+    chunks: usize,
+}
+
+/// RB-UNTANGLE-2: the most quads a frame installs of prepared chunk meshes
+/// ([`MeshCore::install_prepared`]); the rest wait for the next frame while the old meshes
+/// draw. 2^18 quads are 16 MiB of vertex writes.
+pub const INSTALL_QUADS: u64 = 1 << 18;
+
 struct Image {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -488,11 +641,17 @@ pub struct MeshCore {
     resolve_layout: wgpu::BindGroupLayout,
     targets: Option<Targets>,
     cap: Option<Cap>,
+    /// RB-UNTANGLE-4: the next version's classes and meshes, staged ([`Pending`]).
+    pending: Option<Pending>,
     /// RC-LOD: the far-zoom cap on the extra pass.
     shade_cap: ShadeCap,
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
     /// device's), [`MeshCore::set_floor_room_cap`].
     floor_room_cap: u64,
+    /// RB-UNTANGLE-5 (checks): the live pool held at this many vertices, as on a device whose
+    /// buffer limit it had reached ([`MeshCore::hold_pool_at_limit`]); lifted when the pool is
+    /// laid out afresh.
+    pool_room_cap: Option<u32>,
     /// Only the traced water consumes the extra pass's lent floors.
     traced_water: bool,
     /// FAR-512: the shade and extra passes' work counters (`mesh_shade.wgsl` `msCount`).
@@ -1566,8 +1725,10 @@ impl MeshCore {
             resolve_layout,
             targets: None,
             cap: None,
+            pending: None,
             shade_cap: ShadeCap::OFF,
             floor_room_cap: 0,
+            pool_room_cap: None,
             traced_water: false,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
@@ -1624,6 +1785,368 @@ impl MeshCore {
         let t = Instant::now();
         let meshes = self.mesh(&all);
         self.mesh_ms = ms(t);
+        self.repack_with(gpu, meshes)
+    }
+
+    /// RB-UNTANGLE-2: the pool grown to hold `need` more vertices past its end, its contents
+    /// copied over on the GPU (a copy recorded and submitted, no CPU meshing): what a chunk
+    /// outgrowing the pool costs instead of a whole repack. False when the grown pool would
+    /// pass the device's buffer limit (the caller repacks).
+    fn grow(&mut self, gpu: &Gpu, need: u32) -> Result<bool> {
+        let want = u64::from(self.used) + u64::from(need);
+        let Ok(capacity) = pool_plan(want, self.pool_limit(gpu)) else { return Ok(false) };
+        if capacity <= self.capacity {
+            return Ok(false);
+        }
+        let positions = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh positions"),
+            size: (u64::from(capacity) * 12).max(16),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | blas_input(gpu),
+            mapped_at_creation: false,
+        });
+        let faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
+        if self.used > 0 {
+            // After the writes already queued into the old pool (a queue's writes run ahead of
+            // the next submission's commands).
+            let mut encoder = gpu.encoder("mesh pool grows");
+            encoder.copy_buffer_to_buffer(&self.positions, 0, &positions, 0, u64::from(self.used) * 12);
+            encoder.copy_buffer_to_buffer(&self.faces, 0, &faces, 0, u64::from(self.used) * 4);
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.positions = positions;
+        self.faces = faces;
+        self.capacity = capacity;
+        #[cfg(feature = "rtx")]
+        if self.rt_track {
+            self.rt_dirty = (0..self.slots.len()).collect();
+        }
+        Ok(true)
+    }
+
+    /// RB-UNTANGLE-2: **a whole world's classes and meshes made off the presenter**
+    /// ([`MeshPrep::whole`]) taken in: the classes swapped in, the pool laid out afresh from
+    /// the given meshes (as [`Self::repack`] lays out its own). No classing, no meshing here;
+    /// the pool's writes are queued, never waited on. Chunks the meshes lack are empty.
+    pub fn install_whole(&mut self, gpu: &Gpu, whole: WholeMeshes) -> Result<Remesh> {
+        ensure!(whole.classes.dims() == self.solid.dims() && whole.classes.wrap_z() == self.solid.wrap_z(), "whole meshes of another world");
+        let t = Instant::now();
+        let mut meshes: Vec<ChunkMesh> = (0..self.slots.len()).map(|_| ChunkMesh::default()).collect();
+        let mut quads = 0;
+        for (c, m) in whole.meshes {
+            quads += m.quads() as u64;
+            let i = self.chunk_index(c);
+            meshes[i] = m;
+        }
+        self.solid = whole.classes;
+        let chunks = meshes.len();
+        self.repack_with(gpu, meshes)?;
+        self.cap = None;
+        Ok(Remesh { chunks, quads, mesh_ms: 0.0, upload_ms: ms(t), moved: chunks })
+    }
+
+    /// RB-UNTANGLE-3: **the prepared meshes of one group, shown this frame**: written as
+    /// [`Self::install_prepared`] writes them, but never meshing anything here: when the pool
+    /// cannot hold the group even grown (past the device's buffer limit), nothing of it is
+    /// written and `None` comes back (whole meshes, a pool laid out afresh, are the way on).
+    pub fn install_group(&mut self, gpu: &Gpu, meshes: Vec<([u32; 3], ChunkMesh)>) -> Result<Option<Remesh>> {
+        if meshes.is_empty() {
+            return Ok(Some(Remesh::default()));
+        }
+        let (chunks, meshes): (Vec<usize>, Vec<ChunkMesh>) = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).unzip();
+        // The room the chunks that outgrow their slots take, found as `write_meshes` finds it.
+        let mut free = self.free.clone();
+        let mut end = u64::from(self.used);
+        for (&i, m) in chunks.iter().zip(&meshes) {
+            let (quads, glyphs) = Self::counts(i, m)?;
+            let total = quads + glyphs;
+            if total <= self.slots[i].cap {
+                continue;
+            }
+            let cap = total + total / 4 + 16;
+            if take_free(&mut free, cap).is_none() {
+                end += u64::from(cap) * 4;
+            }
+        }
+        if end > u64::from(self.pool_room()) {
+            let need = u32::try_from(end - u64::from(self.used)).unwrap_or(u32::MAX);
+            if !self.grow(gpu, need)? {
+                return Ok(None);
+            }
+        }
+        self.write_meshes(gpu, &chunks, meshes, 0.0, false).map(Some)
+    }
+
+    /// RB-UNTANGLE-3: begin installing `stage` over several frames ([`Self::step_staged`]);
+    /// the old meshes draw until it is shown. RB-UNTANGLE-4: a group joins what is staged
+    /// already (one version shown at once); a whole world replaces it.
+    pub fn stage(&mut self, gpu: &Gpu, stage: MeshStage) -> Result<()> {
+        match stage {
+            MeshStage::Whole(w) => self.stage_whole(gpu, w),
+            MeshStage::Group(g) => {
+                self.stage_meshes(g);
+                Ok(())
+            }
+        }
+    }
+
+    /// RB-UNTANGLE-4: stage a whole world's classes and meshes into a pool of its own (what
+    /// was staged before is given up: the whole supersedes it).
+    pub fn stage_whole(&mut self, gpu: &Gpu, whole: WholeMeshes) -> Result<()> {
+        ensure!(whole.classes.dims() == self.solid.dims() && whole.classes.wrap_z() == self.solid.wrap_z(), "whole meshes of another world");
+        self.abandon_pending();
+        let total: u64 = whole.meshes.iter().map(|(_, m)| m.positions.len() as u64).sum();
+        let capacity = pool_plan(total, gpu.device.limits().max_buffer_size)?;
+        let positions = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh positions"),
+            size: (u64::from(capacity) * 12).max(16),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | blas_input(gpu),
+            mapped_at_creation: false,
+        });
+        let faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
+        let n = self.slots.len();
+        let queue = whole.meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).collect();
+        self.pending = Some(Pending {
+            whole: Some(WholePool { classes: whole.classes, positions, faces, capacity, used: 0, free: Vec::new(), slots: vec![Slot::default(); n], cells: vec![Default::default(); n] }),
+            queue,
+            ..Pending::default()
+        });
+        Ok(())
+    }
+
+    /// RB-UNTANGLE-4: stage chunk meshes on top of what is staged (the newest per chunk shows).
+    pub fn stage_meshes(&mut self, meshes: Vec<([u32; 3], ChunkMesh)>) {
+        if meshes.is_empty() {
+            return;
+        }
+        let q: Vec<_> = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).collect();
+        self.pending.get_or_insert_with(Pending::default).queue.extend(q);
+    }
+
+    /// RB-UNTANGLE-4: stage the classes `cells` give `boxes` (origin, extent), taken in at the
+    /// flip: worked out here (bounded by the boxes given), never shown before.
+    pub fn stage_classes(&mut self, cells: &[[u8; 4]], boxes: &[([u32; 3], [u32; 3])]) -> Result<()> {
+        if boxes.is_empty() {
+            return Ok(());
+        }
+        ensure!(cells.len() == self.solid.dims().iter().map(|&v| v as usize).product::<usize>(), "one texel a cell");
+        let pending = self.pending.get_or_insert_with(Pending::default);
+        match &mut pending.whole {
+            Some(w) => {
+                w.classes.reload(cells, Some(boxes));
+            }
+            None => pending.classes.extend(boxes.iter().map(|&b| (b, self.solid.classes_of(cells, b)))),
+        }
+        Ok(())
+    }
+
+    /// RB-UNTANGLE-5 (checks): **the live pool takes nothing past what it holds**, as on a
+    /// device whose buffer limit it had reached: no room past the vertices used, no growing
+    /// (a staged chunk then finds no room: [`StagedStep::no_room`]). Lifted when the pool is
+    /// laid out afresh (whole meshes installed or flipped, a repack).
+    #[doc(hidden)]
+    pub fn hold_pool_at_limit(&mut self) {
+        self.pool_room_cap = Some(self.used);
+    }
+
+    /// The live pool's room, vertices: its capacity (held lower by [`Self::hold_pool_at_limit`]).
+    fn pool_room(&self) -> u32 {
+        self.pool_room_cap.map_or(self.capacity, |c| c.min(self.capacity))
+    }
+
+    /// The bytes of positions the live pool may grow to: the device's buffer limit (held at
+    /// the vertices used by [`Self::hold_pool_at_limit`]).
+    fn pool_limit(&self, gpu: &Gpu) -> u64 {
+        let device = gpu.device.limits().max_buffer_size;
+        self.pool_room_cap.map_or(device, |c| device.min(u64::from(c) * 12))
+    }
+
+    /// RB-UNTANGLE-4: a replacement renderer's volume read from now on ([`super::render_core::RenderCore::rebind`]).
+    pub fn rebind(&mut self, renderer: &VoxelRenderer) {
+        self.volume = renderer.volume_view().texture().clone();
+    }
+
+    /// RB-UNTANGLE-4: whether the volume read is `renderer`'s (checks).
+    pub fn volume_is(&self, renderer: &VoxelRenderer) -> bool {
+        *renderer.volume_view().texture() == self.volume
+    }
+
+    /// RB-UNTANGLE-3: whether a staged install is still going in (RB-UNTANGLE-4: anything
+    /// staged and not yet flipped).
+    pub fn staging(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// RB-UNTANGLE-4: every staged mesh is written: the flip may come.
+    pub fn pending_ready(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.queue.is_empty())
+    }
+
+    /// RB-UNTANGLE-4: write up to `budget` quads more of what is staged (one mesh at least),
+    /// showing nothing. With no room even grown (past the device's buffer limit) what was
+    /// staged is given up (`no_room`: whole meshes, a pool laid out afresh, are the way on).
+    /// Queued, never waited on.
+    pub fn step_pending(&mut self, gpu: &Gpu, budget: u64) -> Result<StagedStep> {
+        let Some(mut p) = self.pending.take() else { return Ok(StagedStep::default()) };
+        let mut out = StagedStep::default();
+        while let Some((_, m)) = p.queue.front() {
+            let q = m.quads() as u64;
+            if out.quads > 0 && out.quads + q > budget {
+                break;
+            }
+            let (i, m) = p.queue.pop_front().unwrap();
+            let (gq, gg) = Self::counts(i, &m)?;
+            let need = gq + gg;
+            match &mut p.whole {
+                Some(w) => {
+                    let old = w.slots[i];
+                    let (base, cap) = if need <= old.cap {
+                        (old.base, old.cap)
+                    } else {
+                        let cap = if old.cap == 0 { need } else { need + need / 4 + 16 };
+                        let base = match take_free(&mut w.free, cap) {
+                            Some(base) => base,
+                            None if u64::from(w.used) + u64::from(cap) * 4 <= u64::from(w.capacity) => {
+                                w.used += cap * 4;
+                                w.used - cap * 4
+                            }
+                            None => {
+                                out.no_room = true;
+                                return Ok(out);
+                            }
+                        };
+                        if old.cap > 0 {
+                            w.free.push((old.base, old.cap));
+                        }
+                        (base, cap)
+                    };
+                    if !m.positions.is_empty() {
+                        gpu.queue.write_buffer(&w.positions, u64::from(base) * 12, bytemuck::cast_slice(&m.positions));
+                        gpu.queue.write_buffer(&w.faces, u64::from(base) * 4, bytemuck::cast_slice(&m.faces));
+                    }
+                    w.slots[i] = Slot { base, cap, quads: gq, glyphs: gg, terrain: terrain_hash(&m) };
+                    w.cells[i] = (m.glyph_cells, m.stop_cells);
+                }
+                None => {
+                    let cap = need + need / 4 + 16;
+                    let base = match take_free(&mut self.free, cap) {
+                        Some(base) => base,
+                        None if self.used + cap * 4 <= self.pool_room() || self.grow(gpu, cap * 4)? => {
+                            self.used += cap * 4;
+                            self.used - cap * 4
+                        }
+                        None => {
+                            // No room even grown: what was staged is given up, its room back.
+                            for (_, slot, _) in p.written.drain(..) {
+                                self.free.push((slot.base, slot.cap));
+                            }
+                            out.no_room = true;
+                            return Ok(out);
+                        }
+                    };
+                    self.write(gpu, base, &m);
+                    let slot = Slot { base, cap, quads: gq, glyphs: gg, terrain: terrain_hash(&m) };
+                    p.written.push((i, slot, (m.glyph_cells, m.stop_cells)));
+                }
+            }
+            out.quads += q;
+            p.quads += q;
+            p.chunks += 1;
+        }
+        self.pending = Some(p);
+        Ok(out)
+    }
+
+    /// RB-UNTANGLE-4: **the flip**: everything staged becomes the core's at once (a world's
+    /// pool and classes swapped in, or the written chunks' slots switched over and the staged
+    /// classes taken in), the slice caps rebuilt from the new classes. `None` while a mesh is
+    /// still to write (or nothing is staged).
+    pub fn flip_pending(&mut self) -> Option<Remesh> {
+        if !self.pending_ready() {
+            return None;
+        }
+        let p = self.pending.take()?;
+        let t = Instant::now();
+        let chunks = match p.whole {
+            Some(w) => {
+                self.solid = w.classes;
+                self.positions = w.positions;
+                self.faces = w.faces;
+                self.capacity = w.capacity;
+                self.used = w.used;
+                self.free = w.free;
+                self.pool_room_cap = None;
+                self.slots = w.slots;
+                self.cells = w.cells;
+                #[cfg(feature = "rtx")]
+                if self.rt_track {
+                    self.rt_dirty = (0..self.slots.len()).collect();
+                }
+                self.slots.len()
+            }
+            None => {
+                for (i, slot, c) in p.written {
+                    let old = self.slots[i];
+                    if old.cap > 0 {
+                        self.free.push((old.base, old.cap));
+                    }
+                    self.slots[i] = slot;
+                    self.cells[i] = c;
+                    #[cfg(feature = "rtx")]
+                    if self.rt_track {
+                        self.rt_dirty.push(i);
+                    }
+                }
+                p.chunks
+            }
+        };
+        for (b, classes) in &p.classes {
+            self.solid.put_box(*b, classes);
+        }
+        self.cap = None;
+        Some(Remesh { chunks, quads: p.quads, mesh_ms: 0.0, upload_ms: ms(t), moved: chunks })
+    }
+
+    /// RB-UNTANGLE-3: write up to `budget` quads more of the staged install (one mesh at
+    /// least); the frame that writes its last shows it whole ([`Self::step_pending`], then
+    /// [`Self::flip_pending`]). Queued, never waited on.
+    pub fn step_staged(&mut self, gpu: &Gpu, budget: u64) -> Result<StagedStep> {
+        let mut out = self.step_pending(gpu, budget)?;
+        if !out.no_room {
+            out.shown = self.flip_pending();
+        }
+        Ok(out)
+    }
+
+    /// RB-UNTANGLE-4: what is staged given up: room written in the live pool back to it (a
+    /// world's own pool just goes).
+    pub fn abandon_pending(&mut self) {
+        if let Some(p) = self.pending.take()
+            && p.whole.is_none()
+        {
+            for (_, slot, _) in p.written {
+                self.free.push((slot.base, slot.cap));
+            }
+        }
+    }
+
+    /// RB-UNTANGLE-3: the classes brought up to `cells` over `boxes` (origin, extent), no
+    /// meshing: what the chunk meshes made off the presenter were made from. RB-UNTANGLE-4:
+    /// at once (the slice caps rebuilt from them); the split sink stages its classes instead
+    /// ([`Self::stage_classes`]).
+    pub fn reload_classes(&mut self, cells: &[[u8; 4]], boxes: &[([u32; 3], [u32; 3])]) -> Result<()> {
+        ensure!(cells.len() == self.solid.dims().iter().map(|&v| v as usize).product::<usize>(), "one texel a cell");
+        if !boxes.is_empty() {
+            self.solid.reload(cells, Some(boxes));
+            self.cap = None;
+        }
+        Ok(())
+    }
+
+    /// The pool laid out afresh from `meshes` (chunk `i`'s at `i`), a quarter spare.
+    fn repack_with(&mut self, gpu: &Gpu, meshes: Vec<ChunkMesh>) -> Result<()> {
+        // RB-UNTANGLE-3: a group staged into the old pool has nowhere to go.
+        self.pending = None;
+        self.pool_room_cap = None;
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
         let capacity = pool_plan(total, gpu.device.limits().max_buffer_size)?;
         self.free.clear();
@@ -1685,6 +2208,12 @@ impl MeshCore {
         let t = Instant::now();
         let meshes = self.mesh(chunks);
         let mesh_ms = ms(t);
+        self.write_meshes(gpu, chunks, meshes, mesh_ms, wait_upload)
+    }
+
+    /// RB-UNTANGLE: `meshes` (chunk `chunks[k]`'s mesh at `k`, as [`mesher::mesh_chunk`] makes
+    /// it from this core's classes) into the pool, as [`Self::remesh`] writes what it meshed.
+    fn write_meshes(&mut self, gpu: &Gpu, chunks: &[usize], meshes: Vec<ChunkMesh>, mesh_ms: f64, wait_upload: bool) -> Result<Remesh> {
         let t = Instant::now();
         let mut out = Remesh {
             chunks: chunks.len(),
@@ -1713,7 +2242,12 @@ impl MeshCore {
             let old = (slot.base, slot.cap);
             let base = match take_free(&mut self.free, cap) {
                 Some(base) => base,
-                None if self.used + cap * 4 <= self.capacity => {
+                None if self.used + cap * 4 <= self.pool_room() => {
+                    self.used += cap * 4;
+                    self.used - cap * 4
+                }
+                // RB-UNTANGLE-2: the pool grown on the GPU, nothing meshed again here.
+                None if self.grow(gpu, cap * 4)? => {
                     self.used += cap * 4;
                     self.used - cap * 4
                 }
@@ -1828,6 +2362,25 @@ impl MeshCore {
     /// the frame's submission carries them ahead of what reads them.
     pub fn sync_queued(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>) -> Result<Remesh> {
         self.sync_with(gpu, cells, tiles, false)
+    }
+
+    /// RB-UNTANGLE: meshes made off the presenter ([`MeshPrep`]) from the same `cells`, over
+    /// the cell boxes whose classes may have changed (origin, extent; as [`Solid::reload`]
+    /// takes them). This core's classes are brought up to `cells` over `boxes` (a scan of the
+    /// boxes alone, no meshing), then the given chunk meshes are written as [`Self::remesh`]
+    /// writes its own. Queued, never waited on.
+    pub fn install_prepared(&mut self, gpu: &Gpu, cells: &[[u8; 4]], boxes: &[([u32; 3], [u32; 3])], meshes: Vec<([u32; 3], ChunkMesh)>) -> Result<Remesh> {
+        ensure!(cells.len() == self.solid.dims().iter().map(|&v| v as usize).product::<usize>(), "one texel a cell");
+        let t = Instant::now();
+        if !boxes.is_empty() {
+            self.solid.reload(cells, Some(boxes));
+        }
+        let class_ms = ms(t);
+        if meshes.is_empty() {
+            return Ok(Remesh { mesh_ms: class_ms, ..Remesh::default() });
+        }
+        let (chunks, meshes): (Vec<usize>, Vec<ChunkMesh>) = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).unzip();
+        self.write_meshes(gpu, &chunks, meshes, class_ms, false)
     }
 
     fn sync_with(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>, wait_upload: bool) -> Result<Remesh> {
@@ -2132,6 +2685,14 @@ impl MeshCore {
             quads: m.terrain_quads() as u32,
             glyphs: m.glyphs as u32,
         });
+    }
+
+    /// The slice caps at visible top `top` (built as a frame builds them): their terrain and
+    /// stamped quads (checks).
+    #[cfg(test)]
+    pub(crate) fn cap_at(&mut self, gpu: &Gpu, top: u32) -> (u32, u32) {
+        self.ensure_cap(gpu, top);
+        self.cap.as_ref().map_or((0, 0), |c| (c.quads, c.glyphs))
     }
 
     /// The draws for `view`: each lap in view, and its chunk columns in view, merged where
@@ -2905,5 +3466,80 @@ mod haze_distance_tests {
         assert!((with_plants.for_height(1440).plants_under_px - 1.0).abs() < 1e-6);
         assert!((with_plants.for_height(2160).plants_under_px - 1.5).abs() < 1e-6);
         assert_eq!(ShadeCap::OFF.for_height(2160), ShadeCap::OFF);
+    }
+}
+
+/// RB-UNTANGLE: the pack thread's meshing ([`MeshPrep`]) on explicit cells (CPU).
+#[cfg(test)]
+mod mesh_prep_tests {
+    use super::mesher::{self, Solid};
+    use super::MeshPrep;
+
+    /// A 32 × 16 × 16 world: rock (material bits 1) below y 4, air above.
+    fn cells() -> Vec<[u8; 4]> {
+        let (w, h, d) = (32u32, 16u32, 16u32);
+        let mut out = vec![[0u8; 4]; (w * h * d) as usize];
+        for z in 0..d {
+            for y in 0..4 {
+                for x in 0..w {
+                    out[((z * h + y) * w + x) as usize] = [1, 0, 0, 0];
+                }
+            }
+        }
+        out
+    }
+
+    fn at(x: u32, y: u32, z: u32) -> usize {
+        ((z * 16 + y) * 32 + x) as usize
+    }
+
+    /// **Water or colour changes no class and meshes nothing; terrain meshes what it touches.**
+    /// Worked by hand: a cell's class is its material bits (`r & 3`) or a stamped part (`r`'s
+    /// part bits); water lives in `g`, style in `a`. Water put on the floor at (5, 4, 5), and a
+    /// rock cell's style changed at (6, 3, 6), over boxes holding both: no mesh. A rock cell
+    /// dug at (20, 3, 9) (chunk (1, 0, 0), not on a chunk border in x, y or z): its own chunk is
+    /// meshed and equals a fresh mesher's mesh of the same cells. Rejects a water or colour change
+    /// that remeshes, a dig that does not, or a mesh unlike the mesher's own.
+    #[test]
+    fn only_a_class_change_meshes_and_the_mesh_is_the_meshers() {
+        let dims = [32, 16, 16];
+        let mut c = cells();
+        let mut prep = MeshPrep::new(dims, false, &c);
+        c[at(5, 4, 5)][1] = 200;
+        c[at(6, 3, 6)][3] = 17;
+        let boxes = [([0, 0, 0], [16, 16, 16])];
+        assert!(prep.update(&c, &boxes).is_empty(), "water and colour remeshed something");
+        c[at(20, 3, 9)][0] = 0;
+        let made = prep.update(&c, &[([16, 0, 8], [8, 8, 8])]);
+        let chunks: Vec<[u32; 3]> = made.iter().map(|(k, _)| *k).collect();
+        assert_eq!(chunks, vec![[1, 0, 0]], "the dig's own chunk alone");
+        let fresh = Solid::from_cells(dims, &c);
+        assert!(made[0].1 == mesher::mesh_chunk(&fresh, [1, 0, 0]), "the prepared mesh is not the mesher's");
+        assert!(prep.classes() == &fresh, "the prepared classes are not the cells'");
+    }
+
+    /// **RB-UNTANGLE-2: the whole world's meshes made off the presenter are the mesher's.** The
+    /// 32 × 16 × 16 world (2 × 1 × 1 chunks of 16³) classed, then a dig at (20, 3, 9) and every
+    /// class reloaded in place (a full pack): the classes equal a fresh class of the cells, and
+    /// `whole` hands every chunk once, each mesh equal to a fresh mesher's of the same cells.
+    /// Rejects a stale class kept by the in-place reload, a chunk missing or twice, or a mesh
+    /// unlike the mesher's.
+    #[test]
+    fn whole_meshes_are_every_chunk_as_the_mesher_makes_it() {
+        let dims = [32, 16, 16];
+        let mut c = cells();
+        let mut prep = MeshPrep::new(dims, false, &c);
+        c[at(20, 3, 9)][0] = 0;
+        prep.reload_all(&c);
+        let fresh = Solid::from_cells(dims, &c);
+        assert!(prep.classes() == &fresh, "the in-place reload kept a stale class");
+        let whole = prep.whole();
+        assert!(whole.classes == fresh);
+        let chunks: Vec<[u32; 3]> = whole.meshes.iter().map(|(k, _)| *k).collect();
+        assert_eq!(chunks, vec![[0, 0, 0], [1, 0, 0]], "every chunk once");
+        for (k, m) in &whole.meshes {
+            assert!(*m == mesher::mesh_chunk(&fresh, *k), "chunk {k:?}'s mesh is not the mesher's");
+        }
+        assert!(whole.quads() > 0);
     }
 }

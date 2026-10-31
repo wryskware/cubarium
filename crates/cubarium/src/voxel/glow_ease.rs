@@ -154,7 +154,7 @@ struct Instance {
 }
 
 /// The emitting cells and their ramps: see the module.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GlowEase {
     pub ease: Ease,
     instances: FxHashMap<u32, Instance>,

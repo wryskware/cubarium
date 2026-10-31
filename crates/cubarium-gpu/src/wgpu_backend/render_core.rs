@@ -283,6 +283,49 @@ pub enum TerrainChange<'a> {
     Cells(&'a [skycut::CellBox]),
 }
 
+/// RB-UNTANGLE: what a brick patch owes the mesh primary ([`RenderCore::record_tiles_typed`]).
+#[derive(Clone, Copy, Debug)]
+pub enum MeshMark<'a> {
+    /// The meshes under every patched tile (a whole rebuild: every mesh), as before typing.
+    Under,
+    /// The meshes under these tiles alone: where a cell's class (terrain, or a stamped part)
+    /// changed.
+    Tiles(&'a [TileBox]),
+    /// Every mesh (the classes may have changed anywhere).
+    All,
+    /// None: the classes did not change, or their meshes come prepared
+    /// ([`RenderCore::install_meshes`]).
+    Nothing,
+}
+
+/// RB-UNTANGLE-3: one frame's mesh work for [`RenderCore::install_meshes`].
+#[derive(Default)]
+pub struct MeshWork {
+    /// A whole world's classes and meshes: staged, shown when all are written.
+    pub whole: Option<super::mesh_core::WholeMeshes>,
+    /// One group of chunk meshes too big for a frame: staged likewise.
+    pub staged: Option<Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>>,
+    /// Cell boxes (origin, extent) whose classes to bring up.
+    pub boxes: Vec<([u32; 3], [u32; 3])>,
+    /// Groups of chunk meshes to show this frame, each whole.
+    pub now: Vec<Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>>,
+    /// Quads this frame writes at most (a staged install takes what the groups leave).
+    pub budget: u64,
+}
+
+/// RB-UNTANGLE-3: what [`RenderCore::install_meshes`] did.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeshInstalled {
+    /// The chunks shown this frame (groups written, a staged install finished).
+    pub shown: super::mesh_core::Remesh,
+    /// Quads a staged install wrote this frame, not shown yet.
+    pub staged_quads: u64,
+    /// A staged install is still going in.
+    pub staging: bool,
+    /// The pool had no room for a group even grown: it was not written; whole meshes owed.
+    pub no_room: bool,
+}
+
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
@@ -509,6 +552,8 @@ struct Bricks {
     l1: Image,
     l2: Image,
     dims1: (u32, u32, u32),
+    /// RB-UNTANGLE-4: kept to bind a replacement renderer's volume ([`RenderCore::rebind`]).
+    build1_layout: wgpu::BindGroupLayout,
     build1: wgpu::BindGroup,
     build2: wgpu::BindGroup,
 }
@@ -1315,6 +1360,7 @@ impl RenderCore {
                 l1,
                 l2,
                 dims1,
+                build1_layout: build1_layout.clone(),
                 build1,
                 build2,
             },
@@ -2826,10 +2872,24 @@ impl RenderCore {
     /// when only water or life moved. A whole rebuild (`tiles` `None`, or too many) still
     /// takes `terrain` at its word.
     pub fn record_tiles_with(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        self.record_tiles_typed(gpu, encoder, tiles, terrain, MeshMark::Under);
+    }
+
+    /// [`Self::record_tiles_with`], told what the meshes owe (RB-UNTANGLE, Astra flaw 4): the
+    /// bricks and the water under `tiles` are rebuilt as there, but only `mesh` marks the
+    /// meshes stale. A tile whose cells changed only in water or appearance never sends the
+    /// mesh primary back to its classes, however many tiles there are.
+    pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
         let all = [((0, 0, 0), self.bricks.dims1)];
-        match tiles.and_then(|t| self.tile_regions(t)) {
+        let regions = tiles.and_then(|t| self.tile_regions(t));
+        match mesh {
+            MeshMark::Under => self.mesh_stale_under(if regions.is_some() { tiles } else { None }),
+            MeshMark::Tiles(t) => self.mesh_stale_under(Some(t)),
+            MeshMark::All => self.mesh_stale_under(None),
+            MeshMark::Nothing => {}
+        }
+        match regions {
             Some(regions) => {
-                self.mesh_stale_under(tiles);
                 if !regions.is_empty() {
                     if let Some(t) = tiles {
                         self.water_layer.mark_tiles(t);
@@ -2838,11 +2898,111 @@ impl RenderCore {
                 self.encode_patch(gpu, encoder, &regions, terrain)
             }
             None => {
-                self.mesh_stale_under(None);
                 self.water_layer.mark_stale();
                 self.encode_patch(gpu, encoder, &all, terrain)
             }
         }
+    }
+
+    /// RB-UNTANGLE-4: **one frame's share of the meshes made off the presenter**
+    /// ([`super::mesh_core::MeshPrep`]) from `cells`, **staged, never shown here**: a whole
+    /// world's install begun (it supersedes what was staged), the classes `cells` give `boxes`
+    /// worked out, the chunk meshes (the groups that fit and an oversized one alike) queued, then
+    /// up to `budget` quads written. Everything staged is shown at once by
+    /// [`Self::commit_meshes`], in the frame its texels go up. `None` when the meshes are not
+    /// built yet (their first build classes `cells` whole) or owe a whole reclass already.
+    pub fn install_meshes(&mut self, gpu: &Gpu, cells: &[crate::voxel::VoxelTexel], work: MeshWork) -> Result<Option<MeshInstalled>> {
+        if matches!(self.mesh_stale, MeshStale::All) {
+            return Ok(None);
+        }
+        let Some(mesh) = self.mesh.as_mut() else { return Ok(None) };
+        let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
+        let mut out = MeshInstalled::default();
+        if let Some(w) = work.whole {
+            mesh.stage_whole(gpu, w)?;
+        }
+        mesh.stage_classes(cells, &work.boxes)?;
+        for group in work.now {
+            mesh.stage_meshes(group);
+        }
+        if let Some(g) = work.staged {
+            mesh.stage_meshes(g);
+        }
+        if mesh.staging() {
+            let step = mesh.step_pending(gpu, work.budget.max(1))?;
+            out.staged_quads = step.quads;
+            out.no_room = step.no_room;
+        }
+        out.staging = mesh.staging();
+        Ok(Some(out))
+    }
+
+    /// RB-UNTANGLE-4: **the flip**: everything [`Self::install_meshes`] staged shown at once
+    /// (meshes, classes, the slice caps rebuilt), when all of it is written; `None` otherwise.
+    pub fn commit_meshes(&mut self) -> Option<super::mesh_core::Remesh> {
+        self.mesh.as_mut().and_then(|m| m.flip_pending())
+    }
+
+    /// RB-UNTANGLE-4: whether everything staged is written (the flip may come).
+    pub fn meshes_ready(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|m| m.pending_ready())
+    }
+
+    /// RB-UNTANGLE-4: what is staged given up (whole meshes are coming instead).
+    pub fn abandon_meshes(&mut self) {
+        if let Some(m) = self.mesh.as_mut() {
+            m.abandon_pending();
+        }
+    }
+
+    /// RB-UNTANGLE-4 (pre-split, Astra): **the renderer was replaced** (a detail zoom): the
+    /// bricks are built from the new renderer's volume from now on, never the destroyed one's.
+    /// The caller rebuilds them whole at the next upload.
+    ///
+    /// RB-UNTANGLE-5 (Astra P2): every resource the core holds of a renderer is bound afresh
+    /// here; the rest it takes from the renderer each frame:
+    /// - the bricks' build group (the volume) and the mesh primary's volume: rebound;
+    /// - the animal pass's model cells (`Life::fig_data`) and its projection numbers: rebound
+    ///   ([`life::Life::rebind`]);
+    /// - per frame, never held: the world group ([`VoxelRenderer::world_inputs`]: every pass,
+    ///   the sky cut and the hardware sun's probe), the figures and the plant pass's buffers
+    ///   ([`VoxelRenderer::life_inputs`]: the plant groups are made each frame or cached by
+    ///   buffer identity), the fine pass's data, the particle book, the clock and the look;
+    /// - layouts and pipelines: the world layout is shared by its entries on the device
+    ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
+    pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
+            (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
+            (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
+        ]);
+        if let Some(m) = self.mesh.as_mut() {
+            m.rebind(renderer);
+        }
+        self.life.rebind(gpu, renderer);
+    }
+
+    /// RB-UNTANGLE-5 (checks): the mesh primary's live pool held at what it holds, as at the
+    /// device's buffer limit ([`super::mesh_core::MeshCore::hold_pool_at_limit`]): the next
+    /// staged chunk finds no room. False with no meshes built yet.
+    #[doc(hidden)]
+    pub fn hold_mesh_pool_at_limit(&mut self) -> bool {
+        self.mesh.as_mut().map(|m| m.hold_pool_at_limit()).is_some()
+    }
+
+    /// RB-UNTANGLE-4: whether the mesh primary reads `renderer`'s volume (checks).
+    #[doc(hidden)]
+    pub fn bound_volume_is(&self, renderer: &VoxelRenderer) -> bool {
+        self.mesh.as_ref().is_none_or(|m| m.volume_is(renderer))
+    }
+
+    /// RB-UNTANGLE-3: whether the mesh primary has an install still going in over frames.
+    pub fn mesh_staging(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|m| m.staging())
+    }
+
+    /// RB-UNTANGLE-2: whether the mesh primary's meshes are built (prepared meshes are of use).
+    pub fn has_meshes(&self) -> bool {
+        self.mesh.is_some()
     }
 
     /// [`Self::record`] with the passes' timestamps; [`Self::timed_retired`] reads them once

@@ -26,6 +26,16 @@ const SIZE: (u32, u32) = (96, 64);
 #[path = "hosted_frame_dig_path_tests.rs"]
 mod dig_path;
 
+/// RB-UNTANGLE: frames after packets prepared off the presenter and adopted.
+#[path = "hosted_frame_split_tests.rs"]
+mod split;
+
+#[path = "hosted_frame_rb_untangle_tests.rs"]
+mod rb_untangle;
+
+#[path = "hosted_frame_rb3_independent_tests.rs"]
+mod rb3_gpu;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }
@@ -269,7 +279,7 @@ fn an_edit_reaches_the_next_async_frame_as_a_fresh_renderer_draws_it() {
 // --- the eye kept above the terrain ---------------------------------------------------------------
 
 /// A hosted renderer on a small lit presentation config of its own.
-fn host(name: &str) -> Hosted {
+pub(super) fn host(name: &str) -> Hosted {
     let dir = std::env::temp_dir().join(format!("cubarium-frame-tests-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("still.toml");

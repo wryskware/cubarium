@@ -59,6 +59,7 @@ use rustc_hash::FxHashMap;
 use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
+use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
 use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
@@ -116,9 +117,6 @@ const RESTAGE_EVERY: Duration = Duration::from_millis(50);
 /// behind other previews' included, before that picture is left as the last one and its
 /// renderer let go. Generous: four wide previews bake in turn well inside it.
 const STATIC_LIGHT_WAIT: Duration = Duration::from_secs(120);
-/// How soon the pack thread tries a snapshot again that the renderer refused (every staging
-/// buffer was still being read).
-const REFUSED_RETRY: Duration = Duration::from_millis(2);
 
 /// The process's still-world stagers take turns ([`StageTurns`]).
 static STAGE_TURNS: StageTurns = StageTurns::new(STATIC_STAGERS);
@@ -259,11 +257,13 @@ struct Lane<S> {
     posted: Option<S>,
     spare: Option<S>,
     quit: bool,
+    /// RB-UNTANGLE-3: the pack thread has work besides a snapshot ([`PackLane::poke`]).
+    poked: bool,
 }
 
 impl<S> Default for PackLane<S> {
     fn default() -> Self {
-        PackLane { state: Mutex::new(Lane { posted: None, spare: None, quit: false }), moved: Condvar::new() }
+        PackLane { state: Mutex::new(Lane { posted: None, spare: None, quit: false, poked: false }), moved: Condvar::new() }
     }
 }
 
@@ -306,6 +306,10 @@ impl<S> PackLane<S> {
                 if let Some(old) = held.replace(s) {
                     l.spare = Some(old);
                 }
+                l.poked = false;
+                return true;
+            }
+            if std::mem::take(&mut l.poked) {
                 return true;
             }
             let now = Instant::now();
@@ -315,6 +319,13 @@ impl<S> PackLane<S> {
             let slice = deadline.map_or(STAGE_SLICE, |d| (d - now).min(STAGE_SLICE));
             l = self.moved.wait_timeout(l, slice).unwrap_or_else(|e| e.into_inner()).0;
         }
+    }
+
+    /// RB-UNTANGLE-3 (Astra P1.2): wake the pack thread for work that needs no snapshot
+    /// (whole meshes the presenter asked for while the world is paused): its wait returns.
+    pub fn poke(&self) {
+        self.lock().poked = true;
+        self.moved.notify_all();
     }
 
     /// A snapshot packed (or of a world no longer shown): its buffer back for the copier.
@@ -332,11 +343,11 @@ impl<S> PackLane<S> {
 /// What became of a snapshot the pack thread tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Packed {
-    /// Staged, and the renderer is ready to show it.
+    /// Prepared and handed over (RB-UNTANGLE: the presenter adopts it when its renderer can
+    /// stage; a packet it cannot take yet waits, absorbed by any newer one).
     Done,
-    /// The renderer refused it (every staging buffer still being read): try again soon.
-    Refused,
-    /// Staged, but the lit tier's sky plane has not arrived: pack again until it has.
+    /// Not prepared, or prepared before the lit tier's sky plane arrived: prepare again until
+    /// it has.
     AwaitingLight,
     /// Of a world no longer installed (or none is): drop it.
     Stale,
@@ -730,6 +741,15 @@ pub struct HostedStats {
     pub remeshed_chunks: u64,
     pub mesh_all_reclasses: u64,
     pub full_uploads: u64,
+    /// RB-UNTANGLE: world packets adopted by the presenter, its milliseconds adopting them
+    /// (sum, lifetime max), packets absorbed unadopted by a newer one, chunks meshed on the
+    /// pack thread and written by the presenter, and tiles the presenter reclassed itself.
+    pub adoptions: u64,
+    pub adopt_ms: f64,
+    pub adopt_max_ms: f64,
+    pub packets_absorbed: u64,
+    pub installed_chunks: u64,
+    pub shape_tiles: u64,
 }
 
 /// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
@@ -962,6 +982,10 @@ struct SinkState {
     free_figures: VecDeque<(u64, Arc<FigurePick>)>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
+    /// RB-UNTANGLE-4: the first fixed-view frame recorded with the renderer's volume complete
+    /// (`u64::MAX`: none yet). Frames before it (a fresh renderer's, its whole volume still
+    /// going up in slices) are never handed over: the last picture stays shown.
+    shown_from: u64,
     /// The highlight drawn: the animal and the pick map's version it was taken from.
     highlight_drawn: Option<(u64, u64)>,
     /// The projection it draws with, for the pick map.
@@ -1043,6 +1067,10 @@ struct Shared {
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The free camera's cursor pick, and the camera and size of its newest frame.
     free_pick: Mutex<Option<FreePick>>,
+    /// RB-UNTANGLE-3 (Astra P2.6): bumped, under `free_pick`'s lock, by every write of a new
+    /// pick (or none) into it: a plant pick's stand answer lands only in the very pick it was
+    /// asked for, never a newer one of the same frame.
+    pick_serial: AtomicU64,
     free_shown: Mutex<Option<(CoreCamera, (u32, u32))>>,
     /// The live world's snapshots, from the loop to the pack thread (H3).
     lane: PackLane<Box<PackSnapshot>>,
@@ -1053,6 +1081,20 @@ struct Shared {
     core_job: Mutex<Option<CoreJob>>,
     /// FRAME-HANDOFF: where frames go instead of being read back ([`Hosted::set_handoff`]).
     handoff: Mutex<Option<Arc<dyn cubarium_gpu::handoff::FrameHandoff>>>,
+    /// RB-UNTANGLE: the live world's pack-side state, the pack thread's alone (the presenter
+    /// only tries it, never waits, for a pick's stand), and the slot its packets wait in for
+    /// the presenter ([`super::prepared`]).
+    pack_side: Mutex<Option<PackSide>>,
+    handover: Handover,
+    /// What the pack reads of the presenter each pack: the frame clock, the light shafts.
+    prep_ctx: Mutex<PrepCtx>,
+    /// The projection the pick map is drawn in (the presenter's; the pack publishes the map).
+    pick_proj: Mutex<Option<Projection>>,
+    /// A plant pick whose stand waits for the pack thread (RB-UNTANGLE-2: asked after the
+    /// pick is published; answered by the pack thread or the presenter's next pass).
+    stand_ask: StandAsk,
+    /// The renderer's store lost its planes (a new renderer): the pack sends them all again.
+    resend_planes: AtomicBool,
 }
 
 /// A device, a world layout and the effect switches to compile the render core for.
@@ -1117,6 +1159,7 @@ impl Shared {
         };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.baseline_s.store(proj.s, Ordering::SeqCst);
+        let sink_complete = sink.renderer.front_complete() || sink.split().is_none();
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
         timing(format_args!("r{trace} installed ({}x{} raster, lighting pending {})", proj.raster_w, proj.raster_h, sink.light_pending()));
         self.warm_progress.complete(ticket, Stage::World);
@@ -1137,6 +1180,7 @@ impl Shared {
             free_held: false,
             free_figures: VecDeque::new(),
             flight: VecDeque::new(),
+            shown_from: if sink_complete { 0 } else { u64::MAX },
             highlight_drawn: None,
             proj,
             overview: proj,
@@ -1156,6 +1200,16 @@ impl Shared {
             if self.quit.load(Ordering::SeqCst) {
                 Some(state)
             } else {
+                // RB-UNTANGLE-4 (Astra P2.6): a new world: no pick of the old one stays, nor its
+                // serial (an answer still in flight lands nowhere), nor its question.
+                // RB-UNTANGLE-5 (Astra P2): cleared under the sink's lock, in the swap: an old
+                // world's presenter pass publishes its picks under this lock too, so none can
+                // land after the clear (every later pass draws the new world).
+                if let Ok(mut p) = self.free_pick.lock() {
+                    *p = None;
+                    self.pick_serial.fetch_add(1, Ordering::SeqCst);
+                }
+                self.stand_ask.clear();
                 s.replace(state)
             }
         });
@@ -1188,75 +1242,217 @@ impl Shared {
         }
         let old = self.sink.lock().ok().and_then(|mut s| s.take());
         drop(old);
+        let side = self.pack_side.lock().ok().and_then(|mut s| s.take());
+        drop(side);
     }
 
     /// Publish the pick map of the pack just staged.
     fn publish_pick(&self, sink: &VoxelGpuSink<Offscreen>, proj: &Projection, solid: Arc<Vec<u64>>) {
+        self.publish_pick_cells(&sink.packer.animals.owned_cells(), proj, sink.renderer.params().wrap_z, solid);
+    }
+
+    fn publish_pick_cells(&self, cells: &[((u32, u32, u32), u64)], proj: &Projection, wrap_z: bool, solid: Arc<Vec<u64>>) {
         let version = self.pick.lock().ok().and_then(|p| p.as_ref().map(|m| m.version)).unwrap_or(0) + 1;
-        let map = PickMap::new(proj, solid, &sink.packer.animals.owned_cells(), version).wrapping_z(sink.renderer.params().wrap_z);
+        let map = PickMap::new(proj, solid, cells, version).wrapping_z(wrap_z);
         if let Ok(mut p) = self.pick.lock() {
             *p = Some(Arc::new(map));
         }
     }
 
-    /// Pack one snapshot of the live world into the installed renderer (the pack thread),
-    /// publish its pick map, and move the frame clock to its tick. `solid` caches the solid
-    /// bits by world generation and terrain version.
+    /// Prepare one snapshot of the live world on the pack thread (RB-UNTANGLE): the pack
+    /// works on its own state ([`PackSide`]) and publishes a packet the presenter adopts at its
+    /// next frame; it never takes the renderer's lock. Publishes the pick map from the pack's
+    /// own animals. `solid` caches the solid bits by world generation and terrain version.
     fn pack_snapshot(&self, snap: &mut PackSnapshot, solid: &mut Option<(u64, u64, Arc<Vec<u64>>)>) -> Packed {
-        let Ok(mut guard) = self.sink.lock() else { return Packed::Stale };
-        let Some(st) = guard.as_mut() else { return Packed::Stale };
-        if st.generation != snap.generation {
+        let Ok(mut guard) = self.pack_side.lock() else { return Packed::Stale };
+        let Some(side) = guard.as_mut() else { return Packed::Stale };
+        if side.generation != snap.generation {
             return Packed::Stale;
         }
-        let held = Instant::now();
-        self.apply_particles(&mut st.sink);
+        let ctx = self.prep_ctx.lock().map(|c| *c).unwrap_or_default();
+        if let Some(level) = self.controls.lock().ok().and_then(|c| c.particles) {
+            side.set_particles(level.config(&self.cfg.particles), ctx.clock_s);
+        }
+        if self.resend_planes.swap(false, Ordering::SeqCst) {
+            side.resend_planes();
+        }
+        // RB-UNTANGLE-2: the packets the presenter adopted are freed here, off the presenter.
+        side.recycle(self.handover.take_spent());
         let started = Instant::now();
-        let staged = st.sink.stage_snapshot(snap);
-        let pack_ms = if staged { started.elapsed().as_secs_f64() * 1e3 } else { 0.0 };
-        let mut packed = Packed::Refused;
-        if staged {
-            st.ready = true;
-            let key = (snap.generation, snap.terrain_version());
-            let bits = match solid {
-                Some((g, v, bits)) if (*g, *v) == key => bits.clone(),
-                _ => {
-                    let bits = Arc::new(PickMap::solid_bits_of(snap.material()));
-                    *solid = Some((key.0, key.1, bits.clone()));
-                    bits
+        let prep = side.prepare(snap, ctx);
+        let pack_ms = started.elapsed().as_secs_f64() * 1e3;
+        let (mut full, mut published) = (false, false);
+        let packed = match prep {
+            Prep::AwaitingLight => Packed::AwaitingLight,
+            Prep::Ready(p) => {
+                full = p.carried.full;
+                published = true;
+                // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
+                // light shafts are in, as the locked pack restaged while either was pending.
+                let pending = super::prepared::light_unfinished(&p, &ctx);
+                let key = (snap.generation, snap.terrain_version());
+                let bits = match solid {
+                    Some((g, v, bits)) if (*g, *v) == key => bits.clone(),
+                    _ => {
+                        let bits = Arc::new(PickMap::solid_bits_of(snap.material()));
+                        *solid = Some((key.0, key.1, bits.clone()));
+                        bits
+                    }
+                };
+                if let Some(proj) = self.pick_proj.lock().ok().and_then(|p| *p) {
+                    self.publish_pick_cells(&side.animal_cells(), &proj, side.params().wrap_z, bits);
                 }
-            };
-            self.publish_pick(&st.sink, &st.proj, bits);
-            let pending = st.sink.light_pending();
-            self.unlit.store(pending || st.sink.light_fading(), Ordering::SeqCst);
-            packed = if pending { Packed::AwaitingLight } else { Packed::Done };
-        }
-        let full = staged && st.sink.renderer.waiting_carried().is_some_and(|c| c.full);
-        let hold_ms = held.elapsed().as_secs_f64() * 1e3;
-        drop(guard);
-        meter_event("pack", pack_ms, hold_ms);
-        if staged && let Ok(mut k) = self.clock.lock() {
-            // The frames run on from the tick just packed, as far as the ticks it moved.
-            let tick = snap.tick();
-            if tick != k.tick {
-                k.ahead = tick.saturating_sub(k.tick).max(1) as f64;
-                k.tick = tick;
-                k.at = Instant::now();
-                if k.drawn < tick as f64 {
-                    k.drawn = tick as f64;
+                let held = Instant::now();
+                // RB-UNTANGLE-3: with the pack's texels, so a merge past a quarter of the bricks
+                // goes whole from here, never copied out on the presenter.
+                self.handover.publish_with(p, &side.packer.delta.master);
+                let hold_ms = held.elapsed().as_secs_f64() * 1e3;
+                if let Ok(mut s) = self.stats.lock() {
+                    (s.pack_hold_ms, s.pack_hold_max_ms) = crate::render_meter::sample(s.pack_hold_ms, s.pack_hold_max_ms, hold_ms);
                 }
+                if pending { Packed::AwaitingLight } else { Packed::Done }
             }
-        }
+        };
+        // A plant pick the presenter could not name while this pack ran.
+        self.answer_stand(side);
+        drop(guard);
+        meter_event("pack", pack_ms, 0.0);
         if let Ok(mut s) = self.stats.lock() {
-            (s.pack_hold_ms, s.pack_hold_max_ms) = crate::render_meter::sample(s.pack_hold_ms, s.pack_hold_max_ms, hold_ms);
             s.pack_max_ms = s.pack_max_ms.max(pack_ms);
             s.full_uploads += u64::from(full);
             s.pack_ms += pack_ms;
-            s.packs += u64::from(staged);
-            if staged && crate::sink::gpu::pack_timer::enabled() && s.packs % 10 == 0 {
+            s.packs += u64::from(published);
+            s.packets_absorbed = self.handover.absorbed();
+            if crate::sink::gpu::pack_timer::enabled() && s.packs % 10 == 0 {
                 eprintln!("RENDER_LAPS {:?}", crate::sink::gpu::pack_timer::phases());
             }
         }
+        // The presenter adopts it at its next frame: wake it now rather than at its period.
+        if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
+            t.unpark();
+        }
         packed
+    }
+
+    /// RB-UNTANGLE-3 (Astra P1.2): on the pack thread, whole meshes the presenter asked for
+    /// since they were last made, as of the last packet published: handed over at once
+    /// ([`Handover::publish_whole`]), with no snapshot needed (a paused world posts none).
+    fn whole_chore(&self) {
+        let ctx = self.prep_ctx.lock().map(|c| *c).unwrap_or_default();
+        let Ok(mut guard) = self.pack_side.lock() else { return };
+        let Some(side) = guard.as_mut() else { return };
+        if let Some(w) = side.whole_if_asked(&ctx) {
+            let generation = side.generation;
+            drop(guard);
+            self.handover.publish_whole(generation, w);
+            if let Some(t) = self.threads.lock().ok().and_then(|t| t.first().map(|h| h.thread().clone())) {
+                t.unpark();
+            }
+        }
+    }
+
+    /// RB-UNTANGLE: a plant pick's stand in `cell` read at once off the idle pack side, when
+    /// that side packs world `generation` (`Some(stand)`); `None` when it must be asked
+    /// ([`StandAsk`]): the side is busy, or (RB-UNTANGLE-5, Astra P2) it is another world's
+    /// (the pack side and the presenter's world are swapped apart, so an old side's stands
+    /// never answer a new world's pick). No pack side at all: no stand.
+    fn stand_now(&self, generation: u64, cell: [u32; 3]) -> Option<Option<u64>> {
+        let side = self.pack_side.try_lock().ok()?;
+        match side.as_ref() {
+            None => Some(None),
+            Some(s) if s.generation == generation => Some(s.stand_at(cell)),
+            Some(_) => None,
+        }
+    }
+
+    /// RB-UNTANGLE-2: answer a plant pick's stand question with the pack's own stands; the
+    /// answer lands only in the pick it was asked for.
+    fn answer_stand(&self, side: &PackSide) {
+        self.stand_ask.answer(
+            side.generation,
+            |cell| side.stand_at(cell),
+            |serial, generation, stand| {
+                if let Ok(mut slot) = self.free_pick.lock()
+                    && self.pick_serial.load(Ordering::SeqCst) == serial
+                    && generation == side.generation
+                    && let Some(p) = slot.as_mut()
+                {
+                    p.stand = stand;
+                }
+            },
+        );
+    }
+
+    /// RB-UNTANGLE, the presenter at a frame boundary: adopt the newest packet if it applies to
+    /// what this renderer holds, then tell the pack what it reads of the presenter. Moves the
+    /// frame clock to the adopted tick (the frames run on from the world shown).
+    fn adopt_ready(&self, st: &mut SinkState) {
+        let Some(adopted) = st.sink.split().map(|s| s.adopted) else { return };
+        // RB-UNTANGLE-4: one version pending at a time while the free camera draws.
+        if st.sink.may_adopt()
+            && let Some(p) = self.handover.take(st.generation, adopted)
+        {
+            let tick = p.tick;
+            match st.sink.adopt(p) {
+                Ok(spent) => {
+                    // RB-UNTANGLE-2: freed on the pack thread, not here.
+                    self.handover.recycle(spent);
+                    st.ready = true;
+                    let pending = st.sink.light_pending();
+                    self.unlit.store(pending || st.sink.light_fading(), Ordering::SeqCst);
+                    if let Ok(mut k) = self.clock.lock()
+                        && tick != k.tick
+                    {
+                        k.ahead = tick.saturating_sub(k.tick).max(1) as f64;
+                        k.tick = tick;
+                        k.at = Instant::now();
+                        if k.drawn < tick as f64 {
+                            k.drawn = tick as f64;
+                        }
+                    }
+                }
+                Err(Refused::NoBuffer(p)) => self.handover.give_back(p),
+                Err(Refused::PlanesMissing(p)) => {
+                    self.handover.give_back(p);
+                    self.resend_planes.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        // RB-UNTANGLE-3 (Astra P1.2): whole meshes the pack made with no packet, once the
+        // packet they are as of is adopted.
+        if let Some(adopted) = st.sink.split().map(|s| s.adopted)
+            && let Some(w) = self.handover.take_whole(st.generation, adopted)
+        {
+            st.sink.put_whole(w);
+        }
+        let now = st.sink.clock_s;
+        let (pending, wants) = st.sink.sunvis.as_ref().map_or((false, false), |sv| (sv.pending(), sv.wants_world(now)));
+        let whole_asked = st.sink.split().map_or(0, |s| s.whole_asked);
+        let asked_more = self.prep_ctx.lock().map(|mut c| {
+            let more = whole_asked > c.whole_asked;
+            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants, whole_asked };
+            more
+        });
+        // RB-UNTANGLE-3 (Astra P1.2): whole meshes asked: the pack thread is woken for them
+        // now, snapshot or none (a paused world posts none).
+        if asked_more.unwrap_or(false) {
+            self.lane.poke();
+        }
+        // A plant pick's stand still unanswered: asked here while the pack is idle (never
+        // waited for).
+        if self.stand_ask.waiting()
+            && let Ok(side) = self.pack_side.try_lock()
+            && let Some(side) = side.as_ref()
+        {
+            self.answer_stand(side);
+        }
+        if let Ok(mut s) = self.stats.lock()
+            && let Some(split) = st.sink.split()
+        {
+            s.adoptions = split.adoptions;
+            s.adopt_ms = split.adopt_ms;
+            s.adopt_max_ms = split.adopt_max_ms;
+        }
     }
 
     /// Resolve `[water]` for the free camera. Report invalid settings and fall back
@@ -1297,6 +1493,15 @@ impl Shared {
         meter_event("present", wait_ms, 0.0);
         let Some(st) = guard.as_mut() else { return Ok(false) };
         self.apply_particles(&mut st.sink);
+        // RB-UNTANGLE: the newest prepared world, at this frame boundary.
+        self.adopt_ready(st);
+        // What the app's stats read of the renderer, published here: the app's thread never
+        // takes this lock (`Hosted::stats`).
+        if let Ok(mut s) = self.stats.lock() {
+            s.packs_refused = st.sink.packs_skipped;
+            (s.upload_bytes, s.uploads) = st.sink.renderer.upload_totals();
+            s.walk_diag = st.sink.renderer.walk_diag_sample();
+        }
         // FRAME-HANDOFF: both read-back rings hand frames over where the app asked for it.
         let handoff = self.handoff.lock().ok().and_then(|h| h.clone());
         // The strip ring exists only once a strip is drawn (STRIP-LAZY); each pass sets it again.
@@ -1310,6 +1515,7 @@ impl Shared {
         let gpu = st.sink.gpu.clone();
         if let Some(ring) = &mut st.ring {
             let flight = &mut st.flight;
+            let shown_from = st.shown_from;
             let (trace, traced) = (st.trace, &mut st.traced);
             ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
@@ -1318,6 +1524,10 @@ impl Shared {
                 bytes.copy_into(&mut buf);
                 copy_ms += at.elapsed().as_secs_f64() * 1e3;
                 while let Some((t, mut meta)) = flight.pop_front() {
+                    if t == tag && t < shown_from {
+                        // RB-UNTANGLE-4: drawn before the volume was complete: not shown.
+                        break;
+                    }
                     if t == tag {
                         if !traced.0 || (meta.lighting_ready && !traced.1) {
                             timing(format_args!("r{trace} frame handed over (lighting ready {})", meta.lighting_ready));
@@ -1370,6 +1580,7 @@ impl Shared {
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
         }
+        st.sink.set_free_live(free_asked && core_usable);
         if free_asked && core_usable {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
@@ -1424,6 +1635,7 @@ impl Shared {
             st.free_picked = None;
             if let Ok(mut p) = self.free_pick.lock() {
                 *p = None;
+                self.pick_serial.fetch_add(1, Ordering::SeqCst);
             }
         }
         let gpu_ms = (!out.is_empty()).then(|| st.sink.renderer.gpu_split(&gpu)).flatten();
@@ -1450,7 +1662,11 @@ impl Shared {
             };
             drop(st.ring.replace(ring));
             st.sink.replace_renderer(next);
+            // RB-UNTANGLE-4 (Astra P2.4): the new renderer's frames are shown once its volume
+            // is complete; until then the last picture stays.
+            st.shown_from = if st.sink.renderer.front_complete() || st.sink.split().is_none() { 0 } else { u64::MAX };
             st.proj = proj; st.factor = factor;
+            if let Ok(mut pp) = self.pick_proj.lock() { *pp = Some(proj); }
             st.drawn_version = None; st.highlight_drawn = None;
             if let Ok(mut map) = self.pick.lock() && let Some(old) = map.as_ref() {
                 let mut new = (**old).clone();
@@ -1512,7 +1728,17 @@ impl Shared {
                         settled: lit || st.gave_up,
                         tick: t.floor() as u64, generation: st.generation, ..Default::default()
                     }));
-                    st.drawn_version = Some(st.sink.renderer.content_version());
+                    // RB-UNTANGLE-3: a whole volume still going up in slices draws again next
+                    // pass (its frames carry the slices; the last one flips it).
+                    st.drawn_version = (!st.sink.renderer.slicing()).then(|| st.sink.renderer.content_version());
+                    // RB-UNTANGLE-4: shown only from the frame whose volume is complete; texels
+                    // carried up with mesh work waiting leave the free camera's core behind.
+                    if st.sink.split().is_some() && !st.sink.renderer.front_complete() {
+                        st.shown_from = u64::MAX;
+                    } else if st.shown_from == u64::MAX {
+                        st.shown_from = tag;
+                    }
+                    st.sink.after_fixed_frame();
                     if let Ok(mut s) = self.stats.lock() {
                         s.record_ms += at.elapsed().as_secs_f64() * 1e3;
                     }
@@ -1597,11 +1823,29 @@ impl Shared {
                 None => h,
             });
             // What you see is what you pick: the stand the packer stamped in the hit cell.
-            let stand = hit
-                .filter(|h| h.kind == 2 && animal.is_none())
-                .and_then(|h| st.sink.packer.stands.owner_id(i64::from(h.cell[0]), h.cell[1], h.cell[2]));
-            if let Ok(mut slot) = self.free_pick.lock() {
+            let plant = hit.filter(|h| h.kind == 2 && animal.is_none()).map(|h| h.cell);
+            let mut ask = None;
+            let stand = match plant {
+                None => None,
+                // RB-UNTANGLE: the stands are the pack thread's; never waited for. Idle, it is
+                // asked here; busy, the question is left for it (RB-UNTANGLE-2: after the
+                // pick is published, so the answer always finds its pick).
+                Some(cell) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
+                    Some(stand) => stand,
+                    None => {
+                        ask = Some(cell);
+                        None
+                    }
+                },
+                Some(cell) => st.sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
+            };
+            let serial = self.free_pick.lock().ok().map(|mut slot| {
                 *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
+                self.pick_serial.fetch_add(1, Ordering::SeqCst) + 1
+            });
+            // RB-UNTANGLE-3 (Astra P2.6): asked for this very pick (its serial) of this world.
+            if let (Some(cell), Some(serial)) = (ask, serial) {
+                self.stand_ask.ask(serial, st.generation, cell);
             }
         }
         let n = done.len();
@@ -1754,7 +1998,11 @@ impl Shared {
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.
         let fine_fading = st.sink.fine_animating();
-        if st.free_drawn != Some(key) || fine_fading {
+        // RB-UNTANGLE-3 (Astra P1.1): meshes still waiting for the core, or a whole volume
+        // still going up in slices, keep the frames coming (a still camera on a paused world
+        // included) until they are in.
+        let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing();
+        if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
             let meta = FreeMeta {
@@ -1779,6 +2027,10 @@ impl Shared {
             };
             st.free_flight.set_probe(probe);
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            // RB-UNTANGLE-4: a withheld frame's upload went up all the same.
+            if sub.withheld && sub.uploaded && !sub.upload_owed {
+                st.free_uploaded = Some(version);
+            }
             if sub.faulted
                 && let Ok(mut s) = self.stats.lock()
             {
@@ -1803,6 +2055,8 @@ impl Shared {
                     s.whole_paths += u64::from(sub.tiles.is_none());
                     s.remeshed_chunks += sub.remesh.map_or(0, |r| r.chunks as u64);
                     s.mesh_all_reclasses += u64::from(sub.mesh_all);
+                    s.installed_chunks += sub.installed.map_or(0, |r| r.chunks as u64);
+                    s.shape_tiles += sub.shape_tiles as u64;
                     s.free_wall_ms += sub.wall_ms;
                     s.free_uploads += u64::from(sub.uploaded);
                     if sub.uploaded { meter_event("upload", 0.0, 0.0); }
@@ -1838,6 +2092,7 @@ impl Shared {
                     st.free_picked = Some(fs.pointer);
                     if let Ok(mut p) = self.free_pick.lock() {
                         *p = None;
+                        self.pick_serial.fetch_add(1, Ordering::SeqCst);
                     }
                 }
             }
@@ -2006,6 +2261,8 @@ fn pack_main(shared: &Arc<Shared>) {
     let mut retry = None;
     let mut solid = None;
     while shared.lane.wait(&mut held, retry) {
+        // RB-UNTANGLE-3 (Astra P1.2): whole meshes the presenter asked for, snapshot or none.
+        shared.whole_chore();
         let Some(snap) = held.as_mut() else { continue };
         retry = match shared.pack_snapshot(snap, &mut solid) {
             Packed::Done | Packed::Stale => {
@@ -2014,7 +2271,6 @@ fn pack_main(shared: &Arc<Shared>) {
                 }
                 None
             }
-            Packed::Refused => Some(REFUSED_RETRY),
             Packed::AwaitingLight => Some(RESTAGE_EVERY),
         };
     }
@@ -2102,6 +2358,13 @@ impl Hosted {
             packing: AtomicBool::new(false),
             core_job: Mutex::new(None),
             handoff: Mutex::new(None),
+            pack_side: Mutex::new(None),
+            handover: Handover::default(),
+            prep_ctx: Mutex::new(PrepCtx::default()),
+            pick_proj: Mutex::new(None),
+            stand_ask: StandAsk::default(),
+            pick_serial: AtomicU64::new(0),
+            resend_planes: AtomicBool::new(false),
         });
         let presenter = {
             let shared = shared.clone();
@@ -2643,16 +2906,11 @@ impl Hosted {
 
     /// What the presenter has spent so far.
     pub fn stats(&self) -> HostedStats {
+        // RB-UNTANGLE: never the renderer's lock (the presenter publishes its part each pass):
+        // the app's thread calls this every frame with the frame log on.
         let mut s = self.shared.stats.lock().map(|s| *s).unwrap_or_default();
         s.displaced = self.shared.mailbox.counts().1;
         s.unlit = self.shared.unlit.load(Ordering::SeqCst);
-        if let Ok(g) = self.shared.sink.lock()
-            && let Some(st) = g.as_ref()
-        {
-            s.packs_refused = st.sink.packs_skipped;
-            (s.upload_bytes, s.uploads) = st.sink.renderer.upload_totals();
-            s.walk_diag = st.sink.renderer.walk_diag_sample();
-        }
         s
     }
 
@@ -2820,8 +3078,21 @@ impl LoopHook for LiveHook {
                 self.proj = Some(proj);
                 let solid = Arc::new(PickMap::solid_bits(world));
                 self.shared.publish_pick(&sink, &proj, solid);
+                // RB-UNTANGLE: from here on the pack thread owns the pack's state.
+                let mut side = sink.split_pack_side(0);
+                let p = side.params();
+                if let Ok(mut pp) = self.shared.pick_proj.lock() {
+                    *pp = Some(proj);
+                }
                 match self.shared.install(sink, proj, ready, ticket) {
-                    Ok(g) => self.generation = g,
+                    Ok(g) => {
+                        self.generation = g;
+                        side.generation = g;
+                        self.shared.handover.reset(g, (p.width, p.height, p.depth));
+                        if let Ok(mut s) = self.shared.pack_side.lock() {
+                            *s = Some(side);
+                        }
+                    }
                     Err(e) => self.shared.fail(e),
                 }
                 // Not ready yet (the sky plane is coming): the pack thread packs the next
@@ -2847,6 +3118,9 @@ impl LoopHook for LiveHook {
         self.proj = None;
         let old = self.shared.sink.lock().ok().and_then(|mut s| s.take());
         drop(old);
+        let side = self.shared.pack_side.lock().ok().and_then(|mut s| s.take());
+        drop(side);
+        self.shared.handover.reset(0, (0, 0, 0));
     }
 }
 
