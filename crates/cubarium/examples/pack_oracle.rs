@@ -111,6 +111,24 @@ fn main() -> Result<()> {
     }
     // A save carries its own world: the projection and the packs are of its shape.
     cfg.sim.world = sim.world().view().config.clone();
+    // RB-PACK-3: the stands whose shading discs cross the torus's z seam (the plant bytes
+    // Canopy::own's seam fix changes are theirs; the field's tufts are not counted).
+    if cfg.sim.world.wrap().wrap_z {
+        let fv = sim.flora().view();
+        let d = i64::from(cfg.sim.world.depth);
+        let seam = fv
+            .stands
+            .iter()
+            .filter(|s| {
+                let z = i64::from(s.site.z);
+                fv.layers(s).any(|l| {
+                    let r = l.radius_v.max(0.0).floor() as i64;
+                    l.cell > 0 && l.optical_depth > 0.0 && (z - r < 0 || z + r >= d)
+                })
+            })
+            .count();
+        eprintln!("pack_oracle: {seam} of {} stands cross the z seam", fv.stands.len());
+    }
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
     let mut o = PackOracle::for_config(&cfg, proj, cubarium::voxel::load_models(&cfg), None);
     if snapshot {

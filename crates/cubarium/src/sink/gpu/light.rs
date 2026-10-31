@@ -1280,16 +1280,16 @@ impl Canopy {
         let Some(discs) = self.slot_of.get(stand).and_then(|&s| self.discs.get(s as usize)) else {
             return 1.0;
         };
-        let w = i64::from(self.width);
+        // RB-PACK-3: every `(dx, dz)` [`Canopy::each_column`] lands on the column, across
+        // both seams and repeated for a disc wider than the ring, as the plane counted them
+        // (it once measured `dz` without the `z` wrap: a stand across the seam shaded itself).
+        let col = z as usize * self.width as usize + x as usize;
         let mut t = 1.0;
         for disc in discs {
-            let mut dx = (i64::from(x) - disc.x).rem_euclid(w);
-            if dx > w / 2 {
-                dx -= w;
-            }
-            let dz = i64::from(z) - disc.z;
-            if disc.cell > y && ((dx * dx + dz * dz) as f64) <= disc.r2 {
-                t *= disc.t;
+            if disc.cell > y {
+                for _ in 0..Canopy::hits(self.width, self.depth, self.wrap_z, disc, col) {
+                    t *= disc.t;
+                }
             }
         }
         t
@@ -2813,6 +2813,62 @@ mod tests {
             // The fixture: the seam stand's crown reaches row z = depth - 1 only on the torus.
             let shaded = Canopy::read(&plane, c.width, 8, c.depth - 1, 2) < 1.0;
             assert_eq!(shaded, wrap, "wrap_z {wrap}: shade past the seam");
+        }
+    }
+
+    /// RB-PACK-3: a stand across the `z` seam of a torus is not shaded by its own layers,
+    /// as one inside is not: the same two stands placed across the seam and in the interior
+    /// give the same plant bytes (each owner's and the ownerless), shifted. `Canopy::own`
+    /// once measured `dz` without the wrap, so past the seam it divided out none of the
+    /// stand's own layers and the stand shaded itself.
+    #[test]
+    fn a_stand_across_the_z_seam_gives_the_plant_bytes_of_one_inside_shifted() {
+        let c = Config { width: 16, height: 24, depth: 12, ..Config::default() };
+        let mut world = World::empty(c.clone());
+        for z in 0..c.depth {
+            for x in 0..i64::from(c.width) {
+                set(&mut world, x, 0, z, Material::Bedrock);
+                set(&mut world, x, 1, z, Material::Soil);
+            }
+        }
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let n = w as usize * d as usize * CANOPY_STEPS * 4;
+        // Every plant byte of the two stands placed at row `z0`, with their layers.
+        let bytes = |z0: u32| -> (Vec<u8>, Vec<(i64, f64, f64)>, bool) {
+            let flora = flora(&world, &[(8, z0, Species::Umbrellafrond), (9, z0, Species::Bloomcrown)]);
+            let view = flora.view();
+            let layers = view.stands.iter().flat_map(|s| view.layers(s).map(|l| (l.cell, l.radius_v, l.optical_depth))).collect();
+            let mut canopy = Canopy::new(w, d).wrapping_z(true);
+            let mut plane = vec![0u8; n];
+            canopy.build(view, &mut plane);
+            let crossed = Canopy::read(&plane, w, 8, (z0 + d - 1) % d, 2) < 1.0;
+            let mut out = Vec::new();
+            for owner in [Some(0), Some(1), None] {
+                for y in 0..h {
+                    for z in 0..d {
+                        for x in 0..w {
+                            out.push(canopy.plant_byte(owner, false, x, y, (z0 + z) % d));
+                        }
+                    }
+                }
+            }
+            (out, layers, crossed)
+        };
+        let (seam, seam_layers, crossed) = bytes(0);
+        let (inside, inside_layers, _) = bytes(6);
+        assert_eq!(seam_layers, inside_layers, "fixture: the same stands wherever placed");
+        assert!(crossed, "fixture: the seam stands' crowns reach past the seam");
+        assert!(inside.iter().any(|&b| b & 15 < 15), "fixture: some plant byte is shaded");
+        let per = (w * h * d) as usize;
+        if let Some(i) = (0..seam.len()).find(|&i| seam[i] != inside[i]) {
+            let (k, j) = (i / per, i % per);
+            let (x, z, y) = (j as u32 % w, (j as u32 / w) % d, j as u32 / (w * d));
+            panic!(
+                "owner {:?}, ({x}, {y}, {z} from the stands' row): across the seam {}, inside {}",
+                [Some(0), Some(1), None][k],
+                seam[i],
+                inside[i]
+            );
         }
     }
 }
