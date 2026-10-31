@@ -48,7 +48,7 @@ impl Progress {
     pub(super) fn begin(&self) -> Ticket {
         let old = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
                 Some((s & !LOW).wrapping_add(EPOCH) | ACTIVE)
             })
             .unwrap();
@@ -66,7 +66,7 @@ impl Progress {
     fn add(&self, ticket: Ticket, bits: u64) {
         let _ = self
             .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
                 (s & !LOW == ticket.0 && s & ACTIVE != 0).then_some(s | bits)
             });
     }

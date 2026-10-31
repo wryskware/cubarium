@@ -298,7 +298,7 @@ pub fn run(
                         // Claim an evaluation slot, or stop: the cap is on simulations
                         // started, so it can never be exceeded by a race.
                         if spent
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                                 (n < budget.max_evaluations).then_some(n + 1)
                             })
                             .is_err()

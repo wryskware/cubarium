@@ -740,7 +740,7 @@ impl Journal {
         let _ =
             self.status
                 .outstanding
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |owed| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |owed| {
                     Some(owed.saturating_sub(n))
                 });
     }
@@ -749,7 +749,7 @@ impl Journal {
 /// Decrement a hook counter, returning whether this call was one of the injected failures.
 fn take_one(counter: &AtomicU64) -> bool {
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (n > 0).then(|| n - 1)
         })
         .is_ok()

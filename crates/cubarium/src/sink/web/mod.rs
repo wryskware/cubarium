@@ -434,7 +434,7 @@ impl HandlerPermit {
     fn take(shared: &Arc<Shared>) -> Option<HandlerPermit> {
         shared
             .handlers
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_HANDLERS as u64).then(|| n + 1)
             })
             .ok()
