@@ -905,6 +905,10 @@ pub struct FreeSubmit {
     /// and whether it was out of memory.
     pub faulted: bool,
     pub out_of_memory: bool,
+    /// RB-UNTANGLE: the tiles whose mesh classes the core brought up here (shape changes
+    /// of a sink packing for itself), and the meshes the pack thread made, written here.
+    pub shape_tiles: usize,
+    pub installed: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
@@ -1043,9 +1047,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         let version = Some(self.renderer.content_version());
         let mut patch = None;
+        let mut known_base = true;
         // The terrain changes packed since the core last took them (DIG-PATH): taken with the
         // upload that carries them.
         let terrain = if out.uploaded { self.packer.take_core_terrain() } else { super::super::CoreTerrain::Nothing };
+        // RB-UNTANGLE (Astra flaw 4): where mesh classes changed, taken with the same upload.
+        // A split sink's meshes come made by the pack thread; its own (tools) are made here,
+        // under the shape bricks alone.
+        let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
+        let prepared = if out.uploaded { self.take_prepared_meshes() } else { None };
         match &mut self.core {
             None => {
                 // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
@@ -1063,6 +1073,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 // Patched under the carried bricks when the bricks were at this flight's last
                 // upload; otherwise (the walk or a tool drew in between) rebuilt whole.
                 let known = flight.bricks_at.is_some() && *built == flight.bricks_at;
+                known_base = known;
                 patch = Some(if known { tiles } else { None });
                 *built = version;
                 flight.bricks_at = version;
@@ -1098,8 +1109,32 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 TerrainChange::Cells(b) => (1, b.len()),
                 TerrainChange::Unknown => (2, 0),
             };
+            use cubarium_gpu::wgpu_backend::render_core::MeshMark;
+            use super::super::prepared::CoreShape;
+            // A whole rebuild with no known base (the walk or a tool drew in between) owes every
+            // mesh, as before; otherwise only where classes changed, or nothing when the pack
+            // thread made the meshes.
+            let p = self.renderer.params();
+            let shape_tiles = match &shape {
+                CoreShape::Bricks(b) => brick_tiles(b, (p.width, p.height, p.depth)),
+                _ => Vec::new(),
+            };
+            let mesh = match (&prepared, &shape) {
+                _ if tiles.is_none() && !known_base => MeshMark::All,
+                (Some(m), _) if m.all => MeshMark::All,
+                (Some(_), _) => MeshMark::Nothing,
+                (None, CoreShape::Whole) => MeshMark::All,
+                (None, CoreShape::Bricks(_)) => MeshMark::Tiles(&shape_tiles),
+                (None, CoreShape::Nothing) => MeshMark::Nothing,
+            };
+            out.shape_tiles = shape_tiles.len();
             if tiles.as_ref().is_none_or(|t| !t.is_empty()) {
-                core.record_tiles_with(&self.gpu, &mut encoder, tiles.as_deref(), change);
+                core.record_tiles_typed(&self.gpu, &mut encoder, tiles.as_deref(), change, mesh);
+            }
+            if let Some(m) = prepared.filter(|m| !m.all && !matches!(mesh, MeshMark::All))
+                && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, &m.boxes, m.meshes)?
+            {
+                out.installed = Some(r);
             }
         } else {
             out.tiles = Some(0);

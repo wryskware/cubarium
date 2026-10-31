@@ -1386,6 +1386,30 @@ impl VoxelRenderer {
     pub fn note_plane_change(&mut self, plane: usize, from: u64, to: u64, boxes: Vec<crate::voxel::PlaneBox>) {
         self.slow.note(plane, from, to, boxes);
     }
+    /// RB-UNTANGLE: the slow planes' keys the staging store holds (`u64::MAX`: none yet).
+    pub fn store_keys(&self) -> [u64; SLOW_PLANES] {
+        self.slow.held_keys(STORE)
+    }
+
+    /// RB-UNTANGLE: which slow planes a [`Self::stage`] under `keys` must write into the
+    /// staging store (it holds another key), among the planes this renderer has (a plane
+    /// of no bytes, such as the flat tier's sky, never needs writing).
+    pub fn store_lacks(&self, keys: [u64; SLOW_PLANES]) -> [bool; SLOW_PLANES] {
+        let write = self.slow.would_write(STORE, keys);
+        let b = &self.staging;
+        let sizes = [b.roof.len(), b.glyphs.len(), b.sky.len(), b.glow.len(), b.styles.len(), b.canopy.len()];
+        let mut out = [false; SLOW_PLANES];
+        for i in 0..SLOW_PLANES {
+            out[i] = write[i] && sizes[i] > 0;
+        }
+        out
+    }
+
+    /// Whether plants are drawn as models (the pack writes their list).
+    pub fn has_plant_pass(&self) -> bool {
+        self.plants.is_some()
+    }
+
     pub fn stage(&mut self, keys: [u64; SLOW_PLANES], fill: impl FnOnce(VoxelStaging<'_>)) -> bool {
         let Some(into) = self.ring.for_pack() else {
             return false;

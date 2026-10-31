@@ -283,6 +283,21 @@ pub enum TerrainChange<'a> {
     Cells(&'a [skycut::CellBox]),
 }
 
+/// RB-UNTANGLE: what a brick patch owes the mesh primary ([`RenderCore::record_tiles_typed`]).
+#[derive(Clone, Copy, Debug)]
+pub enum MeshMark<'a> {
+    /// The meshes under every patched tile (a whole rebuild: every mesh), as before typing.
+    Under,
+    /// The meshes under these tiles alone: where a cell's class (terrain, or a stamped part)
+    /// changed.
+    Tiles(&'a [TileBox]),
+    /// Every mesh (the classes may have changed anywhere).
+    All,
+    /// None: the classes did not change, or their meshes come prepared
+    /// ([`RenderCore::install_meshes`]).
+    Nothing,
+}
+
 /// GPU time of each pass, ms, and how many pixels the refine pass traced.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoreTimes {
@@ -2826,10 +2841,24 @@ impl RenderCore {
     /// when only water or life moved. A whole rebuild (`tiles` `None`, or too many) still
     /// takes `terrain` at its word.
     pub fn record_tiles_with(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        self.record_tiles_typed(gpu, encoder, tiles, terrain, MeshMark::Under);
+    }
+
+    /// [`Self::record_tiles_with`], told what the meshes owe (RB-UNTANGLE, Astra flaw 4): the
+    /// bricks and the water under `tiles` are rebuilt as there, but only `mesh` marks the
+    /// meshes stale. A tile whose cells changed only in water or appearance never sends the
+    /// mesh primary back to its classes, however many tiles there are.
+    pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
         let all = [((0, 0, 0), self.bricks.dims1)];
-        match tiles.and_then(|t| self.tile_regions(t)) {
+        let regions = tiles.and_then(|t| self.tile_regions(t));
+        match mesh {
+            MeshMark::Under => self.mesh_stale_under(if regions.is_some() { tiles } else { None }),
+            MeshMark::Tiles(t) => self.mesh_stale_under(Some(t)),
+            MeshMark::All => self.mesh_stale_under(None),
+            MeshMark::Nothing => {}
+        }
+        match regions {
             Some(regions) => {
-                self.mesh_stale_under(tiles);
                 if !regions.is_empty() {
                     if let Some(t) = tiles {
                         self.water_layer.mark_tiles(t);
@@ -2838,11 +2867,23 @@ impl RenderCore {
                 self.encode_patch(gpu, encoder, &regions, terrain)
             }
             None => {
-                self.mesh_stale_under(None);
                 self.water_layer.mark_stale();
                 self.encode_patch(gpu, encoder, &all, terrain)
             }
         }
+    }
+
+    /// RB-UNTANGLE: chunk meshes made off the presenter from `cells` ([`super::mesh_core::MeshPrep`]),
+    /// with the cell boxes whose classes they cover, written into the mesh primary's pool.
+    /// Nothing when the meshes are not built yet (their first build classes `cells` whole) or
+    /// owe a whole reclass already (which makes the same meshes): `None` then.
+    pub fn install_meshes(&mut self, gpu: &Gpu, cells: &[crate::voxel::VoxelTexel], boxes: &[([u32; 3], [u32; 3])], meshes: Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>) -> Result<Option<super::mesh_core::Remesh>> {
+        if matches!(self.mesh_stale, MeshStale::All) {
+            return Ok(None);
+        }
+        let Some(mesh) = self.mesh.as_mut() else { return Ok(None) };
+        let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
+        Ok(Some(mesh.install_prepared(gpu, cells, boxes, meshes)?))
     }
 
     /// [`Self::record`] with the passes' timestamps; [`Self::timed_retired`] reads them once

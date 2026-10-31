@@ -141,6 +141,7 @@ enum Identity {
     Event,
     Trail(u64, cubarium_voxel_fauna::larva::LarvaHost),
 }
+#[derive(Clone)]
 struct Held {
     emitter: Emitter,
     identity: Identity,
@@ -171,6 +172,7 @@ impl Frame<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct Effects {
     config: ParticleConfig,
     fade_s: f32,

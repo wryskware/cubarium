@@ -2470,6 +2470,18 @@ impl SlowPlanes {
         (write, regions)
     }
 
+    /// RB-UNTANGLE: the keys `buffer` holds (`u64::MAX` for none).
+    pub fn held_keys(&self, buffer: usize) -> [u64; SLOW_PLANES] {
+        self.buffers[buffer].map(|k| k.unwrap_or(u64::MAX))
+    }
+
+    /// RB-UNTANGLE: which planes [`SlowPlanes::pack`] into `buffer` under `keys` would name to
+    /// write, without taking it.
+    pub fn would_write(&self, buffer: usize, keys: [u64; SLOW_PLANES]) -> [bool; SLOW_PLANES] {
+        let held = self.buffers[buffer];
+        std::array::from_fn(|p| held[p] != Some(keys[p]))
+    }
+
     /// `buffer` holds `key` for `plane` after all: a plane whose content is known only
     /// once the pack has run (the style table).
     pub fn restamp(&mut self, buffer: usize, plane: usize, key: u64) {

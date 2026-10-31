@@ -187,6 +187,62 @@ pub struct Remesh {
     pub moved: usize,
 }
 
+/// RB-UNTANGLE: **the meshing done off the presenter.** The pack thread keeps its own copy
+/// of the cells' classes ([`Solid`]) beside the cells it composes, and meshes the chunks a
+/// class change reaches as it prepares a world packet; the presenter writes the meshes it is
+/// handed ([`MeshCore::install_prepared`]) and keeps drawing the old ones until then. The
+/// meshes are those [`MeshCore::sync`] would make from the same cells: the same classes,
+/// meshed by the same [`mesher::mesh_chunk`].
+#[derive(Clone)]
+pub struct MeshPrep {
+    solid: Solid,
+}
+
+impl MeshPrep {
+    /// Classes of `cells` (texture order, one texel a cell) of a `dims` world.
+    pub fn new(dims: [u32; 3], wrap_z: bool, cells: &[[u8; 4]]) -> MeshPrep {
+        MeshPrep { solid: Solid::from_cells(dims, cells).with_wrap_z(wrap_z) }
+    }
+
+    /// The world's size.
+    pub fn dims(&self) -> [u32; 3] {
+        self.solid.dims()
+    }
+
+    /// Whether the classes are those of a torus.
+    pub fn wrap_z(&self) -> bool {
+        self.solid.wrap_z()
+    }
+
+    /// Class `boxes` (origin, extent; as [`Solid::reload`]) afresh from `cells` and mesh every
+    /// chunk whose mesh that can change, over the threads available: `(chunk, mesh)`, chunk
+    /// order. Nothing when no class changed.
+    pub fn update(&mut self, cells: &[[u8; 4]], boxes: &[([u32; 3], [u32; 3])]) -> Vec<([u32; 3], ChunkMesh)> {
+        if boxes.is_empty() {
+            return Vec::new();
+        }
+        let chunks = self.solid.reload(cells, Some(boxes));
+        let solid = &self.solid;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
+        if chunks.len() < 8 || threads == 1 {
+            return chunks.into_iter().map(|c| (c, mesher::mesh_chunk(solid, c))).collect();
+        }
+        let per = chunks.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = chunks
+                .chunks(per)
+                .map(|part| s.spawn(move || part.iter().map(|&c| (c, mesher::mesh_chunk(solid, c))).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().expect("pack mesher thread")).collect()
+        })
+    }
+
+    /// The classes, for checks.
+    pub fn classes(&self) -> &Solid {
+        &self.solid
+    }
+}
+
 struct Image {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -1685,6 +1741,12 @@ impl MeshCore {
         let t = Instant::now();
         let meshes = self.mesh(chunks);
         let mesh_ms = ms(t);
+        self.write_meshes(gpu, chunks, meshes, mesh_ms, wait_upload)
+    }
+
+    /// RB-UNTANGLE: `meshes` (chunk `chunks[k]`'s mesh at `k`, as [`mesher::mesh_chunk`] makes
+    /// it from this core's classes) into the pool, as [`Self::remesh`] writes what it meshed.
+    fn write_meshes(&mut self, gpu: &Gpu, chunks: &[usize], meshes: Vec<ChunkMesh>, mesh_ms: f64, wait_upload: bool) -> Result<Remesh> {
         let t = Instant::now();
         let mut out = Remesh {
             chunks: chunks.len(),
@@ -1828,6 +1890,25 @@ impl MeshCore {
     /// the frame's submission carries them ahead of what reads them.
     pub fn sync_queued(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>) -> Result<Remesh> {
         self.sync_with(gpu, cells, tiles, false)
+    }
+
+    /// RB-UNTANGLE: meshes made off the presenter ([`MeshPrep`]) from the same `cells`, over
+    /// the cell boxes whose classes may have changed (origin, extent; as [`Solid::reload`]
+    /// takes them). This core's classes are brought up to `cells` over `boxes` (a scan of the
+    /// boxes alone, no meshing), then the given chunk meshes are written as [`Self::remesh`]
+    /// writes its own. Queued, never waited on.
+    pub fn install_prepared(&mut self, gpu: &Gpu, cells: &[[u8; 4]], boxes: &[([u32; 3], [u32; 3])], meshes: Vec<([u32; 3], ChunkMesh)>) -> Result<Remesh> {
+        ensure!(cells.len() == self.solid.dims().iter().map(|&v| v as usize).product::<usize>(), "one texel a cell");
+        let t = Instant::now();
+        if !boxes.is_empty() {
+            self.solid.reload(cells, Some(boxes));
+        }
+        let class_ms = ms(t);
+        if meshes.is_empty() {
+            return Ok(Remesh { mesh_ms: class_ms, ..Remesh::default() });
+        }
+        let (chunks, meshes): (Vec<usize>, Vec<ChunkMesh>) = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).unzip();
+        self.write_meshes(gpu, &chunks, meshes, class_ms, false)
     }
 
     fn sync_with(&mut self, gpu: &Gpu, cells: &[[u8; 4]], tiles: Option<&[TileBox]>, wait_upload: bool) -> Result<Remesh> {
@@ -2905,5 +2986,55 @@ mod haze_distance_tests {
         assert!((with_plants.for_height(1440).plants_under_px - 1.0).abs() < 1e-6);
         assert!((with_plants.for_height(2160).plants_under_px - 1.5).abs() < 1e-6);
         assert_eq!(ShadeCap::OFF.for_height(2160), ShadeCap::OFF);
+    }
+}
+
+/// RB-UNTANGLE: the pack thread's meshing ([`MeshPrep`]) on explicit cells (CPU).
+#[cfg(test)]
+mod mesh_prep_tests {
+    use super::mesher::{self, Solid};
+    use super::MeshPrep;
+
+    /// A 32 × 16 × 16 world: rock (material bits 1) below y 4, air above.
+    fn cells() -> Vec<[u8; 4]> {
+        let (w, h, d) = (32u32, 16u32, 16u32);
+        let mut out = vec![[0u8; 4]; (w * h * d) as usize];
+        for z in 0..d {
+            for y in 0..4 {
+                for x in 0..w {
+                    out[((z * h + y) * w + x) as usize] = [1, 0, 0, 0];
+                }
+            }
+        }
+        out
+    }
+
+    fn at(x: u32, y: u32, z: u32) -> usize {
+        ((z * 16 + y) * 32 + x) as usize
+    }
+
+    /// **Water or colour changes no class and meshes nothing; terrain meshes what it touches.**
+    /// Worked by hand: a cell's class is its material bits (`r & 3`) or a stamped part (`r`'s
+    /// part bits); water lives in `g`, style in `a`. Water put on the floor at (5, 4, 5), and a
+    /// rock cell's style changed at (6, 3, 6), over boxes holding both: no mesh. A rock cell
+    /// dug at (20, 3, 9) (chunk (1, 0, 0), not on a chunk border in x, y or z): its own chunk is
+    /// meshed and equals a fresh mesher's mesh of the same cells. Rejects a water or colour change
+    /// that remeshes, a dig that does not, or a mesh unlike the mesher's own.
+    #[test]
+    fn only_a_class_change_meshes_and_the_mesh_is_the_meshers() {
+        let dims = [32, 16, 16];
+        let mut c = cells();
+        let mut prep = MeshPrep::new(dims, false, &c);
+        c[at(5, 4, 5)][1] = 200;
+        c[at(6, 3, 6)][3] = 17;
+        let boxes = [([0, 0, 0], [16, 16, 16])];
+        assert!(prep.update(&c, &boxes).is_empty(), "water and colour remeshed something");
+        c[at(20, 3, 9)][0] = 0;
+        let made = prep.update(&c, &[([16, 0, 8], [8, 8, 8])]);
+        let chunks: Vec<[u32; 3]> = made.iter().map(|(k, _)| *k).collect();
+        assert_eq!(chunks, vec![[1, 0, 0]], "the dig's own chunk alone");
+        let fresh = Solid::from_cells(dims, &c);
+        assert!(made[0].1 == mesher::mesh_chunk(&fresh, [1, 0, 0]), "the prepared mesh is not the mesher's");
+        assert!(prep.classes() == &fresh, "the prepared classes are not the cells'");
     }
 }

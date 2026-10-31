@@ -209,7 +209,7 @@ pub(super) struct Route {
 
 /// Where a route's ends stand, quantized: it is rebuilt only when one moves.
 type RouteKey = [i32; 8];
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Routes(HashMap<(u64, LarvaHost), (RouteKey, Route)>);
 
 /// One end of a trail on a tree: its column's centre `(x, z)` (world voxels, unwrapped), where

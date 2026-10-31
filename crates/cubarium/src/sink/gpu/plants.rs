@@ -145,6 +145,34 @@ fn draw(stand: u64, index: u32) -> f64 {
 }
 
 impl PlantTracker {
+    /// RB-UNTANGLE: what the presenter reads of this tracker between packs (its plants for
+    /// the fine trial, its arriving and leaving cells for their light), without its cell
+    /// lists: the twin packer's copy.
+    pub(super) fn presenter_copy(&self) -> PlantTracker {
+        PlantTracker {
+            cfg: self.cfg.clone(),
+            fade_s: self.fade_s,
+            width: self.width,
+            height: self.height,
+            cur: Vec::new(),
+            prev: Vec::new(),
+            now_bits: Vec::new(),
+            was_bits: Vec::new(),
+            plants: self.plants.clone(),
+            slot_of: Vec::new(),
+            by_stand: FxHashMap::default(),
+            prev_plants: FxHashMap::default(),
+            changes: self.changes.clone(),
+            last_tick: self.last_tick,
+            now_s: self.now_s,
+            cache: PlantList::default(),
+            cache_valid: false,
+            scratch: Vec::new(),
+            held: Vec::new(),
+            hide: self.hide,
+        }
+    }
+
     pub(super) fn new(cfg: PlantConfig, fade_s: f64, width: u32, height: u32, depth: u32) -> PlantTracker {
         let n = width as usize * height as usize * depth as usize;
         PlantTracker {

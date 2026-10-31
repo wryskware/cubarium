@@ -269,7 +269,7 @@ struct VineRamp {
 }
 
 /// The latticevine cells part way through a tile swap: see the module.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct VineFades {
     fade_s: f32,
     ramps: FxHashMap<u32, VineRamp>,

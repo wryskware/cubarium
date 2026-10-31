@@ -26,6 +26,10 @@ const SIZE: (u32, u32) = (96, 64);
 #[path = "hosted_frame_dig_path_tests.rs"]
 mod dig_path;
 
+/// RB-UNTANGLE: frames after packets prepared off the presenter and adopted.
+#[path = "hosted_frame_split_tests.rs"]
+mod split;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }
