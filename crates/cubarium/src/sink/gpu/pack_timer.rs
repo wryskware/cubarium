@@ -1,33 +1,36 @@
-//! Per-phase pack times for `examples/pack_profile.rs`, behind the `pack-profile`
-//! feature. Without it [`lap!`] compiles to nothing and [`phases`] is always empty.
+//! Per-phase pack times: `pack-profile` or cached `CUBARIUM_PACK_LAPS=1`.
+//! When disabled, each hook checks one cached boolean and reads no clock.
 
-/// Close the current phase under `$name` (feature `pack-profile`; nothing otherwise).
+/// Close the current phase under `$name` when measurement is enabled.
 macro_rules! lap {
     ($name:expr) => {
-        #[cfg(feature = "pack-profile")]
-        $crate::sink::gpu::pack_timer::mark($name);
+        if $crate::sink::gpu::pack_timer::enabled() { $crate::sink::gpu::pack_timer::mark($name); }
     };
 }
 pub(crate) use lap;
 
-/// Record a count for this pack under `$name` (feature `pack-profile`; nothing otherwise).
+/// Record a count for this pack under `$name` when measurement is enabled.
 macro_rules! count {
     ($name:expr, $n:expr) => {
-        #[cfg(feature = "pack-profile")]
-        $crate::sink::gpu::pack_timer::tally($name, $n as f64);
+        if $crate::sink::gpu::pack_timer::enabled() { $crate::sink::gpu::pack_timer::tally($name, $n as f64); }
     };
 }
 pub(crate) use count;
 
-#[cfg(feature = "pack-profile")]
 thread_local! {
     static T: std::cell::RefCell<(std::time::Instant, Vec<(&'static str, f64)>)> =
         std::cell::RefCell::new((std::time::Instant::now(), Vec::new()));
 }
 
+/// Cached opt-in; also enabled by the profiling feature.
+pub fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(feature = "pack-profile") || *ON.get_or_init(|| std::env::var("CUBARIUM_PACK_LAPS").as_deref() == Ok("1"))
+}
+
 /// Start a pack's phases.
 pub fn start() {
-    #[cfg(feature = "pack-profile")]
+    if !enabled() { return; }
     T.with(|t| {
         let mut t = t.borrow_mut();
         t.0 = std::time::Instant::now();
@@ -35,7 +38,6 @@ pub fn start() {
     });
 }
 
-#[cfg(feature = "pack-profile")]
 #[doc(hidden)]
 pub fn mark(name: &'static str) {
     T.with(|t| {
@@ -50,7 +52,6 @@ pub fn mark(name: &'static str) {
     });
 }
 
-#[cfg(feature = "pack-profile")]
 #[doc(hidden)]
 pub fn tally(name: &'static str, n: f64) {
     T.with(|t| t.borrow_mut().1.push((name, n)));
@@ -58,10 +59,7 @@ pub fn tally(name: &'static str, n: f64) {
 
 /// The last pack's phases, ms, in the order they first closed (and its counts, named `#…`).
 pub fn phases() -> Vec<(&'static str, f64)> {
-    #[cfg(feature = "pack-profile")]
-    return T.with(|t| t.borrow().1.clone());
-    #[cfg(not(feature = "pack-profile"))]
-    Vec::new()
+    if enabled() { T.with(|t| t.borrow().1.clone()) } else { Vec::new() }
 }
 
 /// `CUBARIUM_RENDER_TIMING`: whether a renderer's start-up stages (device, textures,

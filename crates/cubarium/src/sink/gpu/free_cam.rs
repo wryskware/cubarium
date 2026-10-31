@@ -886,6 +886,8 @@ pub struct FreeSubmit {
     /// The bricks the core rebuilt: `Some(tiles)` patched, `None` the whole world, or no
     /// rebuild (`Some(0)`).
     pub tiles: Option<usize>,
+    /// The mesh sync consumed MeshStale::All.
+    pub mesh_all: bool,
     /// The mesh primary's remesh this frame (queued, not waited on), if it drew one.
     pub remesh: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
     /// This frame's hardware acceleration-structure work (CPU counters).
@@ -1106,6 +1108,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // the async frame reads nothing back (the core's own bring-up would read the volume
         // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
         // render_core.
+        out.mesh_all = core.mesh_all_stale();
         let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look);
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
