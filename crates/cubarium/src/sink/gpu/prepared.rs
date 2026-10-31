@@ -13,8 +13,9 @@
 //! The presenter alone owns the renderer, the render core and the frames. At a frame boundary
 //! it takes the newest ready packet ([`Handover::take`]) and adopts it
 //! ([`VoxelGpuSink::adopt`]): the bricks are copied into its own copy of the texels (`front`,
-//! the twin packer's master), and the renderer stages from that copy exactly as a pack used
-//! to. Adoption is a copy of the packet's bricks and the renderer's own staging; the pack's
+//! the twin packer's master); a whole volume swaps in, with a second copy prepared by the
+//! pack thread swapped into the staging store. Whole volumes larger than 32 MiB upload in
+//! slices of up to 32 MiB into a back texture, then flip on the last slice's frame. The pack's
 //! work is never under the presenter's lock, and the presenter never waits for a pack.
 //!
 //! **No update is lost and none goes onto the wrong base.** A packet carries everything that
@@ -32,9 +33,9 @@
 //! presenter's take, give-back and recycling only move boxes; adopted packets go back to the
 //! pack thread to be freed or reused ([`Handover::recycle`]). The presenter's per-frame mesh
 //! work is bounded ([`PendingMeshes::batch`]: at most [`INSTALL_QUADS`] of chunk meshes a
-//! frame, the old meshes drawing meanwhile); the pack thread makes every mesh, a whole world's
-//! included ([`WholeMeshes`]: a full pack, or meshes the presenter had to drop), so the
-//! presenter never classes or meshes the world itself. The presenter's own state (its pending
+//! frame, the old meshes drawing meanwhile); the pack thread makes every update mesh, whole
+//! recovery meshes included ([`WholeMeshes`]). The core's first mesh build is local; later
+//! updates come from the pack thread. The presenter's own state (its pending
 //! meshes, the notes a packet carries) is capped, so nothing grows while the free camera is
 //! not drawing.
 //!
@@ -76,7 +77,7 @@ const MAX_SPENT: usize = 4;
 pub(super) type CellBox3 = ([u32; 3], [u32; 3]);
 
 /// What changed in a cell's mesh class (terrain, or a stamped plant or animal part) since the
-/// packet before: nothing, these 8³ bricks, or anywhere (a full pack).
+/// packet before: nothing, these 8³ bricks, or anywhere (no previous classes to compare).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum CoreShape {
     #[default]
@@ -496,8 +497,8 @@ pub(super) struct Prepared {
     pub(super) carried: Carried,
     /// Where cells' mesh classes changed since `base` (the bricks the core's classes are
     /// brought up under), the chunk meshes that made (prepared here off the presenter), and
-    /// a whole world's classes and meshes when the pack made them (a full pack whose meshes
-    /// the presenter draws, or meshes it asked for again): installed first.
+    /// a whole world's classes and meshes when the presenter asked for them again: installed
+    /// first. A full texel pack still meshes only chunks whose classes changed.
     pub(super) shape: CoreShape,
     /// RB-UNTANGLE-3 (Astra P2.4): with `shape` whole, the bricks whose classes moved after
     /// that whole (a whole packet absorbed into a later incremental one): brought up after
@@ -532,7 +533,7 @@ pub(super) struct Prepared {
 
 impl Prepared {
     /// RB-UNTANGLE-3: a whole volume's second copy for the renderer's store, made here on the
-    /// pack thread when it lacks one ([`Prepared::stage`]).
+    /// pack thread when it lacks one ([`Prepared::make_stage_copy`]).
     fn make_stage_copy(&mut self) {
         if !self.carried.full {
             self.stage = Vec::new();
@@ -548,8 +549,8 @@ impl Prepared {
     /// carries everything since `older`'s base. Its bricks this one lacks are current (every
     /// brick changed after `older` was published is in this one), as are its planes and
     /// chunk meshes this one lacks; its figure models come before this one's. A whole world's
-    /// meshes in this one, or this one a full pack, supersede the older's meshes. Plane notes
-    /// past [`MAX_NOTES`] are dropped (those planes copy whole).
+    /// meshes in this one, or this one's `shape` being `CoreShape::Whole`, supersede the older's
+    /// meshes. Plane notes past [`MAX_NOTES`] are dropped (those planes copy whole).
     pub(super) fn absorb(&mut self, mut older: Prepared, dims: (u32, u32, u32)) {
         let (w, h, d) = dims;
         let volume = w as usize * h as usize * d as usize;
@@ -1609,16 +1610,14 @@ impl Packer {
 }
 
 impl<T: SinkTarget> VoxelGpuSink<T> {
-    /// RB-UNTANGLE-2: this frame's share of the meshes the pack thread made (a split sink),
-    /// within [`INSTALL_QUADS`]; `None` for a sink packing for itself. Meshes owed whole are
-    /// asked of the pack here, once, when the core is drawing again.
     /// Whether the free camera's core has meshes the pack's meshes bring up.
     pub(super) fn core_has_meshes(&self) -> bool {
         self.core.as_ref().is_some_and(|(c, _)| c.has_meshes())
     }
 
     /// This frame's share of the meshes waiting ([`PendingMeshes::batch`]); `staging`: the
-    /// core is still staging an install (nothing more until it is in).
+    /// core is still staging an install (nothing more until it is in). `None` for a sink
+    /// packing for itself; whole meshes are asked for as soon as they are owed ([`Split::ask_owed`]).
     pub(super) fn take_mesh_batch(&mut self, staging: bool) -> Option<MeshBatch> {
         let p = self.renderer.params();
         let s = self.split.as_mut()?;

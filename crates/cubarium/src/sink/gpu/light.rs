@@ -1,13 +1,14 @@
-//! The lit tier's two planes, built on the CPU for `voxel.frag` (package L,
+//! The lit tier's sky and canopy planes for `voxel.frag.wgsl` (package L,
 //! `design/handoffs/presentation-plan-2026-09-24.md`).
 //!
 //! **The ecology's light model is the source of truth.** The picture may shade more
 //! finely than the model's sky fan, never differently, so neither plane is a second
 //! light model:
 //!
-//! * the **sky plane** is the core's own [`VoxelView::sky_visibility`], called unchanged,
-//!   at every open cell. Open cell `(x, y, z)` stores `sky_visibility(x, y − 1, z)`, the
-//!   fan from the foot of the open cell: a top face (whose open cell is the one above it)
+//! * the **sky plane** matches the core's own [`VoxelView::sky_visibility`], baked on the
+//!   GPU where possible, with CPU fallback and local re-bakes. Open cell `(x, y, z)` stores
+//!   `sky_visibility(x, y − 1, z)`, the fan from the foot of the open cell: a top face
+//!   (whose open cell is the one above it)
 //!   reads exactly the model's number, and a wall reads the fan from the foot of the cell
 //!   in front of it. It is a function of the terrain alone, so it is keyed on the terrain
 //!   like the roof table and computed on a thread of its own ([`SkyWorker`]);
@@ -15,7 +16,8 @@
 //!   the shade model applies them (`crates/cubarium-voxel-flora/src/step.rs`,
 //!   `shade_layers_into`): each layer is a disc of `radius_v` cells about its stand's
 //!   column at its own drawn cell, and lets `exp(−k · (1 − porosity) · stock / area)`
-//!   through to anything under it. Rebuilt every pack ([`Canopy`]).
+//!   through to anything under it. The live pack updates only columns whose discs moved
+//!   ([`Canopy::update`]); the full pack rebuilds it ([`Canopy::build`]).
 //!
 //! And one that is not the model's, because the model has no emitters: the **glow
 //! volume** ([`Glow`]), the local light of the parts the dossiers name as luminous. It is
