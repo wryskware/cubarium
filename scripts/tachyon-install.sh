@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install cubarium as a service on the Tachyon. Runs **on the board, as root**,
 # against a checkout that has already been built there (scripts/tachyon-deploy.sh
-# does the rsync, the build and then calls this).
+# ships HEAD with git archive, builds and then calls this).
 #
 #     /root/cubarium-deploy/scripts/tachyon-install.sh [REPO]
 #
