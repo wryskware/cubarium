@@ -117,6 +117,9 @@ impl IRefCounted for CubariumSession {
     fn init(base: Base<RefCounted>) -> Self {
         let session = Session::new(SessionOptions {
             worker_reserve: cubarium::sink::gpu::voxel::WORKER_RESERVE,
+            // The live app draws through the renderer's loop hook; the view feed is built
+            // only for a `subscribe_view()` caller (RB-FEED).
+            feed: false,
             ..SessionOptions::default()
         });
         teardown::session(session.stopper());
@@ -531,8 +534,23 @@ impl CubariumSession {
         }
     }
 
+    /// Ask for the view feed `take_view()` reads: the session builds none until something
+    /// subscribes. Each call adds one subscription and makes the next take a full view.
+    #[func]
+    fn subscribe_view(&self) {
+        self.session.subscribe_view();
+    }
+
+    /// Drop one `subscribe_view()` subscription; the last one stops the feed.
+    #[func]
+    fn unsubscribe_view(&self) {
+        self.session.unsubscribe_view();
+    }
+
     /// What changed since the last take (every chunk the first time after a world is
-    /// installed) and the newest organisms and sky. See `game/README.md` for the layout.
+    /// installed or a subscription begins) and the newest organisms and sky. Built only
+    /// while a `subscribe_view()` is held; otherwise just the world's shape. See
+    /// `game/README.md` for the layout.
     #[func]
     fn take_view(&self) -> VarDictionary {
         view_dict(&self.session.take_view())

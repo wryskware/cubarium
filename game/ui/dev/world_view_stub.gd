@@ -74,18 +74,31 @@ func _ready() -> void:
 # --- The contract -------------------------------------------------------------------
 
 func attach(session) -> void:
+	if session != _session:
+		_unsubscribe()
+		# The session builds the view feed only for a subscriber (RB-FEED); a new
+		# subscription makes the next take a full view.
+		if session != null and session.has_method("subscribe_view"):
+			session.subscribe_view()
 	_session = session
 	_generation = -1
 
 
 func detach() -> void:
+	_unsubscribe()
 	_session = null
 
 
 func show_view(view: Dictionary) -> void:
+	_unsubscribe()
 	_session = null
 	_generation = -1
 	_apply(view)
+
+
+func _unsubscribe() -> void:
+	if _session != null and _session.has_method("unsubscribe_view"):
+		_session.unsubscribe_view()
 
 
 func reset_framing() -> void:
@@ -338,6 +351,8 @@ func _gui_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_MOUSE_EXIT:
 		_set_hovered(-1)
+	elif what == NOTIFICATION_PREDELETE:
+		_unsubscribe()
 
 
 func _set_hovered(id: int) -> void:
