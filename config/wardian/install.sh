@@ -6,6 +6,11 @@
 set -eu
 repo=$(cd -- "${1:?usage: install.sh <checkout>}" && pwd)
 src=$repo/config/wardian
+# The UI fonts are never committed (game/fonts/README.md), so git archive never ships them:
+# copy them once from the desktop (rsync -a game/fonts/ wardian.local:cubarium/game/fonts/).
+for f in 'GridlitePEVFTRIAL-All.ttf' 'PixelifySans[wght].ttf'; do
+  [ -s "$repo/game/fonts/$f" ] || echo "!! missing game/fonts/$f: the app will start black" >&2
+done
 (cd "$repo" && export PATH=$HOME/.cargo/bin:$PATH && scripts/build-godot-ext.sh --release)
 install -Dm644 "$src/cubarium.service" "$HOME/.config/systemd/user/cubarium.service"
 systemctl --user daemon-reload
