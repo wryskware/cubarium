@@ -61,6 +61,10 @@ Four facts drive the rest:
      That is about 480 decisions a tick.
    - **What the rules cost:** about 40 ms of CPU a tick, so roughly 80 µs per decision (wet,
      field-on arm: glider_fruit 9.3, roam_reflex 6.3, warm 4.3, warm_water 2.5, …).
+   - Correction from the shared-maps plan (`design/fauna-shared-maps-plan-2026-10-31.md` §1):
+     glider_fruit is the **seedporter's** rule (37 bodies, about 1.07 ms a call: a strip scan of
+     about half the world's stands), not the bellwing's. The `warm*` rows are the cache warm-up
+     before the parallel pass, not a warmth search.
    - **What a decision does:** it searches the faces near it for water, shore, food, nests and
      roost spots (`step/controllers.rs`: `water_faces`, `shore_faces`, `roam_faces`,
      `FACE_TRIES`).
@@ -147,8 +151,11 @@ on different costs:
 - **Gain:** senses, rules and windows are about 25–30 of the animals' 36 ms on the current dry
   world. If two-thirds of that becomes map reads, the animals go from 36 to roughly 12–18 ms.
   Refreshing the maps costs about 1–3 ms of CPU per map spread over its clock.
-- **Build:** medium. Do it one rule at a time, starting with the most expensive (glider_fruit,
-  roam_reflex, warm*, water and shore), each checked against today's choices on a saved world.
+- **Build:** medium. Do it one rule at a time, starting with the most expensive, each checked
+  against today's choices on a saved world. The staged plan is
+  `design/fauna-shared-maps-plan-2026-10-31.md`: five maps, −13 to −18 ms wall in total, so the
+  animals go from 38 to about 20–25 ms and the tick from 51 to about 33–38 ms. At that point
+  water sets the tick.
 - **Risk:** low. It's a cache of what the rules already compute. Staleness of a few seconds
   matters for prey and predators, so those keep their live senses.
 - **Fits the rules:** no group blackboard (a map is world state, not shared intent). It shapes
@@ -161,7 +168,8 @@ on different costs:
   their rates (`water.rs:517-544`, `World::set_water_every`).
 - **The idea:** do that on purpose everywhere.
   - Flyers decide every 0.25 s like walkers. Bellwings deciding every tick is about half of all
-    decisions, and glider_fruit is the most expensive rule.
+    decisions. (The most expensive single rule, glider_fruit, is the seedporter's; see the
+    correction in §1.)
   - Soil drainage, the water table and the spring run at 1 Hz with exact elapsed-time rates.
   - Maintenance (upkeep, guts, ageing) runs at 1 Hz.
   - Plants keep their clock or go to about 10 s; their rates are per hour.
