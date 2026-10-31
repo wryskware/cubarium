@@ -1101,3 +1101,35 @@ fn a_seedporter_does_not_wait_under_a_bellwing_its_strike_cannot_reach_in_height
     assert_eq!(waited, 0, "it waited {waited} ticks under a bellwing {lift} m up, its band {band} m");
     assert_eq!(fauna.ledger.strikes_by_founder[SP.index()], 0, "and never struck at it");
 }
+
+/// **FAUNA-MAPS stage 1: the catch decides on the frozen view.** A seedporter's foray (and
+/// on the route rule, its route field) run on a frozen decision with the stage's caches warm
+/// does not bail, answers as the live lane does, and lands the same hunt memory and record
+/// once applied. It reached the live layer and bailed every frozen decision.
+#[test]
+fn a_seedporter_catch_on_the_frozen_view_does_not_bail_and_matches_the_lane() {
+    for reachable in [false, true] {
+        let (world, flora, mut fauna, sp) = foray_scene(2, 0.0);
+        fauna.config_mut().hunt.reachable_only = reachable;
+        let view = world.view();
+        let fv = flora.view();
+        let i = fauna.animals().iter().position(|a| a.id == sp).unwrap();
+        // The stage's warm-up: the route graph and this tick's carcass faces.
+        fauna.core_mut().warm_routes(&view, &[SP]);
+        let _ = fauna.core_mut().carcass_sites(&fv);
+        let (frozen, writes) = {
+            let fz = fauna.see();
+            let mut o = crate::own::Own::frozen(fz, i);
+            let go = crate::hunt::catch_step(&mut o, i, &view, &fv);
+            assert!(!o.bailed(), "reachable_only {reachable}: a warm frozen catch does not bail");
+            (go, o.into_writes().expect("nothing bailed"))
+        };
+        let mut twin = fauna.clone();
+        let live = twin.lane(|cx| crate::hunt::catch_step(cx, i, &view, &fv));
+        assert!(frozen.is_some(), "reachable_only {reachable}: fixture: the foray goes");
+        assert_eq!(format!("{frozen:?}"), format!("{live:?}"), "reachable_only {reachable}: the frozen and live catches differ");
+        fauna.lane(|cx| crate::own::apply_all(cx, vec![writes]));
+        assert_eq!(fauna.animals()[i].hunt, twin.animals()[i].hunt, "reachable_only {reachable}: the hunt memory differs");
+        assert_eq!(fauna.side().percepts.get(&sp), twin.side().percepts.get(&sp), "reachable_only {reachable}: the record differs");
+    }
+}

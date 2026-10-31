@@ -1,0 +1,405 @@
+//! **M1, the forage index** (FAUNA-MAPS stage 1, SEEDPORTER-FORAGE): what lies in each block
+//! of the world that the seedporter's searches look for, so a search reads the blocks its
+//! reach overlaps instead of an x strip across the whole world (`glider::stands_in_columns`,
+//! `Cover::wall_covered_in_columns`) or every record by id.
+//!
+//! - **Holds**, per [`Kind`], in blocks of `fauna.maps.forage_block_m` (whole columns): the
+//!   stands a glider could climb and, of those, the ones in fruit (stand slots); the covered
+//!   wall faces (not undersides) in fruit and in leaf (cover slots); the roost ledges by their
+//!   foot and by their top (indices into the ledge list).
+//! - **Exact**: an entry is a superset of what its readers accept. Between two of the plants'
+//!   crown generations (`CrownCache::generation`: every plant step and command draws a new one)
+//!   the stands and faces stay in their slots and their stocks only fall (consumers take;
+//!   nothing grows), so a stand or face in fruit, in leaf or climbable now was so at the
+//!   build. Every reader re-tests the live record with its own rule, takes every block its
+//!   reach overlaps (a column's margin each way, as the strip scans had), and orders its
+//!   answer as before (by distance and key, or the ledge list's order), so the answer is the
+//!   one the scan gave. The oracle rows `forage_fruit`, `forage_check` and `forage_roost`
+//!   (`CUB_ORACLE=1`) run both and book any difference.
+//! - **Keys**: the crown generation, the stand and covered-face counts and the lowest glider
+//!   climb height for the plant kinds; the ledge list's read tick and length for the ledges;
+//!   the world's shape and the block size for all. Not the terrain version (the plan had it):
+//!   no entry depends on the terrain (every terrain test is the reader's, live), and a key on it
+//!   would rebuild the index on every soil or dig edit for nothing. A reader whose view or
+//!   layer does not match them scans as before ([`ForageIndex::plants`],
+//!   [`ForageIndex::ledges`]). A generation of 0 (a view built by hand) promises nothing.
+//! - **Built** in `maps::warm`, at the frozen point before the controllers' parallel pass, and
+//!   again at least every `fauna.maps.forage_safety_refresh_s`. Not saved.
+
+use cubarium_voxel::{Span, VoxelView, Wrap};
+use cubarium_voxel_flora::{FloraView, Stand};
+
+use super::MapsConfig;
+use crate::Founder;
+
+/// What a block lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Stands a glider could climb ([`may_climb`]): stand slots.
+    Climb,
+    /// Of those, the ones holding fruit: stand slots.
+    Fruit,
+    /// Covered wall faces, not undersides, holding fruit: cover slots, by the face's column.
+    FruitFace,
+    /// Covered wall faces, not undersides, holding leaves: cover slots, by the face's column.
+    LeafyFace,
+    /// Roost ledges by their foot's column: indices into the ledge list.
+    LedgeFoot,
+    /// Roost ledges by their top's column: indices into the ledge list.
+    LedgeTop,
+}
+
+impl Kind {
+    const COUNT: usize = 6;
+    const PLANTS: [Kind; 4] = [Kind::Climb, Kind::Fruit, Kind::FruitFace, Kind::LeafyFace];
+    const LEDGES: [Kind; 2] = [Kind::LedgeFoot, Kind::LedgeTop];
+}
+
+/// An entry of the index: a stand slot (`FloraView::stands`), a cover slot
+/// (`Cover::in_slot`) or a ledge index, by [`Kind`].
+pub(crate) type ForageRef = u32;
+
+/// **The oracle rows** of the searches the index serves (`CUB_ORACLE=1`, the profile build's
+/// `profile::oracle`: `forage_fruit`, `forage_check`, `forage_roost`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Oracle {
+    /// The fruit by sight: stands, fruiting and leafy wall faces, remembered food by key.
+    Fruit,
+    /// The tree check: climbable stands and vine hosts.
+    Check,
+    /// The roost and the refuge: climbable stands and ledges.
+    Roost,
+}
+
+/// Whether the oracles run (never without the profile feature).
+#[inline]
+pub(crate) fn oracle_on() -> bool {
+    #[cfg(feature = "profile")]
+    {
+        cubarium_voxel::profile::oracle::on()
+    }
+    #[cfg(not(feature = "profile"))]
+    {
+        false
+    }
+}
+
+/// Book one check of `row`: whether the index's answer equalled the scan's.
+pub(crate) fn book(row: Oracle, same: bool) {
+    #[cfg(feature = "profile")]
+    {
+        use cubarium_voxel::profile::oracle::Check;
+        let check = match row {
+            Oracle::Fruit => Check::ForageFruit,
+            Oracle::Check => Check::ForageCheck,
+            Oracle::Roost => Check::ForageRoost,
+        };
+        cubarium_voxel::profile::oracle::book(check, same);
+    }
+    #[cfg(not(feature = "profile"))]
+    let _ = (row, same);
+}
+
+/// The lowest climb height of any glider lineage: the climb kind holds every stand any glider
+/// could climb.
+pub(crate) fn climb_min(config: &crate::FaunaConfig) -> f64 {
+    Founder::ALL.iter().filter_map(|&f| config.founder(f).glider).map(|g| g.climb_min_stand_m).fold(f64::INFINITY, f64::min)
+}
+
+/// Whether a glider whose climb height is at least `climb_min` might climb `s`
+/// (`glider::climbable` at the lowest height): the climb kind's test.
+pub(crate) fn may_climb(fv: &FloraView<'_>, s: &Stand, climb_min: f64) -> bool {
+    s.foliage > 0.0 && fv.config.species(s.species).crown_height_m_at(s.wood) >= climb_min - crate::flight::EPS
+}
+
+/// The world's shape in blocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    wrap: Wrap,
+    voxel_m: f64,
+    /// Columns a block side.
+    side: u32,
+    nbx: u32,
+    nbz: u32,
+}
+
+impl Grid {
+    fn of(view: &VoxelView<'_>, block_m: f64) -> Option<Grid> {
+        let c = view.config;
+        let v = c.voxel_m;
+        if !(v > 0.0) || c.width == 0 || c.depth == 0 {
+            return None;
+        }
+        let side = if block_m.is_finite() { (block_m / v).round().clamp(1.0, f64::from(c.width.max(c.depth))) as u32 } else { 1 };
+        Some(Grid { wrap: c.wrap(), voxel_m: v, side, nbx: c.width.div_ceil(side), nbz: c.depth.div_ceil(side) })
+    }
+
+    fn blocks(&self) -> usize {
+        self.nbx as usize * self.nbz as usize
+    }
+
+    fn block(&self, x: u32, z: u32) -> usize {
+        (z / self.side) as usize * self.nbx as usize + (x / self.side) as usize
+    }
+
+    /// The block of a record's column, canonicalised onto the world (`None` past a ring's wall).
+    fn block_of(&self, x: u32, z: u32) -> Option<u32> {
+        let (x, z) = self.wrap.col(i64::from(x), i64::from(z))?;
+        Some(self.block(x, z) as u32)
+    }
+
+    /// The blocks a column span touches, each once, ascending.
+    fn axis(&self, span: Option<Span>) -> Vec<u32> {
+        let Some(span) = span else { return Vec::new() };
+        let mut out = Vec::new();
+        for run in span.runs() {
+            if run.is_empty() {
+                continue;
+            }
+            out.extend(run.start / self.side..=(run.end - 1) / self.side);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The block columns and rows holding every column whose centre lies within `reach_m` of
+    /// `(x, z)` across the world's wrap, and a column more each way (the strip scans'
+    /// margin): `(xs, zs)`. The whole world once when the reach spans it or is not finite.
+    fn around(&self, (x, z): (f64, f64), reach_m: f64) -> (Vec<u32>, Vec<u32>) {
+        let v = self.voxel_m;
+        let (w, d) = (self.wrap.width, self.wrap.depth);
+        if reach_m < 0.0 {
+            return (Vec::new(), Vec::new());
+        }
+        let whole = !(reach_m.is_finite() && x.is_finite() && z.is_finite()) || reach_m / v > f64::from(w.max(d)) + 4.0;
+        if whole {
+            return (self.axis(Some(Span::whole(w, true))), self.axis(Some(Span::whole(d, self.wrap.wrap_z))));
+        }
+        let lo = |p: f64| ((p - reach_m) / v - 0.5).floor() as i64 - 1;
+        let hi = |p: f64| ((p + reach_m) / v - 0.5).ceil() as i64 + 1;
+        let xs = self.wrap.x_interval(lo(x), hi(x));
+        let zs = self.wrap.z_interval(lo(z), hi(z));
+        (self.axis(Some(xs)), self.axis(zs))
+    }
+}
+
+/// One kind's blocks: entries of block `b` are `refs[start[b]..start[b + 1]]`, ascending.
+#[derive(Clone, Default)]
+struct Csr {
+    start: Vec<u32>,
+    refs: Vec<ForageRef>,
+}
+
+impl Csr {
+    /// From `(block, ref)` pairs in ascending ref order (a counting sort: each block's refs
+    /// stay ascending).
+    fn of(blocks: usize, pairs: &[(u32, ForageRef)]) -> Csr {
+        let mut start = vec![0u32; blocks + 1];
+        for &(b, _) in pairs {
+            start[b as usize + 1] += 1;
+        }
+        for k in 0..blocks {
+            start[k + 1] += start[k];
+        }
+        let mut at = start.clone();
+        let mut refs = vec![0; pairs.len()];
+        for &(b, r) in pairs {
+            let slot = &mut at[b as usize];
+            refs[*slot as usize] = r;
+            *slot += 1;
+        }
+        Csr { start, refs }
+    }
+
+    fn block(&self, b: usize) -> &[ForageRef] {
+        match (self.start.get(b), self.start.get(b + 1)) {
+            (Some(&a), Some(&e)) => &self.refs[a as usize..e as usize],
+            _ => &[],
+        }
+    }
+}
+
+/// What the plant kinds were built from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlantKey {
+    generation: u64,
+    stands: usize,
+    faces: usize,
+    climb_min: f64,
+}
+
+impl PlantKey {
+    fn of(fv: &FloraView<'_>, climb_min: f64) -> Option<PlantKey> {
+        let generation = fv.crowns.generation();
+        (generation != 0).then(|| PlantKey { generation, stands: fv.stands.len(), faces: fv.cover.face_count(), climb_min })
+    }
+}
+
+/// **The forage index** (module note). Empty until [`ForageIndex::refresh`] first builds it.
+#[derive(Clone, Default)]
+pub(crate) struct ForageIndex {
+    grid: Option<Grid>,
+    plants: Option<PlantKey>,
+    /// The ledge list's read tick and length the ledge kinds were built from.
+    ledges: Option<(u64, usize)>,
+    /// The fauna tick of the last plant build, for the safety rebuild.
+    built_tick: u64,
+    kinds: [Csr; Kind::COUNT],
+    /// Readout: plant builds and ledge builds so far.
+    pub(crate) plant_builds: u64,
+    pub(crate) ledge_builds: u64,
+}
+
+impl std::fmt::Debug for ForageIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForageIndex")
+            .field("grid", &self.grid)
+            .field("plants", &self.plants)
+            .field("ledges", &self.ledges)
+            .field("built_tick", &self.built_tick)
+            .field("entries", &self.kinds.iter().map(|k| k.refs.len()).collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// A query's blocks: the index's grid and the block columns and rows to read.
+pub(crate) struct Near<'a> {
+    index: &'a ForageIndex,
+    grid: Grid,
+    xs: Vec<u32>,
+    zs: Vec<u32>,
+}
+
+impl ForageIndex {
+    /// **Bring the index up** for this view (module note): the plant kinds when a key moved or
+    /// the safety period ran out, the ledge kinds when `ledges` (the list's read tick and the
+    /// list) is a read they were not built from. `ledges` `None`: the list is not current, so
+    /// the ledge kinds answer nothing.
+    pub(crate) fn refresh(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &MapsConfig, climb_min: f64, tick: u64, ledges: Option<(u64, &[crate::Ledge])>) {
+        let Some(grid) = Grid::of(view, cfg.forage_block_m) else {
+            *self = ForageIndex { plant_builds: self.plant_builds, ledge_builds: self.ledge_builds, ..ForageIndex::default() };
+            return;
+        };
+        if self.grid != Some(grid) {
+            self.grid = Some(grid);
+            self.plants = None;
+            self.ledges = None;
+        }
+        let key = PlantKey::of(fv, climb_min);
+        let safety = cubarium_voxel::ticks_at_least_one(cfg.forage_safety_refresh_s.max(0.0));
+        let stale = tick.saturating_sub(self.built_tick) >= safety || tick < self.built_tick;
+        if key.is_none() {
+            self.plants = None;
+        } else if self.plants != key || stale {
+            self.build_plants(&grid, fv, climb_min);
+            self.plants = key;
+            self.built_tick = tick;
+        }
+        match ledges {
+            Some((t, list)) => {
+                if self.ledges != Some((t, list.len())) {
+                    self.build_ledges(&grid, list);
+                    self.ledges = Some((t, list.len()));
+                }
+            }
+            None => self.ledges = None,
+        }
+    }
+
+    fn build_plants(&mut self, grid: &Grid, fv: &FloraView<'_>, climb_min: f64) {
+        let (mut climb, mut fruit) = (Vec::new(), Vec::new());
+        for (k, s) in fv.stands.iter().enumerate() {
+            if !may_climb(fv, s, climb_min) {
+                continue;
+            }
+            let Some(b) = grid.block_of(s.site.x, s.site.z) else { continue };
+            climb.push((b, k as u32));
+            if s.fruit > 0.0 {
+                fruit.push((b, k as u32));
+            }
+        }
+        let (mut fruit_faces, mut leafy) = (Vec::new(), Vec::new());
+        for k in 0..fv.cover.face_count() {
+            let Some(cf) = fv.cover.in_slot(k) else { continue };
+            let f = cf.face;
+            if f.dir.is_underside() {
+                continue;
+            }
+            let Some(b) = grid.block_of(f.x, f.z) else { continue };
+            if cf.fruit > 0.0 {
+                fruit_faces.push((b, k as u32));
+            }
+            if cf.leafiness > 0.0 {
+                leafy.push((b, k as u32));
+            }
+        }
+        let n = grid.blocks();
+        for (kind, pairs) in Kind::PLANTS.into_iter().zip([climb, fruit, fruit_faces, leafy]) {
+            self.kinds[kind as usize] = Csr::of(n, &pairs);
+        }
+        self.plant_builds += 1;
+    }
+
+    fn build_ledges(&mut self, grid: &Grid, list: &[crate::Ledge]) {
+        let (mut foot, mut top) = (Vec::new(), Vec::new());
+        for (k, l) in list.iter().enumerate() {
+            if let Some(b) = grid.block_of(l.foot.x, l.foot.z) {
+                foot.push((b, k as u32));
+            }
+            if let Some(b) = grid.block_of(l.top.x, l.top.z) {
+                top.push((b, k as u32));
+            }
+        }
+        let n = grid.blocks();
+        for (kind, pairs) in Kind::LEDGES.into_iter().zip([foot, top]) {
+            self.kinds[kind as usize] = Csr::of(n, &pairs);
+        }
+        self.ledge_builds += 1;
+    }
+
+    /// Whether the plant kinds answer for `view` and `fv` (built from these plants, this
+    /// terrain, this world's shape, and `climb_min` no higher than the reader's climb height).
+    pub(crate) fn plants(&self, view: &VoxelView<'_>, fv: &FloraView<'_>, climb_m: f64) -> bool {
+        let Some(key) = self.plants else { return false };
+        self.same_world(view) && PlantKey::of(fv, key.climb_min) == Some(key) && key.climb_min <= climb_m
+    }
+
+    fn same_world(&self, view: &VoxelView<'_>) -> bool {
+        self.grid.is_some_and(|g| g.wrap == view.config.wrap() && g.voxel_m == view.config.voxel_m)
+    }
+
+    /// Whether the ledge kinds answer for the ledge list read at `tick` with `len` entries,
+    /// in `view`'s world.
+    pub(crate) fn ledges(&self, view: &VoxelView<'_>, tick: Option<u64>, len: usize) -> bool {
+        tick.is_some_and(|t| self.ledges == Some((t, len))) && self.same_world(view)
+    }
+
+    /// **The blocks around `(x_m, z_m)` within `reach_m`** (and a column's margin), to read
+    /// kinds from ([`Near::of`]). The caller has checked [`ForageIndex::plants`] or
+    /// [`ForageIndex::ledges`] for the kinds it reads.
+    pub(crate) fn around(&self, at: (f64, f64), reach_m: f64) -> Option<Near<'_>> {
+        let grid = self.grid?;
+        let (xs, zs) = grid.around(at, reach_m);
+        Some(Near { index: self, grid, xs, zs })
+    }
+
+    /// [`ForageIndex::around`] and one kind's entries in those blocks, each once, block by
+    /// block (no particular order across blocks).
+    pub(crate) fn near(&self, at: (f64, f64), reach_m: f64, kind: Kind) -> Vec<ForageRef> {
+        self.around(at, reach_m).map(|n| n.of(kind).collect()).unwrap_or_default()
+    }
+}
+
+impl Near<'_> {
+    /// Kind `kind`'s entries in these blocks, each once.
+    pub(crate) fn of(&self, kind: Kind) -> impl Iterator<Item = ForageRef> + '_ {
+        let csr = &self.index.kinds[kind as usize];
+        let nbx = self.grid.nbx as usize;
+        self.zs.iter().flat_map(move |&bz| self.xs.iter().flat_map(move |&bx| csr.block(bz as usize * nbx + bx as usize).iter().copied()))
+    }
+}
+
+#[cfg(test)]
+#[path = "forage_tests.rs"]
+mod forage_tests;
