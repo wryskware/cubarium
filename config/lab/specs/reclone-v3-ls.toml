@@ -10,7 +10,7 @@
 # Wall: ~1.3 h for the clone (35ba: 14 min), then the probe ~1.5-3.5 h on 12 threads.
 # Probe: as config/lab/specs/choice-probe-ls.toml (64 decisions: 8 forks on each of the 8 CALF-ROAM
 # m240 wide saves; every fork to 2 min, every 8th to 10 min; kin as there), 12 threads (a 14-thread task
-# fits a desktop L3 group only with no floating or external load: labkit/hosts.py:194).
+# fits a desktop L3 group only with no floating or external load: labkit/hosts.py, Host.group_cap).
 # Outputs: <out>/run/clone (loftstrider-two-layer.json, summary.json), <out>/run/clone.stdout.log (the per-intent
 # table and confusion matrix),
 # <out>/run/probe (probe/DONE), <out>/run/status, then <out>/run/DONE (FAILED names the stage).
