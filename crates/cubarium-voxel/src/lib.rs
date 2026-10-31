@@ -2,7 +2,8 @@
 //! materials, free water, soil pore water (in buckets per soil run, [`soil`]) and an
 //! aquifer, stepped at a fixed rate.
 //!
-//! This crate never draws and never reads the clock. A frontend calls [`World::step`],
+//! This crate never draws. The local day clock reads wall time unless supplied explicitly;
+//! the cycle day clock follows ticks. A frontend calls [`World::step`],
 //! sends [`Command`]s, and reads [`World::view`]. Save/load is plain bytes.
 //!
 //! Coordinates: `x` along the strip (wraps), `y` up (0 is the solid foundation),
