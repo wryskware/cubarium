@@ -155,13 +155,12 @@ colour. Cells in water are drawn the same way.
 ## Run headless (no window)
 
 ```sh
-godot --headless --path game -- --seed 7     # founds the desktop terrarium, prints every 5 s
+godot --headless --path game              # opens the shell at the title menu
 godot --headless --path game --script res://tests/smoke.gd -- --out /tmp/smoke-save
 ```
 
-`main.tscn` founds a world from `config/desktop/terrarium.toml` (a drawn seed without
-`--seed`, redrawn while its habitat is refused, which can take a few tries), runs it and
-prints the summary and populations. The smoke test draws two terrain candidates, founds and
+`main.tscn` opens the title menu and waits; it does not accept `--seed` or automatically
+found a world. `--new` opens the picker. The smoke test draws two terrain candidates, founds and
 runs one, steps 100 ticks, queries, takes a view, saves and loads; it prints `PASS`/`FAIL` lines and
 exits non-zero on a failure. `--headless` never opens a window; anything that needs one goes
 through `scripts/hidden.sh`.
