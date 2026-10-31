@@ -5477,11 +5477,15 @@ pub struct FaunaCore {
     /// Derived from the world, so not saved.
     #[serde(skip)]
     route_l0: Option<RouteL0Cache>,
-    /// ROUTE-GRAPH: the water on the support faces the walking graphs read once a tick
+    /// ROUTE-GRAPH: the water on the support faces the walking graphs read on their water clock
     /// ([`encounter::RouteWater`]), with the terrain key it was built on and the (world,
     /// layer) tick of its last read. Derived from the world, so not saved.
     #[serde(skip)]
     route_water: Option<RouteWaterCache>,
+    /// FAUNA-MAPS M3: the (world, layer) tick a lineage last took its turn to re-resolve its
+    /// deep nodes against a newer water read (one lineage a tick). Derived: not saved.
+    #[serde(skip)]
+    route_resolved: Option<(u64, u64)>,
     /// ROUTE-GRAPH's readout: what keeping the walking graphs current cost
     /// ([`Fauna::route_stats`]). Session state: not saved.
     #[serde(skip)]
@@ -5912,6 +5916,9 @@ pub(crate) struct RouteCache {
     deep: Vec<u32>,
     /// The (world tick, layer tick) of the last check.
     checked: (u64, u64),
+    /// FAUNA-MAPS M3: the shared water read ([`RouteWaterCache::epoch`]) `deep` was resolved
+    /// against; `None` when it must be resolved at once (a terrain change rebound it).
+    water_seen: Option<u64>,
     /// The graph: the terrain graph with `deep` masked (PATH-S4).
     graph: std::sync::Arc<encounter::RouteGraph>,
     /// PATH-S4: `graph` again on `terrain`'s nodes, when `graph` is an equal graph kept from
@@ -5999,10 +6006,22 @@ fn prepare_splice(view: &VoxelView<'_>, l0: &route_l0::RouteL0, slot: usize, old
     Some(Prepared { terrain, deep, graph, dirty, moved, same, shape_same, times })
 }
 
-/// **The shared water read for `now`** ([`encounter::RouteWater::read`]), once a tick, past
-/// the shallowest wade depth of all: read again unless this tick's covers `wade`.
+/// **The shared water read for `now`** ([`encounter::RouteWater::read`]), past the shallowest
+/// wade depth of all. FAUNA-MAPS M3: read again once `route_water_every_s` has passed since
+/// the last read (on the layer's clock; at one tick or less, every tick, as before), or when
+/// the last read does not cover `wade`. A new terrain's list is read on its first use.
+fn route_water_due(w: &RouteWaterCache, config: &FaunaConfig, now: (u64, u64), wade: f64) -> bool {
+    let every = cubarium_voxel::ticks_at_least_one(config.teachers.route_water_every_s);
+    let stale = match w.read {
+        None => true,
+        Some(at) if every <= 1 => at != now,
+        Some((_, at)) => now.1 < at || now.1 - at >= every,
+    };
+    stale || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite())
+}
+
 fn read_route_water(w: &mut RouteWaterCache, config: &FaunaConfig, stats: &mut RouteStats, view: &VoxelView<'_>, now: (u64, u64), wade: f64) {
-    if w.read != Some(now) || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite()) {
+    if route_water_due(w, config, now, wade) {
         let wades = || config.founders.iter().map(|p| p.wade_depth_m(&p.adult_body())).filter(|d| *d >= 0.0);
         let over = wades().fold(wade, f64::min);
         // PATH-S4: depths summed only past the deepest finite wade.
@@ -6013,6 +6032,7 @@ fn read_route_water(w: &mut RouteWaterCache, config: &FaunaConfig, stats: &mut R
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmWater, at, false);
         w.read = Some(now);
+        w.epoch += 1;
         stats.water_reads += 1;
         stats.water_wet += w.water.wet_len() as u64;
     }
@@ -6049,7 +6069,11 @@ impl Drop for RuleTimer {
 pub(crate) struct RouteWaterCache {
     key: (u64, u64),
     water: std::sync::Arc<encounter::RouteWater>,
+    /// The (world, layer) tick of the last read.
     read: Option<(u64, u64)>,
+    /// FAUNA-MAPS M3: which read this is, counted across caches (a new terrain's list
+    /// carries the count on), so a lineage knows whether it resolved against it.
+    epoch: u64,
 }
 
 impl Founder {
@@ -6399,10 +6423,13 @@ impl FaunaCore {
     /// - the terrain graph ([`encounter::RouteTerrain`]) is rebuilt only when solidity
     ///   changes (`VoxelView::solid_cache_key`: the world and its `solid_version`; a soil ↔
     ///   rock change reads the same to every node and edge test, PATH-S1);
-    /// - once a tick (the world's and this layer's), the nodes' water is read against the
-    ///   adult's wade depth (PATH-S4: off the world's wet set, [`encounter::RouteWater::read`]),
+    /// - every `route_water_every_s` (FAUNA-MAPS M3; at one tick or less, once a tick), the
+    ///   nodes' water is read against the adult's wade depth (PATH-S4: off the world's wet set,
+    ///   [`encounter::RouteWater::read`]), each lineage re-resolves against that read on its
+    ///   turn (one lineage a tick, so a wade mask can be the period plus a tick a lineage old),
     ///   and only the nodes whose wadeability changed are flipped on the graph's wet mask, its
-    ///   components repaired where they are ([`encounter::RouteGraph::rewet`]).
+    ///   components repaired where they are ([`encounter::RouteGraph::rewet`]). A terrain
+    ///   change reads and resolves at once.
     ///
     /// PATH-S2: every lineage's terrain graph is read off one shared L0 per terrain
     /// ([`RouteL0Cache`]). The first lineage to ask after a terrain change builds it, in one
@@ -6416,7 +6443,7 @@ impl FaunaCore {
     /// route chunk, bumped where its nodes, rows or wet mask changed), and the route fields
     /// cached on it ([`Fauna::route_field`], [`Fauna::pup_den_path`]) hold while what their
     /// search read keeps its versions. Water added between two reads in the same tick is read
-    /// the next tick. A view with no terrain key (terrain alone) is built afresh every call.
+    /// at the next read. A view with no terrain key (terrain alone) is built afresh every call.
     /// FAUNA-PAR: lineage `founder`'s graph as [`Fauna::routes`] would hand it out now, when it
     /// needs no work (checked this tick on this terrain); `None` when it would. A view with
     /// no terrain key builds it afresh, as `routes` does.
@@ -6474,6 +6501,7 @@ impl FaunaCore {
                 c.terrain_key = key;
                 // Read its water afresh below, as after any terrain change.
                 c.checked = (u64::MAX, u64::MAX);
+                c.water_seen = None;
                 self.route_stats.terrain_kept += 1;
             }
         }
@@ -6490,13 +6518,42 @@ impl FaunaCore {
             let mut flips: Vec<(u32, bool)> = Vec::new();
             if wade >= 0.0 && let Some(w) = self.route_water.as_mut().filter(|w| w.key == key) {
                 read_route_water(w, &self.config, stats, view, now, wade);
+                // FAUNA-MAPS M3: a lineage behind the last read re-resolves on its turn, one
+                // lineage a tick (none waits on a clock of one tick or less), or at once when a
+                // terrain change rebound it, or when it is two reads behind: turns go in query
+                // order, so on a period shorter than the lineage count the first lineages would
+                // otherwise take every turn and the later ones never see the water.
+                let stagger = cubarium_voxel::ticks_at_least_one(self.config.teachers.route_water_every_s) > 1;
+                let forced = c.water_seen.is_none_or(|seen| w.epoch.saturating_sub(seen) >= 2);
+                let turn = !stagger || forced || self.route_resolved != Some(now);
+                let resolve = c.water_seen != Some(w.epoch) && turn;
+                if resolve && stagger && !forced {
+                    self.route_resolved = Some(now);
+                }
                 #[cfg(feature = "profile")]
-                let at = std::time::Instant::now();
+                if !resolve && cubarium_voxel::profile::oracle::on() {
+                    // `wade_mask_age`: would a fresh read and resolve mask the same nodes as
+                    // the mask this lineage keeps a while longer?
+                    let mut fresh = (*w.water).clone();
+                    fresh.read(view, w.water.over(), w.water.cap());
+                    let mut terrain = (*c.terrain).clone();
+                    terrain.resolve(&fresh);
+                    let mut deep = Vec::new();
+                    terrain.deep_nodes(&fresh, &mut deep);
+                    cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::WadeMaskAge, deep == c.deep);
+                }
                 let mut deep = Vec::new();
-                std::sync::Arc::make_mut(&mut c.terrain).resolve(&w.water);
-                c.terrain.deep_nodes(&w.water, &mut deep);
-                #[cfg(feature = "profile")]
-                cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmDeep, at, deep != c.deep);
+                if resolve {
+                    c.water_seen = Some(w.epoch);
+                    #[cfg(feature = "profile")]
+                    let at = std::time::Instant::now();
+                    std::sync::Arc::make_mut(&mut c.terrain).resolve(&w.water);
+                    c.terrain.deep_nodes(&w.water, &mut deep);
+                    #[cfg(feature = "profile")]
+                    cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmDeep, at, deep != c.deep);
+                } else {
+                    deep.clone_from(&c.deep);
+                }
                 if deep != c.deep {
                     // A node toggling about its wade depth brings back the graph before the
                     // last change: the same nodes, so the same graph.
@@ -6620,7 +6677,7 @@ impl FaunaCore {
                 self.tick, view.tick, founder.index(), terrain.len(), deep.len(), t0.elapsed().as_secs_f64() * 1000.0);
         }
         let terrain = std::sync::Arc::new(terrain);
-        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, water_seen: self.route_water.as_ref().map(|w| w.epoch), graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
         graph
@@ -6662,7 +6719,8 @@ impl FaunaCore {
             }
             None => encounter::RouteWater::new(view),
         };
-        self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(water), read: None });
+        let epoch = self.route_water.as_ref().map_or(0, |w| w.epoch);
+        self.route_water = Some(RouteWaterCache { key, water: std::sync::Arc::new(water), read: None, epoch });
         self.route_stats.water_new_s += t.elapsed().as_secs_f64();
     }
 
@@ -6762,7 +6820,7 @@ impl FaunaCore {
         stats.terrain_s += t0.elapsed().as_secs_f64();
         stats.terrain_max_s = stats.terrain_max_s.max(t0.elapsed().as_secs_f64());
         let terrain = std::sync::Arc::new(terrain);
-        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, graph: graph.clone(), shaped, prev: None });
+        self.pack_routes.insert(founder.index(), RouteCache { terrain_key: key, terrain, deep, checked: now, water_seen: self.route_water.as_ref().map(|w| w.epoch), graph: graph.clone(), shaped, prev: None });
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::WarmBuild, t0, false);
         graph
@@ -7223,6 +7281,7 @@ impl FaunaCore {
             route_field_check: false,
             route_export: RouteExport::default(),
             route_water: None,
+            route_resolved: None,
             open_air: None,
             pack_paths: FxHashMap::default(),
             den_paths: FxHashMap::default(),
@@ -9066,3 +9125,9 @@ mod wrap_port_tests;
 
 #[cfg(test)]
 mod reflex_test_support;
+
+#[cfg(test)]
+mod route_water_clock_tests;
+
+#[cfg(test)]
+mod route_water_clock_independent_tests;
