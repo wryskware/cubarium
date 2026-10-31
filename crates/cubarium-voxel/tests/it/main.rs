@@ -17,6 +17,8 @@ mod organism_budget;
 mod pipes;
 mod pipes_interfaces;
 mod registry_world;
+mod rb_journal_indep;
+mod rb_journal_state;
 mod sky_reach_frames;
 mod statecodec_indep;
 mod sim_tall_2_indep;
