@@ -369,3 +369,51 @@ What it says:
    - This is the main obstacle to "massively parallelize". Before tiles (idea 4) or GPU water
      (idea 5), find out why senses and reflexes don't speed up with cores. Per-body rules on a
      frozen view should be embarrassingly parallel.
+
+### 6.7 Why the animals don't scale (FAUNA-SCALE probe, eidolon, World 5 dry, 12 threads)
+
+Source: `runs/fauna-scale-2026-10-31/run/report.txt` (main 2b7c8e1b, before shared maps stage
+2), and the overlap split sweep `runs/fauna-split-2026-10-31/run/report.txt`. Probe branch
+`fauna-scale-probe` (never merged).
+
+- **Running beside the water costs the animals about 40 %.** The water pool and the plants'
+  and animals' pool each take every thread, so the overlapped tick puts about 24 busy threads
+  on 12.
+  - The animals' step is 35–38 ms overlapped and 22 ms when the tick runs its two legs one
+    after the other.
+  - Swapping the allocator (jemalloc) and switching off the profile's shared counters changed
+    nothing, so allocator and counter contention are ruled out.
+  - CPU per item rises about 1.4× from 2 to 12 threads (SMT siblings share a core).
+- **No thread split beats "both legs on every thread"** on World 5. Ticks in ms, two control
+  arms 57.3 and 53.4:
+
+  | water, animals | tick ms |
+  |---|---:|
+  | 10,10 | 53.8 |
+  | 8,4 | 56.8 |
+  | 8,12 | 58.5 |
+  | 8,8 | 59.3 |
+  | 6,12 | 61.9 |
+  | 6,6 | 62.6 |
+  | 4,12 | 66.8 |
+  | 4,8 | 68.0 |
+  | the two legs in sequence | 59.1 |
+
+  Taking threads from the water speeds the animals but slows the water more. That confirms the
+  old terrarium measurement behind `SimConfig::overlap_split`
+  (`crates/cubarium-voxel-sim/src/lib.rs:288-301`). It also means water on the GPU (idea 5)
+  would hand the animals the cores the water takes now: about 22 ms instead of 35–38.
+- **About 23 of the 38 ms is one thread's work.** Each section, at 12 threads:
+
+  | section | ms a tick | what it is | covered by |
+  |---|---:|---|---|
+  | reflex warm-up | 6.1 | water read 3.7 + beacons 2.9 | stage 3 (water read); stage 2 did not cut the beacons |
+  | the act step's serial lane | 5.3 | the glider's whole act runs there | |
+  | den renewal | 5.0 | the route-water read | stage 3 |
+  | world-map rebuild | 2.5 | a 136 ms rebuild every ~50 ticks | |
+  | setup before window reads | 2.2 | | |
+  | births | 2.0 | with 60 ms ticks | |
+  | cue field | 3.5 | one job of about 35 ms every 10 ticks | |
+
+  Removing them would leave the animals at the parallel work, about 66 ms of CPU in all: under
+  10 ms on 12 threads, if the CPU per item holds.
