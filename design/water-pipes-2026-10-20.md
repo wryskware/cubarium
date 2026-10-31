@@ -4,6 +4,8 @@ date: 2026-10-20
 decision_refs: []
 ---
 
+> Later: sleeping water is enabled by default since `1482711f`; see water.md for current defaults.
+
 # PIPES: open water moves by virtual pipes (2026-10-20)
 
 Wrysk, 2026-10-20, after the seed-1 hill crop (a 10 L/s stream standing 1–2 voxels deep):
