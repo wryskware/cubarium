@@ -552,6 +552,8 @@ struct Bricks {
     l1: Image,
     l2: Image,
     dims1: (u32, u32, u32),
+    /// RB-UNTANGLE-4: kept to bind a replacement renderer's volume ([`RenderCore::rebind`]).
+    build1_layout: wgpu::BindGroupLayout,
     build1: wgpu::BindGroup,
     build2: wgpu::BindGroup,
 }
@@ -1358,6 +1360,7 @@ impl RenderCore {
                 l1,
                 l2,
                 dims1,
+                build1_layout: build1_layout.clone(),
                 build1,
                 build2,
             },
@@ -2901,14 +2904,14 @@ impl RenderCore {
         }
     }
 
-    /// RB-UNTANGLE-3: **one frame's share of the meshes made off the presenter**
-    /// ([`super::mesh_core::MeshPrep`]) from `cells`, into the mesh primary: a whole world's or
-    /// an oversized group's install begun (staged: written over frames, shown at once), the
-    /// classes brought up over `boxes`, the groups that fit written (each shown whole this
-    /// frame), then the staged install stepped within `budget` quads. `None` when the meshes are
-    /// not built yet (their first build classes `cells` whole) or owe a whole reclass already.
+    /// RB-UNTANGLE-4: **one frame's share of the meshes made off the presenter**
+    /// ([`super::mesh_core::MeshPrep`]) from `cells`, **staged, never shown here**: a whole
+    /// world's install begun (it supersedes what was staged), the classes `cells` give `boxes`
+    /// worked out, the chunk meshes (the groups that fit and an oversized one alike) queued, then
+    /// up to `budget` quads written. Everything staged is shown at once by
+    /// [`Self::commit_meshes`], in the frame its texels go up. `None` when the meshes are not
+    /// built yet (their first build classes `cells` whole) or owe a whole reclass already.
     pub fn install_meshes(&mut self, gpu: &Gpu, cells: &[crate::voxel::VoxelTexel], work: MeshWork) -> Result<Option<MeshInstalled>> {
-        use super::mesh_core::MeshStage;
         if matches!(self.mesh_stale, MeshStale::All) {
             return Ok(None);
         }
@@ -2916,40 +2919,59 @@ impl RenderCore {
         let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
         let mut out = MeshInstalled::default();
         if let Some(w) = work.whole {
-            mesh.stage(gpu, MeshStage::Whole(w))?;
-        } else if let Some(g) = work.staged {
-            mesh.stage(gpu, MeshStage::Group(g))?;
+            mesh.stage_whole(gpu, w)?;
         }
-        mesh.reload_classes(cells, &work.boxes)?;
-        let mut spent = 0u64;
+        mesh.stage_classes(cells, &work.boxes)?;
         for group in work.now {
-            match mesh.install_group(gpu, group)? {
-                Some(r) => {
-                    spent += r.quads;
-                    out.shown.chunks += r.chunks;
-                    out.shown.quads += r.quads;
-                    out.shown.moved += r.moved;
-                    out.shown.upload_ms += r.upload_ms;
-                }
-                None => {
-                    out.no_room = true;
-                    break;
-                }
-            }
+            mesh.stage_meshes(group);
         }
-        if mesh.staging() && !out.no_room {
-            let step = mesh.step_staged(gpu, work.budget.saturating_sub(spent).max(1))?;
+        if let Some(g) = work.staged {
+            mesh.stage_meshes(g);
+        }
+        if mesh.staging() {
+            let step = mesh.step_pending(gpu, work.budget.max(1))?;
             out.staged_quads = step.quads;
-            out.no_room |= step.no_room;
-            if let Some(r) = step.shown {
-                out.shown.chunks += r.chunks;
-                out.shown.quads += r.quads;
-                out.shown.moved += r.moved;
-                out.shown.upload_ms += r.upload_ms;
-            }
+            out.no_room = step.no_room;
         }
         out.staging = mesh.staging();
         Ok(Some(out))
+    }
+
+    /// RB-UNTANGLE-4: **the flip**: everything [`Self::install_meshes`] staged shown at once
+    /// (meshes, classes, the slice caps rebuilt), when all of it is written; `None` otherwise.
+    pub fn commit_meshes(&mut self) -> Option<super::mesh_core::Remesh> {
+        self.mesh.as_mut().and_then(|m| m.flip_pending())
+    }
+
+    /// RB-UNTANGLE-4: whether everything staged is written (the flip may come).
+    pub fn meshes_ready(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|m| m.pending_ready())
+    }
+
+    /// RB-UNTANGLE-4: what is staged given up (whole meshes are coming instead).
+    pub fn abandon_meshes(&mut self) {
+        if let Some(m) = self.mesh.as_mut() {
+            m.abandon_pending();
+        }
+    }
+
+    /// RB-UNTANGLE-4 (pre-split, Astra): **the renderer was replaced** (a detail zoom): the
+    /// bricks are built from the new renderer's volume from now on, never the destroyed one's.
+    /// The caller rebuilds them whole at the next upload.
+    pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
+            (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
+            (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
+        ]);
+        if let Some(m) = self.mesh.as_mut() {
+            m.rebind(renderer);
+        }
+    }
+
+    /// RB-UNTANGLE-4: whether the mesh primary reads `renderer`'s volume (checks).
+    #[doc(hidden)]
+    pub fn bound_volume_is(&self, renderer: &VoxelRenderer) -> bool {
+        self.mesh.as_ref().is_none_or(|m| m.volume_is(renderer))
     }
 
     /// RB-UNTANGLE-3: whether the mesh primary has an install still going in over frames.

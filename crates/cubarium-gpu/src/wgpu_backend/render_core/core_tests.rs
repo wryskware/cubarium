@@ -954,6 +954,40 @@ fn staged_installs_show_whole_at_once() {
     rig.no_errors();
 }
 
+/// **RB-UNTANGLE-4 (Astra P2.5): staged classes and their slice caps show with their
+/// version.** The floor, meshed; a pillar (2..=6 high) put up in the cells and only its classes
+/// staged (no mesh: a class-only change). Until the flip, the caps at the pillar's cut equal
+/// the floor's, also when built afresh meanwhile at another cut and again at this one; the
+/// flip takes the classes in and the caps at that cut change, the classes then equal the new
+/// cells'. Rejects classes shown before their version, or a cap built while they were staged
+/// and kept after they changed.
+#[test]
+fn staged_classes_and_their_caps_show_at_the_flip() {
+    let Some(mut rig) = rig() else { return };
+    let before = Scene::empty().floor();
+    let mut after = before.clone();
+    for y in 2..=6 {
+        after.solid(12, y, 9, 1);
+        after.solid(13, y, 9, 1);
+    }
+    let cells = |s: &Scene| s.cells.iter().map(|c| c.0).collect::<Vec<[u8; 4]>>();
+    rig.load(&before);
+    let mut core = rig.core();
+    core.bring_meshes_up(&rig.gpu, &rig.r).unwrap();
+    let mesh = core.mesh.as_mut().unwrap();
+    let floor = mesh.cap_at(&rig.gpu, 4);
+    mesh.stage_classes(&cells(&after), &[([8, 0, 8], [8, 8, 8])]).unwrap();
+    assert!(mesh.staging() && mesh.pending_ready(), "fixture: nothing staged");
+    assert_eq!(mesh.cap_at(&rig.gpu, 4), floor, "a staged class showed in the cap");
+    mesh.cap_at(&rig.gpu, 9);
+    assert_eq!(mesh.cap_at(&rig.gpu, 4), floor, "a cap built meanwhile took the staged classes");
+    assert!(mesh.classes_match(&cells(&before)), "the classes moved before the flip");
+    assert!(mesh.flip_pending().is_some(), "nothing flipped");
+    assert!(mesh.classes_match(&cells(&after)), "the flip did not take the staged classes in");
+    assert_ne!(mesh.cap_at(&rig.gpu, 4), floor, "the cap kept from before the flip is stale");
+    rig.no_errors();
+}
+
 // --- the slicer ------------------------------------------------------------------------------
 
 /// The floor and four pillars up to y 5; with `lid`, a solid lid at y 6..=8 over the whole

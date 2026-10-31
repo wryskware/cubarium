@@ -17,6 +17,9 @@ mod rb_untangle;
 #[path = "prepared_rb_untangle_3_tests.rs"]
 mod rb_untangle_3;
 
+#[path = "prepared_rb_untangle_4_tests.rs"]
+mod rb_untangle_4;
+
 /// 16 × 8 × 8: two 8³ bricks side by side in x (brick 0 at x 0..8, brick 1 at x 8..16).
 const DIMS: (u32, u32, u32) = (16, 8, 8);
 
@@ -464,18 +467,20 @@ fn a_plant_picks_stand_reaches_its_pick() {
             p.2 = stand;
         }
     };
-    assert!(!ask.answer(stands, put), "an answer with nothing asked");
+    assert!(!ask.answer(world, stands, put), "an answer with nothing asked");
     *slot.lock().unwrap() = Some((5, 9, None));
     ask.ask(5, world, [3, 0, 0]);
     assert!(ask.waiting());
-    assert!(ask.answer(stands, put));
+    assert!(ask.answer(world, stands, put));
     assert_eq!(*slot.lock().unwrap(), Some((5, 9, Some(300))));
     *slot.lock().unwrap() = Some((6, 9, None));
     ask.ask(6, world, [4, 0, 0]);
     *slot.lock().unwrap() = Some((7, 9, None));
-    ask.answer(stands, put);
+    ask.answer(world, stands, put);
     assert_eq!(*slot.lock().unwrap(), Some((7, 9, None)), "pick 6's answer landed in pick 7 of the same frame");
     ask.ask(7, world + 1, [4, 0, 0]);
-    ask.answer(stands, put);
+    ask.answer(world, stands, put);
     assert_eq!(*slot.lock().unwrap(), Some((7, 9, None)), "another world's answer landed");
+    // RB-UNTANGLE-4: the old world's side left the newer world's question for its own side.
+    assert!(ask.waiting(), "the old world's side consumed the new world's question");
 }

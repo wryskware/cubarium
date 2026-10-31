@@ -680,6 +680,9 @@ pub struct FreeFlight<M> {
     /// The content version the render core's bricks were brought to by this flight's
     /// uploads (`None`: unknown, the next upload rebuilds them whole).
     bricks_at: Option<u64>,
+    /// RB-UNTANGLE-4: an upload went up with no frame drawn after it (the frame was withheld):
+    /// the core's bricks are rebuilt whole at the next frame drawn.
+    bricks_owed: bool,
     /// ASTRA D4: where each frame submitted from now on reads its surface texel (the pick
     /// under the cursor), in the frame's own submission; the probes in flight (each with its
     /// frame's tag), those read back whose frame is not handed over yet, and the newest tag
@@ -705,6 +708,7 @@ impl<M> Default for FreeFlight<M> {
             next: 0,
             upload_done: None,
             bricks_at: None,
+            bricks_owed: false,
             probe: None,
             probes: None,
             picked: VecDeque::new(),
@@ -918,6 +922,13 @@ pub struct FreeSubmit {
     pub installed: Option<cubarium_gpu::wgpu_backend::mesh_core::Remesh>,
     /// RB-UNTANGLE-3: quads an install going in over frames wrote, not shown yet.
     pub staged_quads: u64,
+    /// RB-UNTANGLE-4: no frame was drawn because none would be whole: the volume of a fresh
+    /// renderer is not complete yet, or the core's meshes are behind its texels (whole meshes
+    /// owed). The last frame stays shown; the work (uploads, staging) went on.
+    pub withheld: bool,
+    /// RB-UNTANGLE-4: the free camera holds the world's newest pack back (its meshes are still
+    /// being staged); it goes up with them.
+    pub held: bool,
     /// Wall time on the calling thread, ms.
     pub wall_ms: f64,
     /// LIVE-WARM-2: its parts on the CPU.
@@ -1023,9 +1034,52 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let uploads_at = Instant::now();
         let first = self.renderer.world_inputs().is_none();
         let want = upload || first;
+        let split = self.split().is_some();
+        // RB-UNTANGLE-4: **one version at a time, shown whole.** A split sink's core with meshes
+        // stages the next version's meshes and classes (never shown) while its texels wait in
+        // the renderer, held; the frame that carries the texels up flips the staged meshes and
+        // classes too, so a frame draws texels, classes, slice caps and meshes of one version.
+        let core_meshes = split && self.core_has_meshes();
+        let mut staged = cubarium_gpu::wgpu_backend::render_core::MeshInstalled::default();
+        if core_meshes && self.split.as_ref().is_some_and(|s| s.meshes.owed) {
+            // Whole meshes are coming: what was staged is superseded.
+            if let Some((c, _)) = self.core.as_mut() {
+                c.abandon_meshes();
+            }
+        } else if core_meshes {
+            let staging = self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging());
+            let budget = self.install_budget();
+            if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging)
+                && let Some((core, _)) = self.core.as_mut()
+                && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, b.into_work(budget))?
+            {
+                staged = r;
+                if r.no_room
+                    && let Some(s) = self.split.as_mut()
+                {
+                    // RB-UNTANGLE-3: no room in the pool (past the device's limit): whole
+                    // meshes, a pool laid out afresh, instead of meshing the world here.
+                    s.meshes.drop_for_whole();
+                    s.ask_owed();
+                    core.abandon_meshes();
+                }
+            }
+        }
+        out.staged_quads = staged.staged_quads;
+        let owed = self.split.as_ref().is_some_and(|s| s.meshes.owed);
+        // Everything of the pending version written (nothing waiting, nothing to write).
+        let ready = !owed
+            && !self.split.as_ref().is_some_and(|s| s.meshes.pending())
+            && self.core.as_ref().is_none_or(|(c, _)| !c.mesh_staging() || c.meshes_ready());
+        let hold = core_meshes && !owed && !ready;
+        let had_pack = self.renderer.waiting_carried().is_some();
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
         if want && !first && !flight.upload_free() {
             out.upload_owed = true;
+        } else if want && hold && had_pack && !self.renderer.held_frame_carries() {
+            // The pack waits for its meshes; nothing of it can go up yet.
+            out.upload_owed = true;
+            out.held = true;
         } else if want {
             let p = self.renderer.params();
             tiles = match self.renderer.waiting_carried() {
@@ -1037,8 +1091,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 sv.frame(self.clock_s, self.renderer.params().sun, &mut self.renderer);
             }
             self.renderer.set_upload_only(true);
+            self.renderer.set_hold(hold);
             let mut encoder = self.gpu.encoder("free camera uploads");
             let recorded = self.renderer.record(&self.gpu, &mut encoder, None);
+            self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             recorded?;
             self.gpu.queue.submit([encoder.finish()]);
@@ -1052,14 +1108,47 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             // now behind the world; the upload-only frame left it marked stale.
             self.renderer.retire_frame();
             if self.renderer.waiting_carried().is_some() {
-                // RB-UNTANGLE-3: a slice of a whole volume went up; the pack waits for the
-                // frame carrying its last (the volume flips there): owed, drawn again.
+                // RB-UNTANGLE-3: a slice of a whole volume went up (or the pack is held); the
+                // pack waits for the frame carrying its last (the volume flips there): owed,
+                // drawn again.
                 out.upload_owed = true;
+                out.held = hold;
             } else {
                 out.uploaded = true;
             }
         }
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
+        // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
+        // upload carried the version's texels (or with no pack waiting: its texels are up).
+        let texels_in = self.renderer.waiting_carried().is_none();
+        if core_meshes && ready && texels_in {
+            if let Some((core, _)) = self.core.as_mut() {
+                out.installed = core.commit_meshes();
+            }
+            if let Some(s) = self.split.as_mut() {
+                s.texels_ahead = false;
+            }
+        } else if core_meshes
+            && had_pack
+            && texels_in
+            && let Some(s) = self.split.as_mut()
+        {
+            // Texels went up with their meshes still owed whole: the core is behind them.
+            s.texels_ahead = true;
+        }
+        let behind = core_meshes && self.split.as_ref().is_some_and(|s| s.texels_ahead);
+        let fresh = split && !self.renderer.front_complete();
+        if behind || fresh {
+            // No frame of mixed versions, nor of an incomplete volume: the last one stays.
+            out.withheld = true;
+            if out.uploaded {
+                flight.bricks_owed = true;
+                // Its terrain notes are moot: the bricks are rebuilt whole.
+                let _ = self.packer.take_core_terrain();
+            }
+            out.wall_ms = at.elapsed().as_secs_f64() * 1e3;
+            return Ok(out);
+        }
         let version = Some(self.renderer.content_version());
         let mut patch = None;
         let mut known_base = true;
@@ -1071,13 +1160,6 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // share of them, every frame, the rest waiting while the old meshes draw); a sink
         // packing for itself (tools) makes its own here, under the shape bricks alone.
         let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
-        let split = self.split().is_some();
-        // RB-UNTANGLE-3 (Astra P2.5): the pack's meshes only once every texel staged is on its
-        // way to the GPU (no pack waits: this frame's upload, or the fixed view's, carried it),
-        // so new meshes never draw over old voxels; an install going in over frames goes on.
-        let texels_in = self.renderer.waiting_carried().is_none();
-        let staging = self.core.as_ref().is_some_and(|(c, _)| c.mesh_staging());
-        let batch = if texels_in { self.take_mesh_batch(staging) } else { None };
         match &mut self.core {
             None => {
                 // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
@@ -1091,10 +1173,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 self.core = Some((core, version));
                 flight.bricks_at = version;
             }
-            Some((_, built)) if out.uploaded => {
+            Some((_, built)) if out.uploaded || flight.bricks_owed => {
                 // Patched under the carried bricks when the bricks were at this flight's last
-                // upload; otherwise (the walk or a tool drew in between) rebuilt whole.
-                let known = flight.bricks_at.is_some() && *built == flight.bricks_at;
+                // upload; otherwise (the walk or a tool drew in between, or RB-UNTANGLE-4 an
+                // upload's frame was withheld) rebuilt whole.
+                let owed = std::mem::take(&mut flight.bricks_owed);
+                let known = flight.bricks_at.is_some() && *built == flight.bricks_at && !owed;
                 known_base = known;
                 patch = Some(if known { tiles } else { None });
                 *built = version;
@@ -1155,22 +1239,6 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
         } else {
             out.tiles = Some(0);
-        }
-        // RB-UNTANGLE-2: the pack thread's meshes, this frame's share: a whole world alone, or
-        // the class boxes and chunk meshes within `INSTALL_QUADS`. Dropped while the core has
-        // no meshes (its first build below classes the texels as they are now).
-        if let Some(b) = batch.filter(|b| !b.is_empty() || staging)
-            && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, b.into_work(cubarium_gpu::wgpu_backend::mesh_core::INSTALL_QUADS))?
-        {
-            out.installed = Some(r.shown);
-            out.staged_quads = r.staged_quads;
-            if r.no_room
-                && let Some(s) = self.split.as_mut()
-            {
-                // RB-UNTANGLE-3: no room in the pool for a group (past the device's limit):
-                // whole meshes, a pool laid out afresh, instead of meshing the world here.
-                s.meshes.drop_for_whole();
-            }
         }
         // MESH-GLYPHS' meshes from the pack's own cells, after the patch marked them stale, so
         // the async frame reads nothing back (the core's own bring-up would read the volume

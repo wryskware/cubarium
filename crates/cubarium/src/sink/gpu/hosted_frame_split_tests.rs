@@ -218,6 +218,15 @@ fn a_detail_zoom_on_a_split_sink_draws_what_mains_zoom_draws() {
 /// Prepare `world` on `side` until its sky plane is in, publish every packet, and adopt the
 /// merged packet onto `sink` (RB-UNTANGLE-3 tests).
 fn adopt_world(world: &World, sink: &mut VoxelGpuSink<Offscreen>, side: &mut super::super::super::prepared::PackSide, handover: &Handover) {
+    publish_world(world, side, handover);
+    let adopted = sink.split().expect("a split sink").adopted;
+    let p = handover.take(1, adopted).expect("a packet on the presenter's base");
+    assert!(sink.adopt(p).is_ok(), "the packet was refused");
+}
+
+/// Prepare `world` on `side` until its sky plane is in and publish every packet (the
+/// presenter takes none).
+fn publish_world(world: &World, side: &mut super::super::super::prepared::PackSide, handover: &Handover) {
     let (flora, fauna) = bare();
     let mut copier = SnapshotCopier::new(1);
     let mut snap = PackSnapshot::default();
@@ -235,9 +244,6 @@ fn adopt_world(world: &World, sink: &mut VoxelGpuSink<Offscreen>, side: &mut sup
         assert!(Instant::now() < deadline, "the edit's sky plane never landed");
         side.wait_sky(Duration::from_millis(20));
     }
-    let adopted = sink.split().expect("a split sink").adopted;
-    let p = handover.take(1, adopted).expect("a packet on the presenter's base");
-    assert!(sink.adopt(p).is_ok(), "the packet was refused");
 }
 
 /// **RB-UNTANGLE-3 (Astra P1.3): a whole volume goes up in slices and shows at once.** The
@@ -261,8 +267,6 @@ fn a_whole_volume_goes_up_in_slices_and_shows_at_once() {
     let mut side = sink.split_pack_side(1);
     let handover = Handover::default();
     handover.reset(1, (c.width, c.height, c.depth));
-    sink.renderer.set_slice_bytes(u64::from(c.width * c.height) * 4 * 2);
-    assert_eq!(sink.renderer.slice_planes(), 2);
     let mut flight = FreeFlight::<()>::default();
     let frame = |sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<()>| {
         let sub = sink.free_submit(flight, &view, look, SIZE, true, ()).unwrap();
@@ -271,7 +275,11 @@ fn a_whole_volume_goes_up_in_slices_and_shows_at_once() {
         sink.free_poll(flight, true, |_, rows, _, _| out = grab(rows)).unwrap();
         (sub, out)
     };
+    // RB-UNTANGLE-4: the world's first volume goes up whole before the slices shrink (a
+    // fresh renderer's sliced first volume shows no frame until complete: its own test).
     let (_, before) = frame(&mut sink, &mut flight);
+    sink.renderer.set_slice_bytes(u64::from(c.width * c.height) * 4 * 2);
+    assert_eq!(sink.renderer.slice_planes(), 2);
 
     let full = c.voxel_volume() * 2.0;
     for z in 0..c.depth {
@@ -365,4 +373,261 @@ fn meshes_wait_for_their_texels_and_drain_without_a_new_world() {
     assert!(sub.installed.is_some_and(|r| r.chunks > 0), "a frame with no new world left the meshes waiting");
     assert!(!sink.mesh_work_pending(), "mesh work left owed");
     sink.free_poll(&mut flight, true, |_, _, _, _| {}).unwrap();
+}
+
+/// Let the device finish what was submitted (an upload-only frame's slot frees on it).
+fn settle(sink: &VoxelGpuSink<Offscreen>) {
+    let _ = sink.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
+}
+
+/// A free frame of `view` (the upload asked), read back when one was drawn.
+fn free_once(sink: &mut VoxelGpuSink<Offscreen>, flight: &mut FreeFlight<()>, view: &CoreView, look: CoreLook) -> (free_cam::FreeSubmit, Option<Vec<u8>>) {
+    let sub = sink.free_submit(flight, view, look, SIZE, true, ()).unwrap();
+    let mut out = None;
+    if sub.submitted {
+        sink.free_poll(flight, true, |_, rows, _, _| out = Some(grab(rows))).unwrap();
+    }
+    settle(sink);
+    (sub, out)
+}
+
+/// **RB-UNTANGLE-4: a staged version's texels, classes and meshes show in one frame, never
+/// apart; newer packets wait meanwhile.** The terrain world on a split sink, the free camera
+/// drawing (its core meshed), a frame writing one quad of meshes at most. A dig across the
+/// ring's three chunks is adopted: every frame until its meshes are written holds its pack
+/// (no upload, nothing installed) and draws exactly the picture before the dig; the frame
+/// that writes the last mesh carries the texels up, flips the meshes and draws exactly what a
+/// fresh renderer draws of the dug world. While it is staged, two newer digs are published:
+/// the presenter adopts neither (the second absorbs the first in the slot); once flipped, the
+/// merged packet is adopted and shows whole the same way. Rejects a frame of new texels over
+/// old meshes (or old texels under new meshes), a version shown in pieces, or a newer packet
+/// adopted over a version still staged.
+#[test]
+fn a_staged_version_shows_whole_in_one_frame() {
+    let _queues = preview_queues();
+    let c = Config { width: 48, height: 12, depth: 16, ..Config::default() };
+    let look = CoreLook { primary: cubarium_gpu::wgpu_backend::render_core::MESH_4X, ..look() };
+    let view = CoreCamera::perspective([24.0, 4.0, 8.0], 70.0, 40.0, free_cam::FOV_Y_DEG, 40.0).view(SIZE);
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let mut world = terrain(&c);
+    stage(&mut sink, &world);
+    let mut side = sink.split_pack_side(1);
+    let handover = Handover::default();
+    handover.reset(1, (c.width, c.height, c.depth));
+    let mut flight = FreeFlight::<()>::default();
+    let (_, before) = free_once(&mut sink, &mut flight, &view, look);
+    let mut before = before.expect("the first frame");
+    assert!(sink.core_has_meshes(), "fixture: the core has no meshes");
+    sink.set_free_live(true);
+    sink.set_install_budget(1);
+
+    let mut show = |world: &mut World, sink: &mut VoxelGpuSink<Offscreen>, side: &mut super::super::super::prepared::PackSide, edits: &dyn Fn(&mut World), newer: bool| {
+        edits(world);
+        adopt_world(world, sink, side, &handover);
+        let Some(mut fresh) = lit_sink(&c) else { return None };
+        stage(&mut fresh, world);
+        let want = fresh.free_frame(&view, look, SIZE, true).unwrap().rgba;
+        assert!(differing(&before, &want) > 0, "fixture: the edit shows nowhere in view");
+        let mut held = 0;
+        for n in 0..200 {
+            if newer && n == 0 {
+                let mut w2 = world.clone();
+                set(&mut w2, 33, 1, 9, Material::Air);
+                publish_world(&w2, side, &handover);
+                set(&mut w2, 34, 1, 9, Material::Air);
+                publish_world(&w2, side, &handover);
+                assert!(handover.waiting(), "fixture: no newer packet waits");
+            }
+            let (sub, out) = free_once(sink, &mut flight, &view, look);
+            let out = out.expect("a frame drawn");
+            if sub.held {
+                held += 1;
+                assert!(!sub.uploaded && sub.installed.is_none(), "frame {n}: a held version showed a part");
+                assert!(!sink.may_adopt(), "frame {n}: a newer packet may be adopted over a staged version");
+                assert_eq!(differing(&out, &before), 0, "frame {n}: the picture moved before the version flipped");
+                continue;
+            }
+            assert!(sub.uploaded && sub.installed.is_some_and(|r| r.chunks > 0), "frame {n}: texels and meshes went apart");
+            let off = differing(&out, &want);
+            assert_eq!(off, 0, "frame {n}: the flipped frame differs from a fresh renderer's in {off} px");
+            assert!(!sink.mesh_work_pending(), "work left after the flip");
+            before = out;
+            return Some(held);
+        }
+        panic!("the version never flipped");
+    };
+    let dig = |w: &mut World| {
+        // The soil (y 1) in each of the ring's three chunks, open to the sky.
+        for x in [12, 13, 28, 29, 40, 41] {
+            set(w, x, 1, 9, Material::Air);
+        }
+    };
+    let Some(held) = show(&mut world, &mut sink, &mut side, &dig, true) else { return };
+    assert!(held >= 2, "fixture: the version went up in one frame ({held} held)");
+    assert!(handover.waiting() && sink.may_adopt(), "the newer packet was lost or still barred");
+    let newer = |w: &mut World| {
+        set(w, 33, 1, 9, Material::Air);
+        set(w, 34, 1, 9, Material::Air);
+    };
+    show(&mut world, &mut sink, &mut side, &newer, false);
+}
+
+/// **RB-UNTANGLE-4 (Astra P2.4): a fresh renderer shows nothing until its volume is whole.**
+/// The terrain world staged on a split sink and its slices set to two planes before any frame
+/// (the first install, sliced): every free frame is withheld (no frame drawn, no core made)
+/// until the volume is complete, then the first frame drawn equals a fresh renderer's. Then a
+/// detail zoom with two-plane slices on the new renderer: its frames are withheld likewise
+/// until its volume is complete, and the core reads the new renderer's volume. Rejects a
+/// frame of a half-uploaded (or empty) volume, on install or after a zoom.
+#[test]
+fn a_fresh_renderer_shows_nothing_until_its_volume_is_whole() {
+    let _queues = preview_queues();
+    let c = Config { width: 48, height: 12, depth: 16, ..Config::default() };
+    let look = CoreLook { primary: cubarium_gpu::wgpu_backend::render_core::MESH_4X, ..look() };
+    let view = CoreCamera::perspective([24.0, 4.0, 8.0], 60.0, 35.0, free_cam::FOV_Y_DEG, 30.0).view(SIZE);
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let world = terrain(&c);
+    stage(&mut sink, &world);
+    let _side = sink.split_pack_side(1);
+    sink.renderer.set_slice_bytes(u64::from(c.width * c.height) * 4 * 2);
+    let Some(mut fresh) = lit_sink(&c) else { return };
+    stage(&mut fresh, &world);
+    let want = fresh.free_frame(&view, look, SIZE, true).unwrap().rgba;
+    let mut flight = FreeFlight::<()>::default();
+    let mut withheld = 0;
+    let first = loop {
+        let (sub, out) = free_once(&mut sink, &mut flight, &view, look);
+        if !sink.renderer.front_complete() {
+            assert!(sub.withheld && !sub.submitted && !sink.core_built(), "a frame of an incomplete volume was drawn");
+            withheld += 1;
+            assert!(withheld < 40, "the volume never completed");
+            continue;
+        }
+        if let Some(out) = out {
+            break out;
+        }
+    };
+    assert!(withheld >= 2, "fixture: the first volume went up in one frame");
+    assert_eq!(differing(&first, &want), 0, "the first frame shown is not the whole world");
+
+    let cfg = lit_cfg(&c);
+    let proj = Projection::new(cfg.tilt_degrees, 8, cfg.raster_height, &c).unwrap();
+    let mut next = sink.projected_renderer(&cfg, proj).expect("a zoomed renderer");
+    next.set_slice_bytes(u64::from(c.width * c.height) * 4 * 2);
+    sink.replace_renderer(next);
+    assert!(!sink.renderer.front_complete());
+    assert!(sink.core.as_ref().is_some_and(|(core, _)| core.bound_volume_is(&sink.renderer)), "the core still reads the destroyed renderer's volume");
+    let mut withheld = 0;
+    loop {
+        let (sub, out) = free_once(&mut sink, &mut flight, &view, look);
+        if !sink.renderer.front_complete() {
+            assert!(sub.withheld && !sub.submitted, "a zoomed frame of an incomplete volume was drawn");
+            withheld += 1;
+            assert!(withheld < 40, "the zoomed volume never completed");
+            continue;
+        }
+        if out.is_some() {
+            break;
+        }
+    }
+    assert!(withheld >= 1, "fixture: the zoomed volume went up in one frame");
+}
+
+/// **RB-UNTANGLE-4 (pre-split, Astra): free → zoom → free draws the new renderer's volume.**
+/// A split sink draws a free frame (its core built), zooms (a new renderer), and draws free
+/// frames again: they equal a sink packing for itself that zoomed the same way first; then a
+/// dig is adopted and both draw it alike. Rejects a core whose bricks are built from the
+/// destroyed renderer's volume.
+#[test]
+fn a_zoom_between_free_frames_rebinds_the_core() {
+    let _queues = preview_queues();
+    let c = Config { width: 48, height: 12, depth: 16, ..Config::default() };
+    let look = CoreLook { primary: cubarium_gpu::wgpu_backend::render_core::MESH_4X, ..look() };
+    let view = CoreCamera::perspective([12.0, 3.0, 8.0], 60.0, 35.0, free_cam::FOV_Y_DEG, 26.0).view(SIZE);
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let Some(mut main) = lit_sink(&c) else { return };
+    let mut world = terrain(&c);
+    stage(&mut sink, &world);
+    stage(&mut main, &world);
+    let mut side = sink.split_pack_side(1);
+    let handover = Handover::default();
+    handover.reset(1, (c.width, c.height, c.depth));
+    let mut flight = FreeFlight::<()>::default();
+    assert!(free_once(&mut sink, &mut flight, &view, look).1.is_some());
+    assert!(sink.core_built(), "fixture: no core before the zoom");
+    let cfg = lit_cfg(&c);
+    let proj = Projection::new(cfg.tilt_degrees, 8, cfg.raster_height, &c).unwrap();
+    for s in [&mut sink, &mut main] {
+        let next = s.projected_renderer(&cfg, proj).expect("a zoomed renderer");
+        s.replace_renderer(next);
+    }
+    let a = loop {
+        if let (_, Some(out)) = free_once(&mut sink, &mut flight, &view, look) {
+            break out;
+        }
+    };
+    let b = main.free_frame(&view, look, SIZE, true).unwrap().rgba;
+    let off = differing(&a, &b);
+    assert_eq!(off, 0, "after the zoom the free frames differ in {off} px");
+    set(&mut world, 6, 4, 9, Material::Air);
+    set(&mut world, 7, 4, 9, Material::Air);
+    adopt_world(&world, &mut sink, &mut side, &handover);
+    stage(&mut main, &world);
+    let a2 = loop {
+        if let (_, Some(out)) = free_once(&mut sink, &mut flight, &view, look) {
+            break out;
+        }
+    };
+    let b2 = main.free_frame(&view, look, SIZE, true).unwrap().rgba;
+    let off = differing(&a2, &b2);
+    assert_eq!(off, 0, "after the dig the free frames differ in {off} px");
+    assert!(differing(&a, &a2) > 0, "fixture: the dig shows nowhere");
+}
+
+/// **RB-UNTANGLE-4 (Astra P1.3): bricks past a quarter wait, never a volume copied here.**
+/// The terrain world (24 bricks: a quarter is 6) on a split sink. Water poured in four
+/// bricks is adopted and not yet uploaded; a second packet pouring in four other bricks would
+/// push what the images lack past a quarter: it is refused (handed back), the waiting pack is
+/// untouched. A frame carries the first up; then the second is adopted, as bricks. Rejects
+/// an adoption that sends the whole volume out of the presenter's texels.
+#[test]
+fn dense_bricks_wait_instead_of_a_presenter_volume_copy() {
+    let _queues = preview_queues();
+    let c = Config { width: 48, height: 12, depth: 16, ..Config::default() };
+    let look = CoreLook { primary: cubarium_gpu::wgpu_backend::render_core::MESH_4X, ..look() };
+    let view = CoreCamera::perspective([24.0, 4.0, 8.0], 60.0, 35.0, free_cam::FOV_Y_DEG, 30.0).view(SIZE);
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let mut world = terrain(&c);
+    stage(&mut sink, &world);
+    let mut side = sink.split_pack_side(1);
+    let handover = Handover::default();
+    handover.reset(1, (c.width, c.height, c.depth));
+    let mut flight = FreeFlight::<()>::default();
+    assert!(free_once(&mut sink, &mut flight, &view, look).1.is_some());
+    let pour = |w: &mut World, cols: &[(u32, u32)]| {
+        for &(x, z) in cols {
+            w.apply(Command::AddWater { x: i64::from(x), y: 6, z, volume_m3: c.voxel_volume() });
+        }
+    };
+    pour(&mut world, &[(2, 2), (12, 2), (26, 2), (34, 2)]);
+    adopt_world(&world, &mut sink, &mut side, &handover);
+    let first = sink.renderer.waiting_carried().cloned().expect("the first pour waits");
+    assert!(!first.full && first.bricks.len() <= 6, "fixture: the first pour is not a few bricks ({:?})", first.bricks.len());
+    pour(&mut world, &[(42, 2), (2, 12), (12, 12), (26, 12)]);
+    publish_world(&world, &mut side, &handover);
+    let adopted = sink.split().unwrap().adopted;
+    let p = handover.take(1, adopted).expect("the second pour");
+    assert!(!p.carried.full && sink.renderer.bricks_would_go_whole(p.carried.bricks.len()), "fixture: the two pours stay under a quarter");
+    match sink.adopt(p) {
+        Ok(_) => panic!("bricks past a quarter adopted: the presenter copied the volume"),
+        Err(super::super::super::prepared::Refused::NoBuffer(p)) => handover.give_back(p),
+        Err(_) => panic!("refused for another reason"),
+    }
+    assert_eq!(sink.renderer.waiting_carried(), Some(&first), "the refusal touched the waiting pack");
+    let (sub, _) = free_once(&mut sink, &mut flight, &view, look);
+    assert!(sub.uploaded, "the first pour did not go up");
+    let adopted = sink.split().unwrap().adopted;
+    let p = handover.take(1, adopted).expect("the second pour, handed back");
+    assert!(sink.adopt(p).is_ok(), "the second pour refused with nothing waiting");
+    assert!(sink.renderer.waiting_carried().is_some_and(|c| !c.full), "the second pour went whole");
 }

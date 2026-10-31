@@ -982,6 +982,10 @@ struct SinkState {
     free_figures: VecDeque<(u64, Arc<FigurePick>)>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
+    /// RB-UNTANGLE-4: the first fixed-view frame recorded with the renderer's volume complete
+    /// (`u64::MAX`: none yet). Frames before it (a fresh renderer's, its whole volume still
+    /// going up in slices) are never handed over: the last picture stays shown.
+    shown_from: u64,
     /// The highlight drawn: the animal and the pick map's version it was taken from.
     highlight_drawn: Option<(u64, u64)>,
     /// The projection it draws with, for the pick map.
@@ -1155,6 +1159,14 @@ impl Shared {
         };
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.baseline_s.store(proj.s, Ordering::SeqCst);
+        let sink_complete = sink.renderer.front_complete() || sink.split().is_none();
+        // RB-UNTANGLE-4 (Astra P2.6): a new world: no pick of the old one stays, nor its serial
+        // (an answer still in flight lands nowhere), nor its question.
+        if let Ok(mut p) = self.free_pick.lock() {
+            *p = None;
+            self.pick_serial.fetch_add(1, Ordering::SeqCst);
+        }
+        self.stand_ask.clear();
         let trace = TRACE_IDS.fetch_add(1, Ordering::Relaxed) + 1;
         timing(format_args!("r{trace} installed ({}x{} raster, lighting pending {})", proj.raster_w, proj.raster_h, sink.light_pending()));
         self.warm_progress.complete(ticket, Stage::World);
@@ -1175,6 +1187,7 @@ impl Shared {
             free_held: false,
             free_figures: VecDeque::new(),
             flight: VecDeque::new(),
+            shown_from: if sink_complete { 0 } else { u64::MAX },
             highlight_drawn: None,
             proj,
             overview: proj,
@@ -1339,6 +1352,7 @@ impl Shared {
     /// answer lands only in the pick it was asked for.
     fn answer_stand(&self, side: &PackSide) {
         self.stand_ask.answer(
+            side.generation,
             |cell| side.stand_at(cell),
             |serial, generation, stand| {
                 if let Ok(mut slot) = self.free_pick.lock()
@@ -1357,7 +1371,8 @@ impl Shared {
     /// frame clock to the adopted tick (the frames run on from the world shown).
     fn adopt_ready(&self, st: &mut SinkState) {
         let Some(adopted) = st.sink.split().map(|s| s.adopted) else { return };
-        if st.sink.renderer.can_stage()
+        // RB-UNTANGLE-4: one version pending at a time while the free camera draws.
+        if st.sink.may_adopt()
             && let Some(p) = self.handover.take(st.generation, adopted)
         {
             let tick = p.tick;
@@ -1483,6 +1498,7 @@ impl Shared {
         let gpu = st.sink.gpu.clone();
         if let Some(ring) = &mut st.ring {
             let flight = &mut st.flight;
+            let shown_from = st.shown_from;
             let (trace, traced) = (st.trace, &mut st.traced);
             ring.poll_source_rows(&gpu, &mut st.sink.renderer, |tag, bytes| {
                 let at = Instant::now();
@@ -1491,6 +1507,10 @@ impl Shared {
                 bytes.copy_into(&mut buf);
                 copy_ms += at.elapsed().as_secs_f64() * 1e3;
                 while let Some((t, mut meta)) = flight.pop_front() {
+                    if t == tag && t < shown_from {
+                        // RB-UNTANGLE-4: drawn before the volume was complete: not shown.
+                        break;
+                    }
                     if t == tag {
                         if !traced.0 || (meta.lighting_ready && !traced.1) {
                             timing(format_args!("r{trace} frame handed over (lighting ready {})", meta.lighting_ready));
@@ -1543,6 +1563,7 @@ impl Shared {
         if !free_asked || core_usable {
             self.warm_progress.complete(st.warm_ticket, Stage::Core);
         }
+        st.sink.set_free_live(free_asked && core_usable);
         if free_asked && core_usable {
             // A walk frame finishing now would only flash the old view; the walk's in flight
             // retire before the volume is uploaded by the free camera's own frames.
@@ -1624,6 +1645,9 @@ impl Shared {
             };
             drop(st.ring.replace(ring));
             st.sink.replace_renderer(next);
+            // RB-UNTANGLE-4 (Astra P2.4): the new renderer's frames are shown once its volume
+            // is complete; until then the last picture stays.
+            st.shown_from = if st.sink.renderer.front_complete() || st.sink.split().is_none() { 0 } else { u64::MAX };
             st.proj = proj; st.factor = factor;
             if let Ok(mut pp) = self.pick_proj.lock() { *pp = Some(proj); }
             st.drawn_version = None; st.highlight_drawn = None;
@@ -1690,6 +1714,14 @@ impl Shared {
                     // RB-UNTANGLE-3: a whole volume still going up in slices draws again next
                     // pass (its frames carry the slices; the last one flips it).
                     st.drawn_version = (!st.sink.renderer.slicing()).then(|| st.sink.renderer.content_version());
+                    // RB-UNTANGLE-4: shown only from the frame whose volume is complete; texels
+                    // carried up with mesh work waiting leave the free camera's core behind.
+                    if st.sink.split().is_some() && !st.sink.renderer.front_complete() {
+                        st.shown_from = u64::MAX;
+                    } else if st.shown_from == u64::MAX {
+                        st.shown_from = tag;
+                    }
+                    st.sink.after_fixed_frame();
                     if let Ok(mut s) = self.stats.lock() {
                         s.record_ms += at.elapsed().as_secs_f64() * 1e3;
                     }
@@ -1978,6 +2010,10 @@ impl Shared {
             };
             st.free_flight.set_probe(probe);
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            // RB-UNTANGLE-4: a withheld frame's upload went up all the same.
+            if sub.withheld && sub.uploaded && !sub.upload_owed {
+                st.free_uploaded = Some(version);
+            }
             if sub.faulted
                 && let Ok(mut s) = self.stats.lock()
             {

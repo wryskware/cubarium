@@ -658,6 +658,13 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub(super) fn replace_renderer(&mut self, mut next: VoxelRenderer) {
         // RB-UNTANGLE-3: a split sink's renderers take whole volumes in slices.
         next.set_sliced_whole(self.split.is_some());
+        // RB-UNTANGLE-4 (pre-split, Astra): the free camera's core reads the new renderer's
+        // volume from now on (never the destroyed one's), its bricks rebuilt whole at its next
+        // upload.
+        if let Some((core, built)) = self.core.as_mut() {
+            core.rebind(&self.gpu, &next);
+            *built = None;
+        }
         let mut old = std::mem::replace(&mut self.renderer, next);
         old.destroy(&self.gpu);
         self.figure_tick = None;

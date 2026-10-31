@@ -125,6 +125,13 @@ pub struct VoxelRenderer {
     /// frame from it the new one). `released`: a whole volume's store once its frame ran,
     /// for the owner to free off this thread ([`Self::take_released_volume`]).
     sliced_whole: bool,
+    /// RB-UNTANGLE-4: while set ([`Self::set_hold`]), a recorded frame leaves the waiting pack
+    /// waiting (it may carry a slice short of the last into the back image, nothing else).
+    hold: bool,
+    /// RB-UNTANGLE-4: the volume holds a complete world ([`Self::front_complete`]), and the
+    /// slot of the frame that completed it first while that frame may still be dropped.
+    front_complete: bool,
+    front_first: Option<usize>,
     slice_bytes: u64,
     back: Option<Plane>,
     back_z: u32,
@@ -524,6 +531,40 @@ impl VoxelRenderer {
             && self.ring.waiting().is_some_and(|i| self.carried[i].full)
     }
 
+    /// RB-UNTANGLE-4: **hold the waiting pack** (the free camera's next version is still being
+    /// staged): frames recorded while set never take it; they carry the slices of a whole
+    /// volume up to, never including, its last (the flip). Off by default.
+    pub fn set_hold(&mut self, on: bool) {
+        self.hold = on;
+    }
+
+    /// RB-UNTANGLE-4: whether a frame recorded under [`Self::set_hold`] would carry anything:
+    /// a slice of a whole volume short of its last.
+    pub fn held_frame_carries(&self) -> bool {
+        self.slicing() && self.back_z.min(self.params.depth) + self.slice_planes() < self.params.depth
+    }
+
+    /// RB-UNTANGLE-4: **the volume holds a complete world**: a frame has carried a whole
+    /// volume up (in one piece, or its last slice and the flip). A fresh renderer's frames
+    /// before it show no world and are never handed over.
+    pub fn front_complete(&self) -> bool {
+        self.front_complete
+    }
+
+    /// RB-UNTANGLE-4: the waiting pack is a whole volume the staging store holds (a newer
+    /// pack's bricks can be written over it there: [`crate::voxel::apply_upload`]).
+    pub fn store_holds_waiting_whole(&self) -> bool {
+        self.ring.waiting().is_some_and(|i| self.carried[i].full && self.staging_whole == Some(i))
+            && self.staging.voxels.len() >= self.params.voxel_count()
+    }
+
+    /// RB-UNTANGLE-4 (Astra P1.3): whether staging `extra` more changed bricks over what the
+    /// images still lack would send the whole volume ([`crate::voxel::write_upload`], a copy of
+    /// it here): the owed bricks and these past a quarter, or the whole volume owed.
+    pub fn bricks_would_go_whole(&self, extra: usize) -> bool {
+        self.owed.full() || crate::voxel::bricks_go_whole(self.owed.list().len() + extra, self.owed.bricks(), self.params.voxel_count())
+    }
+
     /// RB-UNTANGLE-3: how far the whole volume going up in slices has got: planes carried, of
     /// the depth.
     pub fn slicing_progress(&self) -> (u32, u32) {
@@ -598,6 +639,10 @@ impl VoxelRenderer {
             }
             self.last_done = Some(frame.slot);
             self.sunvis.retired(frame.slot);
+            // RB-UNTANGLE-4: the frame that completed the volume ran: complete for good.
+            if self.front_first == Some(frame.slot) {
+                self.front_first = None;
+            }
         }
     }
 
@@ -617,6 +662,13 @@ impl VoxelRenderer {
         }
         self.raster_current = false;
         let frame = self.ring.discard();
+        // RB-UNTANGLE-4: the frame that would have completed the volume never runs.
+        if let Some(f) = frame
+            && self.front_first == Some(f.slot)
+        {
+            self.front_first = None;
+            self.front_complete = false;
+        }
         if let Some(f) = frame {
             if self.plant_recorded[f.slot] {
                 if let Some(pl) = &mut self.plants {
@@ -1222,6 +1274,9 @@ impl VoxelRenderer {
             staging,
             staging_whole: None,
             sliced_whole: false,
+            hold: false,
+            front_complete: false,
+            front_first: None,
             slice_bytes: SLICE_BYTES,
             back: None,
             back_z: 0,
@@ -1802,8 +1857,12 @@ impl VoxelRenderer {
             let z1 = (z0 + self.slice_planes()).min(dd);
             (z0, z1, z1 >= dd)
         });
+        // RB-UNTANGLE-4: a held pack stays waiting; only a slice short of the last goes up.
+        let held = self.hold && self.ring.waiting().is_some();
+        let slice = if held { slice.filter(|s| !s.2) } else { slice };
         let frame = match slice {
             Some((_, _, false)) => self.ring.record_keeping_pack(),
+            _ if held => self.ring.record_keeping_pack(),
             _ => self.ring.record(),
         };
         self.plant_recorded[frame.slot] = false;
@@ -1812,7 +1871,7 @@ impl VoxelRenderer {
         let upload_started = std::time::Instant::now();
         let mut writer = self.uploads.begin(gpu, frame.slot)?;
         let upload = self.dirty && frame.staging.is_some();
-        self.dirty = slice.is_some_and(|s| !s.2);
+        self.dirty = if held { self.dirty } else { slice.is_some_and(|s| !s.2) };
         if let Some((z0, z1, last)) = slice
             && !last
         {
@@ -1840,7 +1899,7 @@ impl VoxelRenderer {
         let redraw = !self.raster_current || self.sunvis.owed();
         self.raster_current = !self.upload_only;
         // RB-UNTANGLE-3: a whole volume still going up in slices owes the frame that flips it.
-        if slice.is_some_and(|s| !s.2) {
+        if slice.is_some_and(|s| !s.2) || held {
             self.raster_current = false;
         }
         // Upload-only frames (RC-GODOT) keep every upload `redraw` gates and skip the draws.
@@ -1958,7 +2017,15 @@ impl VoxelRenderer {
                     extent((w, h, dd)),
                 );
                 self.back_z = 0;
+                if !self.front_complete {
+                    self.front_complete = true;
+                    self.front_first = Some(frame.slot);
+                }
             } else if carried.full {
+                if !self.front_complete {
+                    self.front_complete = true;
+                    self.front_first = Some(frame.slot);
+                }
                 writer.texture(
                     encoder,
                     &self.world[0].texture,

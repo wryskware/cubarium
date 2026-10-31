@@ -283,10 +283,14 @@ fn rb_water_and_pore_wetness_do_not_make_mesh_work() {
     });
     let mut side = side(&c);
     let mut copies = (SnapshotCopier::new(1), PackSnapshot::default());
-    assert_eq!(
+    // RB-UNTANGLE-4: the pack's classes are those the presenter's meshes were made from (the
+    // texels at the split), built before its first pack moves them: the soil set before this
+    // first (full) pack is a class change it meshes (chunk bricks), where it used to owe whole
+    // meshes. Either way it is mesh work, never nothing.
+    assert!(matches!(
         prepare(&mut side, &world, &mut copies).shape,
-        CoreShape::Whole
-    );
+        CoreShape::Whole | CoreShape::Bricks(_)
+    ), "the soil's class change made no mesh work");
     for (what, edit) in [
         (
             "water",
