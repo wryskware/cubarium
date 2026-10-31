@@ -252,8 +252,11 @@ pub struct Config {
 /// skipped by the fall and the exchange until something changes it: water proposed into it,
 /// a neighbour moving so that it would propose, rain, infiltration, a seep, a drink, a terrain
 /// edit. Stirring water runs at full rate everywhere; nothing here depends on the camera.
-/// Numerics, not ecology: external changes wake isolated sleepers past `eps`; sleeping
-/// pools share their changes and use `pool_wake_cells` for local departures from the mean.
+/// Numerics, not ecology, but not exact: a sleeper keeps the water it fell asleep on within
+/// these tolerances, so the water differs slightly from a run with sleep off (conservation
+/// stays exact). External changes wake isolated sleepers past `eps`; sleeping pools share
+/// their changes and use `pool_wake_cells` for local departures from the mean; still faces
+/// (`still_head_cells`, `still_speed_m_per_s`) carry water without waking anyone.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterSleep {
@@ -261,9 +264,10 @@ pub struct WaterSleep {
     /// sleep, including through-flow lakes with still faces and sleeping pools. Off,
     /// every column runs every substep. The queued wide-world A/B remains a later read.
     pub enabled: bool,
-    /// Cells of water, the rule's one tolerance: how far changes from outside the exchange and
-    /// the fall (rain, infiltration, seeps, the lake drain, a drink; uniform evaporation over a
-    /// level lake excepted) may move a sleeper's total before it wakes.
+    /// Cells of water: how far changes from outside the exchange and the fall (rain,
+    /// infiltration, seeps, the lake drain, a drink; uniform evaporation over a level lake
+    /// excepted) may move an isolated sleeper's total before it wakes. Pool members share such
+    /// changes instead and wake by [`WaterSleep::pool_wake_cells`].
     pub eps: f64,
     /// Substeps in a row a column must stay at rest before it sleeps.
     pub rest_substeps: u32,
