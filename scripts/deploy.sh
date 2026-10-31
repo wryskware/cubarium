@@ -95,7 +95,7 @@ if [ "$restart" = yes ]; then
 $ctl $restart_verb $UNIT && sleep 5
 $ctl --no-pager --full status $UNIT | head -12
 pid=\$($ctl show -p MainPID --value $UNIT)
-[ "\$pid" != 0 ] && taskset -cp "\$pid"
+if [ "\$pid" != 0 ]; then taskset -cp "\$pid"; else echo "$UNIT is not running"; fi
 EOF
 else
   echo "==> leaving $UNIT as it is (--no-restart)"
