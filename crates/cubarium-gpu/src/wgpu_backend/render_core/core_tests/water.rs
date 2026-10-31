@@ -657,8 +657,9 @@ fn check_seeing_through_water_absorbs_by_beer_lambert_along_the_path_to_the_firs
 // --- the flat rule ---------------------------------------------------------------------------------
 
 /// On ground `m`: the lake's cut face (full cells x 6..16 at y 2 against the world's near edge
-/// z 0, a wall of `m` behind them at z 1), and a fall (half-full cells x 22..26, y 3..8, z 10
-/// over air, so every one is falling; a wall of `m` behind at z 11).
+/// z 0, a wall of `m` behind them at z 1), and a fall (half-full cells, fill 180: the byte is
+/// sqrt-encoded since WATER-FADE, so 2 rows of 4; x 22..26, y 3..8, z 10 over air, so every
+/// one is falling; a wall of `m` behind at z 11).
 fn edges(m: u8) -> Scene {
     let mut s = ground(m);
     for x in 6..16 {
@@ -669,7 +670,7 @@ fn edges(m: u8) -> Scene {
     }
     for x in 22..26 {
         for y in 3..8 {
-            water(&mut s, x, y, 10, 128);
+            water(&mut s, x, y, 10, 180);
         }
     }
     for x in 20..28 {
