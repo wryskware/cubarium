@@ -9,7 +9,7 @@
 //!   change at a tick — springturf curing to straw and waking green, a model plant's wilt
 //!   level, a fruit or bloom accent turning ripe, a glowcap lip's colony colour. The cell
 //!   draws a straight line from the colours it showed to the new ones. The packer reads it
-//!   once a pack, so on both GPU tiers it moves in rungs of one pack (20 Hz).
+//!   once a pack, so on both GPU tiers it moves in rungs of one pack.
 //! - **A vine tile swap** ([`VineFades`]): a latticevine cell's tile (its density row, full,
 //!   thin or bare, a dry spell's dormancy; its accent, bud, flower or fruit; its shape) changes
 //!   at a tick. The renderer draws both tiles, the old one's share of coverage and colour
