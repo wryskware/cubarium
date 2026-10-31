@@ -112,3 +112,105 @@ fn an_adopted_world_draws_what_the_locked_pack_drew() {
         assert!(shown > 0, "{what}: the edit shows nowhere in view");
     }
 }
+
+/// The lit config [`lit_sink`] makes its sink from (a detail zoom builds its renderer from it).
+fn lit_cfg(c: &Config) -> VoxelConfig {
+    let mut cfg = VoxelConfig {
+        px_per_voxel: 4,
+        textures: false,
+        vine_tiles: false,
+        lighting: Lighting::Lit,
+        sim: cubarium_session::SimParams { world: c.clone(), ..Default::default() },
+        ..VoxelConfig::default()
+    };
+    cfg.light.volumetric = false;
+    cfg
+}
+
+/// **RB-UNTANGLE-2 (Astra P1.1): a detail zoom on a split sink draws what main's zoom draws.**
+/// The terrain world, staged; one sink split (its packer the presenter's one-cell twin) and a
+/// dig adopted from a prepared packet; another packing for itself (main's path) staged with
+/// the same edited world. Both zoom to 8 px a voxel (a new renderer replaces the old,
+/// `projected_renderer`, nothing packed in between: a paused world). The split sink's new
+/// renderer holds the old store's planes (roof, sky, canopy, glow) byte for byte, and its
+/// fixed frame equals main's zoomed frame. Then a second dig is prepared and adopted onto the
+/// new renderer and both frames match again. Rejects a replacement that panics on the twin's
+/// one-cell planes, draws blank or stale planes, styles, poses or plants, or refuses the next
+/// packet.
+#[test]
+fn a_detail_zoom_on_a_split_sink_draws_what_mains_zoom_draws() {
+    let _queues = preview_queues();
+    let c = Config { width: 48, height: 12, depth: 16, ..Config::default() };
+    let Some(mut sink) = lit_sink(&c) else { return };
+    let Some(mut main) = lit_sink(&c) else { return };
+    let mut world = terrain(&c);
+    stage(&mut sink, &world);
+    let (flora, fauna) = bare();
+    let mut side = sink.split_pack_side(1);
+    let handover = Handover::default();
+    handover.reset(1, (c.width, c.height, c.depth));
+    let mut copier = SnapshotCopier::new(1);
+    let mut snap = PackSnapshot::default();
+    let mut adopt_edit = |world: &World, sink: &mut VoxelGpuSink<Offscreen>, side: &mut super::super::super::prepared::PackSide| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            copier.fill(&world.view(), flora.view(), fauna.view(), &mut snap);
+            snap.generation = 1;
+            if let Prep::Ready(p) = side.prepare(&mut snap, PrepCtx::default()) {
+                let pending = p.feed.light_pending;
+                handover.publish(p);
+                if !pending {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "the edit's sky plane never landed");
+            side.wait_sky(Duration::from_millis(20));
+        }
+        let adopted = sink.split().expect("a split sink").adopted;
+        let p = handover.take(1, adopted).expect("a packet on the presenter's base");
+        assert!(sink.adopt(p).is_ok(), "the packet was refused");
+    };
+    // The fixed view's frame, read back as the hosted presenter reads it.
+    let fixed = |s: &mut VoxelGpuSink<Offscreen>| {
+        let mut ring = cubarium_gpu::target::readback::ReadbackRing::new(&s.gpu, s.renderer.raster_size(), 1).expect("a ring");
+        assert!(ring.submit_source(&s.gpu, &mut s.renderer, (), 0).expect("a fixed frame"), "the frame was not submitted");
+        let mut out = Vec::new();
+        ring.drain_source(&s.gpu, &mut s.renderer, |_, rgba| out = rgba.to_vec()).expect("the frame read back");
+        assert!(!out.is_empty(), "no frame read back");
+        out
+    };
+    set(&mut world, 6, 4, 9, Material::Air);
+    adopt_edit(&world, &mut sink, &mut side);
+    stage(&mut main, &world);
+
+    let cfg = lit_cfg(&c);
+    let proj = Projection::new(cfg.tilt_degrees, 8, cfg.raster_height, &c).unwrap();
+    let before: Vec<Vec<u8>> = {
+        let st = sink.renderer_parts().1.stored().expect("a staged store");
+        vec![st.roof.to_vec(), st.sky.to_vec(), st.canopy.to_vec(), st.glow.to_vec()]
+    };
+    for s in [&mut sink, &mut main] {
+        let next = s.projected_renderer(&cfg, proj).expect("a zoomed renderer");
+        s.replace_renderer(next);
+    }
+    let after: Vec<Vec<u8>> = {
+        let st = sink.renderer_parts().1.stored().expect("the new store");
+        vec![st.roof.to_vec(), st.sky.to_vec(), st.canopy.to_vec(), st.glow.to_vec()]
+    };
+    for (k, name) in ["roof", "sky", "canopy", "glow"].into_iter().enumerate() {
+        assert!(before[k] == after[k], "the zoomed renderer's {name} plane is not the old store's");
+    }
+    assert!(before[1].iter().any(|&b| b != 0), "the sky plane is blank: the check is vacuous");
+    let (a, b) = (fixed(&mut sink), fixed(&mut main));
+    assert_eq!(a.len(), b.len());
+    let off = differing(&a, &b);
+    assert_eq!(off, 0, "the split sink's zoomed frame differs from main's in {off} px");
+
+    set(&mut world, 30, 2, 2, Material::Air);
+    adopt_edit(&world, &mut sink, &mut side);
+    stage(&mut main, &world);
+    let (a2, b2) = (fixed(&mut sink), fixed(&mut main));
+    let off = differing(&a2, &b2);
+    assert_eq!(off, 0, "after the next packet the frames differ in {off} px");
+    assert!(differing(&a, &a2) > 0, "the second dig shows nowhere: the check is vacuous");
+}

@@ -569,6 +569,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
         let models = self.packer.figure_models.voxels();
         next.put_figure_models(0, &models);
+        if self.split.is_some() {
+            // RB-UNTANGLE-2: a split sink's packer is the presenter's twin (no planes, stands,
+            // animals or palette of its own: a one-cell world's). The new renderer takes the
+            // complete prepared state the old one's store holds (the last packet adopted),
+            // its own glyphs (they follow the projection) and the texels.
+            self.stage_replacement(&mut next);
+            next.set_water_visible(self.packer.wet);
+            if let Some(sv) = &mut self.sunvis { sv.restore(&mut next); }
+            return Ok(next);
+        }
         let mut keys = [0; SLOW_PLANES];
         keys[PLANE_ROOF] = self.packer.roof_key;
         keys[PLANE_GLYPHS] = GLYPHS_KEY;
@@ -604,6 +614,45 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         next.set_water_visible(packer.wet);
         if let Some(sv) = &mut self.sunvis { sv.restore(&mut next); }
         Ok(next)
+    }
+
+    /// RB-UNTANGLE-2: stage `next` (a replacement renderer) from what this sink's renderer's
+    /// store holds: every slow plane at its key (the glyphs this sink's own, at
+    /// [`GLYPHS_KEY`]), the newest style and pose tables, emit curves and plant list, and the
+    /// whole volume from the presenter's texels. Planes are copied only at equal sizes (the
+    /// world's, not the projection's); a store never staged leaves `next` blank but for the
+    /// texels and glyphs, and the next packet's planes ([`prepared::Refused::PlanesMissing`]).
+    fn stage_replacement(&mut self, next: &mut VoxelRenderer) {
+        let p = next.params();
+        let stored = self.renderer.stored();
+        let mut keys = stored.as_ref().map_or([u64::MAX; SLOW_PLANES], |s| s.keys);
+        keys[PLANE_GLYPHS] = GLYPHS_KEY;
+        let front = &self.packer.delta.master;
+        let glyphs = &self.packer.glyphs;
+        next.stage(keys, |out| {
+            out.owed.mark_full();
+            if let Some(s) = &stored {
+                if let (Some(dst), Some(src)) = (out.plants, s.plants) {
+                    dst.clone_from(src);
+                }
+                *out.poses = *s.poses;
+                let n = out.styles.len().min(s.styles.len());
+                out.styles[..n].copy_from_slice(&s.styles[..n]);
+                *out.emit_curves = *s.emit_curves;
+                *out.styles_key = s.keys[PLANE_STYLES];
+            }
+            let from: [&[u8]; 5] = match &stored {
+                Some(s) => [s.roof, glyphs, s.sky, s.canopy, s.glow],
+                None => [&[], glyphs, &[], &[], &[]],
+            };
+            for (i, (dst, src)) in [out.roof, out.glyphs, out.sky, out.canopy, out.glow].into_iter().zip(from).enumerate() {
+                let plane = [PLANE_ROOF, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][i];
+                if out.write[plane] && dst.len() == src.len() {
+                    dst.copy_from_slice(src);
+                }
+            }
+            cubarium_gpu::voxel::write_upload(front, p.width, p.height, p.depth, out.owed, out.voxels, out.carried);
+        });
     }
 
     pub(super) fn replace_renderer(&mut self, next: VoxelRenderer) {
@@ -3391,6 +3440,9 @@ impl Packer {
         self.keys_tick += 1;
         let full = !(self.incremental && !self.delta.full);
         self.delta.last_full = full;
+        // RB-UNTANGLE-2: this pack's shape bricks alone. A sink packing for itself never
+        // cleared them, so a dig's bricks were marked again by every later pack.
+        self.delta.shape.clear();
         if self.incremental && !self.delta.full {
             self.fill_delta(view, w, h, d, hint);
             let mut shape = std::mem::take(&mut self.delta.shape);
@@ -5351,6 +5403,34 @@ mod tests {
         let brick = cubarium_gpu::voxel::brick_of(c.width, c.height, 24, 12, 3);
         assert_eq!(rig.packer.delta.shape, vec![brick], "the new rock's brick alone is a shape change");
         assert_eq!(rig.packer.take_core_shape(), CoreShape::Bricks(vec![brick]));
+    }
+
+    /// **RB-UNTANGLE-2 (Astra P2.6): a shape mark retires with the pack that made it.** A sink
+    /// packing for itself (no pack thread): rock set at (24, 12, 3) (air before) is a shape
+    /// change in its brick; the core takes it. Then water alone is poured at
+    /// (12, 7, 3) and packed: the core is handed no shape at all, not the dig's brick again;
+    /// and a pack where nothing moved hands nothing either. Rejects old shape marks reissued by
+    /// later packs (every region ever dug reclassed on every appearance change).
+    #[test]
+    fn a_dig_s_shape_mark_is_not_reissued_by_a_later_water_pack() {
+        let c = config();
+        let mut rig = Rig::new(&c);
+        let mut world = world(&c);
+        let flora = Flora::new(FloraConfig::default());
+        let fauna = Fauna::new(FaunaConfig::default());
+        rig.tick(&world, &flora, &fauna, "first");
+        let _ = rig.packer.take_core_shape();
+        set(&mut world, 24, 12, 3, Material::Rock);
+        rig.tick(&world, &flora, &fauna, "dig");
+        let brick = cubarium_gpu::voxel::brick_of(c.width, c.height, 24, 12, 3);
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Bricks(vec![brick]), "the edit's brick");
+        world.apply(Command::AddWater { x: 12, y: 7, z: 3, volume_m3: c.voxel_volume() });
+        rig.tick(&world, &flora, &fauna, "water");
+        assert!(!rig.packer.delta.changed.is_empty(), "the water changed some texel");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "the dig's mark came back with the water's pack");
+        assert!(rig.packer.delta.shape.is_empty(), "this pack's own shape list kept the old brick");
+        rig.tick(&world, &flora, &fauna, "still");
+        assert_eq!(rig.packer.take_core_shape(), CoreShape::Nothing, "a still pack reissued a mark");
     }
 
     /// A frame displaced after a newer pack was made, in the order the presenters make it:

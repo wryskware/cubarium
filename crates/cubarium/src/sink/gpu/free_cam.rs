@@ -1052,10 +1052,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // upload that carries them.
         let terrain = if out.uploaded { self.packer.take_core_terrain() } else { super::super::CoreTerrain::Nothing };
         // RB-UNTANGLE (Astra flaw 4): where mesh classes changed, taken with the same upload.
-        // A split sink's meshes come made by the pack thread; its own (tools) are made here,
-        // under the shape bricks alone.
+        // A split sink's meshes come made by the pack thread (RB-UNTANGLE-2: this frame's
+        // share of them, every frame, the rest waiting while the old meshes draw); a sink
+        // packing for itself (tools) makes its own here, under the shape bricks alone.
         let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
-        let prepared = if out.uploaded { self.take_prepared_meshes() } else { None };
+        let split = self.split().is_some();
+        let batch = self.take_mesh_batch();
         match &mut self.core {
             None => {
                 // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
@@ -1111,33 +1113,36 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             };
             use cubarium_gpu::wgpu_backend::render_core::MeshMark;
             use super::super::prepared::CoreShape;
-            // A whole rebuild with no known base (the walk or a tool drew in between) owes every
-            // mesh, as before; otherwise only where classes changed, or nothing when the pack
-            // thread made the meshes.
+            // A split sink: never (its classes and meshes come only from the pack thread, the
+            // batch below, whoever uploaded the cells). Otherwise a whole rebuild with no known
+            // base (the walk or a tool drew in between) owes every mesh, as before; else only
+            // where classes changed.
             let p = self.renderer.params();
             let shape_tiles = match &shape {
-                CoreShape::Bricks(b) => brick_tiles(b, (p.width, p.height, p.depth)),
+                CoreShape::Bricks(b) if !split => brick_tiles(b, (p.width, p.height, p.depth)),
                 _ => Vec::new(),
             };
-            let mesh = match (&prepared, &shape) {
+            let mesh = match &shape {
+                _ if split => MeshMark::Nothing,
                 _ if tiles.is_none() && !known_base => MeshMark::All,
-                (Some(m), _) if m.all => MeshMark::All,
-                (Some(_), _) => MeshMark::Nothing,
-                (None, CoreShape::Whole) => MeshMark::All,
-                (None, CoreShape::Bricks(_)) => MeshMark::Tiles(&shape_tiles),
-                (None, CoreShape::Nothing) => MeshMark::Nothing,
+                CoreShape::Whole => MeshMark::All,
+                CoreShape::Bricks(_) => MeshMark::Tiles(&shape_tiles),
+                CoreShape::Nothing => MeshMark::Nothing,
             };
             out.shape_tiles = shape_tiles.len();
             if tiles.as_ref().is_none_or(|t| !t.is_empty()) {
                 core.record_tiles_typed(&self.gpu, &mut encoder, tiles.as_deref(), change, mesh);
             }
-            if let Some(m) = prepared.filter(|m| !m.all && !matches!(mesh, MeshMark::All))
-                && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, &m.boxes, m.meshes)?
-            {
-                out.installed = Some(r);
-            }
         } else {
             out.tiles = Some(0);
+        }
+        // RB-UNTANGLE-2: the pack thread's meshes, this frame's share: a whole world alone, or
+        // the class boxes and chunk meshes within `INSTALL_QUADS`. Dropped while the core has
+        // no meshes (its first build below classes the texels as they are now).
+        if let Some(b) = batch.filter(|b| !b.is_empty())
+            && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, b.whole.map(|w| *w), &b.boxes, b.meshes)?
+        {
+            out.installed = Some(r);
         }
         // MESH-GLYPHS' meshes from the pack's own cells, after the patch marked them stale, so
         // the async frame reads nothing back (the core's own bring-up would read the volume

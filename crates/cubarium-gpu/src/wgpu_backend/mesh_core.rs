@@ -222,10 +222,37 @@ impl MeshPrep {
             return Vec::new();
         }
         let chunks = self.solid.reload(cells, Some(boxes));
+        self.mesh_chunks(&chunks)
+    }
+
+    /// RB-UNTANGLE-2: every class afresh from `cells` (a full pack), in place (no second
+    /// class copy while the new one is made).
+    pub fn reload_all(&mut self, cells: &[[u8; 4]]) {
+        self.solid.reload(cells, None);
+    }
+
+    /// RB-UNTANGLE-2: **the whole world's meshes, made here**: a copy of the classes and every
+    /// chunk's mesh, for a mesh primary to take whole ([`MeshCore::install_whole`]) instead
+    /// of classing and meshing the world itself (a full pack, or meshes it had to drop).
+    pub fn whole(&self) -> WholeMeshes {
+        let c = self.solid.chunk_dims();
+        let mut chunks = Vec::with_capacity((c[0] * c[1] * c[2]) as usize);
+        for z in 0..c[2] {
+            for x in 0..c[0] {
+                for y in 0..c[1] {
+                    chunks.push([x, y, z]);
+                }
+            }
+        }
+        WholeMeshes { classes: self.solid.clone(), meshes: self.mesh_chunks(&chunks) }
+    }
+
+    /// `chunks` meshed over the threads available, in order.
+    fn mesh_chunks(&self, chunks: &[[u32; 3]]) -> Vec<([u32; 3], ChunkMesh)> {
         let solid = &self.solid;
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
         if chunks.len() < 8 || threads == 1 {
-            return chunks.into_iter().map(|c| (c, mesher::mesh_chunk(solid, c))).collect();
+            return chunks.iter().map(|&c| (c, mesher::mesh_chunk(solid, c))).collect();
         }
         let per = chunks.len().div_ceil(threads);
         std::thread::scope(|s| {
@@ -242,6 +269,25 @@ impl MeshPrep {
         &self.solid
     }
 }
+
+/// RB-UNTANGLE-2: a whole world's classes and every chunk's mesh, made off the presenter
+/// ([`MeshPrep::whole`]).
+pub struct WholeMeshes {
+    pub classes: Solid,
+    pub meshes: Vec<([u32; 3], ChunkMesh)>,
+}
+
+impl WholeMeshes {
+    /// Every quad of every chunk.
+    pub fn quads(&self) -> u64 {
+        self.meshes.iter().map(|(_, m)| m.quads() as u64).sum()
+    }
+}
+
+/// RB-UNTANGLE-2: the most quads a frame installs of prepared chunk meshes
+/// ([`MeshCore::install_prepared`]); the rest wait for the next frame while the old meshes
+/// draw. 2^18 quads are 16 MiB of vertex writes.
+pub const INSTALL_QUADS: u64 = 1 << 18;
 
 struct Image {
     texture: wgpu::Texture,
@@ -1680,6 +1726,67 @@ impl MeshCore {
         let t = Instant::now();
         let meshes = self.mesh(&all);
         self.mesh_ms = ms(t);
+        self.repack_with(gpu, meshes)
+    }
+
+    /// RB-UNTANGLE-2: the pool grown to hold `need` more vertices past its end, its contents
+    /// copied over on the GPU (a copy recorded and submitted, no CPU meshing): what a chunk
+    /// outgrowing the pool costs instead of a whole repack. False when the grown pool would
+    /// pass the device's buffer limit (the caller repacks).
+    fn grow(&mut self, gpu: &Gpu, need: u32) -> Result<bool> {
+        let want = u64::from(self.used) + u64::from(need);
+        let Ok(capacity) = pool_plan(want, gpu.device.limits().max_buffer_size) else { return Ok(false) };
+        if capacity <= self.capacity {
+            return Ok(false);
+        }
+        let positions = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("mesh positions"),
+            size: (u64::from(capacity) * 12).max(16),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC | blas_input(gpu),
+            mapped_at_creation: false,
+        });
+        let faces = vertex_buffer(gpu, "mesh faces", u64::from(capacity) * 4);
+        if self.used > 0 {
+            // After the writes already queued into the old pool (a queue's writes run ahead of
+            // the next submission's commands).
+            let mut encoder = gpu.encoder("mesh pool grows");
+            encoder.copy_buffer_to_buffer(&self.positions, 0, &positions, 0, u64::from(self.used) * 12);
+            encoder.copy_buffer_to_buffer(&self.faces, 0, &faces, 0, u64::from(self.used) * 4);
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.positions = positions;
+        self.faces = faces;
+        self.capacity = capacity;
+        #[cfg(feature = "rtx")]
+        if self.rt_track {
+            self.rt_dirty = (0..self.slots.len()).collect();
+        }
+        Ok(true)
+    }
+
+    /// RB-UNTANGLE-2: **a whole world's classes and meshes made off the presenter**
+    /// ([`MeshPrep::whole`]) taken in: the classes swapped in, the pool laid out afresh from
+    /// the given meshes (as [`Self::repack`] lays out its own). No classing, no meshing here;
+    /// the pool's writes are queued, never waited on. Chunks the meshes lack are empty.
+    pub fn install_whole(&mut self, gpu: &Gpu, whole: WholeMeshes) -> Result<Remesh> {
+        ensure!(whole.classes.dims() == self.solid.dims() && whole.classes.wrap_z() == self.solid.wrap_z(), "whole meshes of another world");
+        let t = Instant::now();
+        let mut meshes: Vec<ChunkMesh> = (0..self.slots.len()).map(|_| ChunkMesh::default()).collect();
+        let mut quads = 0;
+        for (c, m) in whole.meshes {
+            quads += m.quads() as u64;
+            let i = self.chunk_index(c);
+            meshes[i] = m;
+        }
+        self.solid = whole.classes;
+        let chunks = meshes.len();
+        self.repack_with(gpu, meshes)?;
+        self.cap = None;
+        Ok(Remesh { chunks, quads, mesh_ms: 0.0, upload_ms: ms(t), moved: chunks })
+    }
+
+    /// The pool laid out afresh from `meshes` (chunk `i`'s at `i`), a quarter spare.
+    fn repack_with(&mut self, gpu: &Gpu, meshes: Vec<ChunkMesh>) -> Result<()> {
         let total: u64 = meshes.iter().map(|m| m.positions.len() as u64).sum();
         let capacity = pool_plan(total, gpu.device.limits().max_buffer_size)?;
         self.free.clear();
@@ -1776,6 +1883,11 @@ impl MeshCore {
             let base = match take_free(&mut self.free, cap) {
                 Some(base) => base,
                 None if self.used + cap * 4 <= self.capacity => {
+                    self.used += cap * 4;
+                    self.used - cap * 4
+                }
+                // RB-UNTANGLE-2: the pool grown on the GPU, nothing meshed again here.
+                None if self.grow(gpu, cap * 4)? => {
                     self.used += cap * 4;
                     self.used - cap * 4
                 }
@@ -3036,5 +3148,30 @@ mod mesh_prep_tests {
         let fresh = Solid::from_cells(dims, &c);
         assert!(made[0].1 == mesher::mesh_chunk(&fresh, [1, 0, 0]), "the prepared mesh is not the mesher's");
         assert!(prep.classes() == &fresh, "the prepared classes are not the cells'");
+    }
+
+    /// **RB-UNTANGLE-2: the whole world's meshes made off the presenter are the mesher's.** The
+    /// 32 × 16 × 16 world (2 × 1 × 1 chunks of 16³) classed, then a dig at (20, 3, 9) and every
+    /// class reloaded in place (a full pack): the classes equal a fresh class of the cells, and
+    /// `whole` hands every chunk once, each mesh equal to a fresh mesher's of the same cells.
+    /// Rejects a stale class kept by the in-place reload, a chunk missing or twice, or a mesh
+    /// unlike the mesher's.
+    #[test]
+    fn whole_meshes_are_every_chunk_as_the_mesher_makes_it() {
+        let dims = [32, 16, 16];
+        let mut c = cells();
+        let mut prep = MeshPrep::new(dims, false, &c);
+        c[at(20, 3, 9)][0] = 0;
+        prep.reload_all(&c);
+        let fresh = Solid::from_cells(dims, &c);
+        assert!(prep.classes() == &fresh, "the in-place reload kept a stale class");
+        let whole = prep.whole();
+        assert!(whole.classes == fresh);
+        let chunks: Vec<[u32; 3]> = whole.meshes.iter().map(|(k, _)| *k).collect();
+        assert_eq!(chunks, vec![[0, 0, 0], [1, 0, 0]], "every chunk once");
+        for (k, m) in &whole.meshes {
+            assert!(*m == mesher::mesh_chunk(&fresh, *k), "chunk {k:?}'s mesh is not the mesher's");
+        }
+        assert!(whole.quads() > 0);
     }
 }

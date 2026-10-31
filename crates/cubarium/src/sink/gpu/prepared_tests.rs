@@ -158,9 +158,9 @@ fn an_absorbed_packets_planes_shapes_and_meshes_survive() {
     h.reset(1, DIMS);
     let mut older = packet(1, &world([2, 1]), Some(&[0]));
     older.set_plane(PLANE_ROOF, vec![9]);
-    older.set_shape(CoreShape::Bricks(vec![0]), brick_boxes(&[0], 16, 8, 8), vec![([0, 0, 0], mesh(1))]);
+    older.set_shape(CoreShape::Bricks(vec![0]), vec![([0, 0, 0], mesh(1))]);
     let mut newer = packet(1, &world([2, 3]), Some(&[1]));
-    newer.set_shape(CoreShape::Bricks(vec![1]), brick_boxes(&[1], 16, 8, 8), vec![([0, 0, 0], mesh(2)), ([1, 0, 0], mesh(3))]);
+    newer.set_shape(CoreShape::Bricks(vec![1]), vec![([0, 0, 0], mesh(2)), ([1, 0, 0], mesh(3))]);
     h.publish(older);
     h.publish(newer);
     let p = h.take(1, 0).unwrap();
@@ -170,9 +170,9 @@ fn an_absorbed_packets_planes_shapes_and_meshes_survive() {
     assert_eq!(meshes, vec![([0, 0, 0], 2), ([1, 0, 0], 3)], "per chunk the newest mesh, none lost");
 
     let mut older = packet(1, &world([2, 3]), Some(&[0]));
-    older.set_shape(CoreShape::Bricks(vec![0]), brick_boxes(&[0], 16, 8, 8), vec![([0, 0, 0], mesh(4))]);
+    older.set_shape(CoreShape::Bricks(vec![0]), vec![([0, 0, 0], mesh(4))]);
     let mut newer = packet(1, &world([2, 3]), None);
-    newer.set_shape(CoreShape::Whole, Vec::new(), Vec::new());
+    newer.set_shape(CoreShape::Whole, Vec::new());
     h.publish(older);
     h.publish(newer);
     let p = h.take(1, 2).expect("the merged packet on base 2 (packet 2 adopted)");
@@ -185,4 +185,277 @@ fn an_absorbed_packets_planes_shapes_and_meshes_survive() {
 #[test]
 fn brick_boxes_are_clipped_at_the_edges() {
     assert_eq!(brick_boxes(&[0, 1], 12, 8, 8), vec![([0, 0, 0], [8, 8, 8]), ([8, 0, 0], [4, 8, 8])]);
+}
+
+// --- RB-UNTANGLE-2 (Astra's review of the split) ---------------------------------------------
+
+use cubarium_gpu::wgpu_backend::mesh_core::WholeMeshes;
+use cubarium_gpu::wgpu_backend::mesh_core::mesher::{ChunkMesh, Solid};
+
+/// A chunk mesh of `quads` quads whose first corner is `tag` (to tell meshes apart).
+fn quads(tag: usize, quads: usize) -> ChunkMesh {
+    ChunkMesh { positions: vec![[tag as f32; 3]; 4 * quads], ..ChunkMesh::default() }
+}
+
+fn tag_of(m: &ChunkMesh) -> usize {
+    m.positions[0][0] as usize
+}
+
+fn whole(tag: usize) -> WholeMeshes {
+    WholeMeshes { classes: Solid::new([16, 8, 8]), meshes: vec![([0, 0, 0], quads(tag, 1))] }
+}
+
+/// **P1.2: a packet taken while a newer is published goes back and is handed out first.** The
+/// presenter (at base 0) takes packet 1 (brick 0 of world (2, 1)); packet 2 (brick 1 of (2, 3),
+/// base 1) is published while it holds it; it cannot stage and gives packet 1 back. It is
+/// handed packet 1 again (its own base), never packet 2 first; adopted, then packet 2 onto
+/// base 1; the texels are (2, 3). Then the same with a third publication before the presenter
+/// comes back: packet 3 (brick 0 of (4, 3)) absorbs both the waiting packet 2 and the one given
+/// back, and lands on base 0 carrying all three. Rejects a give-back lost behind a newer
+/// packet, a packet handed out on the wrong base, or an update lost in the merge.
+#[test]
+fn a_packet_taken_while_a_newer_is_published_goes_back_and_comes_first() {
+    let h = Handover::default();
+    h.reset(1, DIMS);
+    let front = world([1, 1]);
+    h.publish(packet(1, &world([2, 1]), Some(&[0])));
+    let p1 = h.take(1, 0).unwrap();
+    h.publish(packet(1, &world([2, 3]), Some(&[1])));
+    h.give_back(p1);
+    let p1 = h.take(1, 0).expect("the packet given back, on the presenter's base");
+    assert_eq!((p1.seq, p1.base), (1, 0));
+    let front = applied(&front, &p1);
+    let p2 = h.take(1, 1).expect("then the newer one, on the given-back one's seq");
+    assert_eq!((p2.seq, p2.base), (2, 1));
+    assert!(applied(&front, &p2) == world([2, 3]));
+
+    let h = Handover::default();
+    h.reset(1, DIMS);
+    h.publish(packet(1, &world([2, 1]), Some(&[0])));
+    let p1 = h.take(1, 0).unwrap();
+    h.publish(packet(1, &world([2, 3]), Some(&[1])));
+    h.give_back(p1);
+    h.publish(packet(1, &world([4, 3]), Some(&[0])));
+    let p = h.take(1, 0).expect("the third packet, absorbing both, on base 0");
+    assert_eq!((p.seq, p.base, p.absorbed), (3, 0, 2));
+    assert!(!h.waiting(), "a packet was left behind the merge");
+    assert!(applied(&world([1, 1]), &p) == world([4, 3]), "an absorbed brick was lost");
+}
+
+/// **P1.2: a publication merges with the slot's lock free.** Packet 1 waits; packet 2's
+/// publication takes it out (the claim) and, before the merged packet is put back, the slot's
+/// lock is free (`try_lock` succeeds) and the presenter's take returns at once, with nothing
+/// to hand out (it is never handed half a merge). Put back, packet 2 carries both on base 0.
+/// Rejects absorption under the shared lock, or a packet visible mid-merge.
+#[test]
+fn a_publication_merges_with_the_slot_free() {
+    let h = Handover::default();
+    h.reset(1, DIMS);
+    h.publish(packet(1, &world([2, 1]), Some(&[0])));
+    let claim = h.claim(packet(1, &world([2, 3]), Some(&[1]))).expect("a packet of the slot's world");
+    assert!(h.slot.try_lock().is_ok(), "the slot's lock is held while the publication merges");
+    assert!(h.take(1, 0).is_none(), "the presenter was handed something mid-merge");
+    h.place(claim.merged());
+    let p = h.take(1, 0).expect("the merged packet");
+    assert_eq!((p.seq, p.base), (2, 0));
+    assert!(applied(&world([1, 1]), &p) == world([2, 3]));
+}
+
+/// **P1.2: a reset drops an old world's publication and return in flight.** World 1's packet 1
+/// is held by the presenter and packet 2 is mid-publication (claimed) when world 2 is
+/// installed. The claim's merged packet is dropped when put back, the held packet is dropped
+/// when given back, and world 2's first packet is numbered 1 on base 0 and handed to a
+/// presenter of world 2 holding 0. Rejects an old world's packet reaching the new world's
+/// presenter, or the new world's numbering carried on from the old.
+#[test]
+fn a_reset_drops_an_old_worlds_publication_and_return_in_flight() {
+    let h = Handover::default();
+    h.reset(1, DIMS);
+    h.publish(packet(1, &world([2, 1]), Some(&[0])));
+    let held = h.take(1, 0).unwrap();
+    let claim = h.claim(packet(1, &world([2, 3]), Some(&[1]))).unwrap();
+    h.reset(2, DIMS);
+    h.place(claim.merged());
+    h.give_back(held);
+    assert!(!h.waiting(), "an old world's packet waits in the new world's slot");
+    assert!(h.take(1, 0).is_none() && h.take(2, 0).is_none() && h.take(2, 1).is_none());
+    h.publish(packet(2, &world([5, 5]), None));
+    let p = h.take(2, 0).expect("the new world's first packet");
+    assert_eq!((p.seq, p.base), (1, 0));
+}
+
+/// **Adopted packets go back to the pack thread to be freed, a bounded queue.** Six recycled
+/// with no pack draining: the pack thread is handed the newest [`MAX_SPENT`] (the older
+/// freed by the presenter), then nothing. Rejects an unbounded queue while the pack is idle.
+#[test]
+fn spent_packets_queue_for_the_pack_thread_bounded() {
+    let h = Handover::default();
+    h.reset(1, DIMS);
+    for k in 0..6u64 {
+        let mut p = packet(1, &world([1, 1]), Some(&[0]));
+        p.tick = k;
+        h.recycle(p);
+    }
+    let spent: Vec<u64> = h.take_spent().iter().map(|p| p.tick).collect();
+    assert_eq!(spent, vec![2, 3, 4, 5]);
+    assert!(h.take_spent().is_empty());
+}
+
+/// **P2.4: meshes waiting for the free camera stay bounded** (fixed view, then free). A core
+/// with meshes; 1000 packets each move the classes of brick k % 2 and remesh chunk k % 5 (5
+/// quads): one mesh per chunk waits, the newest (tagged k), the bricks once each, 25 quads.
+/// Then chunk meshes past [`PENDING_QUADS`] arrive: everything waiting is dropped and whole
+/// meshes are owed; newer chunk meshes are dropped too while owed (the whole supersedes them);
+/// whole meshes arriving clear the debt. Rejects meshes, boxes or quads growing with the
+/// packets adopted.
+#[test]
+fn pending_meshes_stay_bounded_while_the_free_camera_is_away() {
+    let mut pending = PendingMeshes::default();
+    for k in 0..1000usize {
+        pending.merge(&CoreShape::Bricks(vec![(k % 2) as u32]), None, vec![([(k % 5) as u32, 0, 0], quads(k, 5))], true);
+    }
+    assert_eq!(pending.waiting(), (5, 25), "one mesh per chunk, quads counted once");
+    let b = pending.batch(u64::MAX, DIMS);
+    let tags: Vec<_> = b.meshes.iter().map(|(c, m)| (c[0], tag_of(m))).collect();
+    assert_eq!(tags, vec![(0, 995), (1, 996), (2, 997), (3, 998), (4, 999)], "the newest per chunk, in arrival order");
+    assert_eq!(b.boxes, brick_boxes(&[0, 1], 16, 8, 8), "each brick once");
+
+    let per = (PENDING_QUADS / 64 + 1) as usize;
+    for k in 0..64u32 {
+        pending.merge(&CoreShape::Nothing, None, vec![([k, 1, 0], quads(1, per))], true);
+    }
+    assert!(pending.owed && pending.is_empty(), "past the cap: dropped, whole meshes owed");
+    pending.merge(&CoreShape::Bricks(vec![0]), None, vec![([0, 0, 0], quads(7, 1))], true);
+    assert!(pending.is_empty(), "chunk meshes kept while whole meshes are owed");
+    pending.merge(&CoreShape::Nothing, Some(Box::new(whole(9))), Vec::new(), true);
+    assert!(!pending.owed && !pending.asked);
+    let b = pending.batch(u64::MAX, DIMS);
+    assert!(b.whole.is_some(), "the whole meshes");
+}
+
+/// **No core meshes, nothing waits; a full pack without meshes owes them.** Meshes adopted
+/// while the core has none are dropped (its first build classes the texels). A full pack
+/// (shape whole) with no whole meshes (made while the core had none) drops what waits and
+/// owes whole meshes. Rejects meshes kept for no core, or a full pack leaving stale meshes.
+#[test]
+fn without_core_meshes_nothing_waits_and_a_bare_full_pack_owes_whole_meshes() {
+    let mut pending = PendingMeshes::default();
+    pending.merge(&CoreShape::Bricks(vec![0]), None, vec![([0, 0, 0], quads(1, 3))], false);
+    assert!(pending.is_empty() && !pending.owed);
+    pending.merge(&CoreShape::Bricks(vec![0]), None, vec![([0, 0, 0], quads(1, 3))], true);
+    pending.merge(&CoreShape::Whole, None, Vec::new(), true);
+    assert!(pending.is_empty() && pending.owed, "a full pack without meshes left the old ones waiting");
+}
+
+/// **P1.3: a frame installs a bounded share.** Four chunk meshes of 10 quads wait; a budget of
+/// 25 hands over the first two, then the next two, then nothing; a mesh over the budget alone
+/// goes alone (a frame always makes progress); whole meshes go alone in their frame, the chunk
+/// meshes after them the next frame. Rejects a frame installing everything, none, or out of
+/// order.
+#[test]
+fn a_frame_installs_a_bounded_share_in_order() {
+    let mut pending = PendingMeshes::default();
+    let four: Vec<_> = (0..4u32).map(|k| ([k, 0, 0], quads(k as usize, 10))).collect();
+    pending.merge(&CoreShape::Nothing, None, four, true);
+    let take = |p: &mut PendingMeshes, budget| p.batch(budget, DIMS).meshes.iter().map(|(c, _)| c[0]).collect::<Vec<_>>();
+    assert_eq!(take(&mut pending, 25), vec![0, 1]);
+    assert_eq!(pending.waiting(), (2, 20));
+    assert_eq!(take(&mut pending, 25), vec![2, 3]);
+    assert!(take(&mut pending, 25).is_empty());
+    pending.merge(&CoreShape::Nothing, None, vec![([5, 0, 0], quads(5, 40)), ([6, 0, 0], quads(6, 1))], true);
+    assert_eq!(take(&mut pending, 25), vec![5], "the big mesh alone");
+    pending.merge(&CoreShape::Nothing, Some(Box::new(whole(1))), Vec::new(), true);
+    pending.merge(&CoreShape::Nothing, None, vec![([7, 0, 0], quads(7, 1))], true);
+    let b = pending.batch(25, DIMS);
+    assert!(b.whole.is_some() && b.meshes.is_empty(), "the whole alone in its frame");
+    assert_eq!(take(&mut pending, 25), vec![7], "the chunk meshes made after it, next");
+}
+
+/// **P2.4 and whole meshes through absorption.** An older packet's whole meshes survive a
+/// newer one's chunk meshes (both kept: the whole installs first); a newer whole supersedes
+/// an older's chunk meshes; a newer full pack without meshes drops an older whole (stale).
+/// Plane notes: 10 + 10 are kept, 40 + 40 (past [`MAX_NOTES`]) dropped (those planes copy
+/// whole). Rejects a lost or stale whole, or notes growing without bound.
+#[test]
+fn whole_meshes_and_notes_through_absorption() {
+    let h = Handover::default();
+    h.reset(1, DIMS);
+    let mut older = packet(1, &world([1, 1]), Some(&[0]));
+    older.set_whole(whole(4));
+    let mut newer = packet(1, &world([1, 1]), Some(&[1]));
+    newer.set_shape(CoreShape::Bricks(vec![1]), vec![([1, 0, 0], quads(5, 1))]);
+    h.publish(older);
+    h.publish(newer);
+    let p = h.take(1, 0).unwrap();
+    assert_eq!(p.whole().map(|w| tag_of(&w.meshes[0].1)), Some(4), "the older whole was lost");
+    assert_eq!(p.meshes().len(), 1, "the newer chunk mesh was lost");
+
+    let mut older = packet(1, &world([1, 1]), Some(&[0]));
+    older.set_shape(CoreShape::Bricks(vec![0]), vec![([0, 0, 0], quads(6, 1))]);
+    let mut newer = packet(1, &world([1, 1]), Some(&[1]));
+    newer.set_whole(whole(7));
+    h.publish(older);
+    h.publish(newer);
+    let p = h.take(1, 2).unwrap();
+    assert!(p.meshes().is_empty() && p.whole().is_some(), "an older chunk mesh kept beside a newer whole");
+
+    let mut older = packet(1, &world([1, 1]), Some(&[0]));
+    older.set_whole(whole(8));
+    let mut newer = packet(1, &world([1, 1]), None);
+    newer.set_shape(CoreShape::Whole, Vec::new());
+    h.publish(older);
+    h.publish(newer);
+    let p = h.take(1, 4).unwrap();
+    assert!(p.whole().is_none() && p.shape == CoreShape::Whole, "a whole older than a full pack survived it");
+
+    for (n, kept) in [(10, 20), (40, 0)] {
+        let mut older = packet(1, &world([1, 1]), Some(&[0]));
+        older.set_notes(n);
+        let mut newer = packet(1, &world([1, 1]), Some(&[0]));
+        newer.set_notes(n);
+        newer.absorb(*older, DIMS);
+        assert_eq!(newer.notes(), kept, "{n} + {n} notes");
+    }
+}
+
+/// **P2.7: the pack prepares again while either light is unfinished.** A packet whose sky
+/// plane is in, while the presenter's light shafts still bake: unfinished (the pack thread
+/// keeps preparing, so the shafts are shown when they land, paused or not); the sky plane
+/// pending alone: unfinished; both in: finished. Rejects a retry that tracks the sky alone.
+#[test]
+fn the_light_is_unfinished_while_either_part_bakes() {
+    let mut p = packet(1, &world([1, 1]), Some(&[0]));
+    let shafts = PrepCtx { sunvis_pending: true, ..PrepCtx::default() };
+    assert!(light_unfinished(&p, &shafts));
+    assert!(!light_unfinished(&p, &PrepCtx::default()));
+    p.feed.light_pending = true;
+    assert!(light_unfinished(&p, &PrepCtx::default()));
+}
+
+/// **P2.5: a plant pick's stand reaches its pick.** The presenter publishes pick 5 (no stand)
+/// and then asks; the pack thread answers at its pack's end and the pick gets the stand in its
+/// cell. With nothing asked, no answer is given. A question for pick 5 answered after pick 6
+/// replaced it lands nowhere. Rejects an answer lost because the question raced the pick, or
+/// one written into a newer pick.
+#[test]
+fn a_plant_picks_stand_reaches_its_pick() {
+    let ask = StandAsk::default();
+    let slot = Mutex::new(None::<(u64, Option<u64>)>);
+    let stands = |cell: [u32; 3]| Some(u64::from(cell[0]) * 100);
+    let put = |tag: u64, stand: Option<u64>| {
+        let mut s = slot.lock().unwrap();
+        if let Some(p) = s.as_mut().filter(|p| p.0 == tag) {
+            p.1 = stand;
+        }
+    };
+    assert!(!ask.answer(stands, put), "an answer with nothing asked");
+    *slot.lock().unwrap() = Some((5, None));
+    ask.ask(5, [3, 0, 0]);
+    assert!(ask.waiting());
+    assert!(ask.answer(stands, put));
+    assert_eq!(*slot.lock().unwrap(), Some((5, Some(300))));
+    ask.ask(5, [4, 0, 0]);
+    *slot.lock().unwrap() = Some((6, None));
+    ask.answer(stands, put);
+    assert_eq!(*slot.lock().unwrap(), Some((6, None)), "pick 5's answer landed in pick 6");
 }

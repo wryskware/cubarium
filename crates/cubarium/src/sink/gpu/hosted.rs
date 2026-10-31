@@ -59,7 +59,7 @@ use rustc_hash::FxHashMap;
 use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
-use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused};
+use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
 use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
@@ -1069,8 +1069,9 @@ struct Shared {
     prep_ctx: Mutex<PrepCtx>,
     /// The projection the pick map is drawn in (the presenter's; the pack publishes the map).
     pick_proj: Mutex<Option<Projection>>,
-    /// A plant pick whose stand waits for the pack thread: the frame's tag and the cell.
-    stand_query: Mutex<Option<(u64, [u32; 3])>>,
+    /// A plant pick whose stand waits for the pack thread (RB-UNTANGLE-2: asked after the
+    /// pick is published; answered by the pack thread or the presenter's next pass).
+    stand_ask: StandAsk,
     /// The renderer's store lost its planes (a new renderer): the pack sends them all again.
     resend_planes: AtomicBool,
 }
@@ -1242,6 +1243,8 @@ impl Shared {
         if self.resend_planes.swap(false, Ordering::SeqCst) {
             side.resend_planes();
         }
+        // RB-UNTANGLE-2: the packets the presenter adopted are freed here, off the presenter.
+        side.recycle(self.handover.take_spent());
         let started = Instant::now();
         let prep = side.prepare(snap, ctx);
         let pack_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -1251,7 +1254,9 @@ impl Shared {
             Prep::Ready(p) => {
                 full = p.carried.full;
                 published = true;
-                let pending = p.feed.light_pending;
+                // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
+                // light shafts are in, as the locked pack restaged while either was pending.
+                let pending = super::prepared::light_unfinished(&p, &ctx);
                 let key = (snap.generation, snap.terrain_version());
                 let bits = match solid {
                     Some((g, v, bits)) if (*g, *v) == key => bits.clone(),
@@ -1274,15 +1279,7 @@ impl Shared {
             }
         };
         // A plant pick the presenter could not name while this pack ran.
-        if let Some((tag, cell)) = self.stand_query.lock().ok().and_then(|mut q| q.take()) {
-            let stand = side.stand_at(cell);
-            if let Ok(mut slot) = self.free_pick.lock()
-                && let Some(p) = slot.as_mut()
-                && p.tag == tag
-            {
-                p.stand = stand;
-            }
-        }
+        self.answer_stand(side);
         drop(guard);
         meter_event("pack", pack_ms, 0.0);
         if let Ok(mut s) = self.stats.lock() {
@@ -1302,6 +1299,22 @@ impl Shared {
         packed
     }
 
+    /// RB-UNTANGLE-2: answer a plant pick's stand question with the pack's own stands; the
+    /// answer lands only in the pick it was asked for.
+    fn answer_stand(&self, side: &PackSide) {
+        self.stand_ask.answer(
+            |cell| side.stand_at(cell),
+            |tag, stand| {
+                if let Ok(mut slot) = self.free_pick.lock()
+                    && let Some(p) = slot.as_mut()
+                    && p.tag == tag
+                {
+                    p.stand = stand;
+                }
+            },
+        );
+    }
+
     /// RB-UNTANGLE, the presenter at a frame boundary: adopt the newest packet if it applies to
     /// what this renderer holds, then tell the pack what it reads of the presenter. Moves the
     /// frame clock to the adopted tick (the frames run on from the world shown).
@@ -1312,7 +1325,9 @@ impl Shared {
         {
             let tick = p.tick;
             match st.sink.adopt(p) {
-                Ok(()) => {
+                Ok(spent) => {
+                    // RB-UNTANGLE-2: freed on the pack thread, not here.
+                    self.handover.recycle(spent);
                     st.ready = true;
                     let pending = st.sink.light_pending();
                     self.unlit.store(pending || st.sink.light_fading(), Ordering::SeqCst);
@@ -1336,8 +1351,18 @@ impl Shared {
         }
         let now = st.sink.clock_s;
         let (pending, wants) = st.sink.sunvis.as_ref().map_or((false, false), |sv| (sv.pending(), sv.wants_world(now)));
+        let meshes = st.sink.core_has_meshes();
+        let whole_asked = st.sink.split().map_or(0, |s| s.whole_asked);
         if let Ok(mut c) = self.prep_ctx.lock() {
-            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants };
+            *c = PrepCtx { clock_s: now, sunvis_pending: pending, sunvis_wants_world: wants, meshes, whole_asked };
+        }
+        // A plant pick's stand still unanswered: asked here while the pack is idle (never
+        // waited for).
+        if self.stand_ask.waiting()
+            && let Ok(side) = self.pack_side.try_lock()
+            && let Some(side) = side.as_ref()
+        {
+            self.answer_stand(side);
         }
         if let Ok(mut s) = self.stats.lock()
             && let Some(split) = st.sink.split()
@@ -1697,16 +1722,16 @@ impl Shared {
             });
             // What you see is what you pick: the stand the packer stamped in the hit cell.
             let plant = hit.filter(|h| h.kind == 2 && animal.is_none()).map(|h| h.cell);
+            let mut ask = None;
             let stand = match plant {
                 None => None,
                 // RB-UNTANGLE: the stands are the pack thread's; never waited for. Idle, it is
-                // asked here; busy, it names the stand when its pack ends.
+                // asked here; busy, the question is left for it (RB-UNTANGLE-2: after the
+                // pick is published, so the answer always finds its pick).
                 Some(cell) if st.sink.split().is_some() => match self.pack_side.try_lock() {
                     Ok(side) => side.as_ref().and_then(|s| s.stand_at(cell)),
                     Err(_) => {
-                        if let Ok(mut q) = self.stand_query.lock() {
-                            *q = Some((tag, cell));
-                        }
+                        ask = Some(cell);
                         None
                     }
                 },
@@ -1714,6 +1739,9 @@ impl Shared {
             };
             if let Ok(mut slot) = self.free_pick.lock() {
                 *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });
+            }
+            if let Some(cell) = ask {
+                self.stand_ask.ask(tag, cell);
             }
         }
         let n = done.len();
@@ -2219,7 +2247,7 @@ impl Hosted {
             handover: Handover::default(),
             prep_ctx: Mutex::new(PrepCtx::default()),
             pick_proj: Mutex::new(None),
-            stand_query: Mutex::new(None),
+            stand_ask: StandAsk::default(),
             resend_planes: AtomicBool::new(false),
         });
         let presenter = {

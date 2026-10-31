@@ -65,6 +65,21 @@ pub enum Pipelines {
     Still,
 }
 
+/// RB-UNTANGLE-2: a renderer's staging store as last staged ([`VoxelRenderer::stored`]).
+pub struct Stored<'a> {
+    /// The slow planes' keys (`u64::MAX`: never written).
+    pub keys: [u64; SLOW_PLANES],
+    pub roof: &'a [u8],
+    pub glyphs: &'a [u8],
+    pub sky: &'a [u8],
+    pub canopy: &'a [u8],
+    pub glow: &'a [u8],
+    pub styles: &'a [VoxelStyle],
+    pub poses: &'a PoseTable,
+    pub emit_curves: &'a [u8; MAX_STYLES],
+    pub plants: Option<&'a crate::plants::PlantList>,
+}
+
 pub struct VoxelRenderer {
     closed: bool,
     timing: super::timing::Timing,
@@ -1408,6 +1423,26 @@ impl VoxelRenderer {
     /// Whether plants are drawn as models (the pack writes their list).
     pub fn has_plant_pass(&self) -> bool {
         self.plants.is_some()
+    }
+
+    /// RB-UNTANGLE-2: **what the staging store holds**, for a renderer that replaces this one
+    /// (a detail zoom): the slow planes' keys and bytes, and the newest pack's style table,
+    /// pose table, emit curves and plant list. `None` before anything was staged.
+    pub fn stored(&self) -> Option<Stored<'_>> {
+        let at = self.store_of?;
+        let b = &self.staging;
+        Some(Stored {
+            keys: self.slow.held_keys(STORE),
+            roof: &b.roof,
+            glyphs: &b.glyphs,
+            sky: &b.sky,
+            canopy: &b.canopy,
+            glow: &b.glow,
+            styles: &b.styles,
+            poses: &self.pose_tables[at],
+            emit_curves: &self.emit_curve_tables[at],
+            plants: self.plants.as_ref().map(|p| p.staged(at)),
+        })
     }
 
     pub fn stage(&mut self, keys: [u64; SLOW_PLANES], fill: impl FnOnce(VoxelStaging<'_>)) -> bool {

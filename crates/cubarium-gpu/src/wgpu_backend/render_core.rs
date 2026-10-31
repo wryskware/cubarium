@@ -2874,16 +2874,42 @@ impl RenderCore {
     }
 
     /// RB-UNTANGLE: chunk meshes made off the presenter from `cells` ([`super::mesh_core::MeshPrep`]),
-    /// with the cell boxes whose classes they cover, written into the mesh primary's pool.
-    /// Nothing when the meshes are not built yet (their first build classes `cells` whole) or
-    /// owe a whole reclass already (which makes the same meshes): `None` then.
-    pub fn install_meshes(&mut self, gpu: &Gpu, cells: &[crate::voxel::VoxelTexel], boxes: &[([u32; 3], [u32; 3])], meshes: Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>) -> Result<Option<super::mesh_core::Remesh>> {
+    /// with the cell boxes whose classes they cover, written into the mesh primary's pool;
+    /// first, when given, a whole world's classes and meshes (RB-UNTANGLE-2,
+    /// [`super::mesh_core::MeshCore::install_whole`]). Nothing when the meshes are not built
+    /// yet (their first build classes `cells` whole) or owe a whole reclass already (which
+    /// makes the same meshes): `None` then.
+    pub fn install_meshes(
+        &mut self,
+        gpu: &Gpu,
+        cells: &[crate::voxel::VoxelTexel],
+        whole: Option<super::mesh_core::WholeMeshes>,
+        boxes: &[([u32; 3], [u32; 3])],
+        meshes: Vec<([u32; 3], super::mesh_core::mesher::ChunkMesh)>,
+    ) -> Result<Option<super::mesh_core::Remesh>> {
         if matches!(self.mesh_stale, MeshStale::All) {
             return Ok(None);
         }
         let Some(mesh) = self.mesh.as_mut() else { return Ok(None) };
         let cells: &[[u8; 4]] = bytemuck::cast_slice(cells);
-        Ok(Some(mesh.install_prepared(gpu, cells, boxes, meshes)?))
+        let mut out = match whole {
+            Some(w) => mesh.install_whole(gpu, w)?,
+            None => super::mesh_core::Remesh::default(),
+        };
+        if !boxes.is_empty() || !meshes.is_empty() {
+            let r = mesh.install_prepared(gpu, cells, boxes, meshes)?;
+            out.chunks += r.chunks;
+            out.quads += r.quads;
+            out.moved += r.moved;
+            out.mesh_ms += r.mesh_ms;
+            out.upload_ms += r.upload_ms;
+        }
+        Ok(Some(out))
+    }
+
+    /// RB-UNTANGLE-2: whether the mesh primary's meshes are built (prepared meshes are of use).
+    pub fn has_meshes(&self) -> bool {
+        self.mesh.is_some()
     }
 
     /// [`Self::record`] with the passes' timestamps; [`Self::timed_retired`] reads them once
