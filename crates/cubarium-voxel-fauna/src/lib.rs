@@ -196,6 +196,8 @@ mod flight_tests;
 #[cfg(test)]
 mod seedporter_tests;
 #[cfg(test)]
+mod maps_catch_independent_tests;
+#[cfg(test)]
 mod sp_shredder_tests;
 #[cfg(test)]
 mod roost_rain_tests;

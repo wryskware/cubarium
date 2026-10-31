@@ -3277,3 +3277,6 @@ impl crate::Fauna {
 #[cfg(test)]
 #[path = "seedporter_index_tests.rs"]
 mod seedporter_index_tests;
+
+#[cfg(test)]
+mod maps_independent_tests;
