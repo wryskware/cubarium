@@ -3,10 +3,10 @@
 //! stopped moving is skipped by the fall and the exchange until something moves it. Work is
 //! saved where nothing is happening, never by where anybody is looking.
 //!
-//! # At rest means the exchange and the fall would do nothing
+//! # Exact rest under the local exchange
 //!
-//! (SLEEPING-WATER-R2.) A wet column is **at rest** in a substep when the exchange made no
-//! proposal out of it, took none into it, and its water is **packed** after the fall (no wet
+//! (SLEEPING-WATER-R2.) Without the virtual pipes, a wet column is **at rest** when the
+//! exchange made no proposal out of it, took none into it, and its water is **packed** after the fall (no wet
 //! cell over a void cell with more than [`super::ROOM_EPS`] of room, [`loose`]). These are
 //! exact tests, not tolerances. They can hold because the exchange has a fixed point: only a
 //! roofed full cell carries head through submerged water ([`super::confined_words`]) and an
@@ -20,7 +20,7 @@
 //! point of the fall and of its own exchange given its neighbours, so skipping it changes
 //! nothing as long as neither it nor a neighbour changes.
 //!
-//! # Waking
+//! # Waking under the local exchange
 //!
 //! A sleeper runs neither the fall nor, normally, the exchange. It is **not** a wall:
 //!
@@ -35,10 +35,10 @@
 //!   `eps` wakes it: rain or delivered rain, infiltration, a seep, a drink, the lake drain,
 //!   anything outside the exchange and the fall that writes free water. Changes too small to
 //!   wake it add up until they do (checked by the fall, [`super::host::fall_free`]). This is
-//!   the rule's one tolerance;
+//!   the local rule's wake tolerance;
 //! - the host says so ([`Sleep::wake`]: a terrain edit in or beside it).
 //!
-//! So a disturbance crosses a sleeping region exactly as fast as it crosses an awake one, and
+//! Under this local rule a disturbance crosses a sleeping region exactly as fast as an awake one, and
 //! with nothing outside the exchange and the fall touching a sleeper, sleeping columns move
 //! the same water as awake ones. Everything else still happens to a sleeper: it is rained on,
 //! evaporates, infiltrates, drains and seeps as before, so conservation is exact.
