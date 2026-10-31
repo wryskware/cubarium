@@ -1,11 +1,12 @@
 //! MESH-BAKEOFF (Wrysk, 2026-10-20): the free camera's picture from chunk meshes instead of
-//! rays, beside the render core ([`super::render_core`]), for a bake-off. The walk and the
-//! core are untouched; this reads the same world inputs and the core's bricks.
+//! rays, originally for a bake-off and now the render core's mesh primary
+//! ([`super::render_core::Primary::Mesh`]). It reads the same world inputs and core bricks.
 //!
 //! - **Meshes** ([`mesher`]): greedy-merged faces per 16^3 chunk, all six sides, the ring
-//!   wrapped in x, built on the CPU from the voxel volume read back once; a dig or a
-//!   [`TileBox`] remeshes only the chunks it touches. One vertex pool (Float32x3 positions,
-//!   and a face index a vertex beside them), one shared u16 quad index pattern, one slot a
+//!   wrapped in x (and z on a torus), built on the CPU from the upload cells when supplied,
+//!   otherwise from the voxel volume read back once. Class changes remesh the affected chunks
+//!   and their boundary neighbours; water and colour alone do not. One vertex pool
+//!   (Float32x3 positions, and a face index a vertex beside them), one shared u16 quad index pattern, one slot a
 //!   chunk: a per-chunk BLAS for the ray-tracing follow-on is a slot over that index buffer.
 //! - **Raster** (`shaders/mesh_raster.wgsl`): the visible chunk columns of each ring lap
 //!   (frustum-culled on the CPU) in one multi-draw-indirect a lap, 1, 4 or 8 samples a
@@ -190,8 +191,8 @@ pub struct Remesh {
 /// RB-UNTANGLE: **the meshing done off the presenter.** The pack thread keeps its own copy
 /// of the cells' classes ([`Solid`]) beside the cells it composes, and meshes the chunks a
 /// class change reaches as it prepares a world packet; the presenter writes the meshes it is
-/// handed ([`MeshCore::install_prepared`]) and keeps drawing the old ones until then. The
-/// meshes are those [`MeshCore::sync`] would make from the same cells: the same classes,
+/// handed ([`super::render_core::RenderCore::install_meshes`]) and keeps drawing the old
+/// version until its texels, classes and meshes can flip together. The meshes are those [`MeshCore::sync`] would make from the same cells: the same classes,
 /// meshed by the same [`mesher::mesh_chunk`].
 #[derive(Clone)]
 pub struct MeshPrep {

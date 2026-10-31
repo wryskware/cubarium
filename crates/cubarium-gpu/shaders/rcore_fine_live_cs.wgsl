@@ -26,7 +26,7 @@ struct LiveVert {
 }
 
 struct LiveJob {
-    r0: vec4<f32>,     // model metres -> box coordinates, rows
+    r0: vec4<f32>,     // model frame (world voxels) -> box coordinates, rows
     r1: vec4<f32>,
     r2: vec4<f32>,
     origin: vec4<f32>, // the box's first corner in the world (voxels, its first lap); w: the voxel edge

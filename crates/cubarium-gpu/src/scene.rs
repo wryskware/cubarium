@@ -4,7 +4,7 @@
 //! The split is deliberate. Per `design/7_Research/presenter-budget-2026-09-16.md`
 //! §4(4), the scalar fields change at the **tick** rate (20 Hz) and the instances at
 //! the **frame** rate (60 Hz), and the two travel to the GPU by different routes: the
-//! fields are five small cell textures re-uploaded when [`Fields::revision`] changes,
+//! fields are packed into two RGBA16F cell textures re-uploaded when [`Fields::revision`] changes,
 //! the instances are one vertex buffer rewritten every frame. `Scene` keeps that
 //! shape visible so the adapter cannot accidentally make a 20 Hz thing cost 60 Hz.
 //!

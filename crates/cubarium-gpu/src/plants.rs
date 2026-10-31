@@ -3,7 +3,8 @@ pub use crate::wgpu_backend::geometry::Plants as PlantPass;
 pub const MAX_PLANT_CELLS: usize = 1 << 18;
 /// The most plants a cell list names (a cell's plant field has 19 bits).
 pub const MAX_PLANTS: usize = 1 << 16;
-/// The most layer samples a raster pixel axis (`plant_main.glsl`'s `PLANT_SAMPLES`).
+/// The most layer samples per raster pixel axis (`plant_shade.frag.wgsl`'s `PLANT_SAMPLES`
+/// is this squared).
 pub const MAX_SUPERSAMPLE: u32 = 4;
 /// The largest voxel a layer id can name a texel of (six bits each for column and row).
 pub const MAX_PX_PER_VOXEL: u32 = 64;
@@ -174,7 +175,7 @@ pub struct PlantList {
 /// A cell's time while it is neither arriving nor leaving: long grown.
 pub const SETTLED: f32 = -1.0e30;
 
-/// One plant cell as `plant.glsl` reads it: voxel `(x, y, z)` (x round the ring), its
+/// One plant cell as `plant.wgsl` reads it: voxel `(x, y, z)` (x round the ring), its
 /// plant, how much of its plant's tip it moves by (`weight`, 0..1), whether it is leaving,
 /// the moment it starts arriving or leaving (seconds from the list's epoch; [`SETTLED`]
 /// for neither), and, leaving, the texel it was stamped with (`r | g << 8 | b << 16 | a << 24`:
@@ -229,7 +230,7 @@ pub fn unpack_cell(c: [u32; 4]) -> ([u32; 3], u32, f32, bool, f32) {
 }
 
 /// How big a cell is drawn at `t` (seconds from the list's epoch), 0..1 about its centre:
-/// `plant.glsl`'s `plantScale`. Arriving from `time`, it grows over `grow_s`; leaving from
+/// `plant.wgsl`'s `plantScale`. Arriving from `time`, it grows over `grow_s`; leaving from
 /// `time`, it shrinks; both smoothstepped.
 pub fn cell_scale(t: f32, time: f32, dying: bool, grow_s: f32) -> f32 {
     let since = t - time;
@@ -273,7 +274,7 @@ pub fn tips_into(
     }));
 }
 
-/// The push block (`plant.glsl`'s `PlantPush`).
+/// The plant list's cell, plant, transition and dropped-cell counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlantStats {
     pub cells: usize,

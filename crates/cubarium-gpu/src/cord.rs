@@ -1,7 +1,7 @@
 //! **Drape cords** (DRAPE-CORD, `design/handoffs/drape-cord-2026-10-10.md`): a baked model's
 //! drape cell (the vaulttree's teal filaments, [`crate::voxel::ROLE_DRAPE`]) drawn as a thin
 //! cord through its front face instead of a whole cube. This is the CPU mirror of
-//! `shaders/drape_cord.glsl`, function for function, so the shader's rules are tested here.
+//! `shaders/drape_cord.wgsl`, function for function, so the shader's rules are tested here.
 //!
 //! - **One cord a column, joined.** The cord enters a cell at its top edge and leaves at its
 //!   bottom edge. Where it crosses a horizontal face is a hash of that face's position
@@ -376,7 +376,7 @@ const PHASE_SALT: i32 = 78;
 /// The salt of a join's hash.
 const JOIN_SALT: i32 = 77;
 
-/// `world.glsl`'s `cellHash`, bit for bit.
+/// `world.wgsl`'s `cellHash`, bit for bit.
 pub fn cell_hash(x: i32, y: i32, z: i32, salt: i32) -> u32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
         ^ (y as u32).wrapping_mul(0x85EB_CA77)

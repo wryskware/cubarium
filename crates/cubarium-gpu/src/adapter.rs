@@ -31,7 +31,7 @@
 //! | `Mask::{None, Axial, Strip, Radial}` | [`StampMask`] |
 //! | `Tone { colour, shade, mix }` | [`StampTone`] |
 //! | `opacity: f32` | [`Stamp::opacity`] |
-//! | `scale: f64` | the renderer's `S`; a stamp never carries its own |
+//! | `scale: f64` | the renderer's `S` times the per-stamp [`Stamp::scale`] multiplier |
 
 use crate::atlas::Atlas;
 use crate::scene::{

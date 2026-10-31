@@ -1,5 +1,5 @@
 //! The desktop window's present pass, offscreen: a world raster PNG drawn into a
-//! window-sized image through [`WindowFit`] and `present.frag`, exactly as the swapchain
+//! window-sized image through [`WindowFit`] and `present.wgsl`, exactly as the swapchain
 //! window draws it, and written out. With `--repeat N` it also times the pass.
 //!
 //! ```text

@@ -34,6 +34,8 @@
 //!    slot) is listed for **`waterExtra`** (indirect), which does every case. They write the
 //!    final colour, the centre colour with its water, the water's view depth and the surface
 //!    (the bloom's emitter light through the water; the wet flag).
+//!    With screen water configured, `waterScreen` replaces `waterShade` and `waterExtra`,
+//!    using the same tile list and rastered entries ([`super::super::render_core::screen_water`]).
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -128,9 +130,9 @@ const READ_PATIENCE: u32 = 240;
 #[derive(Clone)]
 pub(crate) struct WaterPipelines {
     build_layout: wgpu::BindGroupLayout,
-    /// The shades' group 2, one sample and multisampled: the every-pixel pass's (the list it
-    /// appends to, read-write) and the listed pixels' (the list read-only, beside its use as
-    /// the indirect arguments).
+    /// The shades' group 2, one sample and multisampled: the tile-listed shade's (the list it
+    /// appends to, read-write); the extra pass reads that list read-only, beside its use as
+    /// the indirect arguments.
     shade_layouts: [wgpu::BindGroupLayout; 2],
     extra_layouts: [wgpu::BindGroupLayout; 2],
     raster_layout: wgpu::BindGroupLayout,
@@ -138,8 +140,8 @@ pub(crate) struct WaterPipelines {
     raster_module: wgpu::ShaderModule,
     /// The build's four kernels: `waterPrep`, `waterCount`, `waterAlloc`, `waterEmit`.
     build: Option<[wgpu::ComputePipeline; 4]>,
-    /// The every-pixel shade and the listed pixels' (`waterShade`, `waterExtra`), one sample
-    /// and multisampled; W-TILES' tile pass before the shade (`waterTiles`).
+    /// The tile-listed shade (`waterShade`), one sample and multisampled; W-TILES' tile pass
+    /// before the shade (`waterTiles`).
     shades: [Option<wgpu::ComputePipeline>; 2],
     tiles: [Option<wgpu::ComputePipeline>; 2],
     extras: [Option<wgpu::ComputePipeline>; 2],
@@ -487,7 +489,7 @@ pub(crate) struct MeshInputs<'a> {
     pub floors: &'a wgpu::Buffer,
     pub floor_at: &'a wgpu::Buffer,
     /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
-    /// structures (one sample, multisampled: shade, extra) and their group 3.
+    /// structures (one sample, multisampled: shade, extra, screen) and their group 3.
     pub rt: Option<(&'a [WaterRtx; 2], &'a wgpu::BindGroup)>,
     /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
     /// groups that bind them.
