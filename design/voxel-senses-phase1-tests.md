@@ -4,6 +4,8 @@ last_reviewed: 2026-09-18
 decision_refs: []
 ---
 
+> Later: phase-one outcomes were recorded after this plan; see implementation-plan.md, “Voxel sensing phase one”.
+
 # Voxel senses — phase one testing, pilots, and outcomes
 
 Companion to the [implementation plan](voxel-senses-phase1-plan.md); return to

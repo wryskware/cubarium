@@ -114,7 +114,7 @@ disposable; source history belongs in Git.
 
 ## The Tachyon panel
 
-The world also runs as a shelf piece on the Tachyon's 1080×1920 panel.
+The repository retains support for a shelf piece on the Tachyon's 1080×1920 panel.
 [docs/tachyon.md](docs/tachyon.md) records the legacy installation: the privilege
 split between `cube-screen-shim` and `cubarium`, resume rules, the
 `CUBARIUM_EXTRA_ARGS` look knob, and the `ssh -L` tunnel for the loopback

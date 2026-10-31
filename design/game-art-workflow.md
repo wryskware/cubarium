@@ -4,6 +4,8 @@ last_reviewed: 2026-09-12
 decision_refs: []
 ---
 
+> Later: D-0005 selects Godot as the app shell and Rust as the world renderer; this flat-era sprite workflow is historical, see 0_Canon/DECISIONS.md.
+
 # Game-art workflow and the next visual slice
 
 Wrysk's current instruction is to approach Cubarium development like a video

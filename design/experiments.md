@@ -4,6 +4,8 @@ last_reviewed: 2026-09-11
 decision_refs: []
 ---
 
+> Later: E1–E3 evidence is recorded in implementation-plan.md; “None has run” below describes the original planning stage.
+
 # First experiments and their decision gates
 
 These are proposed protocols derived from E1–E9 in the
