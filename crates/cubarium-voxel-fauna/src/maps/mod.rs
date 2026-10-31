@@ -1,0 +1,80 @@
+//! **FAUNA-MAPS: shared maps behind the animals' searches** (`design/fauna-shared-maps-plan-2026-10-31.md`;
+//! Wrysk, 2026-10-31: "yeah definitely do the shared map fix").
+//!
+//! A map holds where things are in the world and what state they are in, never who is going
+//! where: no group blackboard. Each is built at a frozen point (the controller stage's
+//! [`warm`], before the parallel pass) and only read by the decisions after it, so a result does
+//! not depend on the thread count. Maps are derived caches: not saved, rebuilt after a load.
+//!
+//! Stage 1 (SEEDPORTER-FORAGE) is [`forage`], the where-is index of the seedporter's fruit,
+//! tree-check, roost and refuge searches (M1).
+
+pub(crate) mod forage;
+
+use serde::{Deserialize, Serialize};
+
+use cubarium_voxel::VoxelView;
+use cubarium_voxel_flora::FloraView;
+
+use crate::{FaunaCore, Founder};
+
+/// **The shared maps' knobs** (`fauna.maps.*`). Scheduling and cache shapes, not ecology: no
+/// number here changes what a body chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+// A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
+#[serde(default)]
+pub struct MapsConfig {
+    /// **M1, the forage index** on (FAUNA-MAPS stage 1): the glider searches read fruiting
+    /// stands, wall faces, climbable stands and roost ledges per block instead of scanning an x
+    /// strip of the world. Off, every search scans as before. The answers are the same either
+    /// way (the oracle rows `forage_*` check it). A switch: no registry row.
+    pub forage: bool,
+    /// The forage index's block side, metres, rounded to whole columns (at least one). 1 m:
+    /// eight columns at 0.125 m; a 16 m sight reads about 1,000 blocks.
+    pub forage_block_m: f64,
+    /// The forage index is rebuilt at least this often, seconds, whatever its keys say: the
+    /// safety net against a change no key saw. Its keys (the plants' crown generation, the
+    /// stand and face counts, the terrain version, the roost ledges' read) rebuild it on every
+    /// plant step, command and terrain edit. 10 s.
+    pub forage_safety_refresh_s: f64,
+}
+
+impl Default for MapsConfig {
+    fn default() -> MapsConfig {
+        MapsConfig { forage: true, forage_block_m: 1.0, forage_safety_refresh_s: 10.0 }
+    }
+}
+
+/// **The shared maps** (a resource on [`FaunaCore`]): derived, not saved.
+#[derive(Clone, Default)]
+pub(crate) struct Maps {
+    pub(crate) forage: forage::ForageIndex,
+}
+
+impl std::fmt::Debug for Maps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Maps").field("forage", &self.forage).finish()
+    }
+}
+
+/// **Bring the maps up for this stage** (from `step::controllers::warm`, after the roost
+/// ledges): the forage index when a glider is due (`seen`, by founder index) and the index is
+/// on. Everything it reads is the frozen layer's and the stage's views.
+pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, seen: &[bool]) {
+    let cfg = fauna.config.maps;
+    if !cfg.forage {
+        return;
+    }
+    let glider_due = Founder::ALL.iter().any(|&f| seen[f.index()] && fauna.config.founder(f).glider.is_some());
+    if !glider_due {
+        return;
+    }
+    let climb_min = forage::climb_min(&fauna.config);
+    let tick = fauna.tick;
+    let current = crate::step::ledges_current(fauna).is_some();
+    let ledges = match &fauna.ledges {
+        (Some(t), list) if current => Some((*t, list.as_slice())),
+        _ => None,
+    };
+    fauna.maps.forage.refresh(view, fv, &cfg, climb_min, tick, ledges);
+}

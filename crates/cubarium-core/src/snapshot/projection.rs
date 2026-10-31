@@ -1,6 +1,6 @@
-//! The `CubeProjection`: the one comparison that can cross the schema 16 → 17 break.
+//! The `CubeProjection`: the one comparison that can cross the schema 16/17 → 18 break.
 //!
-//! `design/flat-world-plan-2026-09-16.md` §4. Schema 17 **refuses** a schema 16 snapshot by
+//! `design/flat-world-plan-2026-09-16.md` §4. Schema 18 **refuses** schema 16 and 17 snapshots by
 //! design, and `ecology_hash` hashes the config, so neither can carry the claim that a cube
 //! world's behaviour is unchanged by the ring work. The projection can, because it is
 //! defined as **[`crate::world::WorldState`] verbatim with exactly one substitution**:
@@ -13,7 +13,7 @@
 //! whatever it forgot; this drops three named fields and nothing else.
 //!
 //! The three excluded fields are asserted **separately and explicitly** by the comparator
-//! (the fixture must report schema 16 / config 8, this build schema 17 / config 9), so a
+//! (the fixture must report schema 16 or 17 / config 8, this build schema 18 / config 9), so a
 //! silent version change and a silent world change cannot cancel or mask each other.
 
 use serde::{Deserialize, Serialize};

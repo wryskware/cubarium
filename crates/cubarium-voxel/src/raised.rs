@@ -293,7 +293,7 @@ pub(crate) fn fill(world: &mut World, budget: f64) -> f64 {
                 let share = (rest / room).min(1.0);
                 for &i in &cells[k..end] {
                     let add = (1.0 - world.free[i]).max(0.0) * share;
-                    world.free[i] += add;
+                    world.free.set(i, world.free[i] + add);
                     placed += add * vol;
                 }
                 rest -= room * share;

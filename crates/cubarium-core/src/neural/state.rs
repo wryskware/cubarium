@@ -2,10 +2,10 @@
 //!
 //! `WorldState` gains one **appended** field, [`NeuralState`], in the same style as care,
 //! hunters, quiet, dormancy and encounters. An animal is neural **iff** the table holds an
-//! entry for its full `OrganismId`; there is no flag on the organism. Decoding an older
-//! schema yields an empty extension, so every existing world loads with every organism
-//! legacy-controlled, byte for byte the current tick. Migration of a legacy world is an
-//! explicit development action that inserts entries; loading never does it.
+//! entry for its full `OrganismId`; there is no flag on the organism. The former schema
+//! migrations yielded an empty extension; the current snapshot reader refuses older
+//! schemas. Converting a legacy-controlled animal is an explicit development action
+//! that inserts an entry; loading never does it.
 
 use serde::{Deserialize, Serialize};
 

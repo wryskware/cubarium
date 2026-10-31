@@ -1,6 +1,6 @@
 //! `[plants]`: how plants move when the GPU renderer draws them as models
 //! (`[figures] plants = "models"`, `cubarium_gpu::plants`). Presentation only: nothing here
-//! reaches the simulation, and with `plants = "stamped"` (the default) none of it is read
+//! reaches the simulation, and with `plants = "stamped"` (instead of the config's default models) none of it is read
 //! but `turn`.
 //!
 //! - **Sway**: each plant's top moves sideways in a shared, travelling, gusty breeze

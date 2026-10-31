@@ -26,7 +26,7 @@ fn main() -> Result<(), String> {
     })?;
     let mut config = p.world;
     config.seed = num("seed=", 1)?;
-    // The B arm sleeps whatever the config ships (sleep ships off): the config gives the
+    // The B arm sleeps whatever the config ships: the config gives the
     // sleep knobs, the pair decides who sleeps.
     let on = cubarium_voxel::WaterSleep { enabled: true, ..config.water_sleep };
     let off = cubarium_voxel::WaterSleep { enabled: false, ..on };

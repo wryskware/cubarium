@@ -4,6 +4,8 @@ last_reviewed: 2026-09-11
 decision_refs: []
 ---
 
+> Later: this flat-world proposal predates the 20 Hz voxel sim and Godot app with the Rust renderer; see ../README.md.
+
 # Runtime architecture
 
 Prefer Rust, a deterministic CPU simulation, and a CPU pixel renderer. This fits

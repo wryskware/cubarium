@@ -1981,3 +1981,28 @@ fn a_grown_world_cache_loads_as_a_save_and_is_never_written() {
     drop(session);
     assert_eq!(tree_bytes(&scratch.0.join("grown")), before, "loading wrote nothing into the cache");
 }
+
+/// RB-FEED: a session made the way the Godot app makes one (`feed: false`) does no feed
+/// work while it ticks; a `subscribe_view` on the running world brings a whole view.
+#[test]
+fn an_app_session_builds_no_feed_until_a_view_subscribes() {
+    let scratch = Scratch::new("feed-sub");
+    let s = spec(&scratch.0, 5);
+    let prepared = prepare_new(&s.sim_params().unwrap(), &s).expect("a tiny world founds");
+    let session = Session::new(SessionOptions { feed: false, ..options() });
+    session.install(prepared);
+    let st = wait(&session, "the world is installed", |st| st.running && st.generation == 1);
+    let t0 = st.tick;
+    let st = wait(&session, "the world ticks", |st| st.tick >= t0 + 10);
+    assert_eq!(st.feed_updates, 0, "no feed update while ticking unsubscribed");
+    let v = take_current(&session);
+    assert!(v.chunks.is_empty() && v.frame.is_none(), "no chunks or frame unsubscribed");
+
+    session.subscribe_view();
+    let taken = take_until(&session, "a whole view after subscribing", |t| t.iter().any(|v| v.full && !v.chunks.is_empty()));
+    let whole = taken.iter().find(|v| v.full && !v.chunks.is_empty()).unwrap();
+    let [cx, cy, cz] = whole.chunk_dims;
+    assert_eq!(whole.chunks.len() as u32, cx * cy * cz, "every chunk in the first subscribed view");
+    assert!(whole.frame.is_some(), "the frame comes with it");
+    assert!(session.status().feed_updates >= 1);
+}

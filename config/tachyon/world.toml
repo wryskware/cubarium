@@ -25,7 +25,7 @@ world_scale = 2.0
 #
 # `founders.count` is ignored whenever `kinds` is non-empty, so the density call
 # has to be spent kind by kind. Each kind below is `FounderKind::defaults()`
-# (crates/cubarium-core/src/config.rs:519) transcribed field for field with only
+# (crates/cubarium-core/src/config.rs:537) transcribed field for field with only
 # `count` changed, scaled by 67/24 = 2.7917 and rounded:
 #
 #     burrower  4 -> 11      glider   5 -> 14

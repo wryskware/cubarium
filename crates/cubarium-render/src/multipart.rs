@@ -11,7 +11,7 @@
 //! at the open rim, folding a claw back onto the body. Instead (Astra,
 //! `design/7_Research/astra-lanternjaw-production-plan-2026-09-13.md`) the rig makes **one**
 //! `unfold_pixels` query from the root with a conservative radius — the surface's own
-//! `MAX_LOCAL_RADIUS` of 32 is the legal bound for a query; nine is the per-sprite material
+//! `Topology::max_local_radius()` is the legal bound for a query (32 on the cube); nine is the per-sprite material
 //! budget — and samples every part in that one chart image. Every physical pixel then has one
 //! owner and one body coordinate, joints share it, the open rim simply has no pixels past it,
 //! and a top vertex shows the same single localized cut any stamp shows there.
@@ -135,7 +135,7 @@ fn state_weight(w: f32) -> f32 {
 ///   or not positive, or when the radius is 0.
 /// * The query is `unfold_pixels(canvas.topology(), root, `[`rig_radius`]`, scratch)`. A [`rig_radius`] that is
 ///   not finite (a participating part with a non-finite offset) or exceeds
-///   `MAX_LOCAL_RADIUS` is a rig **configuration error** and **panics in every build**,
+///   `canvas.topology().max_local_radius()` is a rig **configuration error** and **panics in every build**,
 ///   exactly as `unfold_pixels` rejects an illegal radius: silently clamping it would drop
 ///   visible material instead of reporting a broken rig. A rig's own tests bound its radius,
 ///   and a state at weight 0 neither enlarges the query nor can fail this validation.
@@ -202,7 +202,7 @@ pub fn stamp_rig(
 ///   geometrically honest, though far too faint to see on an LED;
 /// * the query radius is [`rig_radius`]` · scale`, plus [`SUPERSAMPLE_REACH`] (the radial
 ///   corner reach of a box sample, `1/√2`) when box-filtered, validated against
-///   `MAX_LOCAL_RADIUS` after scaling;
+///   `canvas.topology().max_local_radius()` after scaling;
 /// * the work is bounded: `scale` must be at least [`MIN_RIG_SCALE`] (`1 / MAX_GRID`, so at
 ///   most `MAX_GRID²` samples per pixel); a smaller scale is a configuration error that panics
 ///   before any sampling.
@@ -230,7 +230,7 @@ pub fn stamp_rig_scaled(
 /// [`stamp_rig`] with an explicit query radius in place of [`rig_radius`]. Test support only:
 /// it lets an acceptance sweep draw the same rig at its own radius and at a deliberately
 /// larger legal one and assert the images are identical — that is, that the rig's query lost
-/// no support. Panics past `MAX_LOCAL_RADIUS` exactly as `unfold_pixels` does.
+/// no support. Panics past the topology's `max_local_radius()` exactly as `unfold_pixels` does.
 #[doc(hidden)]
 pub fn stamp_rig_with_radius(
     canvas: &mut Canvas,

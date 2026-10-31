@@ -1,6 +1,12 @@
 # Cubarium on the Tachyon
 
-The shelf piece: power the board and, with no hands on it, the panel shows the
+This page records the legacy panel installation and its dated measurements. The
+current wgpu panel path copies completed readback into DRM buffers before the shim
+handoff; it no longer exports the renderer's Vulkan image directly as a dma-buf.
+Physical panel output after that migration is unverified in the
+[renderer record](../design/handoffs/wgpu-renderer-2026-10-11.md).
+
+Intended shelf-piece behavior: power the board and, with no hands on it, the panel shows the
 live ring world within a minute of the kernel, and it is the *same* world it
 was showing before the power went out.
 
@@ -326,7 +332,8 @@ run and are not comparable.
 
 ## Voxel world on the panel (VR-2, 2026-09-21)
 
-`cubarium voxel` running as the system service into `cube-screen-shim`'s dma-buf socket.
+The September VR-2 build ran `cubarium voxel` as the system service into
+`cube-screen-shim`'s dma-buf socket; the measurements below predate the wgpu migration.
 
 ### Geometry and panel fit
 

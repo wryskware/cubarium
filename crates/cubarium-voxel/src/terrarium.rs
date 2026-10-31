@@ -4410,7 +4410,7 @@ mod creek_tests {
                     for y in 0..h {
                         let i = c.index(x, y, z);
                         sunk += world.free[i] * c.voxel_volume();
-                        world.free[i] = 0.0;
+                        world.free.set(i, 0.0);
                     }
                 }
             }
@@ -4639,7 +4639,7 @@ mod creek_tests {
                 for y in 0..c.height {
                     let i = c.index(x as i64, y, z);
                     if tick >= ticks - 100 && x >= 14 { spilled += w.free[i] * c.voxel_volume(); }
-                    w.free[i] = 0.0;
+                    w.free.set(i, 0.0);
                 }
             }
             w.rebuild_active_sets();
@@ -4710,7 +4710,7 @@ mod creek_tests {
                     for y in 0..h {
                         let i = c.index(x, y, z);
                         if tick >= ticks - 100 { sunk += world.free[i] * c.voxel_volume(); }
-                        world.free[i] = 0.0;
+                        world.free.set(i, 0.0);
                     }
                 }
             }
@@ -4829,7 +4829,7 @@ mod creek_tests {
             world.step_with(1);
             for z in 0..=2 {
                 for x in 0..w as i64 {
-                    for y in 0..h { world.free[c.index(x, y, z)] = 0.0; }
+                    for y in 0..h { world.free.set(c.index(x, y, z), 0.0); }
                 }
             }
             world.rebuild_active_sets();
@@ -5195,7 +5195,7 @@ mod creek_tests {
                         for y in 0..c.height {
                             let i = c.index(x, y, z);
                             if tick >= ticks - 100 && own { spilled += w.free[i] * c.voxel_volume(); }
-                            w.free[i] = 0.0;
+                            w.free.set(i, 0.0);
                         }
                     }
                 }

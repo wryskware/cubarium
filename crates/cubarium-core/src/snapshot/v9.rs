@@ -6,14 +6,11 @@
 //! fields in this order, so editing it silently misreads every live snapshot the accounting
 //! builds wrote.
 //!
-//! It has the same two jobs [`super::v7`] and [`super::v8`] have:
-//!
-//! 1. [`decode_snapshot`](super::decode_snapshot) reads a schema 9 payload into it and
-//!    converts to the current [`WorldState`] with `hunters = HunterState::default()` — an
-//!    empty, inert extension. Migration never introduces a predator.
-//! 2. [`project`] goes the other way, dropping only `hunters`, so a world migrated from
-//!    schema 9 and stepped forward with no hunters re-encodes to exactly the bytes the
-//!    pre-hunter build would have written: care, and the signed energy corrections, included.
+//! [`project`] retains the pre-hunter outer field list for projection checks,
+//! dropping all later extensions. It reuses the live config and other nested types,
+//! except the frozen care shape. Nonstandard active care doses and enabled or pending
+//! quiet pauses do not project. [`decode_snapshot`](super::decode_snapshot) refuses
+//! schema 9; it no longer migrates this mirror.
 
 use serde::{Deserialize, Serialize};
 
@@ -60,8 +57,9 @@ pub struct WorldStateV9 {
     pub energy_correction: EnergyCorrection,
 }
 
-/// The schema 9 projection of a current state: every field but `hunters` — or `None` when the
-/// active shower carries a nonstandard dose this shape cannot represent.
+/// The schema 9 outer fields of a current state, omitting every later extension — or
+/// `None` for enabled or pending quiet pauses or a nonstandard active shower dose.
+/// The config and other non-care nested types stay live.
 pub fn project(state: &WorldState) -> Option<WorldStateV9> {
     // An enabled ordinary quiet policy, or a held pause, has no image in a shape that predates
     // the extension: dropping a live timer would make two behaviourally different worlds compare

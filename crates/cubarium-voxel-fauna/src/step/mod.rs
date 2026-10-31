@@ -2,14 +2,14 @@
 //!
 //! # Order within a tick, in one place
 //!
-//! 1. **Terrain.** An animal whose support face is no longer a support face — buried, dug
-//!    out, turned to air — leaves the world, booked `removed_*_out`. It does not fall and
-//!    it does not die: there is no corpse.
+//! 1. **Terrain.** An animal whose support was dug away falls to support below in its
+//!    column; walkers take the drop's wound, perched flyers enter falling flight. A body
+//!    still unsupported or buried leaves the world, booked `removed_*_out`, without a corpse.
 //! 2. **Maintenance.** `maintenance_per_s · body · dt` of organic matter is respired from
-//!    the reserve, and from the body once the reserve is empty (dieback). The energy in it
-//!    leaves as heat at the animal's own current density; the mineral it held is **shed
-//!    to the gut** by the same fraction, and every `GUT_VOID_S` the gut is voided onto
-//!    the ground as litter (dung). Ages
+//!    fuel, then reserve, then body (dieback). The energy in it leaves as heat at each
+//!    stock's density; tissue mineral is **shed to the gut** by the same fraction. Every
+//!    `LifeConfig::gut_void_s` the gut is voided as litter (dung), or held in a bowel by a
+//!    lineage with one. Ages
 //!    advance here, so `age_ticks` is the number of maintenance payments it has made.
 //!    A parasite rider then **takes** from its host (`parasite_take_body_per_day` × its
 //!    own body per ecological day, at most what the host bears, by the same pro-rata rule).
@@ -24,14 +24,14 @@
 //!    prior-interval feedback is consumed into the observation, its controller (a
 //!    diagnostic heuristic or a GRU — interchangeable behind [`crate::Controller`]) is
 //!    driven, and the resolved, deadbanded actions are **held** until the next sampling.
-//! 5. **Act**, in id order: resolve each founder's held actions — the motor budget is
-//!    paid on the requested equivalent displacement, the pose sweeps in bounded
-//!    sub-steps, and on the due tick one local bite is attempted through the plant
-//!    layer's real transfers — then record the interval's motion and intake feedback. A
-//!    body with no lineage rests. Every bite is **sated**: it
-//!    asks in proportion to hunger, takes `E / (E + K)` of that from food holding `E`,
-//!    and never more than the reserve's room after yield, so a full animal takes nothing
-//!    and nothing eaten is respired as surplus. A rider does none of this: after the act
+//! 5. **Act**, parallel motion then serial feeding in id order: resolve each founder's
+//!    held actions — the motor budget is paid on the requested equivalent displacement,
+//!    the pose sweeps in bounded sub-steps, and on the due tick one local bite is attempted
+//!    through the plant layer's real transfers — then record the interval's feedback. A
+//!    glider's whole act runs in the serial pass. A body with no lineage rests. Every bite
+//!    is **sated**: it asks at the held feeding effort, takes `E / (E + K)` of that from food
+//!    holding `E`, and is bounded by the stomach's room. Food enters the stomach raw;
+//!    later digestion stores tissue and fuel, egests the unabsorbed share and respires overflow. A rider does none of this: after the act
 //!    it is **carried** to its host's face and pose.
 //! 6. **Reproduction.** A clutch whose face is gone or drowned goes to carrion; every
 //!    body's surplus counter and refractory move; a gestating frondgrazer pays its
@@ -57,8 +57,8 @@
 //! Every choice that could depend on iteration order is made from a **keyed splitmix64
 //! stream** — the flora layer's own, key `(domain, world seed, animal id, tick)` — so the
 //! same world, the same animal and the same tick always break a tie the same way, and
-//! nothing about storage order can reach the result. Animals are held in id order and
-//! every pass walks them in it.
+//! nothing about storage order can reach the result. The frozen roster is in id order;
+//! parallel passes emit shared writes that are applied in id order.
 
 use cubarium_voxel::{DT, VoxelView, World};
 use cubarium_voxel_flora::{DepositKind, Flora, Site, Taken};
@@ -89,10 +89,9 @@ mod snail_stuck_tests;
 #[path = "../ecs_life_tests.rs"]
 mod ecs_life_tests;
 
-/// What a respiration is for, as [`FaunaLedger`](crate::FaunaLedger) books it. The four
-/// split counters sum to `respired_out` to the bit — every booking adds the same addend
-/// to the total and to one split at the same point — so a driver can read the episode's
-/// upkeep, motor, digestion and failed-gestation charges apart without a second ledger.
+/// What a respiration is for, as [`FaunaLedger`](crate::FaunaLedger) books it. Upkeep,
+/// motor, digestion, failed gestation, hunts and healing each have a split counter;
+/// provisioning loss is included only in `respired_out` and its provisioning readouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Respiration {
     /// Basal upkeep, every animal.
@@ -100,10 +99,9 @@ enum Respiration {
     /// The founder's paid motion, `motor_respiration_per_s` scaled by the requested
     /// equivalent displacement.
     Motor,
-    /// Digestion: the absorbed share of a bite its mineral cannot fund (the undigested
-    /// share is egested to the gut, not respired). Anything assimilated that the reserve
-    /// could not hold would be booked here too, but the sated bite never takes
-    /// more than the room after yield, so that share is zero by construction.
+    /// Digestion: absorbed matter that overflows the reserve, or that mineral cannot
+    /// fund as tissue and the fuel store cannot hold. The undigested share is egested
+    /// to the gut, not respired.
     Digestion,
     /// An interrupted gestation: the loss fraction of an escrow whose parent could not
     /// pay the next instalment, or died carrying it.
@@ -176,7 +174,7 @@ mod glider;
 pub(crate) mod places;
 #[cfg(test)]
 pub(crate) use glider::{better_roost, safe_crown, Roost};
-pub(crate) use glider::{ledges_of, ledges_current, off_graph_exit_own};
+pub(crate) use glider::{ledges_of, ledges_current, ledges_fresh, ledges_pick, off_graph_exit_own};
 #[cfg(test)]
 pub(crate) use glider::fruit_candidates;
 pub(crate) use glider::{on_ledge_top, refuge_height_m, OffGraph, glider_fruit_in_reach, glider_larva_in_reach, hand_picker, leafy_vine_in_reach};

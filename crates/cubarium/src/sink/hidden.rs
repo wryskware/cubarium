@@ -1,15 +1,15 @@
 //! Agent runs never put a window on Wrysk's screen (`AGENTS.md`, "Windows").
 //!
 //! A window-opening sink calls [`window_allowed`] before it maps anything. Under an agent
-//! the window is refused unless `scripts/hidden.sh` launched this process: that script has
-//! Hyprland start it with a per-process rule that puts every window it maps on the hidden
-//! `special:agents` workspace from its first frame. Title and class rules can't do it —
-//! minifb maps its window before it sets a title and sets no app id — so a flag the agent
+//! the window is refused unless `scripts/hidden.sh` launched this process: that script uses an
+//! isolated Xvfb display by default. With `--hyprland`, a launch rule hides the first
+//! window on `special:agents` and a watchdog moves later windows there. Title and class
+//! rules can't do it — minifb maps its window before it sets a title and sets no app id — so a flag the agent
 //! forgets, or a direct run of the binary, has to fail loudly instead of popping up.
 
 use anyhow::{bail, Result};
 
-/// Set by `scripts/hidden.sh` in the process it launches onto `special:agents`.
+/// Set by `scripts/hidden.sh` in the process it launches on Xvfb or `special:agents`.
 const HIDDEN_LAUNCH: &str = "CUBARIUM_HIDDEN_LAUNCH";
 
 /// `0` lets a person who runs the binary from an agent's shell (`!` in Claude Code) have a

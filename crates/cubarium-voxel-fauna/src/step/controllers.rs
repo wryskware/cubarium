@@ -48,8 +48,8 @@ pub(super) struct Sensed {
 /// is the frozen copy both passes read. The observe pass runs over the due bodies' minds in
 /// their [`crate::ecs::Brain`]s (moved in from the controller table and back after, in id
 /// order); the write side runs over the due bodies' own `Body` components
-/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]: those bodies scattered from
-/// and gathered back into the roster), then applies, in a lane over the components (ECS-S8a)
+/// ([`crate::own::Own::over`], [`crate::ecs::Bodies::each_lent`]), then applies, in a lane
+/// over the components (ECS-S8a)
 /// and in id order, every decision's side entries, then its claims (by `(id, sequence)`), then
 /// the bailed bodies' serial redo.
 #[allow(clippy::too_many_arguments)]
@@ -337,6 +337,14 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }) {
         fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
     }
+    // FAUNA-MAPS stage 1: the carcass faces a catching body's meal step reads (`hunt::catch_step`),
+    // the list its first live reader would have made this tick.
+    if Founder::ALL.iter().any(|&f| {
+        let p = fauna.config.founder(f);
+        seen[f.index()] && p.catch_bellwings && fauna.config.hunt.meal_first && p.diet.foods().any(|d| d == crate::Food::Carrion)
+    }) {
+        let _ = fauna.carcass_sites(fv);
+    }
     for f in Founder::ALL {
         if !seen[f.index()] {
             continue;
@@ -349,6 +357,8 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
             let _ = ledges_of(fauna, view, fv);
         }
     }
+    // FAUNA-MAPS: the forage index over the plants and ledges just warmed.
+    crate::maps::warm(fauna, view, fv, &seen);
 }
 
 /// **One due body's write side** (step 3's reflexes and held actions), on `fauna`'s base:
@@ -670,7 +680,9 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         && founder == crate::Founder::Seedporter
         && (!sky.clock_on || sky.daylight >= fauna.config.life.day_line)
     {
-        if let Some(go) = timed!(Catch, fauna.with_live(|f| crate::hunt::catch_step(f, i, view, &fv)).flatten()) {
+        // FAUNA-MAPS stage 1: decided on the frozen view (its writes its own and claims), not
+        // through the live layer, which bailed every seedporter to the serial lane.
+        if let Some(go) = timed!(Catch, crate::hunt::catch_step(fauna, i, view, &fv)) {
             actions = go;
             lure = 0.0;
         }

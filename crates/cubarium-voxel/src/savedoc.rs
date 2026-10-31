@@ -1,8 +1,9 @@
 //! **Configs as named-field documents in saves** (SAVE-EXTENSIBLE, Wrysk 2026-10-08: "we need
 //! to do a better job about changing save formats, or making them extensible").
 //!
-//! A saved layer is a positional state (postcard, versioned by the layer's `SCHEMA`) and,
-//! beside it, its config as a self-describing document with every field named. The config is
+//! A saved layer has versioned state (postcard for the world, named MessagePack via
+//! [`crate::statecodec`] for plants and animals) and, beside it, its config as a
+//! self-describing document with every field named. The config is
 //! read back over the code defaults, the way the TOML loader reads a config file over them
 //! ([`crate::registry::Registry::apply_table`]):
 //!

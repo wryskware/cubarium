@@ -1,4 +1,4 @@
-//! The voxel ringworld core: a horizontally periodic strip of fixed-size voxels with
+//! The voxel world core: a ring or torus of fixed-size voxels with
 //! materials, free water, soil pore water (in buckets per soil run, [`soil`]) and an
 //! aquifer, stepped at a fixed rate.
 //!
@@ -6,7 +6,8 @@
 //! sends [`Command`]s, and reads [`World::view`]. Save/load is plain bytes.
 //!
 //! Coordinates: `x` along the strip (wraps), `y` up (0 is the solid foundation),
-//! `z` into the habitat (0 is the viewing plane, `depth-1` the back wall).
+//! `z` into the habitat (on a ring, 0 is the viewing plane and `depth-1` the back wall;
+//! on a torus, `z` wraps too).
 //! Index order is x fastest, then z, then y: see [`Config::index`].
 
 #![forbid(unsafe_code)]
@@ -104,6 +105,7 @@ pub mod soil;
 pub mod viability;
 pub mod walk;
 pub mod water;
+pub mod water_journal;
 pub mod weather;
 pub mod world;
 pub mod world_table;

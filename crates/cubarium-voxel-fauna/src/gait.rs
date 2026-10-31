@@ -9,8 +9,8 @@
 //! has rested back to `resume_fraction`, resting at `1 / recovery_s` a second off the
 //! sprint. A lineage with no sprint is held to its cruise whatever its forward asks.
 //!
-//! The sprint machinery is S2b's unmerged work (`sprint-wip.patch`), moved here out of
-//! `vigil` and used only for the Veilhound's rush and the seedporter's ground flight.
+//! The sprint machinery originated in S2b, moved here out of `vigil`, and is shared by
+//! every lineage with a sprint table.
 
 use serde::{Deserialize, Serialize};
 

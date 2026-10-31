@@ -159,6 +159,16 @@ def git(tree, *args):
                           stdin=subprocess.DEVNULL).stdout.strip()
 
 
+def full_commit(repo, commit):
+    """`commit` as its full sha when `repo` knows it, else unchanged (the checks below then fail
+    on it by name). A spec may name its commit by a short sha; every check here compares full
+    ones (`rev-parse HEAD`), so a short sha used to abort a ready slot as "not at" its own commit."""
+    try:
+        return git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}") or commit
+    except subprocess.CalledProcessError:
+        return commit
+
+
 def snapshot(args, tree):
     if tree.exists():
         return
@@ -677,6 +687,8 @@ def main():
         return run_with_tree_leases(trees, args.lease_tree, command)
     if not args.commit or not args.out:
         parser.error("building requires --commit and --out")
+    if args.repo:
+        args.commit = full_commit(args.repo, args.commit)
     use_slots = bool(args.slots and args.repo and not args.source_tar)
     if not use_slots and not args.trees:
         parser.error("give --slots with --repo, or --trees")

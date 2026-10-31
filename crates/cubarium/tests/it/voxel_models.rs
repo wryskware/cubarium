@@ -2,7 +2,7 @@
 //! presenter stamps in place of today's glyphs
 //! (`design/handoffs/voxel-organism-models-2026-09-23.md` §3 and §4).
 //!
-//! **Nothing here compiles until the API below exists.** It is the smallest API the
+//! **The API sketch below records the original test contract.** It is the smallest API the
 //! brief needs. The implementer matches it, or renames it here and keeps every
 //! assertion. Every model is built by hand in the test: small and exact, with no Blender
 //! and no baked asset file.

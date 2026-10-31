@@ -30,6 +30,8 @@ func _initialize() -> void:
 		quit(2)
 		return
 	session = ClassDB.instantiate("CubariumSession")
+	# It reports the view's chunks, so it asks for the view feed (RB-FEED).
+	session.subscribe_view()
 	var refused: String = session.generate_candidates(spec, 1)
 	if refused != "":
 		push_error("found_and_save: " + refused)

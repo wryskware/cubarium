@@ -46,8 +46,8 @@
 //! [`crate::SenseTable::kin_tracks`] of its own lineage, and a dependent young its mother
 //! besides (SP-FOLLOW, [`crate::nurse::weighs_as_mother`]).
 //!
-//! Every other lineage's record is filled by the **interim rules** its reflexes ran on before
-//! the senses pass ([`refresh`]), so it behaves as before until S2 and S3 turn its table on:
+//! The ripple-snail and colonist also have live tables. A lineage with its table off
+//! (the lanternjaw) uses the **interim rules** in [`refresh`]:
 //! - threats: the flee rule's — the nearest body that hunts it ([`crate::kind_of`]: moving,
 //!   or within 0.5 m) within `flee_sight_m`, ahead, on a ray of the predation occupancy;
 //! - prey: the lanternjaw patrol's — every body it takes ([`crate::is_prey_of`]) within its
@@ -745,8 +745,8 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
     }
 }
 
-/// **The core's remote pass** for the tick (module note): every awake, free body of a live
-/// lineage whose id falls on this tick of the stagger senses; the records are written in
+/// **The core's remote pass** for the tick (module note): every awake or lightly resting,
+/// free body of a live lineage whose id falls on this tick of the stagger senses; records are written in
 /// body order. (The records of the dead go at the barrier, with their entities: ECS-S7a.)
 pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
@@ -888,8 +888,8 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
 }
 
 /// The live tremor reading: footfall `mass × speed / d²` of every moving body on the ground
-/// within its `tremor_m`, split left and right of its heading (no ray: the reading runs at
-/// tick rate).
+/// within its `tremor_m`, split left and right of its heading (no ray: refreshed when
+/// requested at controller samples).
 pub(crate) fn tremor_reading(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, table: &SenseTable) -> [f64; 2] {
     let fauna = &fauna.see();
     let mut out = [0.0, 0.0];
@@ -1076,12 +1076,18 @@ fn interim_prey(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>
 
 /// **The funnel's approached stage**: hunter `a` sets out after prey `prey` (a pack target,
 /// a draw, a patrol's engage); counted once per episode ([`Percept::first`]).
-pub(crate) fn approach(fauna: &mut crate::live::Cx<'_>, hunter: u64, prey: u64) {
-    let Some(hf) = fauna.animal_by_id(hunter).and_then(|a| a.founder) else { return };
-    let Some(pf) = fauna.animal_by_id(prey).and_then(|a| a.founder) else { return };
-    let (now, window) = (fauna.tick, funnel_window(&fauna.config));
-    if fauna.side.percepts.entry(hunter).or_default().first(APPROACHED, prey, now, window) {
-        fauna.ledger_mut().funnel[hf.index()][pf.index()][APPROACHED] += 1;
+///
+/// On either base ([`crate::own::Rules`], FAUNA-MAPS stage 1): the hunter's own record is its
+/// write, the funnel's count a claim.
+pub(crate) fn approach<L: crate::own::Rules + ?Sized>(fauna: &mut L, hunter: u64, prey: u64) {
+    let (hf, pf, now, window) = {
+        let layer = fauna.layer();
+        let Some(hf) = layer.animal_by_id(hunter).and_then(|a| a.founder) else { return };
+        let Some(pf) = layer.animal_by_id(prey).and_then(|a| a.founder) else { return };
+        (hf, pf, layer.tick, funnel_window(&layer.config))
+    };
+    if fauna.percept_mut(hunter).first(APPROACHED, prey, now, window) {
+        fauna.defer(move |f| f.ledger_mut().funnel[hf.index()][pf.index()][APPROACHED] += 1);
     }
 }
 

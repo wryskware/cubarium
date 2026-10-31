@@ -35,7 +35,7 @@ pub struct ParticleConfig {
 }
 impl ParticleConfig {
     /// The renderer's knobs for these switches: the pass on with `on`, each kind drawn with its
-    /// switch (every one off by default), the budget, the soft depth and the radius cap.
+    /// switch (puff, swarm and trail on by default; mist and mote off), the budget, the soft depth and the radius cap.
     pub fn look(&self) -> cubarium_gpu::wgpu_backend::render_core::particles::ParticleLook {
         use cubarium_gpu::wgpu_backend::render_core::particles::{ParticleLook, kind_index};
         let mut look = ParticleLook {

@@ -7,10 +7,10 @@
 //! gap: one deterministic founder habitat built entirely out of the flora and fauna
 //! crates' own commands, with no model rule changed and no new mechanic.
 //!
-//! Since the live-founders package the animals it places are the two **sensed founder
-//! lineages** — `Founder::Blind` (littershredder) and `Founder::Browser` (frondgrazer
-//! founder) — introduced hungry through `Command::IntroduceFounder` with their own
-//! observation-only heuristics installed. The legacy `Species::Frondgrazer` animal is
+//! Since the live-founders package it places the configured **sensed founder lineages**,
+//! including `Founder::Blind` (littershredder) and `Founder::Browser` (frondgrazer founder),
+//! through each lineage's founding path, with [`founder_arrival`] stores for bodies and
+//! their own observation-only heuristics installed. The legacy `Species::Frondgrazer` animal is
 //! still in the fauna crate and still reachable from the `g` stdin line; this seeder
 //! stopped placing it. Those heuristics are also the ambient run's default; only an
 //! explicitly supplied policy replaces a lineage's controllers.
@@ -282,7 +282,7 @@ pub(crate) fn fill_verdict(
 }
 
 impl Acceptance {
-    /// The lower of the two lineages' ratios: what "best of a bad lot" ranks on.
+    /// The lowest lineage ratio: what "best of a bad lot" ranks on.
     pub fn worse_ratio(&self) -> f64 {
         self.lineages
             .iter()
@@ -1322,7 +1322,7 @@ pub(crate) fn seed_pre_rolled_reserved(
         seeded.film_sites = flora.seed_film(world);
     }
 
-    // The two **sensed founder lineages**, which is what walks this habitat now. Both
+    // The **sensed founder lineages**, which is what walks this habitat now. Bodies
     // arrive grown and full ([`founder_arrival`]): a full reserve, and a body's
     // worth of buffer to find food with at the shipped mass.
     // The seeder installs each lineage's own observation-only heuristic through the

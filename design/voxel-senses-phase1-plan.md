@@ -4,6 +4,8 @@ last_reviewed: 2026-09-18
 decision_refs: []
 ---
 
+> Later: phase one was implemented in `35b1835` and `1258acc`; this is the original execution plan, see implementation-plan.md.
+
 # Voxel senses — phase one implementation plan
 
 Start from [voxel-senses.md](voxel-senses.md). This is the completed planning

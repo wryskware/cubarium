@@ -6,7 +6,9 @@ decision_refs: []
 
 # The whole-web model
 
-**Status:** plan, with the work under way. Not canon.
+**Status:** implemented model, with validation and remaining limits recorded in
+[fauna](fauna.md) and [flora](flora.md). The validation results describe their
+recorded sim versions; they do not establish calibration against every later change. Not canon.
 
 ## Why
 

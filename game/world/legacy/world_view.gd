@@ -182,17 +182,25 @@ func _ready() -> void:
 func attach(p_session) -> void:
 	if p_session != _source:
 		_forget()
+	if p_session != session:
+		_unsubscribe()
+		# The session builds the view feed only for a subscriber (RB-FEED); a new
+		# subscription makes the next take a full view.
+		if p_session != null and p_session.has_method("subscribe_view"):
+			p_session.subscribe_view()
 	session = p_session
 	_source = p_session
 
 
 ## Stop taking from the session. What is drawn stays.
 func detach() -> void:
+	_unsubscribe()
 	session = null
 
 
 ## Draw one whole static view (a candidate's `candidate_view(i)`).
 func show_view(view: Dictionary) -> void:
+	_unsubscribe()
 	session = null
 	_source = null
 	_forget()
@@ -557,3 +565,13 @@ func _hover(p: Vector2) -> void:
 	if id != hovered:
 		hovered = id
 		animal_hovered.emit(id)
+
+
+func _unsubscribe() -> void:
+	if session != null and session.has_method("unsubscribe_view"):
+		session.unsubscribe_view()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_unsubscribe()
