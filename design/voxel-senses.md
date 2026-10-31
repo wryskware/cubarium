@@ -4,6 +4,8 @@ last_reviewed: 2026-09-18
 decision_refs: []
 ---
 
+> Later: sensing phases one and two were implemented; the phase-one dispatch below is historical, see ../README.md.
+
 # Voxel senses: primitives, bodies, and training arenas
 
 **Orchestrator entry point — planning complete for phase one.** Wrysk requested

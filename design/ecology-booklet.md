@@ -4,6 +4,8 @@ last_reviewed: 2026-09-28
 decision_refs: []
 ---
 
+> Later: this guide describes `3ccc6daf`; current water defaults, stores and tick behavior are summarized in water.md and ../README.md.
+
 # A field guide to the Cubarium voxel ecology
 
 Every living thing in the voxel world as the code builds it at `3ccc6daf`, plus the ones

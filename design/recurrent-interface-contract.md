@@ -4,6 +4,8 @@ last_reviewed: 2026-09-14
 decision_refs: []
 ---
 
+> Later: voxel sensing and policy training now exist; this remains the earlier flat-world interface proposal, see ../README.md.
+
 # Recurrent sensory/action contract (proposed v1)
 
 Fable's R0c deliverable under the [dispatch](handoffs/post-fable-dispatch-2026-09-14.md)

@@ -5,6 +5,8 @@ last_reviewed: 2026-09-22
 decision_refs: []
 ---
 
+> Later: films retain 2–4 mm, virtual pipes are implemented and sleeping water is enabled by default; see ../water.md.
+
 # Voxel water algorithms: findings and next experiments
 
 Wrysk requested a comparison with game implementations and the literature,
