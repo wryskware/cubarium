@@ -830,6 +830,10 @@ pub mod oracle {
         ForageFruit => "forage_fruit",
         ForageCheck => "forage_check",
         ForageRoost => "forage_roost",
+        // FAUNA-MAPS-3: a lineage's wade mask kept between water reads (M3, approximate by
+        // design: up to `route_water_every_s` plus a tick a lineage old) against a fresh read
+        // and resolve; a difference is a mask a fresh read would change.
+        WadeMaskAge => "wade_mask_age",
     }
 
     impl Check {

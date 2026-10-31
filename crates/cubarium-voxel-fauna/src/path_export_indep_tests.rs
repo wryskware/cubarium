@@ -65,6 +65,9 @@ fn config() -> FaunaConfig {
     for f in Founder::ALL {
         c.founders[f.index()].active = Activity::Always;
     }
+    // Every tick, as before FAUNA-MAPS M3: these checks hold the kept graph to a fresh build at
+    // every read; the clock's staleness has its own tests (`route_water_clock_tests`).
+    c.teachers.route_water_every_s = 0.0;
     c
 }
 

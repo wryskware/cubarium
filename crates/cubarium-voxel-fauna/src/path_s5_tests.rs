@@ -409,7 +409,10 @@ fn floods_read_through_routes_keep_the_fields_whose_chunks_hold() {
     let pits = [(40..48, 8..16), (66..70, 34..38), (20..28, 22..30)];
     let mut world = ground(w, d, 12, |x, z| if pits.iter().any(|r| in_rect(x, z, r)) { 1 } else { 5 });
     assert_eq!([chunk(w, 40, 8), chunk(w, 66, 34), chunk(w, 20, 22)], [1, 5, 0], "fixture: the pits' chunks");
-    let c = FaunaConfig::default();
+    let mut c = FaunaConfig::default();
+    // Every tick, as before FAUNA-MAPS M3: these checks hold the kept graph to a fresh build at
+    // every read; the clock's staleness has its own tests (`route_water_clock_tests`).
+    c.teachers.route_water_every_s = 0.0;
     assert!(wade_of(&c, VH) < 0.45, "fixture: 0.5 m of water is deeper than the Veilhound wades");
     let mut fauna = Fauna::new(c);
     world.step_with(1);
@@ -530,7 +533,10 @@ fn a_field_two_numberings_old_is_searched_again() {
 fn a_flip_after_a_dig_still_renumbers_a_field() {
     let pit = (40..48, 8..16);
     let mut world = terrace_world(Some(pit.clone()));
-    let c = FaunaConfig::default();
+    let mut c = FaunaConfig::default();
+    // Every tick, as before FAUNA-MAPS M3: these checks hold the kept graph to a fresh build at
+    // every read; the clock's staleness has its own tests (`route_water_clock_tests`).
+    c.teachers.route_water_every_s = 0.0;
     assert!(wade_of(&c, VH) < 0.45, "fixture: 0.5 m of water is deeper than the Veilhound wades");
     let mut fauna = Fauna::new(c);
     world.step_with(1);

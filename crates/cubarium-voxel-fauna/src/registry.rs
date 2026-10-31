@@ -1126,6 +1126,7 @@ fn knob_rows() -> Vec<Row> {
         t("press_replan_s", "s", nonneg, "a refused reflex walk, stalled fruit approach or hungry vine stance without reachable fruit re-plans after this long without progress (EDGE)").search(1.0, 10.0),
         t("press_shun_s", "s", nonneg, "a target given up for pressing stays given up this long").search(10.0, 600.0).log(),
         t("route_refresh_s", "s", pos, "a trapped body's way off its route graph, its drop plan and the roost ledges are read again after this (the graph itself is kept current)").search(10.0, 600.0).log(),
+        t("route_water_every_s", "s", nonneg, "FAUNA-MAPS M3: the walking graphs' shared water read is taken again this often, and each lineage re-resolves its unwadeable nodes against it one lineage a tick (0: every tick; a terrain change reads at once)").search(0.0, 5.0),
         t("route_detour", "ratio", pos, "a target is in reach when its route is at most this times the reflex's search radius").search(1.0, 4.0),
         t("way_on_m", "m", nonneg, "how far round itself a cornered body off its route graph looks for its own way back onto it").search(1.0, 8.0),
         t("give_up_fraction", "fraction of the fill rate", nonneg, "a heuristic body still-feeding gives the patch up when its bites' trailing offer falls under this share of the intake that fills its stomach (0 off)").search(0.1, 1.0),
