@@ -7,10 +7,11 @@
 //!
 //! The model is one lumped air store with a temperature: a day clock
 //! ([`DayClock`]), a climate ([`Climate`]) whose temperature sets how much water the air
-//! can hold, and rain as **events** of three modes drawn once a simulated minute from
-//! hazards weighted by humidity, the afternoon, cooling air and fronts. Every draw comes
-//! from the world's weather stream keyed by seed and minute, so a world's weather follows
-//! from its seed — except under `[world.day] mode = "local"`, the one place a wall clock
+//! can hold, continuous cloud rain and **events** drawn once a simulated minute from
+//! hazards weighted by humidity, the afternoon, cooling air and fronts. With the cloud
+//! stage on, cloud rain replaces natural drizzle events; showers and downpours keep their
+//! hazards. Forced downpours are checked every tick. Random draws are keyed by seed and
+//! time, so a world's weather follows from its seed — except under `[world.day] mode = "local"`, the one place a wall clock
 //! enters the simulation.
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use crate::{DT, TICK_HZ, World};
 /// What is falling (or hanging) in the sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum RainMode {
-    /// No rain event.
+    /// Neither event rain nor cloud rain.
     #[default]
     Clear,
     Drizzle,
@@ -56,15 +57,17 @@ pub struct WeatherView {
     /// Air temperature, °C. Only differences matter to the model.
     pub temperature_c: f32,
     /// Relative humidity: the atmosphere store over the capacity at this temperature.
-    /// Above 1 is supersaturated; the model never lets it pass 1.5.
+    /// Above 1 is supersaturated; [`Climate::rh_max`] triggers a forced downpour
+    /// rather than clamping this value.
     pub rh: f32,
     pub mode: RainMode,
     /// The rate rain is falling at now, m/s. Zero exactly when `mode` is `Clear`.
     pub rain_m_per_s: f32,
     /// Ground fog density, 0 (none) to 1 (thick).
     pub fog: f32,
-    /// Cloud cover, 0 (clear) to 1 (overcast): `clamp((RH − 0.4) / 0.6)`, and at least
-    /// 0.6 / 0.75 / 0.9 by default while it drizzles / showers / pours ([`cloud_floor`]).
+    /// Cloud cover, 0 (clear) to 1 (overcast): cloud-store thickness with the cloud
+    /// stage on, otherwise a scaled RH. At least 0.6 / 0.75 / 0.9 by default while it
+    /// drizzles / showers / pours ([`cloud_floor`]).
     pub cloud_cover: f32,
     /// Where in the day, `0..1`: 0 midnight, 0.5 noon, wrapping.
     pub day_phase: f32,
@@ -753,7 +756,7 @@ pub struct Climate {
     /// The Clausius–Clapeyron slope: what the air holds grows by this fraction per °C
     /// (0.07: 7 % per °C).
     pub cc_per_c: f64,
-    /// Relative humidity never passes this: reaching it starts a forced downpour (held off
+    /// Reaching this humidity starts a forced downpour, without clamping it (held off
     /// inside a dry season with `dry_season_hold_valve`). With the cloud stage it reads the
     /// whole sky, vapour and cloud ([`World::sky_rh`]), and is a far safety valve: the cloud
     /// rains its excess out long before (the stage holds the sky near 1.0-1.25).
@@ -2028,8 +2031,8 @@ impl World {
 
     /// Start an event of `mode` now, whatever is falling and whatever the gap: the
     /// development flag `--weather-force MODE`, for captures. It stops by the ordinary
-    /// rules. `Clear` ends whatever is falling. Returns whether anything changed; an open
-    /// world or an empty sky cannot rain.
+    /// rules. `Clear` ends the current event; cloud rain is unaffected. Returns whether
+    /// anything changed; an open world or an empty sky cannot rain.
     pub fn force_rain(&mut self, mode: RainMode) -> bool {
         let c = self.config.climate.at_speed(&self.config.day);
         if mode == RainMode::Clear {

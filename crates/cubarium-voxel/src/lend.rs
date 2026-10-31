@@ -12,8 +12,8 @@
 //!   is copied back whole.
 //!
 //! Anything the lend cannot vouch for — the first lend, a tick skipped (a chained tick in
-//! between), a terrain change the change record cannot list, a tall world whose sets are
-//! member lists — copies the free water whole.
+//! between), a terrain change the change record cannot list, or sets stored as member lists
+//! rather than row masks — copies the free water whole.
 //!
 //! **Terrain** travels by the change record (TERRAIN-EDITS, [`crate::edit_log`]): a lend after
 //! a dig patches only the edited cells' solid bits in the read copy (and shares

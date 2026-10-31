@@ -3,14 +3,14 @@
 //!
 //! Two storages, chosen when the set is built:
 //!
-//! - **Row masks** ([`CellSet::reset_columns`]), for a world at most
-//!   [`crate::world::MASK_ROWS`] cells tall — every preset: one `u128` per column, bit `y`
-//!   set when the cell at row `y` is a member. The water phases walk a column's rows
+//! - **Row masks** ([`CellSet::reset_columns`]): contiguous `u128` words per column,
+//!   one per [`crate::world::MASK_ROWS`] rows, with bit `y % MASK_ROWS` set when the
+//!   cell at row `y` is a member. The water phases walk a column's rows
 //!   straight off its word and keep it as they go, so a phase split across a pool keeps
 //!   the set without touching anything another task owns
 //!   (`design/handoffs/voxel-water-parallel-2026-09-24.md`). Membership is a bit test;
 //!   there is no member list to keep, sort or swap-remove from.
-//! - **A member list** ([`CellSet::reset`]), for taller worlds: one `Vec` of the members and
+//! - **A member list** ([`CellSet::reset`]): one `Vec` of the members and
 //!   one dense slot array over every cell, so `insert`, `remove` and `contains` are all
 //!   constant time and the iteration is a linear walk of a small `Vec`. The order is the
 //!   order of insertion with swap-removal, which is why every consumer either does
@@ -33,7 +33,8 @@ pub(crate) struct CellSet {
     /// List storage: per cell, its index in `cells` plus one, or zero when it is not a
     /// member.
     slot: Vec<u32>,
-    /// Mask storage: per column (`index % plane`), the member rows, bit `index / plane`.
+    /// Mask storage: contiguous words per column (`index % plane`), with bit
+    /// `(index / plane) % MASK_ROWS` in word `(index / plane) / MASK_ROWS`.
     cols: Vec<u128>,
     /// Columns per row when the set keeps row masks; zero for list storage.
     plane: usize,

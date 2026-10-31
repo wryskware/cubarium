@@ -11,13 +11,13 @@
 //! **What the numbers are.** A [`Timer`] is one `Instant::now()` at the start of a phase
 //! and one at its end, accumulated into a global `u64` of nanoseconds; a nested phase's
 //! time is therefore also inside its parent's (the substep loop contains infiltrate, fall
-//! and equalize). The timer itself costs about 40 ns per phase per tick on this machine,
+//! and exchange). The timer itself costs about 40 ns per phase per tick on this machine,
 //! which is 1e-3 of a 15 ms tick and 2e-2 of the 50 µs target — worth knowing when the
 //! target is reached, negligible now, and the same for every phase.
 //!
-//! **Single-threaded by construction.** The accumulators are atomics so the API needs no
-//! `&mut`, not because the phases are parallel. A threaded tick would need per-thread
-//! accumulators before these numbers meant anything again.
+//! **Process-wide accumulation.** Atomic counters sum timed calls across threads. With
+//! overlapped legs or worker calls, their elapsed times can overlap, so summed phase
+//! times are not the tick's wall time.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -25,11 +25,11 @@ use std::time::Instant;
 /// One timed phase of the coupled tick, in the order the tick runs them.
 ///
 /// `Substeps` is the whole `water_substeps` loop and contains `Infiltrate`, `Fall` and
-/// `Equalize`; `WorldStep`, `FloraStep` and `FaunaStep` are the three layers' whole steps
-/// and contain everything under them. Everything else is a leaf — except the water
-/// leaves' **parts** (`SkyTops`, `VoidRuns`, `InfiltrateSet`, `FallSet`, `Exchange*`),
-/// which are inside the leaf that calls them and must not be added to it. `Begin` also
-/// runs inside `SkyTops`. `Census` is the water census's own cost ([`census`]), outside
+/// `Exchange`; `WorldStep`, `FloraStep` and `FaunaStep` are the three layers' whole steps
+/// and contain everything under them. `WaterLeg` contains the overlapped water phases;
+/// the water phases' **parts** (`SkyTops`, `VoidRuns`, `InfiltrateSet`, `FallSet`,
+/// `Exchange*`) and the nested animal sense phases must not be added to their parents.
+/// `Begin` also runs inside `SkyTops`. `Census` is the water census's own cost ([`census`]), outside
 /// every other phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {

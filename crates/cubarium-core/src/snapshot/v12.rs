@@ -8,20 +8,11 @@
 //! trailing field is not a missing field, it is the next value read from the wrong offset. Hence
 //! this mirror.
 //!
-//! Every nested type here is still the **live** one, because the quiet extension touched none of
-//! them: it adds a field beside them rather than changing any of their layouts. That borrow is
-//! the same bet schemas 8–11 made about care, and it came due once; so it is guarded rather than
-//! assumed. `tests/quiet_migration.rs` decodes genuine schema 12 payloads written by the
-//! pre-quiet binary — one plain and one carrying real care ledgers — and any change to a nested
-//! shape that forgets to freeze it here fails those tests rather than misreading a live world.
-//!
-//! 1. [`decode_snapshot`](super::decode_snapshot) reads a schema 12 payload into this and
-//!    converts, opening the quiet extension **Off with no entries**. There are no retroactive
-//!    pauses: that build never ran one, and a timer inferred from an old birth log would be a
-//!    fiction.
-//! 2. [`project`] goes the other way and **refuses** a world whose quiet policy is enabled or
-//!    which holds a pause. An old-format projection of an enabled policy is not behaviourally
-//!    equivalent, so it is not offered; Off continuation still projects exactly.
+//! Every nested type here is still the live one: this is a historical outer field list,
+//! not a reader for genuine old payloads after those nested shapes change.
+//! [`decode_snapshot`](super::decode_snapshot) refuses schema 12; the former migration
+//! that opened the quiet extension Off is gone. [`project`] remains and refuses an
+//! enabled quiet policy or a held pause.
 
 use serde::{Deserialize, Serialize};
 

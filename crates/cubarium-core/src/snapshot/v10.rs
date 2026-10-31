@@ -1,4 +1,4 @@
-//! The frozen schema 10 `WorldState` — and the one migration in this crate that can **refuse**.
+//! The historical schema 10 `WorldState` outer shape and hunter extension.
 //!
 //! This is the field list of [`crate::world::WorldState`] exactly as it stood at commit
 //! `31a8ab5`, the first hunter build, with the same serde attributes, including its own frozen
@@ -10,18 +10,11 @@
 //! mapping, and members gained a persisted transition origin and attack episode
 //! (`design/7_Research/lanternjaw-core-art-integration-gaps-2026-09-13.md`).
 //!
-//! So this mirror does two things:
-//!
-//! 1. A schema 10 payload whose extension is **empty** — no profile, no members, no imports —
-//!    migrates exactly, like any other older world: it never had a hunter and never will get
-//!    one from a load.
-//! 2. A schema 10 payload whose extension is **anything else** is refused with a named error.
-//!    That is the whole of it, not only a live hunt: a profile with no members, a
-//!    budget-matched control deposit, an extinct lineage's counters. None of it can be
-//!    reinterpreted in the new shape without inventing a capture geometry and a scale mapping
-//!    it never had, and inventing them would silently change what an experiment measured.
-//!    Schema 10 was never deployed to the live world; the only payloads that can hit this are
-//!    archived artifacts, which carry their own recipe and can be re-created from it.
+//! The former migration accepted only empty hunter extensions: interpreting a populated
+//! one in the new shape would invent a capture geometry and scale mapping. That migration
+//! is gone. [`decode_snapshot`](super::decode_snapshot) refuses every schema 10 payload.
+//! [`project`] remains for projection checks, requiring empty hunters, standard active
+//! care doses and no enabled or pending quiet pause; it reuses the live config.
 
 use serde::{Deserialize, Serialize};
 

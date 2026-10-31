@@ -5,10 +5,9 @@
 //! This is the fixture `design/voxel-senses-phase1-plan.md`'s "Frozen arena contract"
 //! describes. Terrain and water are laid down by [`Arena::build`] and then never evolve:
 //! the arena is run through [`Sim::new_static`], whose schedule has no `Water` and no
-//! `Flora` leg. What still runs is the production fauna tick — the same `sys_fauna` the
-//! live schedule runs — so an animal placed here ages, pays maintenance and dies by the
-//! real rules, and P1-B/P1-C add the real motion, contacts, senses and feeding behind the
-//! same interfaces.
+//! `Flora` leg. What still runs is the production split fauna tick used by the live
+//! schedule, so an animal placed here ages, pays maintenance, moves, senses, feeds and
+//! dies by the real rules.
 //!
 //! # The two layouts
 //!
