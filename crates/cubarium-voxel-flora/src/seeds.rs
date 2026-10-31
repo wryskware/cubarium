@@ -1195,7 +1195,7 @@ fn pick_runner(
 
 /// §4.8: the donor's saving rule, and the two ways a package leaves.
 ///
-/// Every tick, a stand over `donor_min` asks for `propagule_rate · dt` (times its caps'
+/// Every plant step, a stand over `donor_min` asks for `propagule_rate · dt` (times its caps'
 /// [`propagule_fullness_factor`] where spores come from the caps), gross, funded out
 /// of its reserve above `donor_reserve_floor`; what it pays is respired for construction
 /// (`c_g`) and the rest saved in [`Stand::parcel`]. When the parcel holds one
@@ -1204,13 +1204,13 @@ fn pick_runner(
 /// - with probability [`SpeciesConfig::clonal_share`], as a **runner**: a daughter stand on
 ///   a free neighbouring face that passes the species' gates, built from the package
 ///   exactly as a germination builds one. Nothing is banked. A runner with nowhere to go
-///   leaves as a seed instead, so nothing paid for is stranded;
+///   stays in the parcel unless `clonal_share` is 1, when it leaves as a seed instead;
 /// - otherwise as **one seed**, landed by the species' [`Dispersal`] mode ([`landing`]):
 ///   into the bank of the site it lands on, or — a spore or water seed that finds no
 ///   ground — into the litter where it fell.
 ///
-/// A mode that finds no site at all this tick (a void column under a wind seed) leaves
-/// the package in the parcel for the next tick.
+/// A mode that finds no site at all this step (a void column under a wind seed) leaves
+/// the package in the parcel for the next plant step.
 pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize) {
     ensure_wheel(flora);
     let Flora {

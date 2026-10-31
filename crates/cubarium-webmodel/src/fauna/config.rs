@@ -1,6 +1,5 @@
 //! **The sim's own parameter set**, loaded the way a study example loads it: a config file
-//! with its `base = "<file>"` chain merged under it (the app's `config_chain`,
-//! `crates/cubarium/src/voxel/mod.rs:745-775`), its `[world]`, `[flora]` and `[fauna]`
+//! with its `base = "<file>"` chain merged under it, its `[world]`, `[flora]` and `[fauna]`
 //! tables laid over the code defaults by [`cubarium_voxel_sim::params::Params::resolve_over`],
 //! then `path=value` sets. No number is retyped here: the merge is the app's rule, and every
 //! value comes out of the registry the sim validates against.
@@ -11,9 +10,7 @@ use cubarium_voxel_sim::params::{Layers, Params};
 
 /// A config file's table with its `base` chain merged under it: the file named by `base`
 /// (relative to this one) is read first and this file's keys laid over it, tables merged
-/// key by key and anything else replaced. Mirrors `config_chain` and `merge_table` in
-/// `crates/cubarium/src/voxel/mod.rs:745-775`, which live in the app crate this one does not
-/// depend on.
+/// key by key and anything else replaced.
 pub fn config_table(path: &Path) -> Result<toml::Table, String> {
     chain(path, 0)
 }

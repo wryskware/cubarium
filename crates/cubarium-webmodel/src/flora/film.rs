@@ -1,4 +1,5 @@
-//! Spatial census closures of film.rs:99,127,207 and the shared edible refuge.
+//! Spatial census closures of voxel flora's film classification, growth and spread,
+//! using its shared light response and edible refuge.
 use cubarium_voxel_flora::FloraConfig;
 
 pub fn capacity(c: &FloraConfig, depth: f64, moisture: f64, distance: f64) -> f64 {
@@ -214,7 +215,7 @@ impl super::model::Model {
             self.c.film_grown += grown;
             self.c.film_upkeep += upkeep;
         }
-        // film.rs:340: step-start density, four cardinal supports, and the recipient's
+        // Voxel flora's spread: step-start density, four cardinal supports, and the recipient's
         // land capacity. Edges are counted from the actual census, aggregated by bed.
         for &(a, b, edges) in &self.film_edges {
             let from = before[a];

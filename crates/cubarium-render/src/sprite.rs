@@ -687,13 +687,13 @@ pub fn stamp_layers(
 ///   same row of the tile. The mask is evaluated at `p` itself — the *material* row and
 ///   radius — so a growth reveal stays attached to the plant and [`Mask::Strip`] row
 ///   ownership is exactly what it was.
-/// * **How far the stamp unfolds.** The footprint radius becomes `min(9, (extent +
+/// * **How far the stamp unfolds.** The footprint radius becomes `min(9·S, (extent +
 ///   |amplitude|) · scale)` with `extent` the largest participating [`Pose::extent`], so a
 ///   texel carried sideways by its own `D` still has its bilinear support inside the stamp.
-///   The nine-pixel bound is never enlarged; the caller guarantees, through
+///   The world's `9·S` bound is never enlarged; the caller guarantees, through
 ///   [`Sprite::bend_headroom`], that every painted texel displaced by its own `D` stays
 ///   inside it, so the `min` never clips anything. A stamp is still rejected only when the
-///   *unbent* `extent · scale` exceeds nine pixels — an in-budget pose is never skipped,
+///   *unbent* `extent · scale` exceeds `9·S` pixels — an in-budget pose is never skipped,
 ///   scaled down or silently clipped because the wind is blowing.
 ///
 /// An identity [`Bend`] ([`Bend::is_identity`] — zero or non-finite amplitude, non-positive
@@ -901,7 +901,7 @@ pub fn stamp_layers_cached(
 /// can stamp the same pose and bend at the nine-pixel footprint and again at a deliberately
 /// larger radius and assert the two images are identical — that is, that nothing the stamp
 /// would have painted was outside the footprint. Passing a radius above
-/// `cubarium_surface::MAX_LOCAL_RADIUS` panics, exactly as `unfold_pixels` does.
+/// `canvas.topology().max_local_radius()` panics, exactly as `unfold_pixels` does.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn stamp_layers_bent_with_radius(

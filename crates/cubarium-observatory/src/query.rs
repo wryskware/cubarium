@@ -5,7 +5,8 @@
 //!
 //! Everything here reads; nothing here steps, edits or caches world state. Each function
 //! is O(animals + stands + ground sites), plus O(wet cells) for the standing water — never
-//! a walk over every voxel — so a host can call them while it holds the world.
+//! a walk over every voxel while the wet-cell index is available. Without it, standing
+//! water falls back to `World::pooled_m3`, which scans the free-water array.
 
 use cubarium_voxel::weather::{DayMode, RainMode};
 use cubarium_voxel::{DT, Landform, World};

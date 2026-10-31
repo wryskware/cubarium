@@ -62,8 +62,8 @@ impl Scale {
         CELL_PIXELS * self.world
     }
 
-    /// The stamp budget in pixels: `9·S`. Bodies, care flourishes and every other
-    /// [`crate::unfold_pixels`] footprint are bounded by this, and it must stay within
+    /// The single-stamp budget in pixels: `9·S`. Bodies and care flourishes use this;
+    /// multipart rigs use a larger root-owned query. This budget must stay within
     /// [`Topology::max_local_radius`] for the unfolding to be complete.
     #[inline]
     pub fn footprint_radius(self) -> f64 {

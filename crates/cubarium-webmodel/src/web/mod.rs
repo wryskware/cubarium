@@ -2,12 +2,12 @@
 //! one clock, exchanging [`Supply`], [`Take`] and [`Returns`] every step, with one ledger
 //! across both that closes, and the budget sheet read off it.
 //!
-//! **The step, in the sim's phase order.** The sim's tick is `water::step; flora.step_clocked;
-//! fauna.step(&world, &mut flora); world.advance_tick()` (`cubarium-voxel-sim/src/lib.rs:
-//! 660-662`): the plants grow first, then every animal acts, its bites withdrawn from the plant
+//! **The step, in the chained sim's phase order.** Its layer sequence is `water::step;
+//! flora.step_clocked; fauna.step(&world, &mut flora); world.advance_tick()`:
+//! the plants grow first, then every animal acts, its bites withdrawn from the plant
 //! layer as it acts; deposits (dung, corpses) land between ticks and decompose in the next
-//! plant step ("a tick's decomposition sees the previous inter-tick's deposits",
-//! `cubarium-voxel-flora/src/lib.rs:5775-5782`). So one step of `dt` (the plant half's, 10 s):
+//! plant step (`cubarium-voxel-flora/src/step.rs`, "Transfers, which happen between ticks").
+//! So one step of `dt` (the plant half's, 10 s):
 //! 1. **supply**: the plant half steps (growth, seeds, deaths, the dead pools' decay, the
 //!    film) and offers what it holds ([`crate::flora::model::Model::offer`]);
 //! 2. **take**: the animal half steps `dt / fauna.dt` times (1 s each, its latches need it)

@@ -14,7 +14,7 @@
 //! - A **vine** ([`Vine`]) is rooted on a support face ([`Site`]) and owns **covered faces**
 //!   ([`CoveredFace`]). Sisters share a `lineage`; nothing else.
 //! - **Cover adjacency** (what "spread onto an adjacent face" and "path distance along
-//!   owned cover" walk over), three kinds:
+//!   owned cover" walk over), four kinds:
 //!   1. *planar*: the same direction on a face-adjacent voxel in the face's own plane (up,
 //!      down or sideways along a wall; sideways along an underside);
 //!   2. *convex edge*: the same voxel, two perpendicular allowed directions (round a

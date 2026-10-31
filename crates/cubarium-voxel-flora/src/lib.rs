@@ -1,10 +1,13 @@
-//! Producers on the voxel strip. Five species — bloomcrown, the light-demanding producer
+//! Producers on the voxel strip. The original five species — bloomcrown, the light-demanding producer
 //! of sunny aerated soil; umbrellafrond, the wetland producer of hollows; springturf, the
 //! pioneer turf of open moist soil; stonecushion, the cushion of bare rock with a soil
 //! pocket in reach; and velvetpad, the moist aerated understory pad — live as **stands**
 //! on support faces of a [`cubarium_voxel::World`], compete for light through their own
 //! canopies and for pore water through the core's bounded withdrawal, and spread by paid
 //! propagules.
+//! Vaulttree, lanternberry and siphonreed also live as stands, alongside the saprotrophic
+//! glowcap; latticevine lives as face cover and glassfilm as a ground pool. With
+//! [`FloraConfig::groundcover_field`] on, the ground-cover species live in the field.
 //!
 //! Each species is a **role first** and a set of numbers second: the role is one sentence
 //! of ecology in the preset's own doc comment, and every number encoding it is a
@@ -3668,11 +3671,11 @@ pub struct FloraConfig {
     pub seed_check_s: f64,
     /// **The plant clock**, in world ticks: the plant layer steps once every
     /// `step_every` ticks, one step of `step_every · DT` seconds, at the same per-second
-    /// rates — every flux is a rate times the step, every decay `exp(−r·dt)`, and every
+    /// rates — fluxes and decays use the elapsed step time, and every
     /// staggered check (the seed bank's wheel, the vines' contest and spread wheels, the
-    /// film's second) still fires once per its own period, on the tick it falls on inside
-    /// the step. `1` is the per-tick layer. Animals still graze, deposit and carry burrs
-    /// every tick, between plant steps. A scheduling numeric, not ecology.
+    /// film's second) accounts for the periods crossed inside the step. Film uses one
+    /// update covering its crossed seconds. `1` is the per-tick layer. Animals still graze,
+    /// deposit and carry burrs every tick, between plant steps. A scheduling numeric, not ecology.
     ///
     /// The steps fall on the world ticks that are multiples of `step_every`, the phase the
     /// coarse water keeps (`World::water_due`): with the experiments' `water_every` equal
@@ -3768,7 +3771,8 @@ pub struct FloraConfig {
     #[serde(default = "default_film_light_half")]
     pub film_light_half: f64,
     /// Glassfilm: logistic growth rate per second at full light,
-    /// `rate · light · film · (1 − film / capacity)`, with no construction cost.
+    /// `rate · film_light_response(light) · film · (1 − film / capacity)`,
+    /// with no construction cost.
     pub film_growth_per_s: f64,
     /// Glassfilm: carrying capacity per square metre of face, organic matter.
     pub film_capacity_per_m2: f64,
@@ -3783,7 +3787,8 @@ pub struct FloraConfig {
     /// Glassfilm: the shallowest standing water a site is wet-eligible under, metres.
     /// Shallower water is a **residue** (what a drained shower or a stopped film leaves
     /// on a ledge, often under an overhang where nothing evaporates it) and the site
-    /// counts as dry: no growth, dry death, no spread either way.
+    /// counts as dry unless it qualifies as land-wet: otherwise no growth, dry death,
+    /// no spread either way.
     pub film_wet_min_depth_m: f64,
     /// Glassfilm: on a dry or too-deep site, film that would fall below this share of the
     /// site's capacity dies whole into its litter that step, so a dried site ends at
@@ -3803,7 +3808,8 @@ pub struct FloraConfig {
     /// while its face voxel's pore fill is at least this (0..1; drained soil sits at its
     /// field capacity, 0.65): ground soaked past field capacity, by rain, a rising water
     /// table or seepage beside a pool. Film there grows at `film_land_growth_per_s` to
-    /// `film_land_capacity_per_m2`; drier, it dies as on any dry site. Film is a pool on
+    /// the moisture-dependent land capacity; drier, it dies unless the shore rule applies.
+    /// Film is a pool on
     /// the ground beside litter, not a cover: it takes no plant's slot. Above 1 there is
     /// no land film.
     #[serde(default = "default_film_land_moisture_min")]
