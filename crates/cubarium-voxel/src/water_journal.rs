@@ -16,7 +16,7 @@
 //! # What a mark means
 //!
 //! **Every brick holding a cell whose water changed, or a face neighbour of one, is marked.**
-//! A write marks its column's word ([`cubarium_rules::water::Marks`]): the 8-row bands of
+//! A write marks its column's word ([`cubarium_rules::water::Marks`]): the bands of
 //! rows `y - 1 ..= y + 1`. When the marks are sealed into a version, each marked column also
 //! marks the brick columns of its four face neighbours that lie in another brick column —
 //! across the `x` seam always and across the `z` seam on a torus, through
@@ -485,8 +485,8 @@ impl TileChanges {
 
 /// **The world's free water**: the per-cell fills (`Config::index` order, fractions of a
 /// cell's void volume) and their change journal ([`crate::water_journal`]). Reads go
-/// through `Deref` to `[f64]`; **every write goes through a method that marks**, so a write
-/// that does not mark does not compile:
+/// through `Deref` to `[f64]`; writes use the methods below. Single-cell writes mark
+/// automatically; a phase handed a mutable slice must explicitly record its changes:
 ///
 /// - [`FreeWater::set`] for one cell;
 /// - [`FreeWater::split_mut`] hands a phase the cells and the [`Marks`] it must write;
