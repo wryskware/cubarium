@@ -371,3 +371,44 @@ Smaller unknowns:
 - the real soil bucket count on World 5 (`mem_audit`);
 - whether the eidolon scaling arms (`runs/sim-10x-scaling-2026-10-31/`, not in yet) show water's
   6-thread stall on a quiet host.
+
+## 9. Update, 2026-10-31 ~10:05: WATER-AWAKE's World 5 results
+
+Source: `runs/water-awake-2026-10-31/run/report.txt` (job `1031-071259-water-awake-65da`, World 5,
+dry, 10 threads, loaded desktop).
+
+- **Sleep off does not help on World 5; it costs a little.** WaterLeg was 48.9 and 46.7 ms with
+  sleep on (the arms before and after) against 51.3 ms off. The off arm also ran under heavier
+  load: its animals were about 8 ms slower too.
+  - Exchange: 25.0 / 24.2 on against 28.1 off. Sleep cuts the rule from 17.6 to 10.2 ms and pays
+    6.3 ms for share and sleep.
+  - Fall and evaporation cost about 1–1.6 ms more each with sleep on.
+  - So the smoke's −28 % did not carry over, and option C's "sleep off" lever is gone.
+- **What keeps columns awake** (count arm; 60 % of wet columns asleep):
+
+  | class | share of awake column-substeps | Exchange cost |
+  |---|---:|---:|
+  | flicker: slow columns that wake on their own push and sleep again | 37 % | ~6.4 ms |
+  | other: local-exchange and roofed water, loose columns, slow faces that still mark | 34 % | ~5.9 ms |
+  | films that never sleep | 14 % | ~2.4 ms |
+  | inside the still-to-wake band | 9 % | ~1.5 ms |
+  | water that genuinely moves | 6 % | ~1.1 ms |
+  | woken from outside (mostly the outlet) | 0.1 % | — |
+  | pools that break up | 0.1 % | — |
+
+  - About 125k sleepers are looked at each window as well.
+- **World 5 was still draining from the downpour it was saved in.**
+  - Awake columns fell from 34.9k to 26.2k over the 3-minute count.
+  - push_own wakes per window fell from 98k to 23k.
+  - So part of the flicker is transient. The settled cost will be lower, but a world after every
+    rain looks like this.
+- **ReadCopy: 7.4–8.0 ms**, of which soil is 3.1–3.3 ms (serial `clone_from`, `lend.rs:159`) and
+  free water 4.3–4.7 ms.
+  - A parallel, byte-identical soil restore is being built (WATER-RESTORE).
+- **What this does to §7.**
+  - C's levers are now: the restore (about 3 ms); flicker, films and the "other" class (together
+    up to about 10–15 ms of Exchange and Fall, if they could sleep, which is a sleep-rule change
+    to design and test); and the 1 Hz clock for drain, table and outlet (about 4 ms).
+  - Realistically C reaches about 30–38 ms dry on World 5, close to the post-maps bio leg
+    (about 37–42 ms). So at 512² C is roughly enough. GPU water (D) remains the route for 1024²,
+    or for freeing the game's cores.
