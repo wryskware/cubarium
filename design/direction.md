@@ -134,6 +134,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   512²): "we need like an order of magnitude simulation improvement, whether than maybe means finding ways
   to cut fidelity or grouping things"; "the rain causing the whole map to update concerns me". Asked
   whether moss/turf carpeting (the groundcover field) was on. To pick up in a morning session.
+  Later that night: "not just code improvements, like we need an order of magnitude change, or be able to
+  massively parallelize". On the options (`design/7_Research/sim-order-of-magnitude-2026-10-31.md`): "yeah
+  definitely do the shared map fix" (animals read shared maps instead of each searching); "your plan, 1-3, then
+  4 sounds good": (1) rain soaks into the ground where the soil can take it, only runoff moves; (2) the shared
+  maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
+  second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
+  could have a big payout, even in game".
 - **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
   "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
   tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young

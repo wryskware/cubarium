@@ -1,0 +1,288 @@
+---
+design_status: exploration
+last_reviewed: 2026-10-31
+---
+
+# An order of magnitude in sim speed: where it could come from
+
+This is a research note for the morning discussion. It is not a decision or a plan.
+
+Wrysk asked for it (2026-10-31, `design/direction.md` "Sim speed, an order of magnitude"): "we need
+like an order of magnitude simulation improvement, whether than maybe means finding ways to cut
+fidelity or grouping things"; "the rain causing the whole map to update concerns me". Later the
+same night: "not just code improvements, like we need an order of magnitude change, or be able
+to massively parallelize."
+
+It builds on `sim-cost-2026-10-27.md` (where a 512² tick goes) and `sim-voxel-2026-10-27.md`
+(what a coarser grid buys). The ladder of small steps in those notes reaches about 1.4–2× on a
+512² world. This note looks for the multipliers that ladder can't reach.
+
+Conventions:
+- A tick is 1/20 s, so 50 ms a tick is real time (1×).
+- Every gain is an estimate from the measurements named next to it, unless it says measured.
+- §6 holds the probe that tests the biggest of them.
+
+## 1. Where we are
+
+| world, conditions | ms a tick | speed | source |
+|---|---:|---:|---|
+| live game, World 5, dry, still camera | step 133 + feed 138 on the same thread | 3.3 ticks/s (0.16×) | `runs/render-meter-baseline-2026-10-31/summary.json` |
+| live game, World 5, rain, orbiting | step 260 + feed 119 | 2.5 ticks/s (0.12×) | same |
+| headless 512² torus, minute 116–122, dry, 12 threads | 50 (animals 36, of it act 5) | 1.0× | `runs/sim-shred-eat-2026-10-28/run/comparison.json`, tip |
+| headless 512², minute 100–120, wet weather, groundcover field on | 125 (water 41, plants 36 of which drink 28, animals 88 before SHRED-EAT) | 0.4× | cubarium-48's `…/sim-gc-2026-10-27/paired-job/run/paired-read.md` |
+| same, dry | 79 | 0.63× | same |
+
+Four facts drive the rest:
+
+1. **The live game runs about 5–6× slower than the same sim headless.**
+   - Half of that is the feed: 105–138 ms a tick that nothing reads. cubarium-48's RB-FEED makes
+     it opt-in.
+   - The rest is the step itself: 133 ms in the game against about 50 headless. It slows because
+     it competes with the world-picture packing for cores and locks (RB-UNTANGLE).
+   - Those two fixes alone could take the game from 3 to roughly 7–15 ticks/s. They're in flight
+     and they belong to cubarium-48.
+2. **Rain doubles the tick.**
+   - Measured: in game 133 → 260 ms; headless wet vs dry 125 vs 79.
+   - The cause is in the world model (§3, idea 1). Rain lands as free water on the top open cell
+     of **every column, every tick** (`crates/cubarium-voxel/src/water.rs:15-17,554`). Each
+     column the ground can't fully absorb within the tick keeps a transit film, about 0.0025 mm
+     (`water.rs:66-73`).
+   - Wet cells keep the lateral solver and the sleep check busy across the whole map. The same
+     changes mark every terrain chunk for redrawing: 41,711 remeshed chunks in a minute of rain,
+     against 4,641 dry.
+3. **Animals set the pace, and their cost is in their searches, not their numbers.**
+   - **Bodies and decisions:** about 1,300 bodies. Walkers decide every 0.25 s and flyers
+     (bellwings, about 280) every tick (`crates/cubarium-voxel-fauna/src/manifest.rs:1269-1271`).
+     That is about 480 decisions a tick.
+   - **What the rules cost:** about 40 ms of CPU a tick, so roughly 80 µs per decision (wet,
+     field-on arm: glider_fruit 9.3, roam_reflex 6.3, warm 4.3, warm_water 2.5, …).
+   - **What a decision does:** it searches the faces near it for water, shore, food, nests and
+     roost spots (`step/controllers.rs`: `water_faces`, `shore_faces`, `roam_faces`,
+     `FACE_TRIES`).
+   - **Cadence already exists.** The remote senses, guts and controllers already stagger by id
+     or age (`perception.rs:754-764`, `step/maintenance.rs:473-477`, `step/windows.rs:94-106`).
+     "Decide less often" therefore buys little beyond the flyers.
+4. **Water is big in CPU, but it's hidden on a mature dry world.** It runs beside the plants and
+   animals (`crates/cubarium-voxel-sim/src/lib.rs:288-310`). It becomes the long leg on young
+   worlds, at 1024², and in rain.
+
+## 2. The shape of an order of magnitude
+
+No single switch gives 10×. The 10× is a product of independent multipliers, each about 2–3×,
+on different costs:
+
+| multiplier | what it removes | rough size | whose |
+|---|---|---:|---|
+| a. the game stops eating the sim | the unread feed on the sim thread, and presentation locks and cores | 2–4× in game only | cubarium-48, in flight |
+| b. rain into the ground, not onto every face | a whole-map water wake each tick it rains | ~2× in rain, ~1× dry | §3, idea 1 |
+| c. animals read shared maps instead of each searching | most of the 80 µs per decision | animals ÷2–4 | §3, idea 2 |
+| d. one ecology clock for the slow systems | per-tick work for things that change over seconds or hours | 1.2–1.5× | §3, idea 3 |
+| e. use every core: tiles that sleep | serial lanes, per-phase barriers, quiet regions stepped anyway | 1.5–3× (depends on §6's scaling arms) | §3, idea 4 |
+| f. water on the GPU | the water leg (30–70 ms of CPU) | water ÷10+, frees cores | §3, idea 5 |
+| g. grouping animals | body count for the numerous small species | animals ÷2–4 | §3, idea 6, ecology call |
+
+- **The game:** a × b × c × d turns 240–400 ms a tick into roughly 20–30 ms, which is 1.5–2.5×
+  real time. That's about 10× what Wrysk sees today, without e, f or g.
+- **Headless studies and fast-forward:** a doesn't apply, so they need e, f or g on top. Those
+  are the large builds.
+
+## 3. The ideas
+
+### Idea 1. Rain goes into the ground where the ground can take it
+
+- **Today:** each tick's rain is placed as free water on every column's sky cell. Infiltration
+  then takes what it can inside the substep, and what's left, a film of about 0.0025 mm, stays
+  free water. That's physically right. The way it's computed is what costs: 262k columns change
+  every tick.
+- **The idea:** where a column's top soil can absorb this tick's rain (most soil, most of the
+  time), credit the rain straight into that soil bucket. Create free water only for the part it
+  refuses: rock, saturated ground and roofs. That part is the runoff, which is the part that
+  makes creeks.
+  - The water ledger stays exact.
+  - Columns that absorbed everything stay asleep. The lateral solver and the redrawing then see
+    only the runoff paths.
+  - The film that wet-surface readers use (snails, wet-cliff vines, mosses) becomes a "wet
+    surface" value per face, set by rain and decaying after it. It isn't free water that has to
+    be moved.
+- **On the cube:**
+  - Rain still looks like rain; rain drawing is separate.
+  - Soil darkens the same way, because it gets the same water.
+  - The difference: no film shimmer on absorbent ground during a light rain. Runoff on rock and
+    cliffs is unchanged.
+- **Gain:** rainy ticks drop to close to the dry cost. Measured gap: 133 → 260 in game,
+  79 → 125 headless. The render rebuild's journal (RB-JOURNAL) also gets far fewer changes to
+  carry.
+- **Build:** small to medium, in `cubarium-voxel` water (rain and infiltrate), plus the wet-surface
+  reads. Those water write sites belong to cubarium-48's RB-JOURNAL tonight, so this waits for
+  it or goes to them.
+- **Risk:** snail film habitat during rain on soil, and moss wetness. A paired census decides it.
+
+### Idea 2. Animals read shared maps instead of each searching
+
+- **Today:** a decision searches nearby faces for the thing its rule wants. The searches are
+  bounded, but there are hundreds of them a tick, and the same ground is searched again by every
+  neighbour.
+- **The idea:** keep a few shared maps per face or coarse cell, refreshed on their own slower
+  clock:
+  - "distance and direction to water, shore, shallows";
+  - "best forage of each diet nearby";
+  - "nest or roost site nearby";
+  - "warmth".
+  - These are distance fields built breadth-first, once per resource every few seconds. A
+    decision then reads its cell and follows the arrow, for about 1 µs instead of about 80 µs.
+  - This is the standard way games run thousands of agents to shared goals: flow fields and
+    "Dijkstra maps" (Emerson, "Crowd Pathfinding and Steering Using Flow Field Tiles", *Game
+    AI Pro*, 2013, cited from memory).
+  - Rules whose answer depends on the individual (its route graph, what it has seen, its
+    temperament) keep their own search, but they can start from the map's candidates.
+- **On the cube:** nothing new. Animals may choose a slightly different target among equally
+  good ones.
+- **Gain:** senses, rules and windows are about 25–30 of the animals' 36 ms on the current dry
+  world. If two-thirds of that becomes map reads, the animals go from 36 to roughly 12–18 ms.
+  Refreshing the maps costs about 1–3 ms of CPU per map spread over its clock.
+- **Build:** medium. Do it one rule at a time, starting with the most expensive (glider_fruit,
+  roam_reflex, warm*, water and shore), each checked against today's choices on a saved world.
+- **Risk:** low. It's a cache of what the rules already compute. Staleness of a few seconds
+  matters for prey and predators, so those keep their live senses.
+- **Fits the rules:** no group blackboard (a map is world state, not shared intent). It shapes
+  situations; it doesn't reward behaviour.
+
+### Idea 3. One ecology clock for slow systems
+
+- **What's already slow:** plants step every 40 ticks (2 s) (`flora/src/lib.rs:3669`). Training
+  worlds already run the lateral and groundwater phases one tick in `k` at `k` ticks' worth of
+  their rates (`water.rs:517-544`, `World::set_water_every`).
+- **The idea:** do that on purpose everywhere.
+  - Flyers decide every 0.25 s like walkers. Bellwings deciding every tick is about half of all
+    decisions, and glider_fruit is the most expensive rule.
+  - Soil drainage, the water table and the spring run at 1 Hz with exact elapsed-time rates.
+  - Maintenance (upkeep, guts, ageing) runs at 1 Hz.
+  - Plants keep their clock or go to about 10 s; their rates are per hour.
+- **Stays at 20 Hz:** motion, strikes and surface water flow.
+- **On the cube:** nothing. Flyers might turn a few frames later.
+- **Gain:** 1.2–1.5× on the tick. §6's cadence arms measure the flyer part.
+- **Build:** small, mostly knobs. The flyer period should become a knob either way: today it's
+  a constant, which breaks "every number a knob".
+- **Risk:** bellwing reactions to Veilhounds, and catches in flight. The paired census plus the
+  bellwing egg numbers in the Food Book cover it.
+
+### Idea 4. Use every core: tiles that sleep
+
+- **Today:** each tick runs about 20 phases. Each phase splits its bodies or columns across the
+  pool, then waits at a barrier. Some applies run in serial lanes (the rules' serial pass was
+  about 6–10 ms in the wet study).
+  - Measured runs use 12 of the desktop's 32 threads, and every quiet region is stepped anyway.
+    Water sleep is the only exception.
+- **The idea:** cut the world into tiles, say 64 × 64 columns, 64 of them at 512².
+  - Each tile steps its own water, plants and animals.
+  - Neighbouring tiles never step at the same moment. A checkerboard of four colours lets
+    writes cross a border safely.
+  - Animals hand over at borders. Senses read a neighbour's frozen state from the last tick.
+  - A tile with no change in it (dry, no animals awake, plants between steps) skips its step
+    entirely.
+  - This is how large falling-sand worlds run: Noita uses 64² chunks with dirty rectangles and a
+    checkerboard across threads (Purho, GDC 2019, cited from memory).
+- **On the cube:** nothing.
+- **Gain:** two parts.
+  - Scaling past 12 threads, which §6 measures. If 3 → 6 → 12 threads scales well, tiles add
+    reach to 28–32 threads (about 2×). If it already flattens, tiles are the fix for that.
+  - Skipping quiet tiles at night or in dry spells.
+  - Together: 1.5–3×. More on big worlds, where most tiles are quiet at any moment.
+  - It's also the only design that grows to 1024² and beyond, since sim-voxel §2 found animals
+    superlinear in area.
+- **Build:** large. Ownership, claims and lanes are rewritten around tiles. It's the biggest item
+  here and it comes after ideas 1–3, which shrink what has to be parallel.
+- **Risk:** the bugs come from the build, not the ecology. Results stop being bit-identical to
+  today, which the working rules allow.
+
+### Idea 5. Water on the GPU
+
+- **The fit:** the free-water solver (pipes, the local rule, fall, infiltration) is a regular
+  grid stencil, the textbook GPU job. On the 5090, which runs at 13–21 % busy in game, a 512²
+  water step should take well under a few ms.
+  - The world picture could read water straight from the GPU, so water stops being packed and
+    uploaded at all.
+- **What's in the way:**
+  - Every study host would need a working GPU. eidolon's 3070 driver crashes the render core's
+    compute shaders (memory: hosts), and the EC2 Graviton hosts have none. So a CPU path stays,
+    and the two must agree.
+  - Animals and plants read water every tick, so their reads come back across PCIe. Only changed
+    columns would make that small.
+  - The water rules carry many special cases: films, seeps, perched soil, the table and the
+    spring.
+- **Gain:** water ÷10 or more. It matters in rain, on young worlds and at 1024². It frees cores
+  for the bio leg everywhere else.
+- **Build:** large. With idea 1 in, the case for it is weaker at 512², because rain stops waking
+  the map. It's the stronger choice if 1024² becomes the size to play.
+- **Risk:** keeping two water implementations alike.
+
+### Idea 6. Grouping animals ("super-individuals"), the biggest ecology call
+
+- **The idea:** the numerous small species are littershredders (about 280), ripple-snails
+  (about 280) and bellwing larvae and young. Each would be represented by groups of N that
+  carry a count.
+  - The group eats N times as much from its patch.
+  - A predator's catch takes one off the count.
+  - Breeding raises the count or splits the group.
+  - The game draws N bodies around the group's position as cosmetic followers.
+  - This is a published technique in ecology for exactly this problem (Scheffer et al.,
+    "Super-individuals", *Ecological Modelling* 80, 1995, cited from memory).
+- **On the cube:** small animals move in loose clusters instead of independently. Individuals in
+  a group share a temperament.
+- **Gain:** those species' share of the animal cost, divided by N. With N = 4, animal bodies go
+  from about 1,300 to about 700.
+- **Risk:**
+  - It changes the ecology most of anything here: spatial spread, grazing patchiness, and
+    predation on the group instead of one body.
+  - It also touches the parked brains and "no group blackboard". It's Wrysk's call, and only if
+    ideas 1–3 fall short.
+
+### What's not here, and why
+
+- **Camera LoD for ecology:** ruled out. "The camera decides drawing only" (direction.md, Scale).
+- **A 0.25 m sim voxel:** covered by `sim-voxel-2026-10-27.md`. At 512² it mostly saves off-path
+  water, and idea 1 removes rain's share of that more cheaply.
+- **More worlds in parallel for studies:** labd slots and EC2 already give throughput. The ideas
+  above cut each world's own wall time, which is what a single study waits on.
+
+## 4. A staged path, if Wrysk wants one
+
+Each stage keeps the world playable. Each sits behind a knob until its paired census reads
+comparable.
+
+| stage | what | why first |
+|---|---|---|
+| 0 | cubarium-48's render rebuild (feed opt-in, untangle) and the groundcover field on | in flight or decided; the biggest in-game gain |
+| 1 | rain into the ground; flyer period 0.25 s; slow clocks for soil water and maintenance | small builds; answers the rain worry directly |
+| 2 | shared maps for the animals' top searches, one rule at a time | the animals' cost per decision, no look change |
+| 3 | tiles that sleep, or GPU water, chosen on §6's scaling arms and the target world size | the large builds; only these reach 10× headless |
+| 4 | grouping small animals | only if 1–3 fall short; ecology and look call |
+
+## 5. Wrysk's calls (2026-10-31, recorded in `design/direction.md`, Sim speed)
+
+- "yeah definitely do the shared map fix": idea 2 goes ahead, rule by rule.
+- "your plan, 1-3, then 4 sounds good": stages 1–3 (rain into the ground, shared maps, slow
+  clocks with flyers at the walkers' rate), then stage 4.
+- On idea 5: "water moving to gpu might be something that could have a big payout, even in game".
+  GPU water is the leading candidate for stage 4. It needs a scoping pass once the render rebuild
+  settles, because the world picture's water upload is in its files.
+- Still open: tiles vs GPU water, and the world size it's for. Grouping animals (idea 6) wasn't
+  taken up and stays in reserve.
+
+**Underground water is the cheap part.**
+- Soil water is held in buckets per column, soil run and layer, five or six per run, not per
+  voxel (`crates/cubarium-voxel/src/soil.rs:1-22`). It only drains downward at the soil's
+  conductivity.
+- Below that is one map-wide water table: a single level, saturated by rule. It moves water only
+  when the level crosses a row, and it seeps back out where it meets low ground
+  (`water.rs:980-1016`).
+- So water in the ground doesn't spread sideways and costs about 1–2 ms a tick (drain plus table),
+  against 15–40 ms for the surface solver (exchange) that every wet surface keeps busy. That is
+  why idea 1 pays.
+
+## 6. The probe (submitted 2026-10-31)
+
+One labd job, all arms on one host group, on current main: dry vs steady rain, threads
+3 / 6 / 12, flyers at 0.25 s, everyone at 1 s, and the groundcover field on where it can be
+switched on a loaded world. Output: `runs/sim-10x-probe-2026-10-31/run/arms.tsv`. The readings
+go here when it lands.
