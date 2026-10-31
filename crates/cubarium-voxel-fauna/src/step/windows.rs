@@ -46,7 +46,7 @@ pub(crate) fn first_feedback(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>)
     });
 }
 
-/// Step 3: the **controller stage** — sample every founder whose controller period is
+/// Step 4: the **controller stage** — sample every free, awake founder whose controller period is
 /// due, consume its prior-interval feedback into the observation, and hold the resolved
 /// actions until the next sampling.
 ///
@@ -99,8 +99,6 @@ pub(crate) fn controllers(
                 return false;
             };
             // An asleep body's controller is not consulted.
-            // WX4: a phase input for trained brains is the next training round's job; the
-            // sensor manifest gains it there, not here.
             // A rider has no controller of its own while it rides (parasite §2).
             a.state != State::Asleep
                 && a.attached.is_none()

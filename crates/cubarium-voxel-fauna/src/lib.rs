@@ -1,9 +1,9 @@
-//! Consumers on the voxel strip: the founder lineages — the littershredder, the
-//! frondgrazer (the browser) and the lanternjaw — living as [`Animal`]s beside a
+//! Consumers on the voxel strip: the founder lineages, including the littershredder,
+//! frondgrazer (the browser) and lanternjaw, living as [`Animal`]s beside a
 //! [`cubarium_voxel_flora::Flora`] on a [`cubarium_voxel::World`].
 //!
-//! This crate never draws, never reads the clock and never touches the world's stores: it
-//! reads the world through [`cubarium_voxel::VoxelView`] (support faces, heights, water
+//! This crate never draws and never touches the world's stores: it reads the simulated
+//! clock and the world through [`cubarium_voxel::VoxelView`] (support faces, heights, water
 //! depth, the `x` wrap) and changes the plant layer only through its bounded transfers
 //! ([`cubarium_voxel_flora::Flora::take_foliage_in_layers`], `take_litter`,
 //! `take_carrion` and [`cubarium_voxel_flora::Flora::deposit`]).
@@ -15,8 +15,8 @@
 //!
 //! A body carries a [`Founder`] marker that selects its physiology
 //! ([`FounderPhysiology`], looked up through [`effective_config`]) and its controller: a
-//! [`Controller`] is sampled at the tick's controller stage ([`step`]'s order), its three
-//! bounded actions are held, and the body resolves paid heading motion, contact and taste
+//! [`Controller`] is sampled at the tick's controller stage ([`step`]'s order), its local
+//! and body actions are held, and the body resolves paid heading motion, contact and taste
 //! receptors and local feeding through real transfers — [`body`]'s and [`controller`]'s
 //! docs carry the rules. A founder with no controller installed rests.
 
@@ -3681,27 +3681,24 @@ pub struct FaunaLedger {
     pub eaten_organic_in: f64,
     pub eaten_mineral_in: f64,
     pub eaten_energy_in: f64,
-    /// Organic matter respired: maintenance, the undigested fraction of a bite, the
-    /// founder's paid motor respiration, and anything assimilated that a full body and a
-    /// full reserve could not hold. Mineral never crosses this boundary.
+    /// Organic matter respired: upkeep, motor work, digestion overflow, failed gestation,
+    /// hunts, healing and provisioning loss. Undigested food goes to the gut instead.
+    /// Mineral never crosses this boundary.
     ///
-    /// The four split counters below sum to this **to the bit** — every booking adds the
-    /// same addend to the total and to one split at the same point — so a driver reads
-    /// an interval's or an episode's upkeep, motor, digestion and failed-gestation
-    /// charges apart without a second ledger. The ES pilot's score needs the motor term
-    /// apart from upkeep (`design/voxel-senses-phase1-tests.md` §2).
+    /// Upkeep, motor, digestion, failed gestation, hunts and healing have split counters.
+    /// Provisioning loss is included only in this total and the provisioning readouts,
+    /// so the respiration splits alone do not sum to the total.
     pub respired_out: f64,
     /// The `respired_out` share that was basal upkeep.
     pub respired_maintenance_out: f64,
     /// The `respired_out` share that was the founder's paid motion.
     pub respired_motor_out: f64,
-    /// The `respired_out` share that was digestion: the undigested fraction of a bite and
-    /// assimilated matter neither the body nor the reserve could hold.
+    /// The `respired_out` share that was digestion: absorbed matter that overflows the
+    /// reserve, or that mineral cannot fund as tissue and the fuel store cannot hold.
     pub respired_digestion_out: f64,
     /// The `respired_out` share that was an **interrupted gestation**:
     /// `gestation_loss_fraction` of the escrow of a parent that could not pay its next
-    /// instalment or died carrying one. The fourth split, and the only one that is not
-    /// something a living body spent on itself.
+    /// instalment or died carrying one.
     pub respired_gestation_out: f64,
     /// The energy that left with it, at the density of the stock it left.
     pub heat_out: f64,
@@ -8813,7 +8810,7 @@ impl FaunaLedger {
 
     /// The one place a departure's cause is counted, so the totals and the per-lineage
     /// split cannot drift: the same body books the same addend into both at the same
-    /// point, exactly as [`FaunaLedger::respired_out`]'s three splits do.
+    /// point.
     pub(crate) fn book_departure(&mut self, a: &Animal, cause: Departure) {
         self.deaths_by_cause[cause.index()] += 1;
         if let Some(founder) = a.founder {

@@ -437,8 +437,8 @@ pub(super) fn carry_riders(fauna: &mut crate::live::Cx<'_>) {
     }
 }
 
-/// One respiration on the boundary: the total and its one split, the same addend at the
-/// same point, so the three splits sum to the total to the bit.
+/// One respiration on the boundary: the total and its named split, except provisioning
+/// loss, which is included only in the total and the provisioning readouts.
 pub(super) fn book_respired(l: &mut crate::FaunaLedger, paid: f64, kind: Respiration) {
     l.respired_out += paid;
     match kind {
@@ -461,8 +461,8 @@ pub(crate) fn book_provision_loss(l: &mut crate::FaunaLedger, organic: f64, ener
     l.heat_out += energy;
 }
 
-/// Step 2, last: every animal whose age is a multiple of [`crate::LifeConfig::gut_void_s`]
-/// (30 s) empties its gut
+/// Step 2: every animal whose age is a multiple of the tick period converted from
+/// [`crate::LifeConfig::gut_void_s`] (default 30 s) empties its gut
 /// onto its own face as litter. Birth ticks stagger the voids; a gut holding only mineral
 /// goes straight to the soluble pool (the flora layer's zero-organic deposit rule).
 ///

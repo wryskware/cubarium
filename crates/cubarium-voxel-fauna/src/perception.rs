@@ -745,8 +745,8 @@ fn fold<L: crate::own::Rules + ?Sized>(fauna: &mut L, id: u64, founder: Founder,
     }
 }
 
-/// **The core's remote pass** for the tick (module note): every awake, free body of a live
-/// lineage whose id falls on this tick of the stagger senses; the records are written in
+/// **The core's remote pass** for the tick (module note): every awake or lightly resting,
+/// free body of a live lineage whose id falls on this tick of the stagger senses; records are written in
 /// body order. (The records of the dead go at the barrier, with their entities: ECS-S7a.)
 pub(crate) fn sense_pass(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, clock_on: bool, daylight: f64, threads: usize) {
     #[cfg(feature = "profile")]
@@ -888,8 +888,8 @@ pub(crate) fn refresh<L: crate::own::Rules + ?Sized>(
 }
 
 /// The live tremor reading: footfall `mass × speed / d²` of every moving body on the ground
-/// within its `tremor_m`, split left and right of its heading (no ray: the reading runs at
-/// tick rate).
+/// within its `tremor_m`, split left and right of its heading (no ray: refreshed when
+/// requested at controller samples).
 pub(crate) fn tremor_reading(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, table: &SenseTable) -> [f64; 2] {
     let fauna = &fauna.see();
     let mut out = [0.0, 0.0];

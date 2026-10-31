@@ -1265,9 +1265,9 @@ const LANTERNJAW_TASTE_RESISTANCES: [(&str, f64); 2] = [("carrion", 0.2), ("grou
 const BROWSER_TASTE_RESISTANCES: [(&str, f64); 3] =
     [("foliage", 0.3), ("wood", 0.8), ("ground", 0.5)];
 
-/// The controller period every founder is sampled at, seconds.
+/// The ordinary walking founders' controller period, seconds (colonists use this too).
 const CONTROLLER_PERIOD_S: f64 = 0.25;
-/// A flyer's controller period (F1): one tick.
+/// The bellwing's controller period (F1): one tick.
 const FLYER_CONTROLLER_PERIOD_S: f64 = cubarium_voxel::DT;
 
 /// The fields of a manifest that are the founder's **physical anchors**, read off its
@@ -1365,10 +1365,6 @@ pub fn cruise_body_lengths_per_s(founder: Founder) -> f64 {
 impl Manifest {
     /// The blind littershredder: 23 inputs, no eyes. The ladder's 0.375 m body (package
     /// L), cruising at one body length per second.
-    // WX4: the manifests carry no phase input. An asleep body skips its controller, so a
-    // heuristic or trained brain never sees a night it cannot act in; a phase channel
-    // (the day's place, `World::day_phase`) is the next training round's addition, and it
-    // is a new contract when it lands.
     pub fn blind() -> Manifest {
         let a = anchors(Founder::Blind);
         Manifest {
