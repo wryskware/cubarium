@@ -6,6 +6,9 @@
 
 use super::*;
 
+#[path = "rb_feed_independent_tests.rs"]
+mod independent;
+
 const TINY: &str = "threads = 1\n\
      [world]\nwidth = 32\nheight = 24\ndepth = 4\nvoxel_m = 0.25\n\
      [world.landform]\npreset = \"default\"\n\
