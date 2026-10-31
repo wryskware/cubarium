@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Desktop mode: cubarium in an ordinary window, as the transient user unit cubarium-window
+# (one at a time; logs in `journalctl --user -u cubarium-window`). If display mode or a
+# window is already running, focus it instead.
+set -eu
+for u in cubarium.service cubarium-window.service; do
+  if systemctl --user is-active --quiet "$u"; then
+    exec hyprctl dispatch focuswindow 'title:^cubarium'
+  fi
+done
+exec systemd-run --user --unit=cubarium-window --collect \
+  -p WorkingDirectory="$HOME/cubarium" -p KillSignal=SIGINT -p TimeoutStopSec=30 \
+  -E RUST_LOG=info "$HOME/cubarium/scripts/run-live.sh" wardian

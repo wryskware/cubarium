@@ -19,6 +19,7 @@
 #   BUILD_CPUS   optional: taskset list for the build
 #   OFFLINE      yes: cargo --offline;  SYNC_REGISTRY yes: rsync this host's cargo registry first
 #   STOP_BEFORE_BUILD  yes: stop UNIT before building (it stays stopped if the build fails)
+#   RESTART_ONLY_IF_RUNNING  yes: restart UNIT only if it is running (try-restart); never start it
 set -euo pipefail
 host=${1:?usage: deploy.sh <host> [--no-restart]}
 restart=yes
@@ -86,10 +87,12 @@ $ctl enable $UNIT >/dev/null
 EOF
 fi
 
+restart_verb=restart
+[ "${RESTART_ONLY_IF_RUNNING:-no}" = yes ] && restart_verb=try-restart
 if [ "$restart" = yes ]; then
-  echo "==> restart $UNIT"
+  echo "==> $restart_verb $UNIT"
   ssh "$SSH" bash -s <<EOF
-$ctl restart $UNIT && sleep 5
+$ctl $restart_verb $UNIT && sleep 5
 $ctl --no-pager --full status $UNIT | head -12
 pid=\$($ctl show -p MainPID --value $UNIT)
 [ "\$pid" != 0 ] && taskset -cp "\$pid"

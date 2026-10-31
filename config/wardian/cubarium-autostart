@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Display mode on wardian: cubarium fullscreen from login.
+#   cubarium-autostart on [--now]   start it with every session (--now: start it now too)
+#   cubarium-autostart off [--now]  stop starting it (--now: stop the running one too)
+#   cubarium-autostart status
+set -eu
+now=no; [ "${2:-}" = --now ] && now=yes
+case "${1:-status}" in
+  on)  systemctl --user enable cubarium.service
+       [ $now = yes ] && systemctl --user start cubarium.service ;;  # stops cubarium-window
+  off) systemctl --user disable cubarium.service
+       [ $now = yes ] && systemctl --user stop cubarium.service ;;
+  status) ;;
+  *) echo "usage: cubarium-autostart on|off|status [--now]" >&2; exit 2 ;;
+esac
+printf 'autostart: %s\nrunning:   display %s, window %s\n' \
+  "$(systemctl --user is-enabled cubarium.service 2>/dev/null || true)" \
+  "$(systemctl --user is-active cubarium.service 2>/dev/null || true)" \
+  "$(systemctl --user is-active cubarium-window.service 2>/dev/null || true)"

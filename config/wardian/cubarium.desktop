@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Cubarium
+Comment=The voxel terrarium in a window
+Exec=@HOME@/.local/bin/cubarium-window
+Icon=@HOME@/.local/share/icons/cubarium.png
+Terminal=false
+Categories=Game;Simulation;
