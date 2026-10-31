@@ -1,16 +1,16 @@
 //! **Package N: the lanternberry browse line**
 //! (`design/handoffs/voxel-new-plants-2026-09-23.md`, "Ecology notes" and "Tests").
 //! Written before the rule, by a separate pass. The rest of package N's tests are in
-//! `crates/cubarium-voxel-flora/tests/new_plants.rs`.
+//! `crates/cubarium-voxel-flora/tests/it/new_plants.rs`.
 //!
 //! The brief: the browser eats all vascular foliage in its band, `[0, 0.5 m]`; a
 //! lanternberry's foliage starts at 0.3 of its height, below 0.5 m at every size, so an
 //! adult keeps a **browse line** — cropped below 0.5 m, full above. The anatomy table
-//! gives the adult one foliage layer `0.3–1.0`, and today a layer is reached by its one
+//! gave the adult one foliage layer `0.3–1.0`, and then a layer was reached by its one
 //! disc cell at the band's **top**, so as written the whole of an adult's foliage would
 //! sit above the mouth and nothing would be cropped. How the model expresses the line
 //! (splitting the foliage at the line, or a reach that reads the band) is the
-//! implementer's call; these tests ask only for the behaviour.
+//! implementer's call at the time; these tests ask only for the behaviour.
 //!
 //! ## The interface these tests assume
 //!
@@ -27,9 +27,9 @@
 //!
 //! ## Status before the implementation
 //!
-//! **Does not compile** today: `Species::Lanternberry` does not exist. With it and the
-//! anatomy table taken literally (one `0.3–1.0` foliage layer), the test fails at run
-//! time: nothing of an adult is in reach.
+//! Originally this did not compile: `Species::Lanternberry` did not exist. With it and
+//! the original anatomy table taken literally (one `0.3–1.0` foliage layer), nothing of an
+//! adult would have been in reach. The current tests exercise the implemented browse line.
 
 use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, World};
 use cubarium_voxel_fauna::{

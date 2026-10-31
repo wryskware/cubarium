@@ -2545,9 +2545,8 @@ pub(super) fn assimilate_body(
 
     // The organism budget: the income stored into the reserve, up to `reserve_cap · body`.
     // Structure is built out of the reserve at the growth rate ([`grow`]), never straight
-    // from a bite. What the reserve cannot hold is respired at the close, but the sated
-    // bite ([`sated_bite`]) never takes more than the room after yield, so that is the
-    // conservation backstop and not a rule that fires.
+    // from a bite. What the reserve cannot hold is respired at the close; normal digestion
+    // scales its raw withdrawals to the available reserve room ([`digest`]).
     let mut budget = Budget::new(assimilated, funded);
     let placed = budget.store((sc.reserve_of(a.body) - a.reserve).max(0.0));
     a.reserve += placed;

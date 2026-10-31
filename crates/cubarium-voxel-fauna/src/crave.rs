@@ -20,7 +20,7 @@
 //!
 //!   The larger wins ([`Need`]); none, and the choice is today's (the nearest food).
 //! - **What a food is worth to it** ([`Fare`], [`worth`]): the usable gain for the craved need
-//!   per organic eaten, from the figures `assimilate` uses (`step.rs`): tissue it can fund,
+//!   per organic eaten, from the figures `assimilate_body` uses (`step/act.rs`): tissue it can fund,
 //!   `min(yield, mineral fraction / n_tissue)`, for nitrogen; all it absorbs, `yield`, for
 //!   energy; both less the share that is seeds riding in the gut. The worth of a source is
 //!   that gain over a meal there (its stock, at most the stomach's room) per second of walking
@@ -109,7 +109,7 @@ pub fn cravings(fauna: &(impl crate::live::AsSee + ?Sized), i: usize) -> Craving
 
 /// **The usable gain per organic eaten** of a food class `food` carrying `mineral` per
 /// organic, for an eater of lineage `phys`, with `seeds` of it riding in the gut:
-/// `(tissue it funds, all it absorbs)`. `assimilate`'s figures (`step.rs`): the yield,
+/// `(tissue it funds, all it absorbs)`. `assimilate_body`'s figures (`step/act.rs`): the yield,
 /// as far as the mineral pays for tissue at `n_tissue`; the rest of the yield is N-free fuel.
 pub fn per_organic(phys: &FounderPhysiology, food: Food, mineral: f64, seeds: f64) -> (f64, f64) {
     let y = phys.yield_for(food).max(0.0);

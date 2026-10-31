@@ -2,8 +2,8 @@
 //!
 //! [`count`] answers what the scan answers — of lineage `f`, the living bodies other than
 //! `me` and the waiting (not dormant) eggs, counted by clutch size, within `r` metres of a
-//! point, the ring wrapped on x — from a per-lineage bucket grid instead of every body and
-//! clutch. The grid only prunes: each candidate is judged by the scan's own predicate on
+//! point, with x wrapped and z wrapped on a torus — from a per-lineage bucket grid instead
+//! of every body and clutch. The grid only prunes: each candidate is judged by the scan's own predicate on
 //! the same numbers, so the count is the same, not merely close.
 //!
 //! **The epoch.** The grid is a picture of the animals and clutches at one moment, so it
@@ -227,7 +227,7 @@ pub(crate) fn scan(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, f: Found
 }
 
 /// Lineage `f`'s living bodies other than `me` and waiting eggs within `r` metres of
-/// `(px, pz)`, the ring wrapped on x. `r` above 0.
+/// `(px, pz)`, with x wrapped and z wrapped on a torus. `r` above 0.
 pub(crate) fn count(fauna: &(impl crate::live::AsSee + ?Sized), me: u64, f: Founder, px: f64, pz: f64, r: f64, view: &VoxelView<'_>) -> u64 {
     let fauna = &fauna.see();
     #[cfg(feature = "profile")]

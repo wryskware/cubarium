@@ -58,8 +58,7 @@ pub fn surface_m(standing_y: u32, voxel_m: f64) -> f64 {
 ///
 /// The predicate is the seeder's and the tick's, not a new one: a support face, no more
 /// than `wade_depth_m` of standing water on it, and [`Body::headroom_voxels`] voxels of
-/// void over it (`crates/cubarium/src/voxel/habitat.rs`, `browser_faces`;
-/// `crates/cubarium-voxel-fauna/src/step.rs`, `faces_in_column`).
+/// void over it ([`crate::body::has_headroom`]).
 pub fn standable_faces(view: &VoxelView<'_>, body: &Body, wade_depth_m: f64) -> Vec<Site> {
     let c = view.config;
     let room = body.headroom_voxels(c.voxel_m);
