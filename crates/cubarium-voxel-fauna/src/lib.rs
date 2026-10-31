@@ -6520,9 +6520,11 @@ impl FaunaCore {
                 read_route_water(w, &self.config, stats, view, now, wade);
                 // FAUNA-MAPS M3: a lineage behind the last read re-resolves on its turn, one
                 // lineage a tick (none waits on a clock of one tick or less), or at once when a
-                // terrain change rebound it.
+                // terrain change rebound it, or when it is two reads behind: turns go in query
+                // order, so on a period shorter than the lineage count the first lineages would
+                // otherwise take every turn and the later ones never see the water.
                 let stagger = cubarium_voxel::ticks_at_least_one(self.config.teachers.route_water_every_s) > 1;
-                let forced = c.water_seen.is_none();
+                let forced = c.water_seen.is_none_or(|seen| w.epoch.saturating_sub(seen) >= 2);
                 let turn = !stagger || forced || self.route_resolved != Some(now);
                 let resolve = c.water_seen != Some(w.epoch) && turn;
                 if resolve && stagger && !forced {
