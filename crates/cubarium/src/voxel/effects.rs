@@ -103,8 +103,8 @@ impl ParticleLevel {
         Self::ALL.into_iter().find(|l| l.name() == name)
     }
 
-    /// `base` (the config's `[particles]`) at this level. Off: no particles. Low: the short
-    /// event effects (`puff`, `trail`) at half `base.max`. Medium: + `swarm`, the whole
+    /// `base` (the config's `[particles]`) at this level. Off: no particles. Low: the
+    /// puff events and trail streams at half `base.max`. Medium: + `swarm`, the whole
     /// `base.max`. High: + the continuous ambient kinds (`mist`, `mote`). The drawing knobs,
     /// the event fade and the colony looks stay `base`'s.
     pub fn config(self, base: &ParticleConfig) -> ParticleConfig {

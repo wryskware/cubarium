@@ -1600,7 +1600,6 @@ impl VoxelGpuSink<GpuTarget> {
         Some(since.line(seconds, &self.gpu.name))
     }
 
-    /// Draw one frame of whatever was last staged, and present it.
     /// Draw the founding frame: whatever is staged — an empty world, before the real one
     /// exists — under a sky at [`crate::voxel::present::founding_pulse`]'s brightness.
     ///
@@ -1613,6 +1612,7 @@ impl VoxelGpuSink<GpuTarget> {
         self.render()
     }
 
+    /// Draw one frame of whatever was last staged, and present it.
     pub fn render(&mut self) -> Result<()> {
         if self.awaiting_light
             && let Some(since) = self.founding_since
@@ -1769,8 +1769,8 @@ impl<T: SinkTarget> Drop for VoxelGpuSink<T> {
         // A frame's save still running (`warm::save_soon`) ends first, so none outlives a
         // process that exits after dropping its sink.
         cubarium_gpu::pipeline_cache::join_saves();
-        // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) is
-        // never dropped, so `Gpu`'s own save at drop never runs for it. The pipelines this
+        // DRIVER-MEM: the shared device of headless and hosted sinks (`warm::shared_gpu`) can
+        // outlive this sink, so `Gpu`'s own save at drop need not run here. The pipelines this
         // sink compiled reach the next process (and spare it the cold compile's minute and its
         // driver memory) only through this save, which writes only when the cache grew.
         warm::save_here(&self.gpu, "the renderer's drop");
@@ -1950,7 +1950,7 @@ impl Stager<'_> {
 ///
 /// **The full pack.** Every voxel once, in the world's own order, for material and water;
 /// then only the cells a stand or an animal stamped, in texture order; then the vine's
-/// tile cells. It is what a first tick, a terrain edit or another world packs, and what
+/// tile cells. It is what a first tick, an unpatched terrain edit or another world packs, and what
 /// the oracle packer ([`Packer::full_only`]) packs every tick.
 ///
 /// **The change-only pack** (the live one). The packer keeps the texels it last packed
@@ -2109,7 +2109,7 @@ struct Delta {
     /// The texels last packed, texture order, and which of them draw with a style slot.
     master: Vec<VoxelTexel>,
     keyed: Vec<u64>,
-    /// The next fill packs in full (first tick, terrain edit, another world).
+    /// The next fill packs in full (first tick, unpatched terrain edit, another world).
     full: bool,
     /// The texels whose free water was not zero, texture order; the wet set's cells.
     wet: Vec<u32>,
@@ -2644,7 +2644,7 @@ impl Packer {
         let restarted = &mut self.vine_restarted;
         restarted.clear();
         self.vine_fades.retire(candle_s, |c| restarted.push(c));
-        // The terrain first: a moved terrain (or another world) packs in full.
+        // The terrain first: detect a change before trying the patch or full path below.
         let same_snapshot = hint.terrain.zip(self.roof_snapshot.as_ref())
             .is_some_and(|(a, b)| Arc::ptr_eq(a, b));
         let terrain_moved = self.roof_version != Some(view.terrain_version)
@@ -3338,7 +3338,7 @@ impl Packer {
             }
             // CELL-SHRINK: a plant cell leaving through the plant pass's grow-in stays in the
             // volume while it shrinks (the walk passes it; the plant pass draws it), so the
-            // AO crease and the shadow it casts fade with its size (`world.glsl`'s
+            // AO crease and the shadow it casts fade with its size (`world.wgsl`'s
             // `plantSize`). Only in dry air nothing else claims: water would have the walk
             // draw it, and a vine cell takes the air.
             if let Some(t) = &self.plants
@@ -3353,7 +3353,7 @@ impl Packer {
         }
         let stands = &self.stands;
         // CELL-SHRINK: an edge toward a crown cell still growing in stays drawn, faded by its
-        // size (`world.glsl`'s `crownEdge`), until it has grown.
+        // size (`world.wgsl`'s `crownEdge`), until it has grown.
         let arriving = |dx: u32| {
             self.plants
                 .as_ref()

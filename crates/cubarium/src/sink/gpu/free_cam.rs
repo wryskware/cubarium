@@ -991,9 +991,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     /// Submit one free-camera frame of `view` at `size` into `flight`, waiting on nothing:
-    /// first, when `upload` (the world's content changed since the last frame drawn here), an
-    /// upload-only walk frame carries the newest pack into the volume, and the core's bricks
-    /// under the 8³ bricks it carries are rebuilt (queue order puts both before the core).
+    /// when `upload` (the world's content changed since the last frame drawn here), an
+    /// upload-only walk frame advances the waiting upload. While meshes are staged, a split
+    /// sink holds its last slice or brick pack until they are ready, then flips them with
+    /// the classes.
+    /// The core's bricks under the uploaded 8³ bricks are rebuilt before the core draws.
     /// The walk's raster is left as it was. [`Self::free_poll`] hands the frame back.
     pub fn free_submit<M>(
         &mut self,

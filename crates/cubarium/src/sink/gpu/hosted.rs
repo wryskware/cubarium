@@ -7,11 +7,11 @@
 //! - **The session's loop** steps the world and, through a [`LoopHook`], copies what the
 //!   pack reads into a [`PackSnapshot`] once a loop period when the world moved, and hands
 //!   it to the pack thread ([`PackLane`]). That copy is all the pack costs the loop (H3).
-//! - **The pack thread** packs and stages each snapshot into the sink while the loop steps
-//!   the next tick. After a pack it publishes a [`PickMap`] (which animal each drawn body
-//!   cell belongs to, and which voxels are solid) and moves the frame clock to the tick it
-//!   packed, so the frames between ticks run on from the world they show.
-//! - **The presenter thread** draws frames at the display rate: the frame clock (the tick
+//! - **The pack thread** prepares each snapshot on its own CPU state while the loop steps
+//!   the next tick, publishing a packet through [`Handover`]. After a pack it publishes a
+//!   [`PickMap`] (which animal each drawn body cell belongs to, and which voxels are solid).
+//! - **The presenter thread** adopts ready packets at frame boundaries and moves the frame
+//!   clock to the adopted tick. It draws frames at the display rate: the frame clock (the tick
 //!   plus the fraction elapsed toward the next), the view's turn round the ring and the
 //!   highlight, then the renderer's passes and a copy of the raster into a
 //!   [`ReadbackRing`] slot. It never waits on the GPU: it polls the ring, and a finished
@@ -20,9 +20,10 @@
 //! - **The app** takes the newest frame when it likes ([`Hosted::take_frame`]) and shows it
 //!   with the same fit and nearest upscale as the desktop window.
 //!
-//! One lock, the sink's, is shared by the pack thread and the presenter (to record and to
-//! retire). The bytes are copied out under it. The loop never takes it after a world is
-//! installed.
+//! The presenter alone owns the live sink's GPU state; preparation never takes its lock.
+//! The hand-over's lock only moves packet boxes; merging runs on the pack thread. New texels,
+//! classes and meshes become visible together; until then frames draw the last complete
+//! version (see [`super::prepared`]).
 //!
 //! A static world (a candidate in the new-world picker) is staged once from a
 //! [`CandidateSource`] on a thread of its own and drawn the same way; its clock stands
@@ -500,8 +501,8 @@ impl PickMap {
     }
 
     /// Where the walk's ray through world raster pixel `(px, py)` first meets solid terrain,
-    /// z in voxels (a front face at its slab, a cap across its rows), as `voxel.frag`'s
-    /// `depthOut` has it for terrain; `f32::MAX` where it meets none.
+    /// z in voxels (a front face at its slab, a cap across its rows), as `voxel_main.wgsl`'s
+    /// `WalkOut.depth` has it for terrain; `f32::MAX` where it meets none.
     pub fn terrain_z(&self, px: i32, py: i32) -> f32 {
         if self.width == 0 || self.s == 0 {
             return f32::MAX;
@@ -1021,8 +1022,8 @@ fn timing(what: std::fmt::Arguments<'_>) {
     super::super::pack_timer::render_timing(what);
 }
 
-// Safe wgpu resources are Send; the packer and presenter access them in turn
-// under the state mutex.
+// Safe wgpu resources are Send; installation hands them to the presenter under
+// the state mutex. The live pack thread keeps separate CPU state.
 
 struct Shared {
     warm_progress: Progress,
@@ -1890,11 +1891,6 @@ impl Shared {
         Ok(())
     }
 
-    /// One pass of the free camera (RC-GODOT): ease it, and submit a frame through the render
-    /// core when the camera, the picture's size, the look or the world changed (APP-FRAME:
-    /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
-    /// at once into `out` when the fallback is on); then pick under the cursor when it moved
-    /// or the picture changed.
     /// The viewer's animal settings onto the sink before either path draws a frame: the
     /// highlighted animal and the live motion (modelled animals only), and the motion they
     /// are drawn with into `drawn` ([`Hosted::figure_motion`]). CORE-FIGURE-CONTROLS: the
@@ -1916,6 +1912,11 @@ impl Shared {
         (highlight, drawn)
     }
 
+    /// One pass of the free camera (RC-GODOT): ease it, and submit a frame through the render
+    /// core when the camera, the picture's size, the look or the world changed (APP-FRAME:
+    /// read back asynchronously, handed over by [`Self::free_deliver`] a pass or so later;
+    /// at once into `out` when the fallback is on); then pick under the cursor when it moved
+    /// or the picture changed.
     fn present_free(&self, st: &mut SinkState, out: &mut Vec<HostedFrame>) -> Result<()> {
         let now = Instant::now();
         // The world's laps (x round, z round on a torus): the rig keeps its focus on the first.
@@ -3031,7 +3032,7 @@ struct LiveHook {
 
 impl LiveHook {
     fn clock(&self, c: HookClock) {
-        // The tick the frames run from moves when a pack lands (`Shared::pack_snapshot`).
+        // The tick the frames run from moves when a packet is adopted (`Shared::adopt_ready`).
         if let Ok(mut k) = self.shared.clock.lock() {
             k.tps = f64::from(cubarium_voxel::TICK_HZ) * c.speed;
             k.paused = c.paused;

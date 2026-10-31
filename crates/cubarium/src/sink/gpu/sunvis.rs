@@ -4,7 +4,7 @@
 //! # What the volume is
 //!
 //! One byte per voxel: whether the sun reaches that cell's air. Its occluders are exactly
-//! `voxel.frag`'s `sunReaches`: terrain, trunks, logs and animals stop a ray, and a crown
+//! `world.wgsl`'s `sunReaches`: terrain, trunks, logs and animals stop a ray, and a crown
 //! cell stops it or lets it through **as a whole cell**, by the same hash under the same
 //! pass chance ([`crown_lets`]), so the shafts in the air line up with the cast shadows on
 //! the faces. Each cell marches the same cell-by-cell walk from its own centre toward the
@@ -54,14 +54,14 @@ pub(crate) const OPAQUE: u8 = 255;
 /// A crown cell whose pass chance is `nibble`: `CROWN + nibble`.
 pub(crate) const CROWN: u8 = 1;
 
-/// `voxel.frag`'s `SUN_MARCH`: cells a ray crosses before it counts as lit.
+/// `world.wgsl`'s `SUN_MARCH`: cells a ray crosses before it counts as lit.
 pub(crate) const SUN_MARCH: usize = 128;
 
 /// The sun moving less than this since the last bake is no reason to bake again (radians,
 /// a quarter of a degree).
 pub(crate) const MIN_ANGLE: f64 = 0.25 * std::f64::consts::PI / 180.0;
 
-/// `voxel.frag`'s `cellHash`, bit for bit.
+/// `world.wgsl`'s `cellHash`, bit for bit.
 #[inline]
 pub(crate) fn cell_hash(x: i32, y: i32, z: i32, salt: i32) -> u32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
@@ -74,7 +74,7 @@ pub(crate) fn cell_hash(x: i32, y: i32, z: i32, salt: i32) -> u32 {
     h
 }
 
-/// `voxel.frag`'s `crownLets`: whether a ray gets through crown cell `(x, y, z)` (x already
+/// `world.wgsl`'s `crownLets`: whether a ray gets through crown cell `(x, y, z)` (x already
 /// wrapped) whose pass chance is `pass` fifteenths. `h / 65536 < pass / 15`, in integers.
 #[inline]
 pub(crate) fn crown_lets(pass: u8, x: i32, y: i32, z: i32) -> bool {
@@ -130,7 +130,7 @@ impl Grid {
     }
 }
 
-/// What the loop thread hands the baking thread: the terrain as it is (a copy, in the
+/// What the pack hands the baking thread, via the presenter when split: the terrain (a copy, in the
 /// world's own order) and the cells a stand or an animal occupies, with their bytes.
 pub(crate) struct Snapshot {
     pub(crate) width: u32,
@@ -149,7 +149,7 @@ impl Snapshot {
     /// terrain is terrain; an animal's cell stops the sun; a stand's trunk and log cells
     /// stop it, its crown and heart cells carry the pass nibble the packer gives them
     /// (`Canopy::plant_byte`'s high nibble); sprouts and ground marks do not count, and
-    /// neither do drape cells drawn as cords (`cords`, `drape_cord.glsl`).
+    /// neither do drape cells drawn as cords (`cords`, `drape_cord.wgsl`).
     pub(crate) fn of(
         view: &VoxelView<'_>,
         stands: &Stands,
@@ -225,7 +225,7 @@ impl Snapshot {
 }
 
 /// Whether the sun (unit direction `l`, climbing) reaches the air of cell `(x, y, z)`:
-/// `voxel.frag`'s `sunReaches` from the cell's centre, its own cell not counted.
+/// `world.wgsl`'s `sunReaches` from the cell's centre, its own cell not counted.
 fn reaches(g: &Grid, l: [f32; 3], top: i32, x: u32, y: u32, z: u32) -> bool {
     let (w, h, d) = (g.width as i32, g.height as i32, g.depth as i32);
     let dir = l.map(|k| if k > 0.0 { 1 } else if k < 0.0 { -1 } else { 0 });
@@ -527,7 +527,7 @@ impl Drop for Worker {
     }
 }
 
-/// The loop thread's half: schedules bakes, takes them in, and fades between them.
+/// The sink's half (the presenter when split): schedules bakes, takes them in, and fades between them.
 pub(crate) struct SunVisDriver {
     worker: Worker,
     rebake: Rebake,
@@ -603,7 +603,7 @@ impl SunVisDriver {
     }
 
     /// RB-UNTANGLE: [`Self::after_pack`] on the presenter, with the world snapshot the pack
-    /// thread made when [`Self::world_due`] asked for one (`None`: none was asked, or it came
+    /// thread made when [`Self::wants_world`] asked for one (`None`: none was asked, or it came
     /// too late: the rebake waits for the next).
     pub(crate) fn after_pack_with(&mut self, now: f64, sun: [f32; 3], snapshot: Option<Snapshot>, renderer: &mut VoxelRenderer) {
         self.track.update(now, sun);
@@ -683,7 +683,7 @@ impl SunVisDriver {
     }
 }
 
-/// The renderer's two channels: `from` in red, `to` in green. Runs on the loop thread when
+/// The renderer's two channels: `from` in red, `to` in green. Runs on the sink's thread when
 /// a bake lands, so it is written to vectorise.
 fn interleave(from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut rg = vec![0u8; from.len() * 2];

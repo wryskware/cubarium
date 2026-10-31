@@ -18,7 +18,8 @@
 //!     window of the grid per snapshot against what it drew: a sweep that covers the grid
 //!     once every [`crate::voxel::PackConfig::pore_sweep`] snapshots, as the Godot feed's
 //!     `pore_sweep` does, so soil wetness on screen catches up over that many ticks. A new
-//!     world or a terrain edit owes the whole grid.
+//!     world owes the whole grid; a listed terrain edit with the saturated zone unchanged
+//!     adds only its brick columns to the sweep when `pore_local` is on (the default).
 //!   - the terrain (material) is shared, not copied, while it stands still: one `Arc` per
 //!     terrain version. A terrain edit (TERRAIN-EDITS) copies only the edited cells, from the
 //!     world's terrain change record ([`cubarium_voxel::edit_log`]), into a buffer no snapshot

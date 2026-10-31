@@ -4,7 +4,7 @@
 //!
 //! Every emitting cell the lit tier draws (a ripe lantern, a latticevine flower's mouth, a
 //! glowcap's lip, a bloomcrown's core and bloom) is an **instance** here, keyed by its cell
-//! (the voxels' texture index). Once a tick the packer hands over what each cell should
+//! (the voxels' texture index). Once a pack the packer hands over what each cell should
 //! glow now (a [`Target`]: its dossier colour and a level, 1 lit, 0 dark, a flower's
 //! nectar fill between); the instance's drawn colour then moves there in a straight line
 //! over [`Ease::fade_s`] of the presenter's clock, from whatever it showed when the target
