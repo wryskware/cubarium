@@ -310,8 +310,8 @@ impl Routed {
 /// The soil run a support cell `i` tops, read off the materials: its rows top down (those
 /// over the saturated zone) and whether it is **perched** — its floor is a porous solid
 /// that is not the foundation, so what drains to the bottom of the run stands there
-/// ([`crate::water::drain`] passes it into the run below only at that run's own rate,
-/// rock's ~5 µm/s), rather than recharging the aquifer (on the saturated zone, on bedrock
+/// ([`crate::water::drain`] passes it into the run below at the donating soil's rate,
+/// capped by the receiving layer's room), rather than recharging the aquifer (on the saturated zone, on bedrock
 /// or the world's floor) or dripping into a void under it. `None` for a cell that is not
 /// soil.
 fn soil_run(world: &World, i: usize) -> Option<(Vec<usize>, bool)> {

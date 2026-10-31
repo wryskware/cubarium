@@ -1,11 +1,11 @@
 //! PATH-S1's terrain edit log (`design/pathfinding-plan-2026-10-18.md` §3.1, §9 "S1"): every
-//! solidity flip through `Command::SetMaterial` and `generate::repair_isolated` is in the log,
-//! one entry per `solid_version`, in order; a write that keeps solidity moves no
+//! passage-class change through `Command::SetMaterial` and `generate::repair_isolated` is in the log,
+//! one entry per `solid_version`, in order; a write that keeps passage class moves no
 //! `solid_version`; a reader the ring has dropped changes for, or one ahead of the log, is told
 //! to rebuild; and a decoded or cloned world reads under a different key.
 //!
 //! Expected values come from a hand model of the scripted edits (which cell, which material,
-//! air is the only non-solid material), never from running the code.
+//! air is the only non-solid material used in these fixtures), never from running the code.
 
 use cubarium_voxel::edit_log::SOLID_LOG_CAP;
 use cubarium_voxel::{Command, Config, Material, World};

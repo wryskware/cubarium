@@ -14,10 +14,11 @@
 //!
 //! 1. **Rain**: `rain_m_per_s * DT` metres of water onto each column's sky-exposed
 //!    void cell, limited by that cell's room. A roof shadows what is under it: the rain
-//!    lands on the roof.
+//!    lands on the roof. Under the closed budget, weather events and cloud rain draw from
+//!    the sky stores instead of using the prescribed rate.
 //! 2. **Evaporation**: `evaporation_m_per_s * DT` metres off each column's sky-exposed
 //!    free-water surface, limited by the water there. Water under a roof does not
-//!    evaporate.
+//!    evaporate. Under the closed budget, humidity and temperature scale the rate.
 //! 3. **`water_substeps` free-water substeps**, each in this order: *infiltrate* (free
 //!    water into the soil bucket of the run whose top row is directly below it, the
 //!    **receiving** run's material setting the rate at its own `conductivity_m_per_s`
@@ -56,24 +57,16 @@
 //! rather than once at the end of the tick, because that is the physical statement: rain
 //! reaches the ground, the ground takes what it can take, and what is left over runs
 //! off. The other order — flow first, infiltrate with whatever is still standing at the
-//! end of the tick — makes a slope shed water it never refused, since `equalize` carries
-//! a film downhill within the same tick it landed in and the soil under it is never
-//! asked. It is not a small effect: on the eight-column staircase in `tests/core.rs`,
-//! under rain at a seventh of what the soil could absorb, the flat foot of the stairs
-//! reached field capacity (then pore 0.25) while the top step held 0.0001 — the whole
-//! staircase was dry in proportion to its slope, and a plant layer reading pore water
-//! would have found no soil moisture anywhere but in the hollows.
+//! end of the tick — can make a slope shed water it never refused, since flow can carry
+//! water away within the same tick it landed in before the soil under it is asked.
 //!
-//! What is left standing at the end of a tick is therefore genuine transit water: runoff
-//! from cells that could not take it (rock, saturated soil) on its way to somewhere it
-//! can rest. It is thin. On the default generated world under rain, the film over a
-//! skyline support face went from 0.26 mm to 0.0025 mm when infiltration moved into the
-//! substep — but it is still there, and a reader that treats *any* free water as
-//! standing water will see it, because each substep ends with `equalize` rather than
-//! with something that absorbs. Ending the substep with `fall` instead does not remove
-//! it (a film resting on the ground has nowhere to fall to) and does move a
-//! noticeably larger share of the world's water into the soil, so the order stays
-//! fall-then-equalize.
+//! What is left standing at the end of a tick can be a retained film as well as runoff.
+//! Since WATER-FILM a cell standing on a floor keeps that floor's retention depth against
+//! horizontal flow (`Config::film_retention_rock_m` / `_soil_m`: by default 2 mm on rock
+//! and 4 mm on soil), and only the excess spreads. The film still infiltrates, evaporates
+//! and falls where there is room below; it is not all transit water on its way downhill.
+//! Water over void has no floor retention; its local horizontal offers use the much smaller
+//! spreading threshold at `MIN_SPREAD_DEPTH_M`. The order remains infiltrate, fall, exchange.
 //!
 //! # The spring, and what it is not
 //!
@@ -91,8 +84,8 @@
 //! the aquifer's whole stock, and the room at the destination. The seep emerges at the
 //! named cell and, if that is brim full, in the void cells above it, so a spring under
 //! standing water still reaches the surface; a solid stops it there. Whatever it could
-//! not push out **stays in the aquifer**: a full or roofed spring cell means zero
-//! discharge and an unchanged store, never water lost.
+//! not push out **stays in the aquifer**: discharge stops only when no reachable void
+//! has room before a solid or the world top blocks the vertical delivery, never losing water.
 //!
 //! **With the virtual pipes** the spring (seep, stream and the Core's pump alike) is
 //! delivered every substep, a substep's share at a time, at the head that substep sees, and
@@ -105,7 +98,7 @@
 //! backpressure. A pool standing over the spring does not push back on it — only the
 //! destination's *room* limits the flow — and water never runs from the cell back into
 //! the aquifer. So this is a room-limited source, not a groundwater equilibrium, and the
-//! only path back into the aquifer is drainage (step 5).
+//! paths back into the aquifer include infiltration followed by drainage (step 4).
 //!
 //! # The virtual pipes: open water (PIPES)
 //!
@@ -131,7 +124,7 @@
 //! (package H; until then it was the top of the whole wet run, packed or not). A dry
 //! cell's head is its own floor, so water runs into an empty neighbour and off a ledge; a
 //! deep column's bottom cell carries its whole column's head, so it pushes hard sideways;
-//! and a **full** cell carries the
+//! and a **confined full** cell (a full run capped by a roof or the world top) carries the
 //! highest head that reaches it across its horizontal faces ([`cubarium_rules::water::HEAD_PASSES`] local passes
 //! per substep), which is how the weight of one column arrives at the foot of another
 //! through a flooded passage.
@@ -172,10 +165,11 @@
 //! Both numbers in it — `FLOW_PER_SUBSTEP` and `HEAD_PASSES` — are **placeholders**
 //! (`design/backlog.md`), and so is `water_substeps` 4, which is unchanged.
 //!
-//! # Limits, plainly
+//! # Limits of the local exchange, plainly
 //!
-//! - **No inertia.** Water has no momentum; nothing sloshes, overshoots or oscillates.
-//! - **No current.** There is no velocity field: a flux is a head difference across one
+//! - **No inertia in the local exchange.** It keeps no momentum; sky-open water uses the
+//!   virtual pipes and their persistent discharge instead.
+//! - **No current in the local exchange.** Its flux is a head difference across one
 //!   face and nothing remembers it. A waterfall is a column of cells that each hand their
 //!   water down one cell per substep, not a jet.
 //! - **Settling travels.** A lake 100 cells wide no longer levels in one substep: head
@@ -994,7 +988,7 @@ fn sleep_begin(w: &mut World) -> bool {
 ///
 /// 1. **The saturated zone, by rule** (WATER-TABLE (a), 2026-10-18). Every permeable voxel
 ///    whose centre lies at or below the table is saturated: the rows the table has reached
-///    (`World::sat_rows`) hold full pore stores, and nothing re-fills them step after step.
+///    ([`crate::soil::Soil::sat_rows`]) hold full pore stores without per-step refilling.
 ///    Water moves only when the head **crosses** a row:
 ///    - **rising** over a row, every permeable cell in it is topped up to full out of the
 ///      aquifer at once — exactly its pore room, in index order, so a stock too small for
@@ -1507,14 +1501,15 @@ fn rows_of(cells: &[usize], plane: usize, rows: &mut Vec<u32>) {
     }
 }
 
-/// **The local exchange: what replaced the region solver.**
+/// **The free-water exchange:** virtual pipes on sky-open faces when enabled, followed
+/// by the local exchange on the remaining faces. The local rule replaced the region solver.
 ///
-/// Each substep every wet cell offers water to its four horizontal neighbours and to the
+/// In the local rule each substep every wet cell offers water to its four horizontal neighbours and to the
 /// cell below, driven by the difference in **column head** — the surface level of the
 /// packed full stack the cell sits at the foot of (`cubarium_rules::water::column_heads`): its own
 /// `y + free` if it is not full. That one
 /// definition is what carries pressure without any connectivity search: the bottom cell of
-/// a deep column has its whole column's head, so it pushes hard sideways; a full cell in a
+/// a deep column has its whole column's head, so it pushes hard sideways; a confined full cell in a
 /// submerged gap has the head of the body it is part of and passes the push along; and a
 /// dry cell's head is its own floor, so water runs into an empty neighbour and off a ledge.
 ///
@@ -1534,16 +1529,16 @@ fn rows_of(cells: &[usize], plane: usize, rows: &mut Vec<u32>) {
 /// (`cubarium_rules::water`), and on a pool a cell's incoming proposals are summed in
 /// whatever order the workers deliver them.
 ///
-/// **What this is not.** There is no momentum, no velocity field and no free surface: a
+/// **The local rule** keeps no momentum or velocity field: a
 /// lake no longer levels in one substep, it relaxes at half of its head difference per
 /// substep, which is a travelling wave rather than an instant re-level. `FLOW_PER_SUBSTEP`
-/// is a placeholder and the only number in the rule.
+/// is a placeholder; head passes, the deadband, retention and transfer caps also limit it.
 ///
 /// **`threads`** picks the driver (`design/handoffs/voxel-water-parallel-2026-09-24.md`):
 /// `1` runs the per-column rule serially on the calling thread ([`Serial`]); more runs it
-/// on the process's rayon pool of that many workers ([`Parallel`] on
+/// on a rayon pool of that many workers ([`Parallel`] on
 /// [`cubarium_rules::water::host::pool`]) when the `parallel` feature is on. The schedule
-/// passes `SimConfig::threads`. All heights use column masks
+/// passes `SimConfig::threads`; small worlds run serially ([`pooled`]). All heights use column masks
 /// whatever `threads` says.
 pub fn exchange(w: &mut World, threads: usize) {
     #[cfg(feature = "profile")]
@@ -3529,8 +3524,7 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     // The support-face lookup follows the one cell.
     w.solid.set(&w.config, i, material);
     w.free.set(i, 0.0);
-    // The one place outside the store primitives that writes the free array, so the one
-    // place that has to keep the wet set honest itself.
+    // This direct write bypasses the store primitives, so update the wet set here too.
     w.wet.remove(i);
 
     let porous = mats.pore_capacity(material) > 0.0;

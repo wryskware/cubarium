@@ -174,8 +174,8 @@ pub struct VoxelView<'a> {
     /// the terrain alone — sky visibility, support faces — recomputes when this moves
     /// and never otherwise.
     pub terrain_version: u64,
-    /// Counts committed **solidity flips** (a cell turning solid or void): the version a
-    /// reader of solidity alone — the route graph — keys on. A soil ↔ rock change moves
+    /// Counts committed **passage-class changes** (between void, solid and door): the version
+    /// the route graph keys on. A soil ↔ rock change moves
     /// `terrain_version` and not this ([`crate::edit_log`]).
     pub solid_version: u64,
     pub ledger: &'a Ledger,
@@ -231,13 +231,13 @@ impl<'a> VoxelView<'a> {
     }
 
     /// Runtime world identity and **solid version**, for caches of data derived from
-    /// solidity alone (the route graph): moves exactly when a cell flips between solid and
-    /// void. `None` for a terrain-only view, like [`VoxelView::terrain_cache_key`].
+    /// passage class (the route graph): moves when a cell changes between void, solid and
+    /// door. `None` for a terrain-only view, like [`VoxelView::terrain_cache_key`].
     pub fn solid_cache_key(&self) -> Option<(u64, u64)> {
         self.sky_memo.map(|memo| (memo.id, self.solid_version))
     }
 
-    /// The cells whose solidity flipped after solid version `v`, oldest first, or `None`
+    /// The cells whose passage class changed after solid version `v`, oldest first, or `None`
     /// when the log has lost some of them (or this view has no log): rebuild globally
     /// ([`crate::edit_log::TerrainLog::since`]).
     pub fn solid_changes_since(&self, v: u64) -> Option<impl Iterator<Item = usize> + 'a> {
@@ -2169,8 +2169,8 @@ impl World {
         }
     }
 
-    /// Advance one tick: prescribed rain and evaporation, free-water substeps,
-    /// infiltration, drainage, spring discharge, outlet export. [`World::step_with`]
+    /// Advance one tick: weather and rain, evaporation, infiltrate/fall/exchange substeps,
+    /// drainage, the water table, spring discharge and the outlet. [`World::step_with`]
     /// takes a thread count explicitly.
     pub fn step(&mut self) {
         self.step_with(default_threads());

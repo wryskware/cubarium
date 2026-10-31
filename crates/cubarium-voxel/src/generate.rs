@@ -40,10 +40,11 @@
 //! [`visibility_pass`], which lowers nearer cells until the inequality holds for every
 //! pair: the front comes down, and hills keep their peak or plateau at the far edge.
 //!
-//! No overhangs, and nothing roofed in the default ridge: it has one solid run per
+//! The original ridge landform has no overhangs or roofed voids: it has one solid run per
 //! column. Staged recipes can carve overhangs and covered passages through
-//! [`crate::hollows::carve`]; hand-built `World::empty` fixtures also exercise them
-//! (see this module's tests and the presenter's authored scene).
+//! [`crate::hollows::carve`]; the terrarium and planned generators have their own geometry,
+//! and hand-built `World::empty` fixtures also exercise them (see this module's tests and the
+//! presenter's authored scene).
 
 use crate::noise::{ring_cells, ring_noise};
 use crate::recipe::{Landform, Recipe};

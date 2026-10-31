@@ -21,14 +21,17 @@
 //! With `z_f` the face's sill (the higher of the two floors), each side's surface clamped up
 //! to it (`η' = max(η, z_f)`: water below a sill does not see the face, and a free overfall
 //! sees the sill, not the pool far below), the flow depth `h_f = max(η'_a, η'_b) − z_f`, the
-//! slope `S = (η'_a − η'_b) / Δx` and the bed's Manning roughness `n`:
+//! slope `S = (η'_a − η'_b) / Δx` and the bed's Manning roughness `n`, the update uses
+//! conducting depth `h` after retention and centred discharge `q_θ` (the in-line mean is
+//! `q_line`, [`PipeParams::theta`] sets the weight):
 //!
 //! ```text
-//! q ← (q + g h_f Δt S) / (1 + g Δt n² |q| / h_f^(7/3))
+//! q_θ = θ q + (1 − θ) q_line
+//! q ← (q_θ + g h Δt S) / (1 + g Δt n² |q_θ| / h^(7/3) + d Δt)
 //! ```
 //!
-//! — the local-inertial momentum equation with friction taken semi-implicitly, so friction
-//! can never reverse a flow — plus a linear damping `d Δt` in the denominator that is full in
+//! — the local-inertial momentum equation with flux centring and semi-implicit friction,
+//! using the conducting depth after retention (below). Linear damping `d` is full in
 //! deep water and fades below [`PipeParams::damping_depth`], where friction already rules. `q` then crosses as a volume `q Δx Δt` debited from the column
 //! upstream of it and credited to the one downstream, **the same number on both sides**.
 //! Water reaching a column whose surface stands below the sill enters it **at the sill row**
@@ -54,7 +57,8 @@
 //!
 //! **Steps.** One call is one hydraulic substep of the tick, split into as many pipe steps as
 //! the Courant bound `Δt (|u| + sqrt(g h)) ≤ cfl · Δx` asks, over the fastest face of the last
-//! step and the deepest active column now ([`PipeParams::cfl`], [`PipeParams::max_steps`]).
+//! call and the deepest active column now, capped at [`PipeParams::max_steps`]
+//! ([`PipeParams::cfl`]).
 //!
 //! # Determinism and parallelism
 //!
@@ -344,8 +348,9 @@ fn east_west(width: usize, c: usize) -> (usize, usize) {
 /// **One hydraulic substep of the pipes**, `dt` seconds, on `exec`. `speed` is the last
 /// call's [`PipeReport::speed`]. With `sleep` ([`super::sleep`]), a sleeping column takes
 /// part only if it is looked at (`heads`); any column that gives or takes water is marked
-/// (`gave`, `took`; `woke` for a sleeper), so a column with a face still flowing never
-/// counts as at rest.
+/// (`gave`, `took`; `woke` for a sleeper) when the face exceeds its still thresholds
+/// ([`PipeParams::still_head`], [`PipeParams::still_speed`], [`PipeParams::still_wake`]).
+/// Flow over a still face can count as at rest.
 pub fn step(
     exec: &Exec<'_>,
     s: Surface<'_>,

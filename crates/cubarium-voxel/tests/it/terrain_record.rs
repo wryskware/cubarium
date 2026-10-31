@@ -2,7 +2,7 @@
 //! follows it.
 //!
 //! - A dig/build order is one batch: one `terrain_version`, one `solid_version` only when a
-//!   cell turned solid or void, one edit per changed cell (first `was`, last `now`), held in
+//!   cell changed passage class (void, solid or door), one edit per changed cell (first `was`, last `now`), held in
 //!   32-column chunk order; a write that keeps the material is no edit.
 //! - A reader the ring dropped edits for, one ahead of the log, or a decoded world's reader
 //!   asking about history the world never saw, is told `None` (rebuild globally).
