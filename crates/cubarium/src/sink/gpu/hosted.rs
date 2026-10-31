@@ -751,6 +751,48 @@ pub struct HostedStats {
     pub packets_absorbed: u64,
     pub installed_chunks: u64,
     pub shape_tiles: u64,
+    /// RB-PACK: each pack phase's cumulative ms over the published packs, when the laps are
+    /// on ([`crate::sink::gpu::pack_timer`]); `#` names are cumulative counts.
+    pub pack_laps: PackLaps,
+}
+
+/// RB-PACK: cumulative pack phases by name ([`HostedStats::pack_laps`]), a fixed table so the
+/// stats stay `Copy`; a name past the table's room is dropped.
+#[derive(Clone, Copy, Debug)]
+pub struct PackLaps {
+    names: [&'static str; PackLaps::ROOM],
+    ms: [f64; PackLaps::ROOM],
+    len: usize,
+}
+
+impl Default for PackLaps {
+    fn default() -> PackLaps {
+        PackLaps { names: [""; PackLaps::ROOM], ms: [0.0; PackLaps::ROOM], len: 0 }
+    }
+}
+
+impl PackLaps {
+    const ROOM: usize = 64;
+
+    /// Add one pack's phases.
+    pub fn add(&mut self, phases: &[(&'static str, f64)]) {
+        for &(name, ms) in phases {
+            match self.names[..self.len].iter().position(|n| *n == name) {
+                Some(k) => self.ms[k] += ms,
+                None if self.len < PackLaps::ROOM => {
+                    self.names[self.len] = name;
+                    self.ms[self.len] = ms;
+                    self.len += 1;
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Every phase so far and its cumulative ms (or count).
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, f64)> + '_ {
+        self.names[..self.len].iter().copied().zip(self.ms[..self.len].iter().copied())
+    }
 }
 
 /// The passes [`HostedStats::passes`] sums. `fixed_*`: `gpu_split` (uploads, world, present),
@@ -1317,15 +1359,18 @@ impl Shared {
         // A plant pick the presenter could not name while this pack ran.
         self.answer_stand(side);
         drop(guard);
-        meter_event("pack", pack_ms, 0.0);
+        meter_pack(pack_ms);
         if let Ok(mut s) = self.stats.lock() {
             s.pack_max_ms = s.pack_max_ms.max(pack_ms);
             s.full_uploads += u64::from(full);
             s.pack_ms += pack_ms;
             s.packs += u64::from(published);
             s.packets_absorbed = self.handover.absorbed();
-            if crate::sink::gpu::pack_timer::enabled() && s.packs % 10 == 0 {
-                eprintln!("RENDER_LAPS {:?}", crate::sink::gpu::pack_timer::phases());
+            if published && crate::sink::gpu::pack_timer::enabled() {
+                s.pack_laps.add(&crate::sink::gpu::pack_timer::phases());
+                if s.packs % 10 == 0 {
+                    eprintln!("RENDER_LAPS {:?}", crate::sink::gpu::pack_timer::phases());
+                }
             }
         }
         // The presenter adopts it at its next frame: wake it now rather than at its period.
@@ -3851,9 +3896,29 @@ mod locked_elevation_indep {
 
 // Event samples preserve individual maxima/quantiles even when several packs land between app frames.
 fn meter_event(event: &str, ms: f64, hold_ms: f64) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some()) {
+    if meter_on() {
         let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
         eprintln!("RENDER_METER {}", serde_json::json!({"event":event,"wall_s":wall_s,"ms":ms,"hold_ms":hold_ms}));
+    }
+}
+
+fn meter_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
+}
+
+/// RB-PACK: one pack's event, with its phases ([`crate::sink::gpu::pack_timer`], ms; `#`
+/// names are counts) when the laps are on, so the bench reads each window's phase medians.
+fn meter_pack(ms: f64) {
+    if meter_on() {
+        let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        let phases: serde_json::Map<String, serde_json::Value> = crate::sink::gpu::pack_timer::phases()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+            .collect();
+        eprintln!(
+            "RENDER_METER {}",
+            serde_json::json!({"event":"pack","wall_s":wall_s,"ms":ms,"hold_ms":0.0,"phases":phases})
+        );
     }
 }

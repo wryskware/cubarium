@@ -955,6 +955,13 @@ struct CanopyInc {
     marked: Vec<bool>,
     scratch: Vec<Disc>,
     started: bool,
+    /// RB-PACK: each index's slot at the last update, for a stand whose value has not moved
+    /// ([`Canopy::update`]'s `same`).
+    slot_at: Vec<u32>,
+    /// Whether the last update wrote a byte that moved.
+    wrote: bool,
+    /// The stands' rebuild `same` was relative to at the last update.
+    same_seq: Option<u64>,
 }
 
 impl Canopy {
@@ -1070,7 +1077,12 @@ impl Canopy {
     /// The change-only build: each stand's rounded discs against last tick's, and every
     /// column a moved disc reaches (before or after) recomputed and written into `out`.
     /// Returns those columns, `z · width + x`. The first call builds every column.
-    pub(crate) fn update(&mut self, flora: FloraView<'_>, out: &mut [u8]) -> &[u32] {
+    ///
+    /// RB-PACK: `same`, when given, says per index whether the stand there is the same value
+    /// as at the last update (and the flora config the same): its discs, a function of the
+    /// two ([`Canopy::stand_discs`]), are then the ones it has, and are not worked out again.
+    /// [`Canopy::wrote`] says whether a byte of `out` moved.
+    pub(crate) fn update(&mut self, flora: FloraView<'_>, out: &mut [u8], same: Option<(u64, &[bool])>) -> &[u32] {
         let n = self.count.len();
         let mut inc = std::mem::take(&mut self.inc);
         inc.dirty.clear();
@@ -1091,7 +1103,21 @@ impl Canopy {
         inc.tick += 1;
         self.slot_of.clear();
         let mut scratch = std::mem::take(&mut inc.scratch);
+        let prev_at = std::mem::take(&mut inc.slot_at);
+        let mut slot_at = Vec::with_capacity(flora.stands.len());
+        // `same` holds against the rebuild before it: the one this canopy last saw.
+        let seq = same.map(|s| s.0);
+        let same = same.filter(|s| inc.same_seq.is_some_and(|q| q + 1 == s.0)).map(|s| s.1);
+        inc.same_seq = seq;
         for (k, stand) in flora.stands.iter().enumerate() {
+            if let Some(&slot) = prev_at.get(k).filter(|_| same.is_some_and(|s| s.get(k) == Some(&true))) {
+                let si = slot as usize;
+                inc.seen[si] = inc.tick;
+                inc.k_of[si] = k as u32;
+                self.slot_of.push(slot);
+                slot_at.push(slot);
+                continue;
+            }
             let slot = match inc.by_id.get(&stand.id) {
                 Some(&s) => s,
                 None => {
@@ -1110,11 +1136,13 @@ impl Canopy {
             inc.seen[si] = inc.tick;
             inc.k_of[si] = k as u32;
             self.slot_of.push(slot);
+            slot_at.push(slot);
             Canopy::stand_discs(flora, stand, &mut scratch);
             if scratch != self.discs[si] {
                 self.move_discs(&mut inc, slot, &scratch);
             }
         }
+        inc.slot_at = slot_at;
         inc.scratch = scratch;
         let gone: Vec<(u64, u32)> = inc
             .by_id
@@ -1129,6 +1157,7 @@ impl Canopy {
         }
         // Each moved column from every disc over it, in stand order.
         let mut slots: Vec<u32> = Vec::new();
+        inc.wrote = false;
         for &col in &inc.dirty {
             let col = col as usize;
             inc.marked[col] = false;
@@ -1145,10 +1174,15 @@ impl Canopy {
                     }
                 }
             }
-            self.write_column(col, out);
+            inc.wrote |= self.write_column(col, out);
         }
         self.inc = inc;
         &self.inc.dirty
+    }
+
+    /// Whether the last [`Canopy::update`] moved a byte of its plane.
+    pub(crate) fn wrote(&self) -> bool {
+        self.inc.wrote
     }
 
     /// Give `slot` the discs `new`: its old and new columns are dirty.
@@ -1303,24 +1337,29 @@ impl Canopy {
         }
     }
 
-    fn write_column(&self, col: usize, out: &mut [u8]) {
+    /// Write column `col` into `out`; whether a byte moved.
+    fn write_column(&self, col: usize, out: &mut [u8]) -> bool {
         let w = self.width as usize;
         let per_row = CANOPY_STEPS / 2;
         let steps = &self.steps[col];
         let (x, z) = (col % w, col / w);
         let n = self.count[col] as usize;
         let mut through = 1.0f32;
+        let mut moved = false;
         for (k, step) in steps[..CANOPY_STEPS].iter().enumerate() {
             let at = ((z * per_row + k / 2) * w + x) * 8 + (k % 2) * 4;
+            let mut bytes = [0u8; 4];
             if k < n {
                 through *= step.t;
-                out[at..at + 2].copy_from_slice(&step.cell.to_le_bytes());
-                out[at + 2..at + 4]
-                    .copy_from_slice(&u16::from(quantise(f64::from(through))).to_le_bytes());
-            } else {
-                out[at..at + 4].fill(0);
+                bytes[..2].copy_from_slice(&step.cell.to_le_bytes());
+                bytes[2..].copy_from_slice(&u16::from(quantise(f64::from(through))).to_le_bytes());
+            }
+            if out[at..at + 4] != bytes {
+                out[at..at + 4].copy_from_slice(&bytes);
+                moved = true;
             }
         }
+        moved
     }
 
     /// The transmission the shader's `canopyAt` reads for a face of a voxel at height
@@ -2691,7 +2730,7 @@ mod tests {
 
         let mut updated = Canopy::new(c.width, c.depth);
         let mut inc_plane = vec![0u8; plane.len()];
-        updated.update(view, &mut inc_plane);
+        updated.update(view, &mut inc_plane, None);
         assert_eq!(plane, inc_plane, "update and build write the same tall-world canopy plane");
 
         let model_at = |y: i64| -> f64 {

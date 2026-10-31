@@ -53,15 +53,11 @@ fn edit(x: i64, y: u32, z: u32, material: Material) -> CellEdit {
     CellEdit { x, y, z, material }
 }
 
-/// Each porous run and the pore bytes its cells were packed with (offsets resolved, so a list
-/// whose byte offsets moved compares by what each run holds).
-fn runs(p: &Packer) -> Vec<((u32, u32, u32), Vec<u8>)> {
+/// RB-PACK (was each porous run and its pore bytes): each terrain column's pore bytes as the
+/// packer holds them, per row range.
+fn runs(p: &Packer) -> Vec<Vec<(u32, u32, u8)>> {
     let d = &p.delta;
-    d.porous
-        .iter()
-        .zip(&d.porous_at)
-        .map(|(&r, &at)| (r, d.pore[at as usize..at as usize + r.2 as usize].to_vec()))
-        .collect()
+    d.pore_at.windows(2).map(|w| d.pore_segs[w[0] as usize..w[1] as usize].iter().map(|g| (g.lo, g.hi, g.b)).collect()).collect()
 }
 
 /// The glow's air per cell, counted afresh from `world`'s materials.
@@ -76,7 +72,7 @@ fn fresh_air(c: &Config, world: &World) -> (Vec<u16>, Vec<u16>) {
 fn same_terrain_state(c: &Config, world: &World, whole: &Packer, patched: &Packer, what: &str) {
     same_texels(whole, patched, what, false);
     assert!(whole.roof == patched.roof, "{what}: the roof table differs from a full pack's");
-    assert_eq!(runs(whole), runs(patched), "{what}: the porous runs or their pore bytes differ from a full pack's");
+    assert_eq!(runs(whole), runs(patched), "{what}: the held pore bytes differ from a full pack's");
     let want = fresh_air(c, world);
     for (name, p) in [("full", whole), ("patched", patched)] {
         let l = p.light.as_ref().unwrap();
@@ -177,13 +173,14 @@ fn a_split_porous_run_and_a_new_one_are_laid_as_a_full_pack_lays_them() {
     let lit = dig_and_check(&c, world(&c), &[], &batches, Want { patched: true, bricks: 2, cells: 2 }, "porous");
     // Worked by hand: the new run is the one cell (5, 0, 3), world index (0 · 5 + 3) · 32 + 5;
     // the dug cell (14, 2, 0) is index (2 · 5 + 0) · 32 + 14, its row split either side of it.
-    let new = (3 * 32 + 5) as u32;
-    assert!(lit.packer.delta.porous.iter().any(|&(src, _, len)| src == new && len == 1), "no porous run of length 1 at the filled bedrock cell");
-    let row = (2 * 5) * 32;
-    assert!(lit.packer.delta.porous.iter().any(|&(src, _, len)| src == row && len == 14), "the split row's left run is not x 0..14");
-    assert!(lit.packer.delta.porous.iter().any(|&(src, _, len)| src == row + 15 && len == 17), "the split row's right run is not x 15..32");
-    let dug = ((2 * 5) * 32 + 14) as u32;
-    assert!(!lit.packer.delta.porous.iter().any(|&(src, _, len)| (src..src + len).contains(&dug)), "the dug cell is still in a porous run");
+    // RB-PACK: the packer now holds pore bytes per terrain column (`z · 32 + x`), as the soil's
+    // row ranges; restated: the filled bedrock cell's column holds a range at row 0, the dug
+    // cell's column none at row 2, and its neighbours along the split row still one.
+    let held = runs(&lit.packer);
+    let covers = |col: usize, y: u32| held[col].iter().any(|&(lo, hi, _)| (lo..=hi).contains(&y));
+    assert!(covers(3 * 32 + 5, 0), "no pore range at the filled bedrock cell");
+    assert!(covers(13, 2) && covers(15, 2), "the split row's cells either side lost their pore range");
+    assert!(!covers(14, 2), "the dug cell still holds a pore range");
 }
 
 /// **The support dug from under a stand flips solidity there, and the pack (stands rebuilt) is a

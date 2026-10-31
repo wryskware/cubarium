@@ -374,6 +374,10 @@ pub struct PackConfig {
     /// tick. `1` copies all of it every tick. A new world copies all of it once, and so
     /// does a terrain edit that moved the saturated zone or that the change record does not
     /// list; a listed edit, only the soil columns it re-laid (DIG-512).
+    ///
+    /// RB-PACK: **no longer read.** The pack follows the soil water's journal instead: it
+    /// reads again the pore bytes of the columns whose bricks changed, every tick, so soil
+    /// wetness on screen is the tick's. Kept so configs that set it still load.
     pub pore_sweep: u32,
 }
 

@@ -1063,7 +1063,9 @@ impl PackSide {
     /// renderer's part, which the packet carries.
     pub(super) fn prepare(&mut self, snap: &mut PackSnapshot, ctx: PrepCtx) -> Prep {
         let started = Instant::now();
+        super::super::pack_timer::start();
         self.mirror.apply(snap);
+        lap!("mirror");
         let p = self.params;
         let (w, h, d) = (p.width, p.height, p.depth);
         // RB-UNTANGLE-4: the classes the presenter's meshes were made from, built before this
@@ -1076,7 +1078,6 @@ impl PackSide {
         }
         let (view, flora, fauna) = self.mirror.views(snap);
         let hint = self.mirror.hint(snap);
-        super::super::pack_timer::start();
         let packer = &mut self.packer;
         let candle_s = if ctx.clock_s > 0.0 { ctx.clock_s } else { view.tick as f64 / f64::from(cubarium_voxel::TICK_HZ) };
         let keys = packer.prepare_with(&view, flora, fauna, candle_s, hint);

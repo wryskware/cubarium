@@ -94,7 +94,7 @@ pub mod warm;
 pub mod snapshot;
 mod plants;
 pub use plants::PlantSlot;
-use snapshot::{Hint, Mirror, PackSnapshot};
+use snapshot::{Hint, Mirror, PackSnapshot, WaterHint};
 
 /// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
 #[path = "prepared.rs"]
@@ -444,31 +444,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 Emission::of(cfg),
             )
         };
-        packer.effects = crate::voxel::effects::Effects::new(cfg.particles.clone(), cfg.light.emit_fade_s);
-        packer.animals.set_hunker_s(cfg.hunker_s);
-        packer.animals.set_idle_actions(cfg.figures.idle.clone());
-        packer.animals.set_meal_flash(cfg.meal_flash);
-        packer.animals.set_condition_fade_s(cfg.light.colour_fade_s);
+        packer.configure(cfg, &params);
         let models_on = cfg.figures.animals == AnimalDraw::Models;
-        packer.figures = models_on;
-        packer.figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
-        packer.stands.set_foliage_fade_s(cfg.foliage_fade_s);
-        packer.stands.set_plant_turn(cfg.plants.turn);
-        if cfg.figures.plants == PlantDraw::Models {
-            // The stamp switches foliage states at once; the plant pass grows the change in
-            // over `foliage_fade_s` instead of the stamp's cell-by-cell swap.
-            packer.stands.set_foliage_fade_s(0.0);
-            if !params.lit {
-                packer.stands.track_owners();
-            }
-            packer.plants = Some(plants::PlantTracker::new(
-                cfg.plants.clone(),
-                cfg.foliage_fade_s,
-                params.width,
-                params.height,
-                params.depth,
-            ));
-        }
         // SKY-PLANES: whole sky planes bake on this renderer's device.
         if let Some(l) = packer.light.as_mut() {
             l.worker = SkyWorker::spawn_on(gpu.clone(), cfg.light.sky_bake_cell_steps);
@@ -1957,7 +1934,7 @@ impl Stager<'_> {
 /// (`master`, texture order) and the style table as a persistent [`Palette`], so a texel
 /// whose drawing did not change keeps its bytes and its slot. Each tick it gathers the
 /// cells something may have changed in — free water (the world's wet set and the cells
-/// that were wet), pore water (a diff over the porous runs), the stands' dirty cells and
+/// that were wet), pore water (a diff over the soil columns' pore bytes), the stands' dirty cells and
 /// their crown neighbours, the plant cells under canopy columns that moved, the animals'
 /// cells before and after, the vine's cells when its key moved — composes each one
 /// exactly as the full pack would, and marks the brick of every texel that changed. Only
@@ -2101,6 +2078,8 @@ struct Packer {
     vine_restarted: Vec<u32>,
     /// The change-only pack's state.
     delta: Delta,
+    /// RB-PACK: the stands start again from nothing every pack ([`Packer::full_only`]).
+    stands_from_nothing: bool,
 }
 
 /// What the change-only pack keeps between ticks.
@@ -2111,15 +2090,27 @@ struct Delta {
     keyed: Vec<u64>,
     /// The next fill packs in full (first tick, unpatched terrain edit, another world).
     full: bool,
-    /// The texels whose free water was not zero, texture order; the wet set's cells.
-    wet: Vec<u32>,
+    /// RB-PACK: a bit per texel whose packed free-water byte is not zero (kept wherever
+    /// `master` is written), and how many; the wet set's cells (scratch).
+    wet_bits: Vec<u64>,
+    wet_count: usize,
     wet_cells: Vec<usize>,
-    /// The porous runs of the terrain, `(world index, texture index, length)`, and the
-    /// pore byte each of their cells was packed with.
-    porous: Vec<(u32, u32, u32)>,
-    pore: Vec<u8>,
-    /// Where each porous run's bytes start in `pore`.
-    porous_at: Vec<u32>,
+    /// RB-PACK: per terrain column `z · width + x`, the pore bytes its rows were packed
+    /// with, as the soil's own row ranges ([`cubarium_voxel::soil::Soil::column_fills`],
+    /// ascending; a row no range covers packed `pore_byte(0)`), and where each column's
+    /// ranges start in `pore_segs` (one more entry at the end).
+    pore_segs: Vec<PoreSeg>,
+    pore_at: Vec<u32>,
+    /// Scratch: a column's ranges read again, the next lists when a column's ranges moved,
+    /// and a bit per column to read again this pack.
+    pore_scratch: Vec<PoreSeg>,
+    pore_next: Vec<PoreSeg>,
+    pore_next_at: Vec<u32>,
+    pore_cols: Vec<u64>,
+    /// RB-PACK: the free and pore water journals' keys at the last fill, for a view that
+    /// has them (a live world's): the next fill compares only the bricks changed since.
+    free_key: Option<(u64, u64)>,
+    soil_key: Option<(u64, u64)>,
     /// Last tick's animal cells, texture order.
     animals: Vec<u32>,
     /// This tick's cells to compose, and a bit per texel so each is listed once.
@@ -2139,10 +2130,59 @@ struct Delta {
     /// last fill was full (every class may have changed).
     shape: Vec<u32>,
     last_full: bool,
-    /// Scratch for the porous runs a terrain patch rebuilds (the lists swap with these).
-    porous_spare: Vec<(u32, u32, u32)>,
-    pore_spare: Vec<u8>,
-    porous_at_spare: Vec<u32>,
+}
+
+/// RB-PACK: one row range of a column's pore bytes ([`Delta::pore_segs`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PoreSeg {
+    lo: u32,
+    hi: u32,
+    b: u8,
+}
+
+/// RB-PACK: column `col`'s pore ranges, as `view`'s soil reads them, onto `out` (nothing
+/// for a view without soil: every row fills 0).
+fn pore_column(view: &VoxelView<'_>, col: usize, out: &mut Vec<PoreSeg>) {
+    if let Some(soil) = view.soil() {
+        soil.column_fills(&view.config.materials, col, |lo, hi, fill| out.push(PoreSeg { lo, hi, b: pore_byte(fill) }));
+    }
+}
+
+/// RB-PACK: `mark(lo, hi)` for every maximal row range where columns `old` and `new`
+/// ([`PoreSeg`] lists) hold different bytes; a row neither covers is `zero`.
+fn pore_diff(old: &[PoreSeg], new: &[PoreSeg], zero: u8, mut mark: impl FnMut(u32, u32)) {
+    fn piece(s: &[PoreSeg], i: &mut usize, y: u32, zero: u8) -> (u8, u32) {
+        while *i < s.len() && s[*i].hi < y {
+            *i += 1;
+        }
+        match s.get(*i) {
+            Some(g) if g.lo <= y => (g.b, g.hi),
+            Some(g) => (zero, g.lo - 1),
+            None => (zero, u32::MAX),
+        }
+    }
+    let (mut i, mut j, mut y) = (0, 0, 0u32);
+    loop {
+        let (bo, eo) = piece(old, &mut i, y, zero);
+        let (bn, en) = piece(new, &mut j, y, zero);
+        let end = eo.min(en);
+        if bo != bn {
+            mark(y, end);
+        }
+        if end == u32::MAX {
+            break;
+        }
+        y = end + 1;
+    }
+}
+
+#[inline]
+fn mark_in(bits: &mut [u64], list: &mut Vec<u32>, i: u32) {
+    let (w, b) = ((i / 64) as usize, 1u64 << (i % 64));
+    if bits[w] & b == 0 {
+        bits[w] |= b;
+        list.push(i);
+    }
 }
 
 /// The terrain changes the packs made since the free camera's core last took them.
@@ -2172,74 +2212,6 @@ pub struct TerrainPack {
 }
 
 impl Delta {
-    /// DIG-PATH: rebuild the porous runs of world rows `rows` (`y · depth + z`, ascending)
-    /// from `view`'s materials, every other row's runs and bytes kept. A cell porous before
-    /// and after keeps the byte it was packed with; a cell newly porous takes its pore byte
-    /// now (its material changed, so it is composed this pack anyway).
-    fn repor_rows(&mut self, view: &VoxelView<'_>, rows: &[usize]) {
-        let c = view.config;
-        let (wu, hu, du) = (c.width as usize, c.height as usize, c.depth as usize);
-        let mats = &c.materials;
-        let mut porous = std::mem::take(&mut self.porous_spare);
-        let mut pore = std::mem::take(&mut self.pore_spare);
-        let mut at = std::mem::take(&mut self.porous_at_spare);
-        porous.clear();
-        pore.clear();
-        at.clear();
-        let old = &self.porous;
-        let old_at = &self.porous_at;
-        let old_pore = &self.pore;
-        let bytes_from = |j: usize| if j < old.len() { old_at[j] as usize } else { old_pore.len() };
-        // Copy runs `a..b` whole, their byte offsets moved to the new list's.
-        let copy = |porous: &mut Vec<(u32, u32, u32)>, pore: &mut Vec<u8>, at: &mut Vec<u32>, a: usize, b: usize| {
-            if a >= b {
-                return;
-            }
-            let (lo, hi) = (bytes_from(a), bytes_from(b));
-            let shift = pore.len() as i64 - lo as i64;
-            porous.extend_from_slice(&old[a..b]);
-            at.extend(old_at[a..b].iter().map(|&k| (i64::from(k) + shift) as u32));
-            pore.extend_from_slice(&old_pore[lo..hi]);
-        };
-        let mut held: Vec<Option<u8>> = vec![None; wu];
-        let mut j = 0;
-        for &r in rows {
-            let (lo, hi) = (r * wu, (r + 1) * wu);
-            let k = j + old[j..].partition_point(|&(src, _, _)| (src as usize) < lo);
-            copy(&mut porous, &mut pore, &mut at, j, k);
-            let k2 = k + old[k..].partition_point(|&(src, _, _)| (src as usize) < hi);
-            held.fill(None);
-            for q in k..k2 {
-                let (src, _, len) = old[q];
-                let b = old_at[q] as usize;
-                for e in 0..len as usize {
-                    held[src as usize - lo + e] = Some(old_pore[b + e]);
-                }
-            }
-            let (y, z) = (r / du, r % du);
-            let dst = (z * hu + y) * wu;
-            let mut x = 0;
-            while x < wu {
-                if mats.pore_capacity(view.material[lo + x]) > 0.0 {
-                    let start = x;
-                    while x < wu && mats.pore_capacity(view.material[lo + x]) > 0.0 {
-                        x += 1;
-                    }
-                    porous.push(((lo + start) as u32, (dst + start) as u32, (x - start) as u32));
-                    at.push(pore.len() as u32);
-                    pore.extend((start..x).map(|x| held[x].unwrap_or_else(|| pore_byte(view.pore(lo + x)))));
-                } else {
-                    x += 1;
-                }
-            }
-            j = k2;
-        }
-        copy(&mut porous, &mut pore, &mut at, j, old.len());
-        self.porous_spare = std::mem::replace(&mut self.porous, porous);
-        self.pore_spare = std::mem::replace(&mut self.pore, pore);
-        self.porous_at_spare = std::mem::replace(&mut self.porous_at, at);
-    }
-
     #[inline]
     fn mark(&mut self, i: u32) {
         let (w, b) = ((i / 64) as usize, 1u64 << (i % 64));
@@ -2249,35 +2221,153 @@ impl Delta {
         }
     }
 
-    /// Compare porous run `j`'s cells `lo..hi` (world indices, inside the run) against the
-    /// bytes they were packed with, and mark every texel whose byte moved.
-    fn pore_run(&mut self, view: &VoxelView<'_>, j: usize, lo: usize, hi: usize) {
-        let (src, dst, _) = self.porous[j];
-        let (src, dst) = (src as usize, dst as usize);
-        let k = self.porous_at[j] as usize;
-        let mut run = [0u8; 512];
-        let mut at = lo;
-        while at < hi {
-            let n = (hi - at).min(run.len());
-            for (q, b) in run[..n].iter_mut().enumerate() {
-                *b = pore_byte(view.pore(at + q));
+    /// RB-PACK: keep [`Delta::wet_bits`] for texel `i` now packed as `t`.
+    #[inline]
+    fn set_wet(&mut self, i: usize, t: VoxelTexel) {
+        let (w, b) = (i / 64, 1u64 << (i % 64));
+        let was = self.wet_bits[w] & b != 0;
+        let now = t.0[1] != 0;
+        if was != now {
+            self.wet_bits[w] ^= b;
+            if now {
+                self.wet_count += 1;
+            } else {
+                self.wet_count -= 1;
             }
-            let off = at - src;
-            let held = &mut self.pore[k + off..k + off + n];
-            if held != &run[..n] {
-                for j in 0..n {
-                    if held[j] != run[j] {
-                        held[j] = run[j];
-                        let i = (dst + off + j) as u32;
-                        let (wd, bit) = ((i / 64) as usize, 1u64 << (i % 64));
-                        if self.dirty_bits[wd] & bit == 0 {
-                            self.dirty_bits[wd] |= bit;
-                            self.dirty.push(i);
-                        }
+        }
+    }
+
+    /// RB-PACK: [`Delta::wet_bits`] and its count from `master` whole.
+    fn wet_from_master(&mut self) {
+        self.wet_bits.clear();
+        self.wet_bits.resize(self.master.len().div_ceil(64), 0);
+        self.wet_count = 0;
+        for (k, chunk) in self.master.chunks(64).enumerate() {
+            let mut word = 0u64;
+            for (j, t) in chunk.iter().enumerate() {
+                if t.0[1] != 0 {
+                    word |= 1 << j;
+                }
+            }
+            self.wet_count += word.count_ones() as usize;
+            self.wet_bits[k] = word;
+        }
+    }
+
+    /// RB-PACK: every column's pore ranges read whole, nothing marked (a full fill packed
+    /// every texel from the same view).
+    fn pore_rebuild(&mut self, view: &VoxelView<'_>) {
+        let c = view.config;
+        let plane = c.width as usize * c.depth as usize;
+        self.pore_segs.clear();
+        self.pore_at.clear();
+        self.pore_at.push(0);
+        for col in 0..plane {
+            pore_column(view, col, &mut self.pore_segs);
+            self.pore_at.push(self.pore_segs.len() as u32);
+        }
+        self.pore_cols.clear();
+        self.pore_cols.resize(plane.div_ceil(64), 0);
+    }
+
+    /// RB-PACK: read the pore ranges of every column (`all`) or of the columns
+    /// [`Delta::pore_cols`] names again, mark every texel whose byte moved, and keep the
+    /// rest. Returns how many columns it read.
+    fn pore_update(&mut self, view: &VoxelView<'_>, all: bool) -> usize {
+        let c = view.config;
+        let (wu, hu, du) = (c.width as usize, c.height as usize, c.depth as usize);
+        let plane = wu * du;
+        if self.pore_at.len() != plane + 1 {
+            self.pore_rebuild(view);
+            return plane;
+        }
+        let zero = pore_byte(0.0);
+        let Delta { pore_segs, pore_at, pore_scratch: pore_col, pore_next, pore_next_at, pore_cols, dirty, dirty_bits, .. } = self;
+        let mut mark = |col: usize, old: &[PoreSeg], new: &[PoreSeg]| {
+            let (x, z) = (col % wu, col / wu);
+            pore_diff(old, new, zero, |lo, hi| {
+                for y in lo as usize..(hi as usize + 1).min(hu) {
+                    mark_in(dirty_bits, dirty, ((z * hu + y) * wu + x) as u32);
+                }
+            });
+        };
+        let mut read = 0;
+        // Each column read again in place while its ranges keep their rows (the soil's
+        // layout held); the lists are laid out again only when some column's moved.
+        let mut moved = false;
+        let mut each = |col: usize, pore_segs: &mut Vec<PoreSeg>, moved: &mut bool| {
+            pore_col.clear();
+            pore_column(view, col, pore_col);
+            let (a, b) = (pore_at[col] as usize, pore_at[col + 1] as usize);
+            let old = &mut pore_segs[a..b];
+            if old.len() == pore_col.len() && old.iter().zip(pore_col.iter()).all(|(o, n)| (o.lo, o.hi) == (n.lo, n.hi)) {
+                if *old != pore_col[..] {
+                    mark(col, old, pore_col);
+                    old.copy_from_slice(pore_col);
+                }
+                false
+            } else {
+                mark(col, old, pore_col);
+                *moved = true;
+                true
+            }
+        };
+        if all {
+            for col in 0..plane {
+                if each(col, pore_segs, &mut moved) {
+                    pore_cols[col / 64] |= 1 << (col % 64);
+                }
+            }
+            read = plane;
+        } else {
+            for k in 0..pore_cols.len() {
+                let mut word = std::mem::take(&mut pore_cols[k]);
+                while word != 0 {
+                    let col = k * 64 + word.trailing_zeros() as usize;
+                    word &= word - 1;
+                    read += 1;
+                    if each(col, pore_segs, &mut moved) {
+                        pore_cols[col / 64] |= 1 << (col % 64);
                     }
                 }
             }
-            at += n;
+        }
+        if moved {
+            // The columns left marked are the ones whose ranges moved: read them into the
+            // lists laid out again.
+            pore_next.clear();
+            pore_next_at.clear();
+            pore_next_at.push(0);
+            for col in 0..plane {
+                if pore_cols[col / 64] & (1 << (col % 64)) != 0 {
+                    pore_column(view, col, pore_next);
+                } else {
+                    pore_next.extend_from_slice(&pore_segs[pore_at[col] as usize..pore_at[col + 1] as usize]);
+                }
+                pore_next_at.push(pore_next.len() as u32);
+            }
+            std::mem::swap(pore_segs, pore_next);
+            std::mem::swap(pore_at, pore_next_at);
+        }
+        pore_cols.fill(0);
+        read
+    }
+
+    /// RB-PACK: read the columns of brick column `(bx, bz)` again at this fill.
+    fn pore_brick_cols(&mut self, bx: usize, bz: usize, w: usize, d: usize) {
+        let k = cubarium_gpu::voxel::BRICK as usize;
+        for z in bz * k..(bz * k + k).min(d) {
+            for x in bx * k..(bx * k + k).min(w) {
+                self.pore_read_again(z * w + x);
+            }
+        }
+    }
+
+    /// RB-PACK: read column `col`'s pore ranges again at the next change-only fill.
+    #[inline]
+    fn pore_read_again(&mut self, col: usize) {
+        if let Some(w) = self.pore_cols.get_mut(col / 64) {
+            *w |= 1 << (col % 64);
         }
     }
 
@@ -2516,6 +2606,37 @@ impl Packer {
                 full: true,
                 ..Delta::default()
             },
+            stands_from_nothing: false,
+        }
+    }
+
+    /// What the sink's packer takes from `cfg` beside [`Packer::new`]: the effects, the
+    /// animals' draw settings, figures, the foliage fade and the plant pass. The oracle's
+    /// packers take it too (RB-PACK), so they pack as the app packs.
+    fn configure(&mut self, cfg: &VoxelConfig, params: &VoxelParams) {
+        self.effects = crate::voxel::effects::Effects::new(cfg.particles.clone(), cfg.light.emit_fade_s);
+        self.animals.set_hunker_s(cfg.hunker_s);
+        self.animals.set_idle_actions(cfg.figures.idle.clone());
+        self.animals.set_meal_flash(cfg.meal_flash);
+        self.animals.set_condition_fade_s(cfg.light.colour_fade_s);
+        self.figures = cfg.figures.animals == AnimalDraw::Models;
+        self.figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
+        self.stands.set_foliage_fade_s(cfg.foliage_fade_s);
+        self.stands.set_plant_turn(cfg.plants.turn);
+        if cfg.figures.plants == PlantDraw::Models {
+            // The stamp switches foliage states at once; the plant pass grows the change in
+            // over `foliage_fade_s` instead of the stamp's cell-by-cell swap.
+            self.stands.set_foliage_fade_s(0.0);
+            if !params.lit {
+                self.stands.track_owners();
+            }
+            self.plants = Some(plants::PlantTracker::new(
+                cfg.plants.clone(),
+                cfg.foliage_fade_s,
+                params.width,
+                params.height,
+                params.depth,
+            ));
         }
     }
 
@@ -2532,7 +2653,11 @@ impl Packer {
 
     fn full_only(mut self) -> Packer {
         self.incremental = false;
-        self.stands.set_incremental(false);
+        // RB-PACK: the stands from nothing every pack, by the change-only rebuild's own
+        // rebuild from nothing (`stand_delta`: what the full rebuild places, one style per
+        // thing drawn). The full rebuild takes a style per stamp and stops drawing once a
+        // wide world's run past the cap (65 535): on World 5 its seed marks went missing.
+        self.stands_from_nothing = true;
         self
     }
 
@@ -2696,6 +2821,9 @@ impl Packer {
             self.last_terrain.ms = terrain_at.elapsed().as_secs_f64() * 1e3;
         }
         lap!("terrain");
+        if self.stands_from_nothing {
+            self.stands.reset_incremental();
+        }
         match self.models.as_deref() {
             Some(lib) => {
                 self.stands.rebuild_with(view, flora, lib);
@@ -2719,6 +2847,8 @@ impl Packer {
         self.animals.stamp_carcasses(view, &flora, fauna.config);
         lap!("animals");
         if let Some(t) = &mut self.plants {
+            // The full pack gathers every plant cell every pack.
+            t.set_whole(!self.incremental);
             let delta = &self.delta;
             t.detect(view, flora, &self.stands, &delta.master, |i| delta.is_keyed(i), &mut self.palette, view.tick, candle_s);
             lap!("plant changes");
@@ -2808,8 +2938,10 @@ impl Packer {
             let crowns = |x, z| stands.crowns_in_column(x, z);
             self.delta.canopy_cols.clear();
             if self.incremental {
-                let before = l.canopy_plane.clone();
-                let moved = l.canopy.update(flora, &mut l.canopy_plane).to_vec();
+                // RB-PACK: the stands whose values held keep their discs; the key moves when a
+                // byte of the plane did.
+                let moved = l.canopy.update(flora, &mut l.canopy_plane, stands.unchanged()).to_vec();
+                let wrote = l.canopy.wrote();
                 // Columns whose crown count may have moved: those under a dirty stand cell.
                 let (w, h) = (view.config.width as usize, view.config.height as usize);
                 let mut cols = moved;
@@ -2821,7 +2953,7 @@ impl Packer {
                 cols.sort_unstable();
                 cols.dedup();
                 l.canopy.recount(cols.iter().copied(), crowns);
-                if l.canopy_plane != before {
+                if wrote {
                     l.canopy_key += 1;
                 }
                 self.delta.canopy_cols = cols;
@@ -3522,8 +3654,8 @@ impl Packer {
     /// **DIG-PATH**: bring what the pack keeps of the terrain to `view`'s where the change
     /// record says it moved, instead of packing in full: the cells of the dirty 8^3 bricks
     /// whose material changed (against `roof_materials`) are composed this pack (their
-    /// bricks alone uploaded), the roof columns over them and the porous rows through them
-    /// rebuilt, the glow's air counts moved by their solidity flips. The sky plane's bake
+    /// bricks alone uploaded), the roof columns over them rebuilt and the pore bytes of the columns through them read
+    /// again, the glow's air counts moved by their solidity flips. The sky plane's bake
     /// starts again as on a full pack (its worker re-bakes locally, SKY-BAKE-LOCAL); the
     /// stands restamp only what the flips reach (DIG-512, [`Packer::stand_patch`]), and the
     /// weather's column tops are read again in the changed columns alone. Returns the bricks and changed cells, or `None` when the edit cannot be
@@ -3666,11 +3798,12 @@ impl Packer {
             self.roof_key += 1;
         }
         lap!("patch roof");
-        // The porous runs of each row through a changed cell.
-        let mut rows: Vec<usize> = changed.iter().map(|&(src, _)| src / wu).collect();
-        rows.dedup();
-        self.delta.repor_rows(view, &rows);
-        lap!("patch pores");
+        // RB-PACK: the pore ranges of each column through a changed cell (its soil was laid
+        // out again) are read at the fill.
+        let plane = wu * c.depth as usize;
+        for &(src, _) in &changed {
+            self.delta.pore_read_again(src % plane);
+        }
         // The terrain's readers on other threads and in the lit tier.
         let flips: Vec<(u32, u32, u32, bool)> = changed
             .iter()
@@ -3776,34 +3909,13 @@ impl Packer {
         }
         // What the change-only pack diffs against from here.
         let delta = &mut self.delta;
-        delta.wet.clear();
-        delta
-            .wet
-            .extend(delta.master.iter().enumerate().filter(|(_, t)| t.0[1] != 0).map(|(i, _)| i as u32));
-        self.wet = !delta.wet.is_empty();
-        delta.porous.clear();
-        delta.porous_at.clear();
-        delta.pore.clear();
-        for y in 0..hu {
-            for z in 0..du {
-                let row = (y * du + z) * wu;
-                let mut x = 0;
-                while x < wu {
-                    if mats.pore_capacity(view.material[row + x]) > 0.0 {
-                        let start = x;
-                        while x < wu && mats.pore_capacity(view.material[row + x]) > 0.0 {
-                            x += 1;
-                        }
-                        let dst = (z * hu + y) * wu + start;
-                        delta.porous.push(((row + start) as u32, dst as u32, (x - start) as u32));
-                        delta.porous_at.push(delta.pore.len() as u32);
-                        delta.pore.extend((start..x).map(|x| pore_byte(view.pore(row + x))));
-                    } else {
-                        x += 1;
-                    }
-                }
-            }
-        }
+        // RB-PACK: the journals' keys for what was just read whole (a view without them
+        // leaves `None`: its next change-only pack compares everything).
+        delta.free_key = view.free_water_key();
+        delta.soil_key = view.soil_water_key();
+        delta.wet_from_master();
+        self.wet = delta.wet_count > 0;
+        delta.pore_rebuild(view);
         delta.animals.clear();
         delta.animals.extend(self.animals.cells().map(index));
     }
@@ -3830,73 +3942,137 @@ impl Packer {
                 delta.mark(i);
             }
         }
-        // Free water: the cells that hold it now and the cells that held it.
-        let wet = std::mem::take(&mut delta.wet);
-        let mut cells = std::mem::take(&mut delta.wet_cells);
-        let trusted = match hint.wet {
-            Some(wet) => {
-                cells.clear();
-                cells.extend_from_slice(wet);
+        // RB-PACK: what each water channel's journal says changed since this packer last
+        // read it: the hint's bricks (a snapshot's), or the view's own journal (a live
+        // world's), else everything. The keys move to what is read now.
+        let (bw, bh) = (w.div_ceil(cubarium_gpu::voxel::BRICK), h.div_ceil(cubarium_gpu::voxel::BRICK));
+        let unbrick = |b: u32| ((b % bw) as usize, ((b / bw) % bh) as usize, (b / (bw * bh)) as usize);
+        let journal = |key: Option<(u64, u64)>, ask: fn(&VoxelView<'_>, (u64, u64)) -> Option<cubarium_voxel::water_journal::TileChanges>| {
+            key.and_then(|k| ask(view, k))
+        };
+        let free_ch = match hint.free {
+            WaterHint::Ask => journal(delta.free_key, |v, k| v.free_water_changes_since(k)),
+            _ => None,
+        };
+        let soil_ch = match hint.pore {
+            WaterHint::Ask => journal(delta.soil_key, |v, k| v.soil_water_changes_since(k)),
+            _ => None,
+        };
+        count!("#soil journal", soil_ch.as_ref().map_or(-1.0, |c| c.len() as f64));
+        count!("#free journal", free_ch.as_ref().map_or(-1.0, |c| c.len() as f64));
+        // The free-water bricks' cells are read only while fewer than the cells wet now and
+        // before (rain rewrites every wet brick each tick: the wet set is then cheaper).
+        let wet_now = delta.wet_count;
+        let free_ch = free_ch.filter(|c| !c.is_dense() && c.len() * cubarium_gpu::voxel::BRICK.pow(3) as usize <= wet_now);
+        let soil_ch = soil_ch.filter(|c| !c.is_dense());
+        delta.free_key = match &free_ch {
+            Some(ch) => Some(ch.key()),
+            None => view.free_water_key(),
+        };
+        delta.soil_key = match &soil_ch {
+            Some(ch) => Some(ch.key()),
+            None => view.soil_water_key(),
+        };
+        // Free water: the cells of the changed bricks; or the cells that hold it now and the
+        // cells that held it.
+        let mut free_bricks: Vec<(usize, usize, usize)> = Vec::new();
+        let by_bricks = match (hint.free, &free_ch) {
+            (WaterHint::Bricks(b), _) => {
+                free_bricks.extend(b.iter().map(|&b| unbrick(b)));
                 true
             }
-            None => view.wet_cells(&mut cells),
+            (WaterHint::Ask, Some(ch)) => {
+                free_bricks.extend(ch.iter().map(|(x, y, z)| (x as usize, y as usize, z as usize)));
+                true
+            }
+            _ => false,
         };
-        if trusted {
-            for &src in &cells {
-                let i = tex(src);
-                if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
-                    delta.mark(i);
-                }
-            }
-        } else {
-            // No trusted wet set (a world loaded and not yet stepped): look at every cell.
-            for src in 0..view.free.len() {
-                let i = tex(src);
-                if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
-                    delta.mark(i);
-                }
-                if view.free[src] > 0.0 {
-                    cells.push(src);
-                }
-            }
-        }
-        for &i in &wet {
-            let i = i as usize;
-            let (x, rest) = (i % wu, i / wu);
-            let (y, z) = (rest % hu, rest / hu);
-            let src = (y * du + z) * wu + x;
-            if water_byte(view.free[src]) != delta.master[i].0[1] {
-                delta.mark(i as u32);
-            }
-        }
-        delta.wet_cells = cells;
-        lap!("free water");
-        // Pore water: the porous runs against the bytes they were packed with, a run's bytes
-        // worked out together and compared whole first. A snapshot's pack compares only the
-        // ranges its sweep moved ([`snapshot`]).
-        match hint.pore {
-            None => {
-                for j in 0..delta.porous.len() {
-                    let (src, _, len) = delta.porous[j];
-                    delta.pore_run(view, j, src as usize, src as usize + len as usize);
-                }
-            }
-            Some(ranges) => {
-                for &(start, len) in ranges {
-                    let end = start + len;
-                    // The first run that ends past `start`: runs are in world order.
-                    let first = delta.porous.partition_point(|&(src, _, l)| (src + l) as usize <= start);
-                    for j in first..delta.porous.len() {
-                        let (src, _, l) = delta.porous[j];
-                        let (src, l) = (src as usize, l as usize);
-                        if src >= end {
-                            break;
+        let mut cells = std::mem::take(&mut delta.wet_cells);
+        if by_bricks {
+            let bk = cubarium_gpu::voxel::BRICK as usize;
+            for &(bx, by, bz) in &free_bricks {
+                let (x0, x1) = (bx * bk, (bx * bk + bk).min(wu));
+                for y in by * bk..(by * bk + bk).min(hu) {
+                    for z in bz * bk..(bz * bk + bk).min(du) {
+                        let (src, dst) = ((y * du + z) * wu, (z * hu + y) * wu);
+                        for x in x0..x1 {
+                            if water_byte(view.free[src + x]) != delta.master[dst + x].0[1] {
+                                delta.mark((dst + x) as u32);
+                            }
                         }
-                        delta.pore_run(view, j, src.max(start), (src + l).min(end));
                     }
                 }
             }
+            count!("#free bricks", free_bricks.len());
+        } else {
+            let trusted = match hint.wet {
+                Some(wet) => {
+                    cells.clear();
+                    cells.extend_from_slice(wet);
+                    true
+                }
+                None => view.wet_cells(&mut cells),
+            };
+            if trusted {
+                for &src in &cells {
+                    let i = tex(src);
+                    if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
+                        delta.mark(i);
+                    }
+                }
+            } else {
+                // No trusted wet set (a world loaded and not yet stepped): look at every cell.
+                for src in 0..view.free.len() {
+                    let i = tex(src);
+                    if water_byte(view.free[src]) != delta.master[i as usize].0[1] {
+                        delta.mark(i);
+                    }
+                }
+            }
+            // The texels that held water.
+            for k in 0..delta.wet_bits.len() {
+                let mut word = delta.wet_bits[k];
+                while word != 0 {
+                    let i = k * 64 + word.trailing_zeros() as usize;
+                    word &= word - 1;
+                    let (x, rest) = (i % wu, i / wu);
+                    let (y, z) = (rest % hu, rest / hu);
+                    let src = (y * du + z) * wu + x;
+                    if water_byte(view.free[src]) != delta.master[i].0[1] {
+                        delta.mark(i as u32);
+                    }
+                }
+            }
+            count!("#free bricks", -1.0);
         }
+        delta.wet_cells = cells;
+        lap!("free water");
+        // Pore water: the columns of the bricks the soil's journal names (a snapshot's hint
+        // or the view's own), else every column, read again against the bytes they were
+        // packed with.
+        let all = match (hint.pore, &soil_ch) {
+            (WaterHint::Bricks(bricks), _) => {
+                for &b in bricks {
+                    let (bx, _, bz) = unbrick(b);
+                    delta.pore_brick_cols(bx, bz, wu, du);
+                }
+                count!("#pore bricks", bricks.len());
+                false
+            }
+            (WaterHint::Ask, Some(ch)) => {
+                for (bx, _, bz) in ch.iter() {
+                    delta.pore_brick_cols(bx as usize, bz as usize, wu, du);
+                }
+                count!("#pore bricks", ch.len());
+                false
+            }
+            _ => {
+                count!("#pore bricks", -1.0);
+                true
+            }
+        };
+        let read = delta.pore_update(view, all);
+        count!("#pore columns", read);
         lap!("pore water");
         // The stands' dirty cells and their neighbours along x, whose silhouette glyph
         // reads them.
@@ -4024,6 +4200,7 @@ impl Packer {
             } else {
                 self.delta.set_keyed(iu, false);
             }
+            self.delta.set_wet(iu, t);
             self.delta.master[iu] = t;
         }
         self.delta.dirty = dirty;
@@ -4035,20 +4212,8 @@ impl Packer {
             self.delta.overflowed.dedup();
         }
         lap!("palette");
-        // The wet list for next tick: every texel with free water is in the wet set (or in
-        // the full scan's list when the set was not trusted).
-        let delta = &mut self.delta;
-        let mut still_wet = wet;
-        still_wet.clear();
-        for &src in &delta.wet_cells {
-            let i = tex(src);
-            if delta.master[i as usize].0[1] != 0 {
-                still_wet.push(i);
-            }
-        }
-        delta.wet = still_wet;
-        self.wet = !delta.wet.is_empty();
-        lap!("wet list");
+        // RB-PACK: the wet texels are kept as `master` is written (`Delta::set_wet`).
+        self.wet = self.delta.wet_count > 0;
     }
 }
 
@@ -5580,10 +5745,9 @@ mod tests {
     }
 
     /// The scripted world, packed live by one packer and through snapshots (copied, taken
-    /// into a mirror, packed from its views) by another: with the sweep at 1 the two draw
-    /// the same texels after every tick; with a longer sweep the free water still agrees
-    /// every tick, and once the sweep has gone round with the world standing still,
-    /// everything does.
+    /// into a mirror, packed from its views) by another: the two draw the same texels after
+    /// every tick. RB-PACK: whatever `pore_sweep` says (the knob is no longer read: the
+    /// snapshot carries the bricks the soil's journal names), pore water included.
     fn snapshot_against_live(sweep: u32, models: bool, figures: bool) {
         let c = config();
         let lib = models.then(|| super::tests::models(&c));
@@ -5626,11 +5790,11 @@ mod tests {
             plants.step(&mut world);
             beast = grazer(&world, 3 + i64::from(t / 2), 1);
             let what = format!("sweep {sweep}, tick {t}");
-            pack_both(&world, &plants, &beast, &what, sweep > 1);
+            pack_both(&world, &plants, &beast, &what, false);
         }
-        // The world stands still while the sweep goes round once more.
+        // The world standing still changes nothing.
         for k in 0..sweep {
-            pack_both(&world, &plants, &beast, &format!("sweep {sweep}, standing {k}"), k + 1 < sweep);
+            pack_both(&world, &plants, &beast, &format!("sweep {sweep}, standing {k}"), false);
         }
     }
 
@@ -5692,7 +5856,12 @@ mod tests {
             same_texels(&whole.packer, &live.packer, &format!("{what}, live"), false);
             same_texels(&whole.packer, &snapped.packer, &format!("{what}, snapshot"), false);
             assert!(whole.packer.roof == live.packer.roof && whole.packer.roof == snapped.packer.roof, "{what}: the roof table differs");
-            assert_eq!(whole.packer.delta.porous, live.packer.delta.porous, "{what}: the porous runs differ");
+            // The pore bytes the change-only packer holds per column are what reading every
+            // column now gives (an edit relays a column's soil).
+            let (held, at) = (live.packer.delta.pore_segs.clone(), live.packer.delta.pore_at.clone());
+            let mut fresh = Delta::default();
+            fresh.pore_rebuild(&world.view());
+            assert!(held == fresh.pore_segs && at == fresh.pore_at, "{what}: the held pore bytes differ from the soil's");
         }
     }
 
@@ -5735,38 +5904,48 @@ mod tests {
         snapshot_against_live(1, true, true);
     }
 
+    /// Was: a swept snapshot keeps free water current and catches up on pore water. The
+    /// requirement now: a snapshot's pack draws every texel as the live pack does every
+    /// tick, whatever the sweep knob says.
     #[test]
     fn a_swept_snapshot_keeps_free_water_current_and_catches_up_on_pore_water() {
         snapshot_against_live(4, false, false);
         snapshot_against_live(7, true, false);
     }
 
-    /// A snapshot filled again before any mirror took it in keeps the pore windows it
-    /// carried: none of the grid is skipped.
+    /// A snapshot filled again before any mirror took it in keeps every change it carried
+    /// (was: keeps the pore windows it carried): the mirror's pack after five fills, only
+    /// the last taken in, draws what a live pack of the world draws.
     #[test]
     fn a_snapshot_refilled_before_it_is_taken_loses_no_pore_window() {
         let c = config();
-        let world = world(&c);
+        let mut world = world(&c);
         let (plants, beast) = (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()));
+        let (mut live, mut snapped) = (Side::new(&c, None, false), Side::new(&c, None, false));
         let mut copier = snapshot::SnapshotCopier::new(5);
         let mut snap = PackSnapshot::default();
         let mut mirror = Mirror::default();
+        let take = |snapped: &mut Side, mirror: &mut Mirror, snap: &mut PackSnapshot| {
+            mirror.apply(snap);
+            {
+                let (view, flora, fauna) = mirror.views(snap);
+                snapped.pack(&view, flora, fauna, mirror.hint(snap));
+            }
+            mirror.packed();
+        };
         // The first fill is whole; take it in.
         copier.fill(&world.view(), plants.view(), beast.view(), &mut snap);
-        mirror.apply(&mut snap);
-        mirror.packed();
-        // Five fills, only the last taken in: the windows of all five arrive.
-        for _ in 0..5 {
+        take(&mut snapped, &mut mirror, &mut snap);
+        // Five ticks of water in different places, each filled, only the last taken in.
+        let v = c.voxel_volume();
+        for t in 0..5i64 {
+            world.apply(Command::AddWater { x: 2 + 5 * t, y: 12, z: t as u32 % c.depth, volume_m3: v * 0.5 });
+            world.step_with(1);
             copier.fill(&world.view(), plants.view(), beast.view(), &mut snap);
         }
-        mirror.apply(&mut snap);
-        let owed = mirror.hint(&snap).pore.expect("windows, not the whole grid").to_vec();
-        let n = world.view().material.len();
-        let mut seen = vec![false; n];
-        for (start, len) in owed {
-            seen[start..start + len].iter_mut().for_each(|s| *s = true);
-        }
-        assert!(seen.iter().all(|&s| s), "five windows of a five-tick sweep cover the grid");
+        take(&mut snapped, &mut mirror, &mut snap);
+        live.pack(&world.view(), plants.view(), beast.view(), Hint::default());
+        same_texels(&live.packer, &snapped.packer, "five fills, one taken", false);
     }
 }
 
@@ -5776,11 +5955,14 @@ impl cubarium_voxel::memory::HeapBytes for Delta {
         use cubarium_voxel::memory::child;
         r.vec(&child(path, "master"), &self.master);
         r.vec(&child(path, "keyed"), &self.keyed);
-        r.vec(&child(path, "wet"), &self.wet);
+        r.vec(&child(path, "wet_bits"), &self.wet_bits);
         r.vec(&child(path, "wet_cells"), &self.wet_cells);
-        r.vec(&child(path, "porous"), &self.porous);
-        r.vec(&child(path, "pore"), &self.pore);
-        r.vec(&child(path, "porous_at"), &self.porous_at);
+        r.vec(&child(path, "pore_segs"), &self.pore_segs);
+        r.vec(&child(path, "pore_at"), &self.pore_at);
+        r.vec(&child(path, "pore_scratch"), &self.pore_scratch);
+        r.vec(&child(path, "pore_next"), &self.pore_next);
+        r.vec(&child(path, "pore_next_at"), &self.pore_next_at);
+        r.vec(&child(path, "pore_cols"), &self.pore_cols);
         r.vec(&child(path, "animals"), &self.animals);
         r.vec(&child(path, "dirty"), &self.dirty);
         r.vec(&child(path, "dirty_bits"), &self.dirty_bits);
@@ -5788,9 +5970,6 @@ impl cubarium_voxel::memory::HeapBytes for Delta {
         r.vec(&child(path, "changed"), &self.changed);
         r.vec(&child(path, "overflowed"), &self.overflowed);
         r.vec(&child(path, "terrain_cells"), &self.terrain_cells);
-        r.vec(&child(path, "porous_spare"), &self.porous_spare);
-        r.vec(&child(path, "pore_spare"), &self.pore_spare);
-        r.vec(&child(path, "porous_at_spare"), &self.porous_at_spare);
     }
 }
 

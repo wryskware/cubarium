@@ -1044,6 +1044,14 @@ func _write_frame_log(delta: float) -> void:
 			var n := nf if key.begins_with("pass_fixed_") else nfree
 			if n > 0.0:
 				passes[key.trim_prefix("pass_").trim_suffix("_ms")] = d.call(key) / n
+	# RB-PACK: the pack phases' ms (and `#` counts) summed over this frame's packs.
+	var laps := {}
+	for k in s1.keys():
+		var key := str(k)
+		if key.begins_with("lap_"):
+			var v: float = d.call(key)
+			if v != 0.0:
+				laps[key.trim_prefix("lap_")] = v
 	var vp := get_viewport().get_viewport_rid()
 	var line := {
 		"t_ms": Time.get_ticks_msec(),
@@ -1079,8 +1087,9 @@ func _write_frame_log(delta: float) -> void:
 		"free_latency_ms": d.call("free_latency_ms"),
 		"free_water_listed": d.call("free_water_listed") / maxf(nfree, 1.0) if nfree > 0.0 else 0.0,
 		"passes": passes,
+		"pack_laps": laps,
 	}
-	for key in ["packs", "pack_ms", "snapshots", "snapshot_ms", "free_uploads", "free_uploads_owed", "free_frames", "present_wait_ms", "present_calls", "pack_hold_ms", "whole_paths", "remeshed_chunks", "mesh_all_reclasses", "full_uploads"]:
+	for key in ["packs", "pack_ms", "snapshots", "snapshot_ms", "free_uploads", "free_uploads_owed", "free_frames", "present_wait_ms", "present_calls", "pack_hold_ms", "whole_paths", "remeshed_chunks", "mesh_all_reclasses", "full_uploads", "adoptions", "installed_chunks"]:
 		line[key] = d.call(key)
 	for key in ["present_wait_max_ms", "pack_hold_max_ms", "pack_max_ms"]:
 		line[key] = s1.get(key, 0.0)

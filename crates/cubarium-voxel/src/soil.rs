@@ -662,6 +662,39 @@ impl Soil {
         (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
     }
 
+    /// RB-PACK: [`Soil::fill`] of every row of terrain column `col` at once, as `f(lo, hi,
+    /// fill)` over disjoint row ranges in ascending order; a row no range covers fills 0.
+    /// For a reader that wants a whole column without locating each row (the renderer's pore
+    /// diff): a run's saturated rows are one range and each layer's unsaturated rows another.
+    pub fn column_fills(&self, m: &Materials, col: usize, mut f: impl FnMut(u32, u32, f64)) {
+        let col = self.soil_col(col);
+        if col >= self.col_len.len() {
+            return;
+        }
+        for r in self.col_range(col) {
+            let run = self.slots[r].run;
+            let (lo, hi) = (u32::from(run.lo), u32::from(run.hi));
+            let floor = self.floor(m, run);
+            if floor > lo {
+                f(lo, (floor - 1).min(hi), 1.0);
+            }
+            let unit = m.pore_capacity(run.material) * self.voxel;
+            // Layer 0 is the top: the last layer is the lowest.
+            for k in self.layer_range(r).rev() {
+                let (n, low, high) = self.unsat(m, r, k);
+                if n == 0 {
+                    continue;
+                }
+                let fill = if unit <= 0.0 {
+                    0.0
+                } else {
+                    (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
+                };
+                f(low, high, fill);
+            }
+        }
+    }
+
     /// Run `r`'s row `y`: whether it is in the saturated zone, or its layer and the layer's
     /// unsaturated row count.
     #[inline]
@@ -1087,6 +1120,37 @@ mod tests {
         assert!((s.fill(m, 0, 11) - 0.4).abs() < 1e-12, "and so is the second");
         assert!((s.fill(m, 0, 5) - 0.5).abs() < 1e-12);
         assert_eq!(s.fill(m, 0, 13), 0.0, "air holds no pore water");
+    }
+
+    /// RB-PACK: a whole column's fills read at once are the rows' fills read one by one,
+    /// across runs, layers and a saturated zone cutting a run.
+    #[test]
+    fn a_column_read_whole_gives_every_row_its_own_fill() {
+        let c = cfg();
+        let m = &c.materials;
+        let mat = column(
+            &c,
+            &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil), (28, 37, Material::Soil)],
+        );
+        let mut s = Soil::build(&c, &mat);
+        let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
+        let rows: Vec<f64> = (0..c.height).map(|y| f64::from(y % 7) / 7.0 * unit).collect();
+        s.pour_column(m, 0, &rows);
+        for sat in [0, 14] {
+            s.sat_rows = sat;
+            let mut got = vec![0.0; c.height as usize];
+            let mut last = None;
+            s.column_fills(m, 0, |lo, hi, fill| {
+                assert!(lo <= hi && last.is_none_or(|l| lo > l), "ascending and disjoint: {lo}..={hi} after {last:?}");
+                last = Some(hi);
+                for y in lo..=hi {
+                    got[y as usize] = fill;
+                }
+            });
+            for y in 0..c.height {
+                assert_eq!(got[y as usize], s.fill(m, 0, y), "row {y}, saturated rows {sat}");
+            }
+        }
     }
 
     #[test]

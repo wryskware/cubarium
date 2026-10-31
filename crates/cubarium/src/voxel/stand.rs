@@ -1199,6 +1199,30 @@ impl Stands {
     /// on the frame clock ([`model::FoliageTrack::advance`]). Advanced once per rebuild, so
     /// asking twice in one rebuild gives the same answer. A stand seen for the first time
     /// starts settled in the state its fraction picks.
+    /// RB-PACK: per index of the last rebuild's `FloraView::stands`, whether the stand there
+    /// is the same value as at the rebuild before (with the flora config, library and turn
+    /// unchanged), and that rebuild's sequence number; `None` when the rebuild is not the
+    /// change-only one or something besides the stands moved.
+    pub(crate) fn unchanged(&self) -> Option<(u64, &[bool])> {
+        self.inc.as_ref().filter(|i| i.same_ok).map(|i| (i.seq(), i.same.as_slice()))
+    }
+
+    /// RB-PACK: for a stand whose value has not moved since the last rebuild (the change-only
+    /// rebuild's fast path): whether its foliage track, if it has one, is settled — then this
+    /// rebuild's [`Stands::foliage_state`] would aim it where it is ([`model::next_state`] is
+    /// idempotent at one fraction) and leave it — and if so, mark it seen in rebuild `gen` as
+    /// that call would. A stand with no track (no states) is settled; one fading is not.
+    pub(crate) fn foliage_settled(&mut self, stand_id: u64, generation: u64) -> bool {
+        match self.foliage.get_mut(&stand_id) {
+            None => true,
+            Some(e) if e.0.is_fading() => false,
+            Some(e) => {
+                e.1 = generation;
+                true
+            }
+        }
+    }
+
     fn foliage_state(&mut self, lib: &ModelLibrary, flora: FloraView<'_>, stand: &Stand) -> Option<StateDraw> {
         let model = lib.plant(stand.species)?;
         let sc = flora.config.species(stand.species);

@@ -179,15 +179,19 @@ fn digs_through_baked_model_stands_pack_as_a_full_pack_with_the_stand_notice_on_
 }
 
 /// Pack `world` live and through the copier (fill, take in, pack from the mirror's views with its
-/// hint, mark packed); returns the hint's owed pore ranges as the pack saw them (`None` = whole).
-fn through_copier(live: &mut Side, snapped: &mut Side, copier: &mut snapshot::SnapshotCopier, mirror: &mut Mirror, snap: &mut PackSnapshot, world: &World, plants: &Flora, beast: &Fauna) -> Option<Vec<(usize, usize)>> {
+/// hint, mark packed); returns the hint's owed pore bricks (8³ brick numbers) as the pack saw them
+/// (`None` = whole). RB-PACK: was the owed pore ranges of the old sweep.
+fn through_copier(live: &mut Side, snapped: &mut Side, copier: &mut snapshot::SnapshotCopier, mirror: &mut Mirror, snap: &mut PackSnapshot, world: &World, plants: &Flora, beast: &Fauna) -> Option<Vec<u32>> {
     live.pack(&world.view(), plants.view(), beast.view(), Hint::default());
     copier.fill(&world.view(), plants.view(), beast.view(), snap);
     mirror.apply(snap);
     let owed = {
         let (view, flora, fauna) = mirror.views(snap);
         let hint = mirror.hint(snap);
-        let owed = hint.pore.map(<[_]>::to_vec);
+        let owed = match hint.pore {
+            snapshot::WaterHint::Bricks(b) => Some(b.to_vec()),
+            _ => None,
+        };
         snapped.pack(&view, flora, fauna, hint);
         owed
     };
@@ -275,20 +279,18 @@ fn a_dig_that_keeps_the_saturated_zone_owes_only_its_brick_columns_pore_and_pack
         let owed = through_copier(&mut live, &mut snapped, &mut copier, &mut mirror, &mut snap, &world, &plants, &beast);
         same_texels(&live.packer, &snapped.packer, &format!("local {local}: after the dig"), false);
         if local {
-            let owed = owed.expect("a listed dig the zone ignores owes ranges, not the whole grid");
-            let mut covered = vec![false; n];
-            for &(start, len) in &owed {
-                for k in start..start + len {
-                    covered[k] = true;
-                }
-            }
-            let missing: Vec<_> = (0..n).filter(|&i| column(i) && !covered[i]).map(|i| c.coords(i)).take(5).collect();
+            // RB-PACK: owed as 8³ bricks now (numbered `bx + bw · (by + bh · bz)`, bricks 3 × 2 × 2):
+            // brick column (1, 1) is bricks 1 + 3 · (0 + 2) = 7 and 1 + 3 · (1 + 2) = 10.
+            let owed = owed.expect("a listed dig the zone ignores owes bricks, not the whole grid");
+            let brick = |i: usize| {
+                let (x, y, z) = c.coords(i);
+                (x as u32 / 8) + 3 * (y / 8 + 2 * (z / 8))
+            };
+            let missing: Vec<_> = (0..n).filter(|&i| column(i) && !owed.contains(&brick(i))).map(|i| c.coords(i)).take(5).collect();
             assert!(missing.is_empty(), "cells of the dug brick column not owed: {missing:?}…");
-            let total: usize = owed.iter().map(|r| r.1).sum();
-            // The column is 8 · 8 · 10 = 640 cells, the sweep's window ⌈3840 / 1000⌉ = 4.
-            assert!(total <= 640 + 4, "owed {total} cells, more than the dug brick column and the sweep's window");
+            assert!(owed.iter().all(|b| [7, 10].contains(b)), "owed {owed:?}, more than the dug brick column's bricks 7 and 10");
         } else {
-            assert!(owed.is_none(), "switched off, a dig owes the whole pore grid ({:?} ranges)", owed.map(|o| o.len()));
+            assert!(owed.is_none(), "switched off, a dig owes the whole pore grid ({:?} bricks)", owed.map(|o| o.len()));
         }
     }
 }
@@ -321,7 +323,7 @@ fn a_dig_with_the_saturated_zone_moved_owes_the_whole_pore_grid() {
     assert!((0..c.cells()).any(|i| far(i) && before[i] != after[i]), "fixture: pore reads moved outside the dug brick column");
     let owed = through_copier(&mut live, &mut snapped, &mut copier, &mut mirror, &mut snap, &world, &plants, &beast);
     same_texels(&live.packer, &snapped.packer, "after the dig and the zone's move", false);
-    assert!(owed.is_none(), "the zone moved: the whole pore grid is owed ({:?} ranges)", owed.map(|o| o.len()));
+    assert!(owed.is_none(), "the zone moved: the whole pore grid is owed ({:?} bricks)", owed.map(|o| o.len()));
 }
 
 /// **One dig order of exactly the record's cap patches; one cell more packs whole** — never a
