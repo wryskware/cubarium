@@ -6,8 +6,8 @@
 //!     marks=60,360 [threads=1]
 //! ```
 //!
-//! The census's preset arm, verbatim — the host's founding loop, the built-in trained
-//! centres, the outlet opened — stepped to the last mark. CSV on stdout, one block kind
+//! The census's preset arm, verbatim — the host's founding loop, the default heuristic
+//! controllers, the outlet opened — stepped to the last mark. CSV on stdout, one block kind
 //! per first column:
 //!
 //! - `species`: at each mark, per plant species, faces eligible after the pre-roll, founders

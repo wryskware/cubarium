@@ -69,7 +69,7 @@ const PRESET_SEED_BASE: u64 = 1;
 /// fauna the seeder introduced, which is the control the census asks for: if a
 /// plants-only arm reproduces a coupled arm's collapse, consumption is not the cause.
 /// **`coupled`** is the host's own schedule — `Sim` with the settled [`Senses`] field and
-/// the built-in trained founders — so the same world is read with grazing on.
+/// the default heuristic founders — so the same world is read with grazing on.
 enum Engine {
     Plants(Box<World>, Box<Flora>),
     Coupled(Box<Sim>),
@@ -425,7 +425,7 @@ fn run(
     report_eligibility(0, &flora, &world, &skyline, &mut sky);
 
     // ---- the engine. The coupled arm is the host's: the settled sense field, the
-    // built-in trained founders, and the outlet opened as the closed budget's return
+    // default heuristic founders, and the outlet opened as the closed budget's return
     // flow after the layers are built, exactly as `voxel/mod.rs` and
     // `examples/voxel_founder_autopsy.rs` do it.
     let mut engine = if coupled {

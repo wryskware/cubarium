@@ -7,4 +7,4 @@
   `write_compat_map_9187b737.rs`, run as an example of `cubarium-voxel-sim` in a detached
   worktree of 9187b737: `cargo run -p cubarium-voxel-sim --example write_compat_map -- <dir>`.
   Never regenerate it with newer code: it stands for maps saved by older builds
-  (`tests/map_compat_indep.rs`).
+  (`tests/it/map_compat_indep.rs`).

@@ -10,7 +10,7 @@
 //!
 //! Founds the world `cubarium voxel --config <config> --seed <seed>` founds — the host's
 //! founding loop (lake gate, pre-roll with the opening shower, seeding, acceptance), the
-//! founders on the built-in trained centres, the senses settled, the outlet open — and
+//! founders on the default heuristics, the senses settled, the outlet open — and
 //! steps the **live schedule** (`Sim::step`) headless, as fast as it goes, with the thread
 //! count the host picks. `warmup` ticks are stepped unmeasured, then two measured windows
 //! run back to back, each capped at `budget` wall seconds: `quiet` ticks as the world
