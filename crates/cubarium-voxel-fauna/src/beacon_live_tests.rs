@@ -429,3 +429,41 @@ fn local_light_readings_equal_roster_scan_at_seams_edges_and_after_changes() {
         assert!(readings > 0, "fixture sees moving bodies");
     }
 }
+
+/// **FAUNA-MAPS M2: the plant clock's listed read is the whole live read** (`Beacons::refresh_clocked`):
+/// the change list's entries re-read between plant steps leave every entry, share, place in the
+/// list and query as the whole read and a fresh build leave them, through withdrawals of every
+/// kind (and two refreshes a tick, the second a no-op), on a ring and a torus; and the listed
+/// read is what answers between steps.
+#[test]
+fn the_listed_read_equals_the_whole_read_and_a_fresh_build() {
+    for (seed, topology) in [(3, cubarium_voxel::Topology::Ring), (17, cubarium_voxel::Topology::Torus), (4242, cubarium_voxel::Topology::Ring)] {
+        let (mut world, mut flora, faces, glowcaps, flowering) = scene_on(seed, topology);
+        let mut rng = Rng(seed ^ 0x77);
+        let nf = FaunaConfig::default().scent.nectar_full;
+        let (mut listed, mut whole) = (Beacons::default(), Beacons::default());
+        for tick in 0..120 {
+            withdraw(&mut rng, &mut flora, &faces, &glowcaps, &flowering);
+            world.step();
+            flora.step_clocked(&mut world, 1);
+            let (view, fv) = (world.view(), flora.view());
+            listed.refresh_clocked(&view, &fv, nf, true);
+            whole.refresh_clocked(&view, &fv, nf, false);
+            let what = format!("seed {seed} {topology:?} tick {tick}");
+            assert_eq!(listed.list, whole.list, "{what}: the list");
+            assert_eq!(listed.scent, whole.scent, "{what}: the shares");
+            assert_eq!(listed.live, whole.live, "{what}: the live places");
+            assert_eq!(listed.built, whole.built, "{what}: the built entries");
+            let mut fresh = Beacons::default();
+            fresh.refresh(&view, &fv, nf);
+            if topology == cubarium_voxel::Topology::Ring {
+                assert_same(&listed, &fresh, &mut rng, &what);
+            } else {
+                assert_eq!(listed.list(), fresh.list(), "{what}: the list against a fresh build");
+                assert_eq!(listed.scent, fresh.scent, "{what}: the shares against a fresh build");
+            }
+        }
+        assert!(listed.listed > 0, "seed {seed}: the listed read answered ({} listed, {} whole)", listed.listed, listed.whole);
+        assert_eq!(whole.listed, 0, "seed {seed}: the switch off reads whole");
+    }
+}

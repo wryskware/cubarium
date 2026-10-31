@@ -328,6 +328,7 @@ impl Flora {
     /// Remove the selected editor species' cover or seed bank, booking its stock out.
     /// Other species, ground pools and vines on the face stay in place.
     pub fn remove_editor_patch(&mut self, world: &World, species: Species, sites: &[Site], seeds_only: bool) {
+        self.crowns.touched.restart();
         let mut out = (0.0, 0.0, 0.0);
         let energy = self.config.species(species).energy_density;
         for &site in sites {
@@ -504,6 +505,7 @@ impl Flora {
     pub fn expose(&mut self, sites: &[Site]) {
         for &site in sites {
             if let Err(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
+                self.crowns.touched.ground(site);
                 self.ground.insert(i, Ground::new(site, 0.0));
             }
         }
@@ -524,6 +526,7 @@ impl Flora {
         {
             return Err(parcel);
         }
+        self.crowns.touched.ground(site);
         let total = parcel.total(&self.config);
         let seed_stock = parcel.seed_stock(&self.config);
         for (kind, stock) in [
