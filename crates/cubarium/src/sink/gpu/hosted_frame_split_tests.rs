@@ -89,7 +89,9 @@ fn an_adopted_world_draws_what_the_locked_pack_drew() {
                 prepare(&world, &mut side);
             }
             _ => {
-                pour(&mut world, 12);
+                // Past the plateau's shadow: the ray to x 12 at z 4 crosses x 9 at y ~5.4, under
+                // the plateau's top (y 7), so water there is hidden; at x 30 it crosses at y ~11.5.
+                pour(&mut world, 30);
                 prepare(&world, &mut side);
             }
         }
