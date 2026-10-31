@@ -114,6 +114,8 @@ mod touched;
 pub use touched::{TouchCursor, Touched, TouchedSince};
 #[cfg(test)]
 mod touched_tests;
+#[cfg(test)]
+mod fm2_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};

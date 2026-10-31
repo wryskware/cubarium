@@ -1441,3 +1441,6 @@ mod wrap_tests {
 #[cfg(test)]
 #[path = "live_grid_clock_tests.rs"]
 mod clock_tests;
+#[cfg(test)]
+#[path = "fm2_grid_tests.rs"]
+mod fm2_tests;

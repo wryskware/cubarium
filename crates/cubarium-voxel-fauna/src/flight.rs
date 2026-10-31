@@ -2183,6 +2183,9 @@ mod open_air_bits_tests {
 #[cfg(test)]
 #[path = "wrap_flight_tests.rs"]
 mod wrap_flight_tests;
+#[cfg(test)]
+#[path = "fm2_bloom_tests.rs"]
+mod fm2_tests;
 
 /// FAUNA-MAPS M2: the blooms by block hold, for every column, every head whose disc covers it,
 /// so the hit test's answer is the scan's.
