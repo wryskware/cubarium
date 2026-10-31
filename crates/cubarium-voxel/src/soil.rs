@@ -156,6 +156,13 @@ pub struct Soil {
     slots: Vec<Slot>,
     /// Rows `0..sat_rows` of every permeable run are full by rule.
     pub(crate) sat_rows: u32,
+    /// **A cache, not state:** the change journal of the pore water
+    /// ([`crate::water_journal`]): every bucket write marks the rows of its layer in its
+    /// column; a move of the saturated zone marks everything. Not serialized; a clone or a
+    /// rebuilt store starts a fresh one, and [`Soil::clone_from`] keeps its own (the lend's
+    /// restore copies back values the world already held).
+    #[serde(skip)]
+    journal: crate::water_journal::WaterJournal,
 }
 
 impl Clone for Soil {
@@ -195,6 +202,7 @@ impl Default for Soil {
             col_len: Vec::new(),
             slots: Vec::new(),
             sat_rows: 0,
+            journal: Default::default(),
         }
     }
 }
@@ -331,9 +339,21 @@ pub(crate) struct ColChunk<'a> {
     col_start: &'a [u32],
     col_len: &'a [u16],
     pub(crate) slots: &'a mut [Slot],
+    /// The pore water's change marks ([`crate::water_journal`]), shared by every chunk; a
+    /// chunk marks only its own columns.
+    marks: cubarium_rules::water::Marks<'a>,
 }
 
 impl ColChunk<'_> {
+    /// Mark layer `k` of local slot `r` (of the chunk's `j`-th column) changed: the rows the
+    /// layer covers, before the saturated floor cuts it.
+    #[inline]
+    pub(crate) fn mark_layer(&self, geo: &Geo, j: usize, r: usize, k: usize) {
+        let slot = &self.slots[r];
+        let (low, high) = geo.layer_rows(slot.run, k, slot.layers as usize);
+        self.marks.put(self.first + j, self.marks.span(low as usize, high as usize));
+    }
+
     /// How many columns the chunk holds.
     #[inline]
     pub(crate) fn columns(&self) -> usize {
@@ -363,6 +383,7 @@ impl Soil {
     /// The slots cut into chunks of `grain` whole columns, in column order, for a pool.
     pub(crate) fn column_chunks(&mut self, grain: usize) -> (Geo, Vec<ColChunk<'_>>) {
         let geo = self.geo();
+        let marks = self.journal.marks();
         let grain = grain.max(1);
         let plane = self.col_len.len();
         let mut out = Vec::with_capacity(plane.div_ceil(grain));
@@ -379,6 +400,7 @@ impl Soil {
                 col_start: &self.col_start[first..=last],
                 col_len: &self.col_len[first..last],
                 slots: head,
+                marks,
             });
             rest = tail;
             base = end;
@@ -388,6 +410,37 @@ impl Soil {
     }
 
     // ------------------------------------------------------------------ geometry
+
+    /// The change journal of the pore water ([`crate::water_journal`]).
+    pub fn journal(&self) -> &crate::water_journal::WaterJournal {
+        &self.journal
+    }
+
+    /// Fit the journal to `config`'s shape ([`crate::water_journal::WaterJournal::fit`]).
+    pub(crate) fn fit_journal(&mut self, config: &Config) {
+        self.journal.fit(config);
+    }
+
+    /// Swap the buckets, not the journals, with `other`: the overlapped tick's lend.
+    pub(crate) fn swap_buckets(&mut self, other: &mut Soil) {
+        std::mem::swap(self, other);
+        std::mem::swap(&mut self.journal, &mut other.journal);
+    }
+
+    /// The soil column holding run `r`.
+    fn col_of(&self, r: usize) -> usize {
+        self.col_start.partition_point(|&s| s as usize <= r) - 1
+    }
+
+    /// Mark layer `k` of run `r` changed ([`ColChunk::mark_layer`]).
+    fn mark_layer(&self, r: usize, k: usize) {
+        if !self.journal.marks().is_on() {
+            return;
+        }
+        let slot = &self.slots[r];
+        let (low, high) = self.geo().layer_rows(slot.run, k, slot.layers as usize);
+        self.journal.mark_rows(self.col_of(r), low, high);
+    }
 
     /// The buckets of `material` under `config`, every layer empty.
     pub fn build(config: &Config, material: &[Material]) -> Soil {
@@ -404,6 +457,7 @@ impl Soil {
             col_len: Vec::with_capacity(config.width as usize * config.depth as usize),
             slots: Vec::new(),
             sat_rows: 0,
+            journal: Default::default(),
         };
         soil.col_start.push(0);
         let mut found = Vec::new();
@@ -714,6 +768,7 @@ impl Soil {
         let got = g.add_raw(m, &mut self.slots[r], k, vol);
         if got > 0.0 {
             g.mark(m, &mut self.slots[r]);
+            self.mark_layer(r, k);
         }
         got
     }
@@ -725,6 +780,7 @@ impl Soil {
         let got = g.take_raw(&mut self.slots[r], k, vol);
         if got > 0.0 {
             g.mark(m, &mut self.slots[r]);
+            self.mark_layer(r, k);
         }
         got
     }
@@ -757,6 +813,8 @@ impl Soil {
             }
         }
         self.sat_rows = to;
+        // Every permeable run's rows read the floor: everything may have changed.
+        self.journal.mark_all();
         for &(r, k, unit) in &adds {
             self.slots[r].water[k] += unit;
         }
@@ -803,6 +861,7 @@ impl Soil {
             return (budget - left, false);
         }
         self.sat_rows = y + 1;
+        self.journal.mark_all();
         for &(r, k, n, share, _) in &need {
             let w = &mut self.slots[r].water[k];
             *w = if n <= 1 { 0.0 } else { (*w - share).max(0.0) };
@@ -859,6 +918,8 @@ impl Soil {
             *s = EMPTY_SLOT;
         }
         self.col_len[col] = found.len() as u16;
+        // The column's geometry changed: every row of it may read differently.
+        self.journal.mark_rows(col, 0, self.height.saturating_sub(1));
         self.pour_column(&config.materials, col, rows)
     }
 

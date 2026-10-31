@@ -104,6 +104,7 @@ pub mod soil;
 pub mod viability;
 pub mod walk;
 pub mod water;
+pub mod water_journal;
 pub mod weather;
 pub mod world;
 pub mod world_table;

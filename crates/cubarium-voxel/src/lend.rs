@@ -120,8 +120,10 @@ impl World {
         // view of this copy answers `wet_cells` for the water it holds, not the water of
         // the tick it was cloned on.
         self.wet.copy_from(&live.wet);
-        std::mem::swap(&mut self.free, &mut live.free);
-        std::mem::swap(&mut self.soil, &mut live.soil);
+        // The values move; each world keeps its own change journal (`crate::water_journal`):
+        // the live world's water has not changed by being lent.
+        self.free.swap_cells(&mut live.free);
+        self.soil.swap_buckets(&mut live.soil);
 
         // The lend: partial only one tick after the last, on unchanged terrain or terrain
         // whose edits the record listed (their cells join the restore), with row masks this
@@ -145,15 +147,17 @@ impl World {
     /// (the `parallel` feature; `1` copies on the caller) — only the cells `lend` says
     /// can differ when it can say so ([`WaterLend`]), else everything.
     pub fn restore_water_from(&mut self, copy: &World, lend: &mut WaterLend, threads: usize) {
+        // The restore copies back the values this world held before the lend: no change of
+        // its water, so nothing is marked (`Soil::clone_from` keeps this world's journal).
         self.soil.clone_from(&copy.soil);
         if self.free.len() != copy.free.len() {
-            self.free = copy.free.clone();
+            self.free.replace(copy.free.to_vec());
             lend.partial = false;
             return;
         }
         let plane = self.config.width as usize * self.config.depth as usize;
         if !lend.partial || plane == 0 {
-            crate::world::copy_dense(&mut self.free, &copy.free, threads);
+            crate::world::copy_dense(self.free.cells_unjournaled(), &copy.free, threads);
             return;
         }
         // Free water: the cells wet then or now, and the cells edited in between.
@@ -196,7 +200,7 @@ impl World {
                 }
             }
         };
-        by_plane(&mut self.free, &copy.free, plane, threads, free);
+        by_plane(self.free.cells_unjournaled(), &copy.free, plane, threads, free);
     }
 }
 

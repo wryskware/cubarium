@@ -1717,7 +1717,7 @@ pub fn repair_isolated(world: &mut World) -> usize {
         edits.push(crate::edit_log::Edit { cell: i as u32, was: world.material[i], now: Material::Rock, version: 0 });
         std::sync::Arc::make_mut(&mut world.material)[i] = Material::Rock;
         world.solid.set(&world.config, i, Material::Rock);
-        world.free[i] = 0.0;
+        world.free.set(i, 0.0);
     }
     world.commit_terrain(&mut edits);
     pockets.len()

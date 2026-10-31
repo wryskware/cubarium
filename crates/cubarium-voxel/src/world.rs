@@ -218,6 +218,9 @@ pub struct VoxelView<'a> {
     sky_memo: Option<&'a SkyMemo>,
     /// The world's edit log; `None` for a terrain-only view.
     solid_log: Option<&'a crate::edit_log::SolidLog>,
+    /// The free water's change journal ([`crate::water_journal`]); `None` for a terrain-only
+    /// view.
+    free_journal: Option<&'a crate::water_journal::WaterJournal>,
 }
 
 impl<'a> VoxelView<'a> {
@@ -246,6 +249,29 @@ impl<'a> VoxelView<'a> {
     /// rebuild globally ([`crate::edit_log::TerrainLog::edits_since`]).
     pub fn terrain_changes_since(&self, v: u64) -> Option<impl Iterator<Item = crate::edit_log::Edit> + 'a> {
         self.solid_log?.edits_since(v, self.terrain_version)
+    }
+
+    /// The free water journal's key `(identity, version)` now
+    /// ([`crate::water_journal::WaterJournal::key`]): store it beside a full read of `free`.
+    /// `None` for a terrain-only view.
+    pub fn free_water_key(&self) -> Option<(u64, u64)> {
+        self.free_journal.map(|j| j.key())
+    }
+
+    /// **The bricks whose free water changed since key `since`**
+    /// ([`crate::water_journal::WaterJournal::changes_since`]); `None`: read all of `free`.
+    pub fn free_water_changes_since(&self, since: (u64, u64)) -> Option<crate::water_journal::TileChanges> {
+        self.free_journal?.changes_since(since)
+    }
+
+    /// The pore water journal's key `(identity, version)` now; `None` for a view without soil.
+    pub fn soil_water_key(&self) -> Option<(u64, u64)> {
+        self.soil.map(|s| s.journal().key())
+    }
+
+    /// **The bricks whose pore water changed since key `since`**; `None`: read all of it.
+    pub fn soil_water_changes_since(&self, since: (u64, u64)) -> Option<crate::water_journal::TileChanges> {
+        self.soil?.journal().changes_since(since)
     }
 
     /// The Cubarium year at this view's tick ([`crate::weather::Climate::year`]): what the
@@ -321,6 +347,7 @@ impl<'a> VoxelView<'a> {
             wet: None,
             sky_memo: None,
             solid_log: None,
+            free_journal: None,
         }
     }
 
@@ -1165,7 +1192,9 @@ pub struct World {
     pub(crate) config: Config,
     /// Shared with read copies; only terrain writers detach the grid.
     pub(crate) material: std::sync::Arc<Vec<Material>>,
-    pub(crate) free: Vec<f64>,
+    /// Free water and its change journal ([`crate::water_journal::FreeWater`]): every write
+    /// marks the tiles it changed.
+    pub(crate) free: crate::water_journal::FreeWater,
     /// **The soil's pore water** (WATER-TABLE (b)): buckets per (column, soil run, layer),
     /// and the saturated zone the water table holds full by rule ([`crate::soil`]). State.
     pub(crate) soil: crate::soil::Soil,
@@ -1765,7 +1794,7 @@ impl World {
         World {
             // Planned terrain owns its single dense material allocation.
             material: std::sync::Arc::new(material),
-            free: vec![0.0; n],
+            free: vec![0.0; n].into(),
             soil: crate::soil::Soil::default(),
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
@@ -1928,7 +1957,7 @@ impl World {
         }
         let soil = crate::soil::Soil::build(&config, &material);
         let mut world = World {
-            free: vec![0.0; n],
+            free: vec![0.0; n].into(),
             soil,
             aquifer_m3: 0.0,
             atmosphere_m3: 0.0,
@@ -2015,6 +2044,36 @@ impl World {
     /// The material diffs after terrain version `v` ([`VoxelView::terrain_changes_since`]).
     pub fn terrain_changes_since(&self, v: u64) -> Option<impl Iterator<Item = crate::edit_log::Edit> + '_> {
         self.solid_log.edits_since(v, self.terrain_version)
+    }
+
+    /// The free water's change journal ([`crate::water_journal`]).
+    pub fn free_water_journal(&self) -> &crate::water_journal::WaterJournal {
+        self.free.journal()
+    }
+
+    /// The pore water's change journal ([`crate::water_journal`]).
+    pub fn soil_water_journal(&self) -> &crate::water_journal::WaterJournal {
+        self.soil.journal()
+    }
+
+    /// [`VoxelView::free_water_key`].
+    pub fn free_water_key(&self) -> (u64, u64) {
+        self.free.journal().key()
+    }
+
+    /// [`VoxelView::free_water_changes_since`].
+    pub fn free_water_changes_since(&self, since: (u64, u64)) -> Option<crate::water_journal::TileChanges> {
+        self.free.journal().changes_since(since)
+    }
+
+    /// [`VoxelView::soil_water_key`].
+    pub fn soil_water_key(&self) -> (u64, u64) {
+        self.soil.journal().key()
+    }
+
+    /// [`VoxelView::soil_water_changes_since`].
+    pub fn soil_water_changes_since(&self, since: (u64, u64)) -> Option<crate::water_journal::TileChanges> {
+        self.soil.journal().changes_since(since)
     }
 
     /// The named outlet cell, if the world has one.
@@ -2106,6 +2165,7 @@ impl World {
             wet: (!self.wet.needs_rebuild(self.free.len())).then_some(&self.wet),
             sky_memo: Some(&self.sky_memo),
             solid_log: Some(&self.solid_log),
+            free_journal: Some(self.free.journal()),
         }
     }
 
@@ -2466,7 +2526,7 @@ impl World {
         self.config = config;
         let n = self.config.cells();
         std::sync::Arc::make_mut(&mut self.material).resize(n, Material::Air);
-        self.free.resize(n, 0.0);
+        self.free.resize(n);
         self.void_runs = VoidRuns::default();
         self.sky_memo = SkyMemo::default();
         self.rebuild_active_sets();
@@ -2791,7 +2851,7 @@ impl crate::memory::HeapBytes for World {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         use crate::memory::child;
         self.material.heap_bytes(r, &child(p, "material"));
-        r.vec(&child(p, "free"), &self.free);
+        self.free.heap_bytes(r, &child(p, "free"));
         r.vec(&child(p, "lake_drain"), &self.lake_drain);
         self.soil.heap_bytes(r, &child(p, "soil"));
         self.pipe_flow.heap_bytes(r, &child(p, "pipe_flow"));

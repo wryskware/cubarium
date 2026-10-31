@@ -262,6 +262,9 @@ pub struct Surface<'a> {
     pub sky: &'a [u32],
     pub qx: &'a mut [f64],
     pub qz: &'a mut [f64],
+    /// Where the step marks the cells whose free water it changes ([`super::marks`]);
+    /// [`super::Marks::none`] marks nothing.
+    pub marks: super::Marks<'a>,
 }
 
 /// The per-column buffers the passes hand each other, sized on first use. Nothing here is
@@ -371,6 +374,7 @@ pub fn step(
         sky,
         qx,
         qz,
+        marks: jm,
         ..
     } = s;
     let mut rep = PipeReport::default();
@@ -391,7 +395,7 @@ pub fn step(
         let fast = faces(exec, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
         rep.speed = rep.speed.max(fast);
         limit(exec, grid, sc, p, sub);
-        apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep);
+        apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep, jm);
     }
     rep
 }
@@ -614,12 +618,18 @@ struct Column<'a, 'f> {
     plane: usize,
     height: usize,
     col: usize,
+    /// The bands of this column's rows the apply wrote ([`super::marks`]).
+    marks: super::Marks<'a>,
+    changed: u32,
 }
 
 impl Column<'_, '_> {
     #[inline]
     fn set(&mut self, y: usize, old: f64, new: f64) {
         self.free.store(y * self.plane + self.col, new);
+        if self.marks.is_on() && new.to_bits() != old.to_bits() {
+            self.changed |= self.marks.rows(y);
+        }
         if (old > 0.0) != (new > 0.0) {
             let word = &mut self.words[y / MASK_ROWS];
             let bit = 1u128 << (y % MASK_ROWS);
@@ -687,6 +697,7 @@ fn apply(
     dt: f64,
     sleep: Option<&mut SleepPass<'_>>,
     rep: &mut PipeReport,
+    jm: super::Marks<'_>,
 ) {
     let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height);
     let k = dt / (p.voxel_m * p.voxel_m);
@@ -792,6 +803,8 @@ fn apply(
                 plane,
                 height,
                 col: c,
+                marks: jm,
+                changed: 0,
             };
             let net = surf - out;
             let tc = if on[c] == 1 { top[c] } else { sky[c] };
@@ -805,6 +818,7 @@ fn apply(
                 left += col.add(row, v);
             }
             delta += col.delta;
+            jm.put(c, col.changed);
             moved += out;
             if left > 0.0 {
                 unplaced.push((c as u32, left));
