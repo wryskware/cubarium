@@ -134,6 +134,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   512²): "we need like an order of magnitude simulation improvement, whether than maybe means finding ways
   to cut fidelity or grouping things"; "the rain causing the whole map to update concerns me". Asked
   whether moss/turf carpeting (the groundcover field) was on. To pick up in a morning session.
+- **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
+  "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
+  tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young
+  trees (today's under-layer merge). The field's default-on switch is for the morning sim session.
 
 ## Water and weather
 
