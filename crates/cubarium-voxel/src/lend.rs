@@ -121,9 +121,15 @@ impl World {
         // the tick it was cloned on.
         self.wet.copy_from(&live.wet);
         // The values move; each world keeps its own change journal (`crate::water_journal`):
-        // the live world's water has not changed by being lent.
+        // the live world's water has not changed by being lent. This copy's water was
+        // replaced wholesale without marking, so its journals start afresh under new
+        // identities: a reader keyed to them reads everything once rather than trusting an
+        // empty change set (Astra's review: a copy fitted and keyed earlier, then lent another
+        // world's water, answered `Some(empty)`).
         self.free.swap_cells(&mut live.free);
         self.soil.swap_buckets(&mut live.soil);
+        self.free.reset_journal();
+        self.soil.reset_journal();
 
         // The lend: partial only one tick after the last, on unchanged terrain or terrain
         // whose edits the record listed (their cells join the restore), with row masks this

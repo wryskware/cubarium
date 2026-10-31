@@ -333,6 +333,12 @@ impl WaterJournal {
 
     /// **The key** `(identity, version)` now, every write so far sealed into the version: what
     /// a reader stores beside the values it has just read in full.
+    ///
+    /// Seal and read only on a **stable world**: between ticks, after the water workers have
+    /// joined. The marks are `Relaxed` atomics and the history lock orders the journal, not
+    /// the water values, so the join is what makes the values read and the marks sealed
+    /// agree. Neither [`WaterJournal::key`] nor [`WaterJournal::changes_since`] is a snapshot
+    /// taken mid-tick.
     pub fn key(&self) -> (u64, u64) {
         let mut h = self.history.lock().unwrap_or_else(|e| e.into_inner());
         (self.id, self.seal(&mut h))
@@ -553,6 +559,13 @@ impl FreeWater {
             self.cells.resize(n, 0.0);
             self.journal.reset();
         }
+    }
+
+    /// Forget this channel's history under a new identity ([`WaterJournal::reset`]): the
+    /// values were replaced by a route that marks nothing, such as the lend's swap into a
+    /// read copy.
+    pub(crate) fn reset_journal(&mut self) {
+        self.journal.reset();
     }
 
     /// Swap the cells, not the journals, with `other`: the overlapped tick's lend.

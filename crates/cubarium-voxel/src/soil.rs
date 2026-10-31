@@ -421,6 +421,13 @@ impl Soil {
         self.journal.fit(config);
     }
 
+    /// Forget the pore water's change history under a new identity
+    /// ([`crate::water_journal::WaterJournal::reset`]): the buckets were replaced by a route
+    /// that marks nothing, such as the lend's swap into a read copy.
+    pub(crate) fn reset_journal(&mut self) {
+        self.journal.reset();
+    }
+
     /// Swap the buckets, not the journals, with `other`: the overlapped tick's lend.
     pub(crate) fn swap_buckets(&mut self, other: &mut Soil) {
         std::mem::swap(self, other);

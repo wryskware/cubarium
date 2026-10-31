@@ -10,7 +10,7 @@
 //! independent of another's seals. Over-marking is printed (`--no-capture`), never pinned.
 
 use cubarium_voxel::water_journal::{BRICK, TileChanges};
-use cubarium_voxel::{Command, Config, Material, Topology, WaterSleep, World};
+use cubarium_voxel::{Command, Config, Material, Topology, WaterLend, WaterSleep, World};
 
 /// xorshift64*: the test's own randomness, from a fixed seed.
 struct Rng(u64);
@@ -366,4 +366,25 @@ fn a_shower_on_a_flat_world_is_dense() {
     w.step_with(1);
     let ch = w.free_water_changes_since(key).expect("one tick behind");
     assert!(ch.is_dense(), "{} of {:?} bricks", ch.len(), ch.bricks);
+}
+
+#[test]
+fn a_read_copy_lent_other_water_forgets_its_keys_and_the_live_world_keeps_its_own() {
+    // The receiver has its own history: stepped, fitted, keyed by a reader.
+    let mut copy = world(Topology::Torus, true, true, 7);
+    copy.step_with(1);
+    let (free, soil) = (copy.free_water_key(), copy.soil_water_key());
+    assert!(copy.free_water_changes_since(free).is_some(), "the receiver's key answers before the lend");
+    // Another world's water is lent into it.
+    let mut live = world(Topology::Torus, true, false, 5);
+    live.step_with(1);
+    let live_key = live.free_water_key();
+    let mut lend = WaterLend::default();
+    copy.take_readable_from(&mut live, &mut lend);
+    assert!(copy.free_water_changes_since(free).is_none(), "the copy's free water was replaced unmarked");
+    assert!(copy.soil_water_changes_since(soil).is_none(), "the copy's pore water was replaced unmarked");
+    live.restore_water_from(&copy, &mut lend, 1);
+    // The live world's own history survives the lend and restore: its water came back unchanged.
+    let back = live.free_water_changes_since(live_key).expect("the live key still answers");
+    assert!(back.is_empty(), "lending and restoring changed none of the live world's water");
 }
