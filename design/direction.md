@@ -130,6 +130,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   possible to reduce it to larger block level calculations when its not surface or flowing"; minerals and
   roots coarser. On the cost lookup (`design/7_Research/sim-cost-2026-10-27.md`): "yeah do C": the cheap
   same-ecology steps first, a coarser-voxel design note in parallel to decide on with their numbers.
+- **Sim speed, an order of magnitude** (2026-10-31, after the render benchmark measured 2.5–5 ticks/s at
+  512²): "we need like an order of magnitude simulation improvement, whether than maybe means finding ways
+  to cut fidelity or grouping things"; "the rain causing the whole map to update concerns me". Asked
+  whether moss/turf carpeting (the groundcover field) was on. To pick up in a morning session.
 
 ## Water and weather
 
@@ -449,6 +453,12 @@ ambient piece stays a mode.
   fps at 4k, though really id expect this to run closer to 120 on my card"; VRAM "4gb at most
   probably. 6-8 maybe for 4k"; DLSS/FSR only for weaker GPUs; cost scales with screen pixels; "this
   is a game. games approximate things all the time".
+- **Render path rebuild** (2026-10-31; `design/7_Research/render-map-2026-10-31.md`,
+  `astra-render-rethink-2026-10-31.md`): live 512² game unplayable (camera stalls, world stepping). "rebuild":
+  Astra's staged plan (camera never waits on world packing; write-time change journals; plants as
+  instances, animals as interpolated poses; then GPU budget). "just use opus for all this. astra can still
+  be our independent code review, and we can use codex to write independent tests"; "lets go through all
+  the changes for this round".
 
 ## Art and models
 
