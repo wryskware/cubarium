@@ -672,6 +672,7 @@ impl Sleep {
         wet: &mut [u128],
         g: &PoolGround<'_>,
         p: &SleepParams,
+        marks: super::Marks<'_>,
     ) -> isize {
         let plane = grid.plane();
         if p.pool_wake <= 0.0 {
@@ -811,9 +812,9 @@ impl Sleep {
                 let own = &mut wet[j * words..(j + 1) * words];
                 let corr = d[c];
                 if corr > 0.0 {
-                    delta += add_at(&freev, own, plane, height, c, t[c] as usize, corr);
+                    delta += add_at(&freev, own, plane, height, c, t[c] as usize, corr, marks);
                 } else if corr < 0.0 {
-                    delta += take_at(&freev, own, plane, c, t[c] as usize, g.sky[c] as usize, -corr);
+                    delta += take_at(&freev, own, plane, c, t[c] as usize, g.sky[c] as usize, -corr, marks);
                 }
                 let mut sig = 0.0;
                 for y in mask_rows(own) {
@@ -1168,7 +1169,8 @@ mod lake_sleep_edge_tests {
 /// Add `amount` cells to column `col` from row `from` up, each cell to full; returns the change
 /// in wet cells. The caller leaves room (a member has a free row over its surface and takes
 /// under half a cell).
-fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: usize, from: usize, amount: f64) -> isize {
+#[allow(clippy::too_many_arguments)]
+fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: usize, from: usize, amount: f64, marks: super::Marks<'_>) -> isize {
     let (mut left, mut y, mut delta) = (amount, from, 0isize);
     while left > 0.0 && y < height {
         let i = y * plane + col;
@@ -1177,6 +1179,7 @@ fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: u
         if room > 0.0 {
             let (t, new) = if left >= room { (room, 1.0) } else { (left, f + left) };
             free.store(i, new);
+            marks.mark(col, y);
             if f <= 0.0 && new > 0.0 {
                 own[y / super::MASK_ROWS] |= 1u128 << (y % super::MASK_ROWS);
                 delta += 1;
@@ -1190,7 +1193,8 @@ fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: u
 
 /// Take `amount` cells from column `col` from row `from` down to `bed`; returns the change in
 /// wet cells. The caller takes no more than the column holds over its floor.
-fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: usize, bed: usize, amount: f64) -> isize {
+#[allow(clippy::too_many_arguments)]
+fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: usize, bed: usize, amount: f64, marks: super::Marks<'_>) -> isize {
     let (mut left, mut y, mut delta) = (amount, from, 0isize);
     loop {
         let i = y * plane + col;
@@ -1198,6 +1202,7 @@ fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: us
         if f > 0.0 {
             let (t, new) = if left >= f { (f, 0.0) } else { (left, f - left) };
             free.store(i, new);
+            marks.mark(col, y);
             if new <= 0.0 {
                 own[y / super::MASK_ROWS] &= !(1u128 << (y % super::MASK_ROWS));
                 delta -= 1;

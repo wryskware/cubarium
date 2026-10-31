@@ -300,7 +300,7 @@ fn add_free(w: &mut World, i: usize, vol: f64) -> f64 {
         return 0.0;
     }
     let (after, moved) = cubarium_rules::water::fill(w.free[i], vol, voxel(w));
-    w.free[i] = after;
+    w.free.set(i, after);
     // The active set is maintained here because this is one of the two places free water
     // is written: a phase that iterates the wet set can only be right if the primitives
     // keep it right.
@@ -313,7 +313,7 @@ fn take_free(w: &mut World, i: usize, vol: f64) -> f64 {
         return 0.0;
     }
     let (after, moved) = cubarium_rules::water::empty(w.free[i], vol, voxel(w));
-    w.free[i] = after;
+    w.free.set(i, after);
     w.wet.set(i, after > 0.0);
     moved
 }
@@ -505,6 +505,14 @@ fn ensure_sets(world: &mut World) {
     let n = world.config.cells();
     if world.wet.needs_rebuild(n) || !world.soil.built_for(&world.config) {
         world.rebuild_active_sets();
+    }
+    // The change journals record from the first phase on (`crate::water_journal`): a world
+    // built, decoded or resized starts recording here, under a fresh identity.
+    if !world.free.journal().fits(&world.config) {
+        world.free.fit(&world.config);
+    }
+    if !world.soil.journal().fits(&world.config) {
+        world.soil.fit_journal(&world.config);
     }
 }
 
@@ -854,6 +862,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     let material: &[Material] = material;
     let ground = |i: usize| table[material[i] as usize];
     let view = if sleeping { water_sleep.state.fall_view(&sp) } else { None };
+    let (free, marks) = free.split_mut();
     let (delta, woken, drifted) = with_exec(plane, threads, |exec| {
         host::fall_free(
             exec,
@@ -863,6 +872,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
             wet.columns_mut().expect("water sets use column masks"),
             &ground,
             view,
+            marks,
         )
     });
     wet.adjust(delta);
@@ -1669,18 +1679,21 @@ fn exchange_run(
     let delta = if sleeping {
         // The pipes cleared this substep's marks; the exchange adds its own to theirs.
         let mut pass = if pipes_on { w.water_sleep.state.pass_more() } else { w.water_sleep.state.pass() };
-        backend.exchange_sleeping(
+        let (free, marks) = w.free.split_mut();
+        backend.exchange_marked(
             grid,
-            &mut w.free,
+            free,
             &w.void_runs.mask,
             &w.void_runs.soil,
             sky,
             wet,
             &p,
             Some(&mut pass),
+            marks,
         )
     } else {
-        backend.exchange_sleeping(grid, &mut w.free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None)
+        let (free, marks) = w.free.split_mut();
+        backend.exchange_marked(grid, free, &w.void_runs.mask, &w.void_runs.soil, sky, wet, &p, None, marks)
     };
     w.wet.adjust(delta);
     #[cfg(feature = "profile")]
@@ -1724,7 +1737,8 @@ fn exchange_run(
             let state = &mut water_sleep.state;
             let wet = wet.columns_mut().expect("water sets use column masks");
             let d = crate::voxel_phase!(ExchangeShare, {
-                with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp))
+                let (free, marks) = free.split_mut();
+                with_exec(grid.plane(), threads, |exec| state.share(&exec, grid, free, wet, &ground, &sp, marks))
             });
             w.wet.adjust(d);
         }
@@ -1808,6 +1822,7 @@ fn pipes_phase(
         water_sleep,
         ..
     } = w;
+    let (free, marks) = free.split_mut();
     let surface = cubarium_rules::water::pipes::Surface {
         grid,
         free,
@@ -1816,6 +1831,7 @@ fn pipes_phase(
         sky: &void_runs.sky_floor,
         qx: &mut pipe_flow.x,
         qz: &mut pipe_flow.z,
+        marks,
     };
     let rep = with_exec(plane, threads, |exec| {
         let mut pass = sleeping.then(|| water_sleep.state.pass());
@@ -2323,7 +2339,7 @@ fn exchange_dense(w: &mut World) {
             sc.proposed_in[cell] = 0.0;
             sc.accept[cell] = 0.0;
             if d != 0.0 {
-                w.free[cell] = (w.free[cell] + d).clamp(0.0, 1.0);
+                w.free.set(cell, (w.free[cell] + d).clamp(0.0, 1.0));
                 w.wet.set(cell, w.free[cell] > 0.0);
                 #[cfg(feature = "profile")]
                 {
@@ -2563,8 +2579,10 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
                             continue;
                         }
                         b.geo.mark(b.mats, slot);
+                        b.chunk.mark_layer(&b.geo, j, r, 0);
                         let (after, _) = cubarium_rules::water::empty(f, got, b.voxel);
                         b.free.set(i, after);
+                        b.marks.mark(col, y);
                         if after <= 0.0 {
                             b.wet[j * b.words + k] &= !(1u128 << (y % MASK_ROWS));
                             delta -= 1;
@@ -2596,6 +2614,9 @@ struct BucketCols<'a, 'c> {
     plane: usize,
     voxel: f64,
     free: &'a SharedF64s<'a>,
+    /// The free water's change marks ([`crate::water_journal`]); a worker marks only its own
+    /// columns.
+    marks: cubarium_rules::water::Marks<'a>,
     material: &'a [Material],
     mats: &'a crate::material::Materials,
 }
@@ -2630,6 +2651,7 @@ fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut Bucket
     let World { soil, wet, free, material, config, .. } = w;
     let mats = &config.materials;
     let material: &[Material] = material;
+    let (free, marks) = free.split_mut();
     let free = SharedF64s(std::sync::atomic::AtomicU64::from_mut_slice(bytemuck::cast_slice_mut::<f64, u64>(free)));
     let wet = wet.columns_mut().expect("water sets use column masks");
     let (geo, mut chunks) = soil.column_chunks(BUCKET_GRAIN);
@@ -2641,7 +2663,7 @@ fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut Bucket
         rest = tail;
     }
     let run = |(chunk, wet): (&mut crate::soil::ColChunk<'_>, &mut [u128])| {
-        f(&mut BucketCols { chunk, geo, wet, words, plane, voxel, free: &free, material, mats })
+        f(&mut BucketCols { chunk, geo, wet, words, plane, voxel, free: &free, marks, material, mats })
     };
     #[cfg(feature = "parallel")]
     if pooled(plane, threads) {
@@ -2728,6 +2750,10 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
     let layers = b.chunk.slots[r].layers as usize;
     let (mut gained, mut delta) = (0.0, 0isize);
     let mut below_run: Option<usize> = None;
+    // The run's water before, and the run under it's once it is first fed: compared at the
+    // end to mark the layers that changed.
+    let before = b.chunk.slots[r].water;
+    let mut below_before = None;
     for k in (0..layers).rev() {
         let slot = &b.chunk.slots[r];
         let (n, low, high) = geo.unsat(mats, slot, k);
@@ -2770,6 +2796,7 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
             if v > 0.0 {
                 let (after, got) = cubarium_rules::water::fill(f, v, b.voxel);
                 b.free.set(under, after);
+                b.marks.mark(col, y_under);
                 if f <= 0.0 && after > 0.0 {
                     b.wet[j * b.words + y_under / MASK_ROWS] |= 1u128 << (y_under % MASK_ROWS);
                     delta += 1;
@@ -2779,6 +2806,9 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
         } else if let Some(rb) = b.chunk.runs(j).find(|&q| u32::from(b.chunk.slots[q].run.hi) + 1 == low) {
             // Into the top of the run of another material under it (always a lower slot).
             let (lower, upper) = b.chunk.slots.split_at_mut(r);
+            if below_before.is_none() {
+                below_before = Some(lower[rb].water);
+            }
             let got = geo.add_raw(mats, &mut lower[rb], 0, want);
             geo.take_raw(&mut upper[0], k, got);
             below_run = Some(rb);
@@ -2787,6 +2817,15 @@ fn drain_run(b: &mut BucketCols<'_, '_>, t: &Table, flux: &[f64; MATERIALS.len()
     geo.mark(mats, &mut b.chunk.slots[r]);
     if let Some(rb) = below_run {
         geo.mark(mats, &mut b.chunk.slots[rb]);
+    }
+    for (q, was) in [(r, Some(before)), (below_run.unwrap_or(r), below_before)] {
+        let Some(was) = was else { continue };
+        let now = b.chunk.slots[q].water;
+        for k in 0..crate::soil::MAX_LAYERS {
+            if now[k].to_bits() != was[k].to_bits() {
+                b.chunk.mark_layer(&geo, j, q, k);
+            }
+        }
     }
     (gained, delta)
 }
@@ -3489,7 +3528,7 @@ pub(crate) fn set_material(w: &mut World, i: usize, material: Material) -> f64 {
     }
     // The support-face lookup follows the one cell.
     w.solid.set(&w.config, i, material);
-    w.free[i] = 0.0;
+    w.free.set(i, 0.0);
     // The one place outside the store primitives that writes the free array, so the one
     // place that has to keep the wet set honest itself.
     w.wet.remove(i);
@@ -4326,7 +4365,7 @@ mod exchange_geometry_tests {
                 let worst = rules
                     .free
                     .iter()
-                    .zip(&reference.free)
+                    .zip(reference.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 peak = peak.max(worst);
@@ -4395,7 +4434,7 @@ mod exchange_geometry_tests {
             let worst = a
                 .free
                 .iter()
-                .zip(&b.free)
+                .zip(b.free.iter())
                 .map(|(x, y)| (x - y).abs())
                 .fold(0.0, f64::max);
             assert!(
@@ -4440,7 +4479,7 @@ mod exchange_geometry_tests {
                     let worst = w
                         .free
                         .iter()
-                        .zip(&reference.free)
+                        .zip(reference.free.iter())
                         .map(|(a, b)| (a - b).abs())
                         .fold(0.0, f64::max);
                     assert!(worst <= 1e-9, "height {height}, step {step}: {worst}");
@@ -4452,7 +4491,7 @@ mod exchange_geometry_tests {
                 let apart = selected
                     .free
                     .iter()
-                    .zip(&parallel.free)
+                    .zip(parallel.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 assert!(
@@ -4509,7 +4548,7 @@ mod exchange_geometry_tests {
                 let worst = got
                     .free
                     .iter()
-                    .zip(&reference.free)
+                    .zip(reference.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 assert!(worst <= 1e-9, "step {step}: {worst}");
@@ -4576,16 +4615,16 @@ mod exchange_geometry_tests {
             );
             if height >= 64 {
                 let last = height as usize - 1;
-                w.free.fill(1.0);
+                w.free.replace(vec![1.0; w.free.len()]);
                 for y in [0, 63, 127, 128, 255, 256, last] {
                     if y < height as usize {
                         assert_offer_paths_match(&w, y, 0.75);
                     }
                 }
-                w.free[0] = 0.5;
+                w.free.set(0, 0.5);
                 assert_offer_paths_match(&w, 0, 0.75);
-                w.free[0] = 1.0;
-                w.free[last] = 0.5;
+                w.free.set(0, 1.0);
+                w.free.set(last, 0.5);
                 assert_offer_paths_match(&w, 0, 0.75);
                 assert_offer_paths_match(&w, 63, 0.75);
                 assert_offer_paths_match(&w, last, 0.75);
@@ -6254,7 +6293,7 @@ mod film_tests {
                 let worst = rules
                     .free
                     .iter()
-                    .zip(&reference.free)
+                    .zip(reference.free.iter())
                     .map(|(a, b)| (a - b).abs())
                     .fold(0.0, f64::max);
                 assert!(
@@ -6265,7 +6304,7 @@ mod film_tests {
             let moved = rules
                 .free
                 .iter()
-                .zip(&start)
+                .zip(start.iter())
                 .filter(|(a, b)| a != b)
                 .count();
             assert!(moved > 20, "height {height}: only {moved} cells changed");

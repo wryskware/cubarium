@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn a_truncated_array_is_refused() {
         let mut world = fixture();
-        world.free.truncate(3);
+        world.free.replace(world.free[..3].to_vec());
         let err = World::load(&world.save()).expect_err("a short store is not a world");
         assert!(format!("{err:#}").contains("free has 3 entries"), "{err:#}");
     }
@@ -277,7 +277,7 @@ mod tests {
         let mut world = fixture();
         // `y = 0` is the bedrock foundation `World::empty` lays down.
         let i = world.config.index(1, 0, 0);
-        world.free[i] = 1.0;
+        world.free.set(i, 1.0);
         let err = World::load(&world.save()).expect_err("bedrock holds no free water");
         assert!(
             format!("{err:#}").contains("holds no free water"),

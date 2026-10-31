@@ -36,6 +36,8 @@
 //! holds to rounding: every volume one cell loses another gains.
 
 pub mod column;
+pub mod marks;
+pub use marks::Marks;
 #[cfg(not(target_arch = "nvptx64"))]
 pub mod host;
 #[cfg(not(target_arch = "nvptx64"))]
