@@ -1,21 +1,23 @@
-//! GPU-only: labd's 5090 lane. Fixed flat-lit worlds avoid sky-worker readiness loops.
+//! GPU-only: labd's 5090 lane. Lit worlds with the sky never baked avoid sky-worker readiness
+//! loops (the render core draws only the lit tier).
 #![forbid(unsafe_code)]
 use super::super::super::prepared::{Handover, Prep, PrepCtx};
 use super::super::super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::*;
 use std::sync::mpsc;
 
-fn flat_sink(c: &Config) -> VoxelGpuSink<Offscreen> {
-    let cfg = VoxelConfig {
+fn unbaked_sink(c: &Config) -> VoxelGpuSink<Offscreen> {
+    let mut cfg = VoxelConfig {
         textures: false,
         vine_tiles: false,
-        lighting: Lighting::Flat,
+        lighting: Lighting::Lit,
         sim: cubarium_session::SimParams {
             world: c.clone(),
             ..Default::default()
         },
         ..VoxelConfig::default()
     };
+    cfg.light.volumetric = false;
     let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, 0, c).unwrap();
     VoxelGpuSink::offscreen_with(
         &cfg,
@@ -46,7 +48,7 @@ fn rb_first_adopted_frame_equals_the_locked_pack_after_skips_and_give_back() {
             .view(SIZE);
         let (flora, fauna) = bare();
         let mut world = terrain(&c);
-        let mut sink = flat_sink(&c);
+        let mut sink = unbaked_sink(&c);
         let mut copier = SnapshotCopier::new(1);
         let mut snap = PackSnapshot::default();
         copier.fill(&world.view(), flora.view(), fauna.view(), &mut snap);
@@ -116,7 +118,7 @@ fn rb_first_adopted_frame_equals_the_locked_pack_after_skips_and_give_back() {
         sink.free_poll(&mut flight, true, |_, rows, _, _| after.push(grab(rows)))
             .unwrap();
         assert_eq!(after.len(), 1);
-        let mut locked = flat_sink(&c);
+        let mut locked = unbaked_sink(&c);
         assert!(locked.stage_world(&world, &flora, &fauna));
         locked.set_clock(0, 0.0);
         let reference = locked.free_frame(&view, look, SIZE, true).unwrap().rgba;
@@ -173,7 +175,7 @@ fn rb_first_adopted_frame_equals_the_locked_pack_after_skips_and_give_back() {
         sink.free_poll(&mut flight, true, |_, rows, _, _| wet.push(grab(rows)))
             .unwrap();
         assert_eq!(wet.len(), 1);
-        let mut water_locked = flat_sink(&c);
+        let mut water_locked = unbaked_sink(&c);
         assert!(water_locked.stage_world(&world, &flora, &fauna));
         water_locked.set_clock(0, 0.0);
         let reference = water_locked
@@ -215,7 +217,7 @@ fn rb_presenting_and_plant_picking_complete_while_pack_is_held() {
             wood
         }
     ));
-    let mut sink = flat_sink(&c);
+    let mut sink = unbaked_sink(&c);
     assert!(sink.stage_world(&world, &flora, &fauna));
     sink.set_clock(0, 0.0);
     // Find a stamped plant cell directly from the packed texels, then point the camera at it.
@@ -312,7 +314,7 @@ fn rb_presenting_and_plant_picking_complete_while_pack_is_held() {
         );
     });
     assert!(
-        host.shared.stand_query.lock().unwrap().is_some(),
+        host.shared.stand_ask.waiting(),
         "busy plant lookup was not deferred"
     );
 }

@@ -107,6 +107,22 @@ fn rb_skipped_snapshots_equal_the_latest_full_pack() {
 
 #[test]
 fn rb_whole_and_give_back_survive_a_newer_publication() {
+    // Whatever the slot hands out first (the returned packet, or a newer one that absorbed
+    // it), adopting everything it hands out must reach the newest world, keep a whole volume
+    // whole, and never apply a packet off its base.
+    fn drain(h: &Handover, front: &mut Vec<VoxelTexel>, adopted: &mut u64, full: bool) {
+        let mut first = true;
+        while let Some(p) = h.take(9, *adopted) {
+            assert_eq!(p.base, *adopted, "a packet was handed out off its base");
+            assert!(p.seq > *adopted, "a packet went backwards");
+            if full && first {
+                assert!(p.carried.full, "an absorbed or returned whole volume must remain whole");
+            }
+            first = false;
+            *front = applied(front, &p);
+            *adopted = p.seq;
+        }
+    }
     for full in [false, true] {
         let h = Handover::default();
         h.reset(9, DIMS);
@@ -119,23 +135,21 @@ fn rb_whole_and_give_back_survive_a_newer_publication() {
         // Pack completes while the presenter discovers its staging ring is occupied.
         h.publish(packet(9, &world([7, 8]), Some(&[1])));
         h.give_back(refused);
+        let (mut front, mut adopted) = (world([0, 0]), 0);
         let p = h
             .take(9, 0)
-            .expect("newer packet must absorb the returned packet");
-        assert_eq!((p.seq, p.base), (2, 0));
-        if full {
-            assert!(p.carried.full, "an absorbed whole volume must remain whole");
-        }
-        assert!(
-            applied(&world([0, 0]), &p) == world([7, 8]),
-            "give-back lost an update"
-        );
+            .expect("the returned packet, or a newer one that absorbed it, must be handed out");
+        let seq = p.seq;
+        // Refused again with nothing newer published: it must be retriable as it was.
         h.give_back(p);
         let retry = h
             .take(9, 0)
             .expect("a refusal with no newer publication must be retriable");
-        assert_eq!((retry.seq, retry.base), (2, 0));
-        assert!(applied(&world([0, 0]), &retry) == world([7, 8]));
+        assert_eq!(retry.seq, seq, "a retried refusal came back as a different packet");
+        h.give_back(retry);
+        drain(&h, &mut front, &mut adopted, full);
+        assert_eq!(adopted, 2, "the newest publication was never adopted");
+        assert!(front == world([7, 8]), "give-back lost an update");
     }
 }
 
@@ -218,6 +232,8 @@ fn side(c: &cubarium_voxel::Config) -> PackSide {
         force_rain: false,
         generation: 1,
         prepared: 0,
+        whole_done: 0,
+        spare: Vec::new(),
     }
 }
 
@@ -299,7 +315,7 @@ fn rb_water_and_pore_wetness_do_not_make_mesh_work() {
         );
         assert_eq!(p.shape, CoreShape::Nothing, "{what} reclassified shape");
         assert!(
-            p.meshes().is_empty() && p.mesh_boxes.is_empty(),
+            p.meshes().is_empty() && p.whole.is_none(),
             "{what} made meshes"
         );
     }
@@ -339,7 +355,7 @@ fn rb_water_and_pore_wetness_do_not_make_mesh_work() {
         "colour alone reclassified shape"
     );
     assert!(
-        colour.meshes().is_empty() && colour.mesh_boxes.is_empty(),
+        colour.meshes().is_empty() && colour.whole.is_none(),
         "colour alone made meshes"
     );
 }
