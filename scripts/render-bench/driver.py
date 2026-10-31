@@ -17,7 +17,7 @@ def summary(out):
     windows = json.loads((out / 'windows.json').read_text())
     rows = [json.loads(s) for s in (out / 'frames.jsonl').read_text().splitlines()]
     events = [json.loads(s.split('RENDER_METER ', 1)[1]) for s in (out / 'game.log').read_text().splitlines() if s.startswith('RENDER_METER ')]
-    result = {'rain_m3': windows['rain_m3'], 'windows': []}
+    result = {'flood_m3': windows['flood_m3'], 'windows': []}
     for w in windows['windows']:
         data = [r for r in rows if w['start_ms'] <= r['t_ms'] < w['end_ms']]
         before = [r for r in rows if r['t_ms'] < w['start_ms']]
@@ -35,6 +35,7 @@ def summary(out):
             n1, n0 = end.get(count, 0), begin.get(count, 0)
             return (end[key] * n1 - begin.get(key, 0) * n0) / (n1 - n0) if n1 > n0 else None
         result['windows'].append(dict(name=w['name'], seconds=seconds,
+            command=w['command'], weather_start=w['weather_start'], weather_end=w['weather_end'],
             world_pictures_s=total('free_uploads') / seconds, camera_pictures_s=total('free_frames') / seconds,
             sim_ticks_s=(data[-1]['tick'] - before[-1]['tick']) / seconds, target_ticks_s=20,
             pack_ms_p50=statistics.median(packs) if packs else None, pack_ms_max=max(packs, default=None),

@@ -18,6 +18,7 @@ use cubarium_voxel_sim::habitat;
 /// from, so a new command cannot be added to only one of the two.
 pub const COMMANDS: &str = "p [on|off] pause/resume, s [N] step, +/- speed, speed X set the speed, r [m3] rain, a M3 charge the aquifer (negative withdraws), \
                         h M3 add water to the atmosphere (closed budget only), \
+                        weather clear|drizzle|shower|downpour start a rain event now, or end it (cloud rain goes on), \
                         m X Y Z air|rock|soil|bedrock|stone_wall|timber_wall|earth_wall|door|dirt_pile set material, \
                         f X Z bloomcrown|umbrellafrond [wood] seed a stand, \
                         c X Z clear a stand, \
@@ -182,6 +183,38 @@ impl Console {
             // The closed budget's "make it rain": water goes **aloft**, and the shower
             // scheduler brings it down when the store passes its trigger. `r` still
             // drops a pulse on the world now; this is the lever that feeds the cycle.
+            // A rain event now, by the ordinary rules from here on (`World::force_rain`):
+            // `r` is a pulse of water, this is weather. `clear` ends the event only; the
+            // cloud stage's own rain goes on, so the reply says what is falling after.
+            "weather" => {
+                use cubarium_observatory::query::rain_name;
+                use cubarium_voxel::weather::RainMode;
+                let usage = "`weather clear|drizzle|shower|downpour`";
+                let mode = match rest.first().copied() {
+                    Some("clear") => RainMode::Clear,
+                    Some("drizzle") => RainMode::Drizzle,
+                    Some("shower") => RainMode::Shower,
+                    Some("downpour") => RainMode::Downpour,
+                    _ => {
+                        say!(out, "{usage} sets the rain");
+                        return;
+                    }
+                };
+                let was = world.weather().event().map(|e| e.mode);
+                let changed = world.force_rain(mode);
+                let now = rain_name(world.weather().mode());
+                let was = was.map_or("no", rain_name);
+                match (mode, changed) {
+                    (RainMode::Clear, true) => say!(out, "weather clear: ended the {was} event, now {now}"),
+                    (RainMode::Clear, false) => say!(out, "weather clear: no event to end, now {now}"),
+                    (_, true) => say!(out, "weather {}: started (was {was} event), now {now}", rain_name(mode)),
+                    (_, false) => say!(
+                        out,
+                        "weather {}: refused — an open water budget or an empty sky cannot rain",
+                        rain_name(mode)
+                    ),
+                }
+            }
             "h" | "atmosphere" => {
                 let volume = match rest.first().map(|t| t.parse::<f64>()) {
                     Some(Ok(v)) if v.is_finite() && v > 0.0 => v,
@@ -600,6 +633,64 @@ mod pacing_tests {
             assert!(!pacer.take_tick());
         }
         assert_eq!(console.pending_steps, 0);
+    }
+}
+
+#[cfg(test)]
+mod weather_tests {
+    use super::*;
+    use cubarium_voxel::weather::RainMode;
+
+    fn sky(closed: bool) -> (World, Flora, Fauna) {
+        let world = World::empty(cubarium_voxel::Config {
+            width: 8,
+            height: 6,
+            depth: 4,
+            closed_water_budget: closed,
+            initial_atmosphere_m3: if closed { 1.0 } else { 0.0 },
+            ..Default::default()
+        });
+        let flora = Flora::new(Default::default());
+        let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+        (world, flora, fauna)
+    }
+
+    fn run(console: &mut Console, w: &mut (World, Flora, Fauna), line: &str) -> String {
+        console.handle(&mut w.0, &mut w.1, &mut w.2, line);
+        console.take_said().join("\n")
+    }
+
+    #[test]
+    fn weather_starts_and_ends_an_event_and_says_so() {
+        let mut w = sky(true);
+        let mut console = Console::new(1.0, (8, 6, 4));
+        let said = run(&mut console, &mut w, "weather downpour");
+        assert_eq!(w.0.weather().event().map(|e| e.mode), Some(RainMode::Downpour));
+        assert_eq!(w.0.weather().mode(), RainMode::Downpour);
+        assert!(said.starts_with("weather downpour: started"), "{said}");
+        assert!(said.ends_with("now downpour"), "{said}");
+
+        let said = run(&mut console, &mut w, "weather drizzle");
+        assert_eq!(w.0.weather().event().map(|e| e.mode), Some(RainMode::Drizzle));
+        assert!(said.contains("was downpour event"), "{said}");
+
+        let said = run(&mut console, &mut w, "weather clear");
+        assert!(w.0.weather().event().is_none());
+        assert!(said.starts_with("weather clear: ended the drizzle event"), "{said}");
+        let said = run(&mut console, &mut w, "weather clear");
+        assert!(said.starts_with("weather clear: no event to end"), "{said}");
+    }
+
+    #[test]
+    fn weather_refuses_an_open_budget_and_a_bad_mode() {
+        let mut w = sky(false);
+        let mut console = Console::new(1.0, (8, 6, 4));
+        let said = run(&mut console, &mut w, "weather shower");
+        assert!(said.contains("refused"), "{said}");
+        assert!(w.0.weather().event().is_none());
+        let said = run(&mut console, &mut w, "weather hail");
+        assert!(said.contains("weather clear|drizzle|shower|downpour"), "{said}");
+        assert!(w.0.weather().event().is_none());
     }
 }
 
