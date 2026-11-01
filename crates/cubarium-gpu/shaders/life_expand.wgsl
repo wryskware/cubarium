@@ -145,6 +145,8 @@ const WG: u32 = 64u;
 const ALIVE: u32 = 4u;
 const LEAVING: u32 = 8u;
 const SETTLED_BIT: u32 = 16u;
+// `life_feed::BIT_RETURN`: a stand come back mid-leave never counts as settled by sameness.
+const RETURN_BIT: u32 = 32u;
 // `plants::SETTLED`: a cell neither arriving nor leaving.
 const SETTLED_TIME: f32 = -1.0e30;
 // A world cell past the world's edge (`place`).
@@ -290,7 +292,7 @@ fn sideOf(inst: Instance, prev: bool) -> Side {
 // Whether both states draw the same: nothing arrives, leaves or fades.
 fn sameState(inst: Instance) -> bool {
     var same = inst.shape == inst.prev_shape && inst.accent == inst.prev_accent
-        && (inst.look & 0xFFu) == ((inst.look >> 8u) & 0xFFu);
+        && (inst.look & 0xFFu) == ((inst.look >> 8u) & 0xFFu) && (inst.bits & RETURN_BIT) == 0u;
     for (var i = 0u; i < 4u; i += 1u) {
         same = same && inst.fill[i] == inst.prev_fill[i];
     }
@@ -687,9 +689,9 @@ fn walk(s: u32, emit: bool) -> u32 {
     var fromRow = 0u;
     if (emit) {
         at = offsets[s];
-        if (!settled) {
-            fromRow = offsets[p.slot_cap + 1u + s];
-        }
+    }
+    if (!settled) {
+        fromRow = offsets[p.slot_cap + 1u + s];
     }
     var n = 0u;
     if (!leavingAll) {
@@ -790,7 +792,75 @@ fn walk(s: u32, emit: bool) -> u32 {
             at += 1u;
         }
     }
+    // The orphans its retarget captured (`capture`): cells still leaving that neither state
+    // holds, each from the size and colour it showed then.
+    if (!settled && !leavingAll && fromRow != 0u) {
+        let hdr = orphanHeader(fromRow - 1u, prv.head.y, cur.head.y);
+        let no = bitcast<u32>(rows[hdr].wood.x);
+        for (var j = 0u; j < no; j += 1u) {
+            let info = rows[hdr + 2u + 2u * j];
+            let packed = bitcast<u32>(info.wood.x);
+            let cell = vec3<u32>(packed & 4095u, (packed >> 12u) & 1023u, packed >> 22u);
+            n += 1u;
+            if (!emit) {
+                atomicAdd(&bins[brickOf(cell)], 1u);
+                continue;
+            }
+            let bits = bitcast<u32>(info.wood.z);
+            var d: Drawn;
+            d.cell = cell;
+            d.keyed = Keyed(bits & 7u, bitcast<u32>(info.wood.y));
+            d.prevKey = FROM_BIT | (hdr + 1u + 2u * j - (fromRow - 1u));
+            d.time = orphanTime(inst.t0, rows[hdr + 1u + 2u * j].emit.w);
+            d.glyph = (bits >> 3u) & 7u;
+            d.dy = bitcast<i32>(info.wood.w);
+            d.top = bitcast<i32>(info.crown.x);
+            d.drape = (bits >> 6u) & 1u;
+            d.leaving = true;
+            put(s, at, d);
+            at += 1u;
+        }
+    }
     return n;
+}
+
+// --- orphans ("Nothing pops") ----------------------------------------------------------------
+//
+// A retarget whose new states hold neither the cells its old change was still taking away
+// (nor the orphans that change itself carried) would drop them mid-shrink. `capture` keeps
+// each one still on screen in the new record's captured region, after the sizes: a header row
+// (the count in `wood.x`), then two rows an orphan: its colour as it showed (its size in
+// `emit.w`), then its cell, key, part | glyph << 3 | drape << 6, `dy`, its state's top and its
+// offset. `walk` draws them leaving from there; they are gone within `grow` of the retarget.
+
+// The orphan header's row in a captured region starting at row `base` whose previous shape
+// has `nPrev` cells and whose current shape `nCur`.
+fn orphanHeader(base: u32, nPrev: u32, nCur: u32) -> u32 {
+    return base + nPrev + (nCur + 15u) / 16u;
+}
+
+// When an orphan captured at size `s` at `t0` started leaving.
+fn orphanTime(t0: f32, s: f32) -> f32 {
+    return t0 - unsmooth(1.0 - clamp(s, 0.0, 1.0)) * max(p.grow, 0.0);
+}
+
+var<workgroup> orphanCount: atomic<u32>;
+
+// One orphan into the region whose header is row `hdr`.
+fn putOrphan(hdr: u32, shown: Row, cell: vec3<u32>, key: u32, bits: u32, dy: i32, top: i32, off: vec3<i32>) {
+    let j = atomicAdd(&orphanCount, 1u);
+    rows[hdr + 1u + 2u * j] = shown;
+    rows[hdr + 2u + 2u * j] = Row(
+        vec4<f32>(
+            bitcast<f32>(cell.x | (cell.y << 12u) | (cell.z << 22u)),
+            bitcast<f32>(key),
+            bitcast<f32>(bits),
+            bitcast<f32>(dy),
+        ),
+        vec4<f32>(bitcast<f32>(top), bitcast<f32>(packOff(off)), 0.0, 0.0),
+        vec4<f32>(0.0),
+        vec4<f32>(0.0),
+    );
 }
 
 @compute @workgroup_size(64)
@@ -837,7 +907,9 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
     let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
     let cur = sideOf(inst, false);
     let prv = sideOf(inst, true);
-    let settled = (inst.bits & SETTLED_BIT) != 0u || sameState(inst);
+    // A leaving instance (`LEAVING`) draws its previous cells leaving: never settled.
+    let leavingAll = (inst.bits & LEAVING) != 0u;
+    let settled = !leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst));
     let same = cur.shape == prv.shape;
     let v = RowView(p.row_base, p.rows_len, p.keys_len, p.colour_fade);
     let share = fadeShare(at, inst.t0, p.colour_fade);
@@ -905,6 +977,78 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
             vec4<f32>(w[12], w[13], w[14], w[15]),
         );
     }
+    // The orphans: what the old change still shows leaving that the new record's states do
+    // not hold (its previous state is the old current one), at their sizes now.
+    if (li == 0u) {
+        atomicStore(&orphanCount, 0u);
+    }
+    workgroupBarrier();
+    let hdr = orphanHeader(job.z, cur.head.y, ncur.head.y);
+    let changing = !settled && (inst.bits & LEAVING) == 0u;
+    if (changing) {
+        for (var k = li; k < prv.head.y; k += WG) {
+            let c = lib[p.shapes + prv.head.x + k];
+            let off = offsetOf(c);
+            let tag = c.y & 0xFFu;
+            let cell = place(inst.anchor, quarter, off);
+            if (cell.x == OUTSIDE || !kept(prv.fill, idmix, tag, off)) {
+                continue;
+            }
+            var stays = false;
+            if (same) {
+                stays = kept(cur.fill, idmix, tag, off);
+            } else {
+                stays = holds(cur, idmix, off) >= 0;
+            }
+            if (stays || holds(ncur, nidmix, off) >= 0) {
+                continue;
+            }
+            var sp = -1.0;
+            if (job.y != 0u) {
+                sp = capturedPrevSize(job.y, k);
+            }
+            let size = scaleAt(at, leaveAt(inst, sp, c.y >> 16u, cell), true);
+            if (size <= SIZE_NONE) {
+                continue;
+            }
+            let keyed = keyOf(species, prv, idmix, tag, (c.y >> 8u) & 0xFFu, off);
+            var shown = rowAt(v, keyed.key);
+            if (job.y != 0u) {
+                shown = blendRows(rows[job.y - 1u + k], shown, share);
+            }
+            shown.emit.w = size;
+            let glyph = glyphOf(species, prv, prv, true, false, idmix, c, off, quarter, keyed);
+            let drape = select(0u, 1u, (tag >> 4u) == 2u);
+            putOrphan(hdr, shown, cell, keyed.key, keyed.part | (glyph << 3u) | (drape << 6u), off.y, bitcast<i32>(prv.head.z), off);
+        }
+        // The old record's own orphans, still on screen.
+        if (job.y != 0u) {
+            let oh = orphanHeader(job.y - 1u, prv.head.y, cur.head.y);
+            let no = bitcast<u32>(rows[oh].wood.x);
+            for (var j = li; j < no; j += WG) {
+                let info = rows[oh + 2u + 2u * j];
+                let off = offsetOf(vec4<u32>(bitcast<u32>(info.crown.y), 0u, 0u, 0u));
+                if (holds(ncur, nidmix, off) >= 0) {
+                    continue;
+                }
+                var shown = rows[oh + 1u + 2u * j];
+                let size = scaleAt(at, orphanTime(inst.t0, shown.emit.w), true);
+                if (size <= SIZE_NONE) {
+                    continue;
+                }
+                let key = bitcast<u32>(info.wood.y);
+                shown = blendRows(shown, rowAt(v, key), share);
+                shown.emit.w = size;
+                let packed = bitcast<u32>(info.wood.x);
+                let cell = vec3<u32>(packed & 4095u, (packed >> 12u) & 1023u, packed >> 22u);
+                putOrphan(hdr, shown, cell, key, bitcast<u32>(info.wood.z), bitcast<i32>(info.wood.w), bitcast<i32>(info.crown.x), off);
+            }
+        }
+    }
+    workgroupBarrier();
+    if (li == 0u) {
+        rows[hdr] = Row(vec4<f32>(bitcast<f32>(atomicLoad(&orphanCount)), 0.0, 0.0, 0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    }
 }
 
 // The index of the previous state's cell at a current cell's place (`k` in its shape),
@@ -928,6 +1072,23 @@ fn shownSize(inst: Instance, cur: Side, prv: Side, settled: bool, same: bool, id
     }
     if (settled) {
         return 1.0;
+    }
+    if ((inst.bits & LEAVING) != 0u) {
+        // Leaving whole: the previous state's cell `k` (a leave keeps both states one), as
+        // `walk` times it.
+        if (k >= prv.head.y) {
+            return 0.0;
+        }
+        var sp = -1.0;
+        if (fromRow != 0u) {
+            sp = capturedPrevSize(fromRow, k);
+        }
+        let pc = lib[p.shapes + prv.head.x + k];
+        let pcell = place(inst.anchor, inst.bits & 3u, offsetOf(pc));
+        if (pcell.x == OUTSIDE || !kept(prv.fill, idmix, pc.y & 0xFFu, offsetOf(pc))) {
+            return 0.0;
+        }
+        return scaleAt(t, leaveAt(inst, sp, pc.y >> 16u, pcell), true);
     }
     var s = -1.0;
     if (fromRow != 0u) {

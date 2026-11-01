@@ -1089,16 +1089,18 @@ fn rf_life_removed_slots_wait_for_fade() {
                 .all(|s| s.leaving && s.priority == 2 && s.bin_leaving)
         );
         let now = t0 + t.window() * rf_life_random(&mut seed);
-        assert!(f.expire(now).is_empty());
+        // Mid-leave: still drawn (the encoder owns the slot; expiry never frees it).
+        f.expire(now);
+        assert!(f.record(SLOT).alive(), "slot drawn mid-leave");
         let leave_at = now + 5.0;
         f.leave(&[SLOT], leave_at);
         expand(&gpu, &mut f);
-        assert!(f.expire(leave_at + t.window() - 0.01).is_empty());
+        f.expire(leave_at + t.window() - 0.01);
         assert!(
             f.record(SLOT).alive(),
             "slot retained through complete window"
         );
-        assert_eq!(f.expire(leave_at + t.window() + 0.01), [SLOT]);
+        f.expire(leave_at + t.window() + 0.01);
         let empty = expand(&gpu, &mut f);
         assert!(empty.cells.is_empty() && empty.bin_cells.is_empty());
         assert!(!f.record(SLOT).alive());
@@ -1107,7 +1109,6 @@ fn rf_life_removed_slots_wait_for_fade() {
 }
 
 #[test]
-#[ignore = "known pop: a leaving cell absent from the next retarget vanishes immediately"]
 fn rf_life_absent_ghost_survives_retarget() {
     let Some(gpu) = open() else { return };
     println!("rf_life: GPU executing known absent-ghost regression");
@@ -1200,10 +1201,9 @@ fn rf_life_canopy_dirty_is_changed_columns() {
     assert!(gpu.take_errors().is_empty());
 }
 
-// Newly exposed defect: whole-stand leave/re-add takes the settled full size, unlike a
-// per-cell fill reversal. RF-SWITCH's life checkpoint fixes it and removes the ignore.
+// A whole stand re-added mid-leave grows back from the size it shrank to, as a per-cell fill
+// reversal does (`BIT_RETURN`).
 #[test]
-#[ignore = "known pop: a stand re-added mid-leave jumps to full size"]
 fn rf_life_removed_readd_keeps_size() {
     let Some(gpu) = open() else { return };
     println!("rf_life: GPU executing whole-stand re-add continuity");
@@ -1226,7 +1226,8 @@ fn rf_life_removed_readd_keeps_size() {
         before.values().all(|&s| s > 0.4 && s < 0.6),
         "all cells visibly half shrunk"
     );
-    assert!(f.expire(clock).is_empty());
+    f.expire(clock);
+    assert!(f.record(SLOT).alive(), "slot drawn mid-leave");
     f.upsert(&[changing(&full, &full, clock)]);
     let new = expand(&gpu, &mut f);
     let after = sizes_at(&new, SLOT, clock, t.grow_s);
@@ -1284,7 +1285,8 @@ fn rf_life_shape_reversals_preserve_visible_cells() {
         "nested shape fades were visibly running"
     );
     let end = clock + t.window() + 0.01;
-    assert!(f.expire(end).is_empty(), "live slot retained");
+    f.expire(end);
+    assert!(f.record(SLOT).alive(), "live slot retained");
     out = expand(&gpu, &mut f);
     // Twelve A/B reversals end on A: the anchor, crown above it and crown one cell
     // along negative world x (the record has quarter turn two).

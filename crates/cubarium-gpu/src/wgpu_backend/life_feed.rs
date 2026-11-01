@@ -42,6 +42,11 @@ pub const BIT_LEAVING: u32 = 1 << 3;
 /// [`GpuInstance::bits`]: draw the current state as it stands, nothing arriving, leaving or
 /// fading (a clock jump). A record whose two states are equal draws so without it.
 pub const BIT_SETTLED: u32 = 1 << 4;
+/// [`GpuInstance::bits`]: a stand come back while its slot was still leaving
+/// ([`LifeFeed::upsert`] sets it): never drawn as settled by its two states being equal, so
+/// its cells grow back from the sizes they shrank to (captured, "Nothing pops") until its
+/// change has landed ([`LifeFeed::expire`] settles it). Hosts never set it.
+pub const BIT_RETURN: u32 = 1 << 5;
 /// [`GpuInstance::bits`]: the species index (`Species::index`), bits 8–15.
 pub const SPECIES_SHIFT: u32 = 8;
 
@@ -443,7 +448,8 @@ const SCAN_BLOCK: u32 = 1024;
 fn settled(r: &GpuInstance) -> bool {
     r.bits & BIT_LEAVING == 0
         && (r.bits & BIT_SETTLED != 0
-            || (r.shape == r.prev_shape
+            || (r.bits & BIT_RETURN == 0
+                && r.shape == r.prev_shape
                 && r.fill == r.prev_fill
                 && r.accent == r.prev_accent
                 && r.look & 0xFF == (r.look >> 8) & 0xFF))
@@ -456,8 +462,33 @@ fn settle(r: &GpuInstance) -> GpuInstance {
         prev_fill: r.fill,
         prev_accent: r.accent,
         look: (r.look & !0xFF00) | (r.look & 0xFF) << 8,
-        bits: r.bits & !BIT_SETTLED,
+        bits: r.bits & !(BIT_SETTLED | BIT_RETURN),
         ..*r
+    }
+}
+
+/// Whether `new`, written over `old`, is a stand **coming back while its slot is still
+/// leaving** (`old`'s leave not yet over at `new`'s `t0`, within `window`): it must grow back
+/// from what is on screen, as a fill reversal does, not stand at once.
+fn returns(old: &GpuInstance, new: &GpuInstance, window: f32) -> bool {
+    old.alive()
+        && old.bits & BIT_LEAVING != 0
+        && new.alive()
+        && new.bits & (BIT_LEAVING | BIT_SETTLED) == 0
+        && new.t0 < old.t0 + window
+}
+
+/// `new` as a return over the leaving `old` ([`returns`]): its previous state what `old`
+/// draws leaving (its previous state), marked [`BIT_RETURN`].
+fn return_from(old: &GpuInstance, new: &GpuInstance) -> GpuInstance {
+    GpuInstance {
+        prev_shape: old.prev_shape,
+        prev_fill: old.prev_fill,
+        prev_accent: old.prev_accent,
+        look: (new.look & !0xFF00) | (old.look & 0xFF00),
+        emit: (new.emit & 0xFFFF) | (old.emit & 0xFFFF_0000),
+        bits: new.bits | BIT_RETURN,
+        ..*new
     }
 }
 
@@ -596,6 +627,8 @@ pub struct LifeFeed {
     /// Slots whose fade starts were captured: their region of the rows buffer (first row,
     /// rows).
     captures: HashMap<u32, (u32, u32)>,
+    /// Each captured slot's orphan bound (`plan_captures`), counted in `bound`.
+    orphans: HashMap<u32, u32>,
     /// The captured regions' allocator, in rows from the start of the rows buffer.
     spans: Spans,
     /// Each slot's captured region's first row plus one (0: none), to write into `offsets`.
@@ -820,6 +853,7 @@ impl LifeFeed {
             },
             before: HashMap::new(),
             captures: HashMap::new(),
+            orphans: HashMap::new(),
             spans: Spans::default(),
             from_dirty: Vec::new(),
             planes: planes::Planes::new(gpu, dims),
@@ -930,10 +964,15 @@ impl LifeFeed {
 
     /// Write or replace these records in their slots. A record without [`BIT_ALIVE`] draws
     /// nothing. Lands at the next [`LifeFeed::record_expand`].
+    /// A record over a slot still leaving is a return ([`BIT_RETURN`]): its cells grow back
+    /// from the sizes they shrank to.
     pub fn upsert(&mut self, records: &[GpuInstance]) {
+        let window = self.timing.window();
         for r in records {
-            self.set_slot(*r);
-            self.pending.push(*r);
+            let old = self.record(r.slot);
+            let r = if returns(&old, r, window) { return_from(&old, r) } else { *r };
+            self.set_slot(r);
+            self.pending.push(r);
         }
     }
 
@@ -1521,21 +1560,32 @@ impl LifeFeed {
             if live && same_change && had.is_some() {
                 continue;
             }
+            // A return ([`BIT_RETURN`]) runs from its leave, as a retarget.
             let running = old.alive()
-                && old.bits & BIT_LEAVING == 0
+                && (old.bits & BIT_LEAVING == 0 || new.bits & BIT_RETURN != 0)
                 && !settled(&old)
                 && fade > 0.0
                 && new.t0 < old.t0 + fade;
             let shape_cells = |id: u32| self.shape_cells.get(id as usize).copied().unwrap_or(0);
-            let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16);
+            // Orphans (`life_expand.wgsl`): at most the old change's leaving cells and the
+            // orphans it carried itself; a header row, then two rows each.
+            let orphans = if old.alive() && old.bits & BIT_LEAVING == 0 && !settled(&old) {
+                shape_cells(old.prev_shape) + self.orphans.get(&slot).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16) + 1 + 2 * orphans;
             let want = live && running && !same_change && new.prev_shape == old.shape && shape_cells(old.shape) > 0;
             if let Some(h) = had {
                 frees.push(h);
                 self.captures.remove(&slot);
+                self.bound -= u64::from(self.orphans.remove(&slot).unwrap_or(0));
             }
             if want {
                 let at = self.spans.alloc(cells);
                 self.captures.insert(slot, (at, cells));
+                self.orphans.insert(slot, orphans);
+                self.bound += u64::from(orphans);
                 self.from_dirty.push((slot, at + 1));
                 jobs.push(([slot, had.map_or(0, |h| h.0 + 1), at, new.t0.to_bits()], new));
             } else if had.is_some() {
