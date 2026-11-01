@@ -2070,6 +2070,10 @@ struct Packer {
     style_fades: StyleFades,
     vine_fades: VineFades,
     fade_now: f64,
+    /// RB-PACK-3-STYLES: a cap on the slots [`StyleFades::begin`] is given, so a test can make
+    /// swaps contend for room on a small world as they do on a large one.
+    #[cfg(test)]
+    style_room_cap: Option<usize>,
     /// The cells whose colour or tile swap began this pack, as voxels drawn at (a flush
     /// vine's rock face, not its air cell): for captures.
     switched: Vec<u32>,
@@ -2537,6 +2541,8 @@ impl Packer {
             style_fades: StyleFades::new(emission.colour_fade_s),
             vine_fades: VineFades::new(emission.colour_fade_s),
             fade_now: 0.0,
+            #[cfg(test)]
+            style_room_cap: None,
             switched: Vec::new(),
             vine_restarted: Vec::new(),
             animals,
@@ -2773,6 +2779,8 @@ impl Packer {
         self.switched.clear();
         // Round 3: the slots the swaps' blends may take this pack (`StyleFades`).
         let free = MAX_STYLES.saturating_sub(self.palette.live() + STYLE_FADE_ROOM);
+        #[cfg(test)]
+        let free = self.style_room_cap.map_or(free, |cap| free.min(cap));
         self.style_fades.begin(candle_s, free);
         self.vine_fades.begin(candle_s);
         let restarted = &mut self.vine_restarted;
@@ -3848,14 +3856,30 @@ impl Packer {
 
     /// The full pack into `master`, and everything the change-only pack keeps reset to it.
     fn fill_full(&mut self, view: &VoxelView<'_>, w: u32, h: u32, d: u32) {
+        // The plants and animals' cells, in texture order: composed below, over the terrain.
+        self.overlay.clear();
+        let index = |(x, y, z): (u32, u32, u32)| VoxelStaging::index(w, h, x, y, z) as u32;
+        self.overlay.extend(self.stands.cells().map(index));
+        self.overlay.extend(self.animals.cells().map(index));
+        self.overlay.extend(
+            self.ease_holds.iter().filter(|(_, h)| matches!(h, Hold::Ghost(..))).map(|(&c, _)| c),
+        );
+        if let Some(t) = &mut self.plants {
+            self.overlay.extend(t.ghost_cells());
+            t.take_held(|_| {});
+        }
+        self.ease_dirty.clear();
+        self.overlay.sort_unstable();
+        self.overlay.dedup();
         // GLOW-EASE round 2: what each plant cell drew, for a colour swap to start from, as
-        // the change-only pack would read it, before the table is emptied.
+        // the change-only pack would read it, before the table is emptied. RB-PACK-3-STYLES:
+        // every cell composed below (a plant's ghost too), as the change-only pack reads
+        // every cell it composes.
         let mut held_keys: rustc_hash::FxHashMap<u32, StyleKey> = Default::default();
         if self.style_fades.on() && !self.delta.master.is_empty() {
-            for (x, y, z) in self.stands.cells() {
-                let i = VoxelStaging::index(w, h, x, y, z);
-                if let Some(k) = self.held_key(i) {
-                    held_keys.insert(i as u32, k);
+            for &i in &self.overlay {
+                if let Some(k) = self.held_key(i as usize) {
+                    held_keys.insert(i, k);
                 }
             }
         }
@@ -3881,21 +3905,8 @@ impl Packer {
         }
         self.delta.keyed.fill(0);
         // Then the plants and animals, only where they stand, in texture order.
-        self.overlay.clear();
-        let index = |(x, y, z): (u32, u32, u32)| VoxelStaging::index(w, h, x, y, z) as u32;
-        self.overlay.extend(self.stands.cells().map(index));
-        self.overlay.extend(self.animals.cells().map(index));
-        self.overlay.extend(
-            self.ease_holds.iter().filter(|(_, h)| matches!(h, Hold::Ghost(..))).map(|(&c, _)| c),
-        );
-        if let Some(t) = &mut self.plants {
-            self.overlay.extend(t.ghost_cells());
-            t.take_held(|_| {});
-        }
-        self.ease_dirty.clear();
-        self.overlay.sort_unstable();
-        self.overlay.dedup();
         let overlay = std::mem::take(&mut self.overlay);
+        let mut composed = Vec::new();
         for &i in &overlay {
             let i = i as usize;
             if let Some((mut t, key)) = self.overlay(view, i, w, h) {
@@ -3905,7 +3916,14 @@ impl Packer {
                 t.0[3] = slot;
                 self.delta.master[i] = t;
                 self.delta.set_keyed(i, keyed);
+                composed.push(i as u32);
             }
+        }
+        // RB-PACK-3-STYLES: a cell drawn by nothing this pack (its plant gone) ends its swap,
+        // as the change-only pack ends it when it composes the cell (`faded_key`). Kept, it
+        // drew its stale blend if a plant came back to it, and held a group's slots.
+        if self.style_fades.cells().next().is_some() {
+            self.style_fades.retain(|c| composed.binary_search(&c).is_ok());
         }
         self.overlay = overlay;
         // The vines last, into the air cells nothing else claimed.
@@ -4150,8 +4168,13 @@ impl Packer {
         }
 
         lap!("animal+vine cells");
-        // Compose each, and keep what changed.
-        let dirty = std::mem::take(&mut self.delta.dirty);
+        // Compose each, and keep what changed. RB-PACK-3-STYLES: in texture order, as the
+        // full pack composes: swaps short of style slots start first come
+        // (`StyleFades::draw`), so the order picks which start this pack.
+        let mut dirty = std::mem::take(&mut self.delta.dirty);
+        if self.style_fades.on() {
+            dirty.sort_unstable();
+        }
         let mut changed = std::mem::take(&mut self.delta.changed);
         changed.clear();
         for &i in &dirty {

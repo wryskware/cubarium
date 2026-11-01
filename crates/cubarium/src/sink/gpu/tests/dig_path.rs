@@ -356,3 +356,7 @@ mod rb_pack_2;
 // replacement, relayout and expired history.
 #[path = "rb_pack_3.rs"]
 mod rb_pack_3;
+
+// RB-PACK-3-STYLES: the change-only pack with plant colour swaps fading.
+#[path = "rb_pack_styles.rs"]
+mod rb_pack_styles;
