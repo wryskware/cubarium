@@ -105,12 +105,11 @@ fn a_shape_past_the_packing_is_refused() {
 #[test]
 fn the_life_shaders_validate() {
     for (name, source) in [
-        (
-            "life_expand",
-            include_str!("../../shaders/life_expand.wgsl"),
-        ),
+        ("life_expand", EXPAND_WGSL),
         ("life_scan", include_str!("../../shaders/life_scan.wgsl")),
-        ("life_colour", include_str!("../../shaders/life_colour.wgsl")),
+        ("life_colour", COLOUR_WGSL),
+        ("canopy_build", include_str!("../../shaders/canopy_build.wgsl")),
+        ("glow_build", include_str!("../../shaders/glow_build.wgsl")),
     ] {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));

@@ -1,0 +1,820 @@
+//! **RF-LIFE's derived planes** (`design/render-feed-plan-2026-11-01.md` §2.4, §4.4): what
+//! the CPU's `Canopy`, `Glow` and emitter table built from the stamped stands, built on the
+//! GPU from the instance table and the last expansion.
+//!
+//! - [`LifeFeed::record_canopy`] (`canopy_build.wgsl`): the canopy shade plane, the CPU
+//!   plane's bytes, rebuilt whole when any live instance's discs or site moved; a column
+//!   whose bytes moved marks its bricks dirty.
+//! - [`LifeFeed::record_plant_bytes`]: every binned life cell's plant byte `b` (its canopy
+//!   without its own stand's layers, a crown cell's pass chance) and its emissive glyph bit
+//!   in `r`, after every expansion, canopy rebuild or colour change.
+//! - [`LifeFeed::record_glow`] (`glow_build.wgsl`): the glow volume's RGBA8 bytes from the
+//!   plant cells' eased emission and the host's [`LifeFeed::mark_emitters`].
+//! - [`LifeFeed::record_emit_table`] (`life_expand.wgsl`'s `emit_*`): the emitter table
+//!   `world.wgsl`'s `cellEntry` reads: every arriving and leaving cell's size and its crown
+//!   neighbours' edge shares, with the host's [`LifeFeed::vine_fades`] entries.
+//!
+//! Each records into the caller's encoder after [`LifeFeed::record_expand`] (they read the
+//! instance table and the cells it left). RF-SWITCH copies the plane and glow buffers into
+//! their textures, and fills the glow's air counts from the terrain lane.
+
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+
+use super::{
+    BIT_ALIVE, BIT_LEAVING, ColourParams, Gpu, GpuInstance, LAYERS, LifeFeed, SCAN_BLOCK, Scan,
+    ScanParams, Staging, WG, bind, filled, grid, read_words, storage, uniform,
+};
+use crate::voxel::{CANOPY_STEPS, EMIT_PLANTS, EMIT_VINES, EmitCell, GLOW_CELL, emit_table};
+
+/// The widest glow reach `glow_build.wgsl`'s window holds.
+pub const MAX_GLOW_REACH: u32 = 11;
+/// The largest emitter table: its size must stay under `world.wgsl`'s `EMIT_VINES` bit.
+pub const MAX_EMIT_TABLE: u32 = 1 << 19;
+
+/// `canopy_build.wgsl`'s `CanopyParams`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct CanopyParams {
+    width: u32,
+    depth: u32,
+    wrap_z: u32,
+    slots: u32,
+    cols: u32,
+    bw: u32,
+    bh: u32,
+    dirty_on: u32,
+    cells: u32,
+    _pad: [u32; 3],
+}
+
+/// `glow_build.wgsl`'s `GlowParams`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct GlowUniform {
+    gw: u32,
+    gh: u32,
+    gd: u32,
+    wrap_z: u32,
+    reach: u32,
+    marks: u32,
+    n: u32,
+    _pad0: u32,
+    gain: f32,
+    _pad: [u32; 3],
+}
+
+/// `life_expand.wgsl`'s `EmitParams`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct EmitParams {
+    clock: f32,
+    grow: f32,
+    cap: u32,
+    jobs: u32,
+    extras: u32,
+    _pad: [u32; 3],
+}
+
+/// **The glow's light** (`Glow::build`'s `gain` and `reach`, `[light] glow` and
+/// `glow_reach`): one emitting voxel's light at its own glow cell, in units of full ambient
+/// light, and the steps it spreads (at most [`MAX_GLOW_REACH`], and at most what the grid
+/// holds without the window meeting itself round a wrapping axis).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlowParams {
+    pub gain: f32,
+    pub reach: u32,
+}
+
+/// [`LifeFeed::record_canopy`]'s plane: `buffer`'s first `words` u32 words are the CPU's
+/// canopy plane bytes (`VoxelStaging::canopy`'s layout, for the `RGBA16Uint` texture);
+/// what follows is the plant bytes' scratch.
+#[derive(Clone, Debug)]
+pub struct CanopyOut {
+    pub buffer: wgpu::Buffer,
+    pub words: u32,
+}
+
+/// [`LifeFeed::record_emit_table`]'s table: `cap` entries of `voxel::emit_table`'s four
+/// words in `table`, and `view`, the shader's `view.w` (`cap`, with `EMIT_VINES` and
+/// `EMIT_PLANTS` when entries carry them; 0: no table).
+#[derive(Clone, Debug)]
+pub struct EmitOut {
+    pub table: wgpu::Buffer,
+    pub cap: u32,
+    pub view: u32,
+}
+
+/// Each glow cell's voxels inside the world and air voxels, `total | air << 16`, over the
+/// glow grid of a `dims` world (`Glow::set_terrain`'s count), `solid` saying which voxels
+/// are solid.
+pub fn glow_terrain_counts(dims: (u32, u32, u32), solid: impl Fn(u32, u32, u32) -> bool) -> Vec<u32> {
+    let g = glow_grid(dims);
+    let mut out = vec![0u32; (g.0 * g.1 * g.2) as usize];
+    for z in 0..dims.2 {
+        for y in 0..dims.1 {
+            for x in 0..dims.0 {
+                let c = (((z / GLOW_CELL) * g.1 + y / GLOW_CELL) * g.0 + x / GLOW_CELL) as usize;
+                out[c] += 1;
+                if !solid(x, y, z) {
+                    out[c] += 1 << 16;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn glow_grid(dims: (u32, u32, u32)) -> (u32, u32, u32) {
+    (
+        dims.0.div_ceil(GLOW_CELL),
+        dims.1.div_ceil(GLOW_CELL),
+        dims.2.div_ceil(GLOW_CELL),
+    )
+}
+
+/// Whether a record's discs shade the canopy (alive, not leaving).
+fn shading(r: &GpuInstance) -> bool {
+    r.alive() && r.bits & BIT_LEAVING == 0
+}
+
+/// Columns a record's discs reach at most.
+fn disc_cells(r: &GpuInstance) -> u64 {
+    if !shading(r) {
+        return 0;
+    }
+    r.discs
+        .iter()
+        .filter(|d| d[0] & 0xFFFF != 0 && d[0] >> 16 < 1024)
+        .map(|d| {
+            let side = 2 * u64::from(d[1] & 0xFFF) + 1;
+            side * side
+        })
+        .sum()
+}
+
+struct Pipes {
+    canopy_count: wgpu::ComputePipeline,
+    canopy_write: wgpu::ComputePipeline,
+    canopy_resolve: wgpu::ComputePipeline,
+    canopy_crowns: wgpu::ComputePipeline,
+    canopy_bytes: wgpu::ComputePipeline,
+    emissive: wgpu::ComputePipeline,
+    glow_sources: wgpu::ComputePipeline,
+    glow_marks: wgpu::ComputePipeline,
+    glow_args: wgpu::ComputePipeline,
+    glow_spread: wgpu::ComputePipeline,
+    glow_write: wgpu::ComputePipeline,
+    emit_plants: wgpu::ComputePipeline,
+    emit_extras: wgpu::ComputePipeline,
+    emit_finish: wgpu::ComputePipeline,
+}
+
+/// The planes' state, inside [`LifeFeed`].
+pub(super) struct Planes {
+    dims: (u32, u32, u32),
+    /// The plant bytes need recomputing (an expansion, a canopy rebuild, a colour change).
+    pub(super) bytes_stale: bool,
+    canopy_stale: bool,
+    /// Entries the canopy's discs make at most.
+    disc_bound: u64,
+    canopy_params: wgpu::Buffer,
+    col_counts: wgpu::Buffer,
+    entries: wgpu::Buffer,
+    entry_cap: u64,
+    canopy: wgpu::Buffer,
+    canopy_scan: Scan,
+    no_dirty: wgpu::Buffer,
+    glow: GlowParams,
+    glow_grid: (u32, u32, u32),
+    glow_uniform: wgpu::Buffer,
+    glow_colour: wgpu::Buffer,
+    glow_work: wgpu::Buffer,
+    glow_terrain: wgpu::Buffer,
+    terrain_pending: Option<Vec<u32>>,
+    glow_out: wgpu::Buffer,
+    glow_args: wgpu::Buffer,
+    marks: Vec<[u32; 4]>,
+    extras: Vec<[u32; 4]>,
+    extras_vines: bool,
+    emit_params: wgpu::Buffer,
+    table: wgpu::Buffer,
+    side: wgpu::Buffer,
+    pipes: Pipes,
+}
+
+impl Planes {
+    pub(super) fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Planes {
+        let cols = dims.0 * dims.2;
+        let g = glow_grid(dims);
+        let n = g.0 * g.1 * g.2;
+        let module = |label: &str, source: &str| {
+            gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.to_owned().into()),
+            })
+        };
+        let canopy = module("canopy build", include_str!("../../shaders/canopy_build.wgsl"));
+        let glow = module("glow build", include_str!("../../shaders/glow_build.wgsl"));
+        let colour = module("life colour", super::COLOUR_WGSL);
+        let expand = module("life expand", super::EXPAND_WGSL);
+        let make = |module: &wgpu::ShaderModule, entry: &str| {
+            crate::pipeline_cache::compute_pipeline(
+                &gpu.device,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: None,
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: gpu.disk_pipeline_cache(),
+                },
+            )
+        };
+        let none = wgpu::BufferUsages::empty();
+        Planes {
+            dims,
+            bytes_stale: true,
+            canopy_stale: true,
+            disc_bound: 0,
+            canopy_params: uniform(gpu, "canopy params", std::mem::size_of::<CanopyParams>() as u64),
+            col_counts: storage(gpu, "canopy column counts", u64::from(2 * cols + 1) * 4, none),
+            entries: storage(gpu, "canopy entries", 8, none),
+            entry_cap: 1,
+            canopy: storage(gpu, "canopy plane", u64::from(9 * cols).max(1) * 4, none),
+            canopy_scan: Scan {
+                params: uniform(gpu, "canopy scan", std::mem::size_of::<ScanParams>() as u64),
+                sums: storage(gpu, "canopy scan", u64::from(cols.div_ceil(SCAN_BLOCK).max(1)) * 4, none),
+            },
+            no_dirty: storage(gpu, "canopy no dirty bits", 4, none),
+            glow: GlowParams { gain: 0.0, reach: 0 },
+            glow_grid: g,
+            glow_uniform: uniform(gpu, "glow params", std::mem::size_of::<GlowUniform>() as u64),
+            glow_colour: uniform(gpu, "glow colour params", std::mem::size_of::<ColourParams>() as u64),
+            glow_work: storage(gpu, "glow work", u64::from(8 * n + 1) * 4, none),
+            glow_terrain: storage(gpu, "glow terrain", u64::from(n.max(1)) * 4, wgpu::BufferUsages::COPY_DST),
+            terrain_pending: None,
+            glow_out: storage(gpu, "glow volume", u64::from(n.max(1)) * 4, none),
+            glow_args: storage(gpu, "glow dispatch", 16, wgpu::BufferUsages::INDIRECT),
+            marks: Vec::new(),
+            extras: Vec::new(),
+            extras_vines: false,
+            emit_params: uniform(gpu, "emit params", std::mem::size_of::<EmitParams>() as u64),
+            table: storage(gpu, "emit table", 16, none),
+            side: storage(gpu, "emit table scratch", 16, none),
+            pipes: Pipes {
+                canopy_count: make(&canopy, "canopy_count"),
+                canopy_write: make(&canopy, "canopy_write"),
+                canopy_resolve: make(&canopy, "canopy_resolve"),
+                canopy_crowns: make(&canopy, "canopy_crowns"),
+                canopy_bytes: make(&canopy, "canopy_bytes"),
+                emissive: make(&colour, "emissive"),
+                glow_sources: make(&colour, "glow_sources"),
+                glow_marks: make(&glow, "glow_marks"),
+                glow_args: make(&glow, "glow_args"),
+                glow_spread: make(&glow, "glow_spread"),
+                glow_write: make(&glow, "glow_write"),
+                emit_plants: make(&expand, "emit_plants"),
+                emit_extras: make(&expand, "emit_extras"),
+                emit_finish: make(&expand, "emit_finish"),
+            },
+        }
+    }
+
+    /// A slot's record went from `old` to `new`: the canopy is stale when its discs moved.
+    pub(super) fn record_moved(&mut self, old: &GpuInstance, new: &GpuInstance) {
+        self.disc_bound = self.disc_bound + disc_cells(new) - disc_cells(old);
+        let (a, b) = (shading(old), shading(new));
+        if a != b || (b && (old.site != new.site || old.discs != new.discs)) {
+            self.canopy_stale = true;
+        }
+    }
+
+    fn canopy_out(&self) -> CanopyOut {
+        CanopyOut {
+            buffer: self.canopy.clone(),
+            words: 4 * self.dims.0 * self.dims.2,
+        }
+    }
+}
+
+fn pass<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::ComputePass<'e> {
+    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(label),
+        timestamp_writes: None,
+    })
+}
+
+/// One invocation per item of `n`, as `index()` in the shaders reads it.
+fn per_item(pass: &mut wgpu::ComputePass<'_>, n: u32) {
+    let (x, y) = grid(n, WG);
+    pass.dispatch_workgroups(x, y, 1);
+}
+
+impl LifeFeed {
+    /// `Glow::build`'s gain and reach (0 reach: only a source's own cell lights).
+    pub fn set_glow(&mut self, glow: GlowParams) {
+        self.planes.glow = glow;
+    }
+
+    /// Each glow cell's air (`glow_terrain_counts`'s words), until RF-SWITCH counts them from
+    /// the terrain lane.
+    pub fn set_glow_terrain(&mut self, counts: &[u32]) {
+        self.planes.terrain_pending = Some(counts.to_vec());
+    }
+
+    /// **The host's glow sources** (the plan's `mark_emitters`): every emitter the instances
+    /// do not carry (animals, figures, vines, marks), each a voxel and its emissive colour
+    /// in linear light, already at its own brightness. Kept until replaced.
+    pub fn mark_emitters(&mut self, emitters: &[([u32; 3], [f32; 3])]) {
+        self.planes.marks = emitters
+            .iter()
+            .map(|&([x, y, z], rgb)| {
+                [
+                    (x & 4095) | (y & 1023) << 12 | (z & 1023) << 22,
+                    rgb[0].to_bits(),
+                    rgb[1].to_bits(),
+                    rgb[2].to_bits(),
+                ]
+            })
+            .collect();
+    }
+
+    /// **The host's emitter table entries** (the plan's `vine_fades`): vine cells part way
+    /// through a tile swap and eased mark emitters, one per cell, as `voxel::EmitCell`s.
+    /// Kept until replaced.
+    pub fn vine_fades(&mut self, cells: &[EmitCell]) {
+        let mut table = Vec::new();
+        emit_table(cells, &mut table);
+        let pl = &mut self.planes;
+        pl.extras = table.into_iter().filter(|e| e[0] != 0).collect();
+        pl.extras_vines = pl.extras.iter().any(|e| e[3] & 0xFF_0000 != 0);
+    }
+
+    /// **The canopy plane** (`canopy_build.wgsl`), rebuilt whole when a live instance's discs
+    /// or site moved since the last build (else the last one is returned as it is). A column
+    /// whose bytes moved ORs its bricks into `dirty` (RF-WORLD's bits, `None`: not marked).
+    pub fn record_canopy(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        dirty: Option<&wgpu::Buffer>,
+    ) -> Result<CanopyOut> {
+        if !self.planes.canopy_stale {
+            return Ok(self.planes.canopy_out());
+        }
+        let cols = self.dims.0 * self.dims.2;
+        let (bw, bh, _) = self.brick_grid;
+        let slots = self.slots;
+        let pl = &mut self.planes;
+        pl.canopy_stale = false;
+        pl.bytes_stale = true;
+        if pl.disc_bound > pl.entry_cap {
+            pl.entry_cap = (pl.disc_bound + pl.disc_bound / 4).max(4096);
+            pl.entries = storage(gpu, "canopy entries", pl.entry_cap * 8, wgpu::BufferUsages::empty());
+        }
+        let mut staging = Staging::default();
+        let params = CanopyParams {
+            width: self.dims.0,
+            depth: self.dims.2,
+            wrap_z: u32::from(self.wrap_z),
+            slots,
+            cols,
+            bw,
+            bh,
+            dirty_on: u32::from(dirty.is_some()),
+            cells: self.cell_cap.min(u64::from(u32::MAX)) as u32,
+            _pad: [0; 3],
+        };
+        staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
+        let scan = ScanParams {
+            n: cols,
+            blocks: cols.div_ceil(SCAN_BLOCK),
+            _pad: [0; 2],
+        };
+        staging.put(bytemuck::bytes_of(&scan), &pl.canopy_scan.params);
+        staging.record(gpu, encoder)?;
+        encoder.clear_buffer(&pl.col_counts, 0, None);
+        let p = &pl.pipes;
+        let dirty = dirty.unwrap_or(&pl.no_dirty);
+        let discs = [
+            (0, &pl.canopy_params),
+            (1, &self.instances),
+            (2, &pl.col_counts),
+            (3, &pl.entries),
+        ];
+        let count = bind(gpu, &p.canopy_count, "canopy count", &discs);
+        let write = bind(gpu, &p.canopy_write, "canopy write", &discs);
+        let scans = [&self.pipelines.scan_blocks, &self.pipelines.scan_sums, &self.pipelines.scan_add]
+            .map(|pipe| {
+                bind(
+                    gpu,
+                    pipe,
+                    "canopy scan",
+                    &[(0, &pl.canopy_scan.params), (1, &pl.col_counts), (2, &pl.canopy_scan.sums)],
+                )
+            });
+        let resolve = bind(
+            gpu,
+            &p.canopy_resolve,
+            "canopy resolve",
+            &[
+                (0, &pl.canopy_params),
+                (2, &pl.col_counts),
+                (3, &pl.entries),
+                (4, &pl.canopy),
+                (5, dirty),
+            ],
+        );
+        let mut cp = pass(encoder, "canopy build");
+        if slots > 0 {
+            cp.set_pipeline(&p.canopy_count);
+            cp.set_bind_group(0, &count, &[]);
+            per_item(&mut cp, slots);
+        }
+        let blocks = cols.div_ceil(SCAN_BLOCK);
+        cp.set_pipeline(&self.pipelines.scan_blocks);
+        cp.set_bind_group(0, &scans[0], &[]);
+        cp.dispatch_workgroups(blocks.max(1), 1, 1);
+        cp.set_pipeline(&self.pipelines.scan_sums);
+        cp.set_bind_group(0, &scans[1], &[]);
+        cp.dispatch_workgroups(1, 1, 1);
+        cp.set_pipeline(&self.pipelines.scan_add);
+        cp.set_bind_group(0, &scans[2], &[]);
+        cp.dispatch_workgroups(blocks.max(1), 1, 1);
+        if slots > 0 {
+            cp.set_pipeline(&p.canopy_write);
+            cp.set_bind_group(0, &write, &[]);
+            per_item(&mut cp, slots);
+        }
+        cp.set_pipeline(&p.canopy_resolve);
+        cp.set_bind_group(0, &resolve, &[]);
+        per_item(&mut cp, cols);
+        drop(cp);
+        Ok(pl.canopy_out())
+    }
+
+    /// **The plant bytes** (`Canopy::plant_byte`, §2.4) and the **emissive bits**: every
+    /// binned life cell's `b` and its emissive glyph bit, after an expansion, a canopy
+    /// rebuild or a colour change (else nothing). Record after both.
+    pub fn record_plant_bytes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+        if !self.planes.bytes_stale || self.slots == 0 {
+            return Ok(());
+        }
+        self.planes.bytes_stale = false;
+        let cols = u64::from(self.dims.0 * self.dims.2);
+        let n = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
+        let colour = self.colour_params(0.0, 0.0, &[]);
+        let pl = &self.planes;
+        let mut staging = Staging::default();
+        let params = CanopyParams {
+            width: self.dims.0,
+            depth: self.dims.2,
+            wrap_z: u32::from(self.wrap_z),
+            slots: self.slots,
+            cols: cols as u32,
+            bw: self.brick_grid.0,
+            bh: self.brick_grid.1,
+            dirty_on: 0,
+            cells: self.cell_cap.min(u64::from(u32::MAX)) as u32,
+            _pad: [0; 3],
+        };
+        staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
+        staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
+        staging.record(gpu, encoder)?;
+        encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
+        let p = &pl.pipes;
+        let crowns = bind(
+            gpu,
+            &p.canopy_crowns,
+            "canopy crowns",
+            &[
+                (0, &pl.canopy_params),
+                (4, &pl.canopy),
+                (6, &self.bin_cells),
+                (7, &self.cells),
+                (8, &self.offsets),
+            ],
+        );
+        let bytes = bind(
+            gpu,
+            &p.canopy_bytes,
+            "plant bytes",
+            &[
+                (0, &pl.canopy_params),
+                (1, &self.instances),
+                (4, &pl.canopy),
+                (6, &self.bin_cells),
+                (7, &self.cells),
+                (8, &self.offsets),
+            ],
+        );
+        let emissive = bind(
+            gpu,
+            &p.emissive,
+            "life emissive",
+            &[
+                (0, &pl.glow_colour),
+                (1, &self.cells),
+                (2, &self.cell_keys),
+                (3, &self.prev_keys),
+                (5, &self.colours.row_of_buf),
+                (6, &self.colours.rows_buf),
+                (8, &self.offsets),
+                (9, &self.bin_cells),
+            ],
+        );
+        let mut cp = pass(encoder, "plant bytes");
+        for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
+            cp.set_pipeline(pipe);
+            cp.set_bind_group(0, group, &[]);
+            per_item(&mut cp, n);
+        }
+        Ok(())
+    }
+
+    /// `life_colour.wgsl`'s parameters at clock `now`.
+    fn colour_params(&self, now: f32, gain: f32, gains: &[f32]) -> ColourParams {
+        let c = &self.colours;
+        let g = self.planes.glow_grid;
+        let mut all = [1.0f32; 20];
+        for (a, &b) in all.iter_mut().zip(gains) {
+            *a = b;
+        }
+        ColourParams {
+            now,
+            fade: self.timing.colour_fade_s,
+            cells: self.cell_cap.min(u64::from(u32::MAX)) as u32,
+            rows: c.rows.len() as u32,
+            keys: c.row_of.len() as u32,
+            base: c.from_cap,
+            slot_cap: self.slot_cap,
+            slots: self.slots,
+            gw: g.0,
+            gh: g.1,
+            gd: g.2,
+            gain,
+            grow: self.timing.grow_s.max(0.0),
+            _pad: [0; 3],
+            gains: all,
+        }
+    }
+
+    /// **The glow volume** at frame-clock `clock` (`glow_build.wgsl`): every plant cell's
+    /// emission as it shows then (its fade eased, times its candle curve's gain from
+    /// `gains`, index 0 steady, times its grow-in size) and the [`LifeFeed::mark_emitters`],
+    /// spread by [`LifeFeed::set_glow`]'s rule through [`LifeFeed::set_glow_terrain`]'s air.
+    /// Returns the volume, one RGBA8 word per glow cell in the plane's order.
+    pub fn record_glow(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        clock: f32,
+        gains: &[f32],
+    ) -> Result<wgpu::Buffer> {
+        let g = self.planes.glow_grid;
+        let n = g.0 * g.1 * g.2;
+        let colour = self.colour_params(clock, self.planes.glow.gain, gains);
+        let cells = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
+        let pl = &mut self.planes;
+        let mut reach = pl.glow.reach.min(MAX_GLOW_REACH).min(g.0.saturating_sub(1) / 2);
+        if self.wrap_z {
+            reach = reach.min(g.2.saturating_sub(1) / 2);
+        }
+        let glow = GlowUniform {
+            gw: g.0,
+            gh: g.1,
+            gd: g.2,
+            wrap_z: u32::from(self.wrap_z),
+            reach,
+            marks: pl.marks.len() as u32,
+            n,
+            gain: pl.glow.gain,
+            ..GlowUniform::default()
+        };
+        let mut staging = Staging::default();
+        staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
+        staging.put(bytemuck::bytes_of(&glow), &pl.glow_uniform);
+        if let Some(t) = pl.terrain_pending.take() {
+            let words = t.len().min(n as usize);
+            staging.put(bytemuck::cast_slice(&t[..words]), &pl.glow_terrain);
+        }
+        staging.record(gpu, encoder)?;
+        let marks = if pl.marks.is_empty() {
+            storage(gpu, "glow marks", 16, wgpu::BufferUsages::empty())
+        } else {
+            filled(gpu, "glow marks", bytemuck::cast_slice(&pl.marks), wgpu::BufferUsages::STORAGE)?
+        };
+        encoder.clear_buffer(&pl.glow_work, 0, None);
+        let p = &pl.pipes;
+        let sources = bind(
+            gpu,
+            &p.glow_sources,
+            "glow sources",
+            &[
+                (0, &pl.glow_colour),
+                (1, &self.cells),
+                (2, &self.cell_keys),
+                (3, &self.prev_keys),
+                (4, &self.instances),
+                (5, &self.colours.row_of_buf),
+                (6, &self.colours.rows_buf),
+                (8, &self.offsets),
+                (10, &pl.glow_work),
+            ],
+        );
+        let glow_marks = bind(
+            gpu,
+            &p.glow_marks,
+            "glow marks",
+            &[(0, &pl.glow_uniform), (1, &pl.glow_work), (3, &marks)],
+        );
+        let args = bind(
+            gpu,
+            &p.glow_args,
+            "glow args",
+            &[(0, &pl.glow_uniform), (1, &pl.glow_work), (5, &pl.glow_args)],
+        );
+        let spread = bind(
+            gpu,
+            &p.glow_spread,
+            "glow spread",
+            &[(0, &pl.glow_uniform), (1, &pl.glow_work), (2, &pl.glow_terrain)],
+        );
+        let write = bind(
+            gpu,
+            &p.glow_write,
+            "glow write",
+            &[(0, &pl.glow_uniform), (1, &pl.glow_work), (4, &pl.glow_out)],
+        );
+        {
+            let mut cp = pass(encoder, "glow sources");
+            if self.slots > 0 && cells > 0 {
+                cp.set_pipeline(&p.glow_sources);
+                cp.set_bind_group(0, &sources, &[]);
+                per_item(&mut cp, cells);
+            }
+            if !pl.marks.is_empty() {
+                cp.set_pipeline(&p.glow_marks);
+                cp.set_bind_group(0, &glow_marks, &[]);
+                per_item(&mut cp, pl.marks.len() as u32);
+            }
+            cp.set_pipeline(&p.glow_args);
+            cp.set_bind_group(0, &args, &[]);
+            cp.dispatch_workgroups(1, 1, 1);
+        }
+        {
+            let mut cp = pass(encoder, "glow spread");
+            cp.set_pipeline(&p.glow_spread);
+            cp.set_bind_group(0, &spread, &[]);
+            cp.dispatch_workgroups_indirect(&pl.glow_args, 0);
+        }
+        {
+            let mut cp = pass(encoder, "glow write");
+            cp.set_pipeline(&p.glow_write);
+            cp.set_bind_group(0, &write, &[]);
+            per_item(&mut cp, n);
+        }
+        Ok(pl.glow_out.clone())
+    }
+
+    /// **The emitter table** at frame-clock `clock`: every arriving and leaving cell of a
+    /// changing instance with its size (`plants::cell_scale`) when under whole, every crown
+    /// neighbour of the same key across world x with the share of its edge toward it drawn
+    /// (one less the size, the least where two meet), and the [`LifeFeed::vine_fades`]
+    /// entries, laid out as `voxel::emit_table` lays them for `cellEntry`. Sized to twice
+    /// the entries it may hold (at most [`MAX_EMIT_TABLE`]); a cell that finds no entry
+    /// within the probe is drawn whole.
+    pub fn record_emit_table(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        clock: f32,
+    ) -> Result<EmitOut> {
+        let mut jobs: Vec<u32> = self.changing.keys().copied().collect();
+        jobs.sort_unstable();
+        let changing: u64 = jobs.iter().map(|&s| self.cells_of(&self.record(s))).sum();
+        let pl = &mut self.planes;
+        let bound = 3 * changing + pl.extras.len() as u64;
+        if bound == 0 {
+            return Ok(EmitOut {
+                table: pl.table.clone(),
+                cap: 0,
+                view: 0,
+            });
+        }
+        let cap = (2 * bound).next_power_of_two().clamp(64, u64::from(MAX_EMIT_TABLE)) as u32;
+        let bytes = u64::from(cap) * 16;
+        if bytes > pl.table.size() {
+            pl.table = storage(gpu, "emit table", bytes, wgpu::BufferUsages::empty());
+            pl.side = storage(gpu, "emit table scratch", bytes, wgpu::BufferUsages::empty());
+        }
+        let params = EmitParams {
+            clock,
+            grow: self.timing.grow_s.max(0.0),
+            cap,
+            jobs: jobs.len() as u32,
+            extras: pl.extras.len() as u32,
+            _pad: [0; 3],
+        };
+        let mut staging = Staging::default();
+        staging.put(bytemuck::bytes_of(&params), &pl.emit_params);
+        staging.record(gpu, encoder)?;
+        let list = |label: &str, bytes: &[u8]| {
+            if bytes.is_empty() {
+                Ok(storage(gpu, label, 16, wgpu::BufferUsages::empty()))
+            } else {
+                filled(gpu, label, bytes, wgpu::BufferUsages::STORAGE)
+            }
+        };
+        let job_buf = list("emit jobs", bytemuck::cast_slice(&jobs))?;
+        let extras = list("emit extras", bytemuck::cast_slice(&pl.extras))?;
+        encoder.clear_buffer(&pl.table, 0, Some(bytes));
+        encoder.clear_buffer(&pl.side, 0, Some(bytes));
+        let p = &pl.pipes;
+        let plants = bind(
+            gpu,
+            &p.emit_plants,
+            "emit plants",
+            &[
+                (0, &self.params),
+                (1, &self.instances),
+                (3, &self.lib),
+                (12, &pl.emit_params),
+                (13, &job_buf),
+                (15, &pl.table),
+                (16, &pl.side),
+            ],
+        );
+        let host = bind(
+            gpu,
+            &p.emit_extras,
+            "emit extras",
+            &[
+                (0, &self.params),
+                (12, &pl.emit_params),
+                (15, &pl.table),
+                (16, &pl.side),
+                (17, &extras),
+            ],
+        );
+        let finish = bind(
+            gpu,
+            &p.emit_finish,
+            "emit finish",
+            &[(12, &pl.emit_params), (15, &pl.table), (16, &pl.side)],
+        );
+        {
+            let mut cp = pass(encoder, "emit table");
+            if !pl.extras.is_empty() {
+                cp.set_pipeline(&p.emit_extras);
+                cp.set_bind_group(0, &host, &[]);
+                per_item(&mut cp, pl.extras.len() as u32);
+            }
+            if !jobs.is_empty() {
+                cp.set_pipeline(&p.emit_plants);
+                cp.set_bind_group(0, &plants, &[]);
+                let (x, y) = grid(jobs.len() as u32, 1);
+                cp.dispatch_workgroups(x, y, 1);
+            }
+            cp.set_pipeline(&p.emit_finish);
+            cp.set_bind_group(0, &finish, &[]);
+            per_item(&mut cp, cap);
+        }
+        let mut view = cap;
+        if pl.extras_vines {
+            view |= EMIT_VINES;
+        }
+        if !jobs.is_empty() {
+            view |= EMIT_PLANTS;
+        }
+        Ok(EmitOut {
+            table: pl.table.clone(),
+            cap,
+            view,
+        })
+    }
+
+    /// The canopy plane's bytes as the last [`LifeFeed::record_canopy`] left them (tests and
+    /// diagnostics; waits for the device).
+    pub fn read_canopy(&self, gpu: &Gpu) -> Result<Vec<u8>> {
+        let words = u64::from(4 * self.dims.0 * self.dims.2);
+        Ok(bytemuck::cast_slice(&read_words(gpu, &self.planes.canopy, words * 4)?).to_vec())
+    }
+
+    /// The glow volume's bytes as the last [`LifeFeed::record_glow`] left them.
+    pub fn read_glow(&self, gpu: &Gpu) -> Result<Vec<u8>> {
+        let g = self.planes.glow_grid;
+        let n = u64::from(g.0 * g.1 * g.2);
+        Ok(bytemuck::cast_slice(&read_words(gpu, &self.planes.glow_out, n * 4)?).to_vec())
+    }
+
+    /// The first `cap` entries of the emitter table.
+    pub fn read_emit_table(&self, gpu: &Gpu, cap: u32) -> Result<Vec<[u32; 4]>> {
+        let w = read_words(gpu, &self.planes.table, u64::from(cap) * 16)?;
+        Ok(w.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect())
+    }
+}
+
+const _: () = assert!(CANOPY_STEPS == 4 && LAYERS == 4);
+const _: () = assert!(BIT_ALIVE != 0);

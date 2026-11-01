@@ -2010,6 +2010,11 @@ mod sky_planes_indep_tests;
 #[path = "light_r3_tests.rs"]
 mod r3_tests;
 
+/// RF-LIFE checkpoint 3: the GPU canopy, plant bytes and glow against these.
+#[cfg(test)]
+#[path = "light_life_feed_tests.rs"]
+mod life_feed_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,6 +16,9 @@
 // - (`life_scan.wgsl` turns both counts into offsets);
 // - `write`: each cell into the plant pass's cell list (`plants::pack_cell` words), its
 //   colour keys (now and faded from) and its brick's bin.
+// `capture` runs before `scatter` when a record retargets a running fade (below); the
+// emitter table's `emit_extras`, `emit_plants` and `emit_finish` run from
+// `LifeFeed::record_emit_table`, after an expansion.
 //
 // **Lifecycle** (checkpoint 2, plan §2.5): an instance carries its previous state beside its
 // current one and `t0`, when the change began. A cell the current state keeps and the
@@ -53,7 +56,17 @@ struct Params {
     // of each cell's moment drawn at random rather than by its grow rank.
     window: f32,
     jitter: f32,
+    // `LifeTiming::colour_fade_s`; the slot capacity (each slot's captured rows' start plus
+    // one is `offsets[slot_cap + 1 + slot]`); the colour table's place in `rows`, its rows
+    // and the keys `rowOf` maps (`life_rows.wgsl`'s `RowView`); the capture jobs.
+    colour_fade: f32,
+    slot_cap: u32,
+    row_base: u32,
+    rows_len: u32,
+    keys_len: u32,
+    captures: u32,
     _pad0: u32,
+    _pad1: u32,
 }
 
 // `GpuInstance`, 128 bytes.
@@ -92,8 +105,37 @@ struct Instance {
 @group(0) @binding(8) var<storage, read_write> binCells: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> brickList: array<u32>;
 @group(0) @binding(10) var<storage, read_write> dirty: array<atomic<u32>>;
-// Each cell's `ModelKey` index in the state it fades from (its own key when it does not).
+// Each cell's `ModelKey` index in the state it fades from (its own key when it does not),
+// or `FROM_BIT` | the index of its captured row (`capture`).
 @group(0) @binding(11) var<storage, read_write> outPrevKeys: array<u32>;
+// `record_emit_table`'s clock and table.
+@group(0) @binding(12) var<uniform> ep: EmitParams;
+// The changing slots `emit_plants` walks.
+@group(0) @binding(13) var<storage, read> emitJobs: array<u32>;
+// Fade captures: (slot, the old captured rows' start plus one or 0, the new start, the
+// retarget's moment as f32 bits).
+@group(0) @binding(14) var<storage, read> captureJobs: array<vec4<u32>>;
+// The emitter table (`voxel::emit_table`'s entries: key, rg, b·on, word) and its scratch
+// (per entry: left and right edge as 256 − code, the size code, the host's word ^ 1 << 31).
+@group(0) @binding(15) var<storage, read_write> table: array<atomic<u32>>;
+@group(0) @binding(16) var<storage, read_write> side: array<atomic<u32>>;
+// The host's entries (vine fades, eased mark emitters), one per cell, as `emit_table` packs
+// them.
+@group(0) @binding(17) var<storage, read> extras: array<vec4<u32>>;
+// The colour table (`life_rows.wgsl`): `capture` writes the fade starts into `rows`.
+@group(0) @binding(18) var<storage, read> rowOf: array<u32>;
+@group(0) @binding(19) var<storage, read_write> rows: array<Row>;
+
+struct EmitParams {
+    clock: f32,
+    grow: f32,
+    cap: u32,
+    jobs: u32,
+    extras: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
 
 // Workgroups a dispatch row holds (the portable per-dimension limit), and the group size.
 const ROW: u32 = 65535u;
@@ -559,8 +601,13 @@ fn walk(s: u32, emit: bool) -> u32 {
     let settled = !leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst));
     let same = cur.shape == prv.shape;
     var at = 0u;
+    // The fade starts captured when this instance was retargeted mid-fade (`capture`).
+    var fromRow = 0u;
     if (emit) {
         at = offsets[s];
+        if (!settled) {
+            fromRow = offsets[p.slot_cap + 1u + s];
+        }
     }
     var n = 0u;
     if (!leavingAll) {
@@ -595,6 +642,8 @@ fn walk(s: u32, emit: bool) -> u32 {
             if (!settled) {
                 if (pj < 0) {
                     d.time = moment(inst, c.y >> 16u, cell, false);
+                } else if (fromRow != 0u) {
+                    d.prevKey = FROM_BIT | u32(pj);
                 } else {
                     let pc = lib[p.shapes + prv.head.x + u32(pj)];
                     d.prevKey = keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key;
@@ -634,12 +683,16 @@ fn walk(s: u32, emit: bool) -> u32 {
                 atomicAdd(&bins[brickOf(cell)], 1u);
                 continue;
             }
-            // Drawn from the previous state, as it was: no fade, no arriving neighbours.
+            // Drawn from the previous state, as it was, no arriving neighbours; its colour
+            // fades on from where a retarget caught it.
             let keyed = keyOf(species, prv, idmix, tag, (c.y >> 8u) & 0xFFu, off);
             var d: Drawn;
             d.cell = cell;
             d.keyed = keyed;
             d.prevKey = keyed.key;
+            if (fromRow != 0u) {
+                d.prevKey = FROM_BIT | k;
+            }
             d.time = moment(inst, c.y >> 16u, cell, true);
             d.glyph = glyphOf(species, prv, prv, true, false, idmix, c, off, quarter, keyed);
             d.dy = off.y;
@@ -669,4 +722,243 @@ fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         return;
     }
     _ = walk(s, true);
+}
+
+// --- fades that never jump ----------------------------------------------------------------
+
+// **The fade capture** ("Nothing pops"), one workgroup per instance retargeted while its
+// fade was running, before `scatter` replaces its record: each cell of its current shape at
+// the colour it shows at the retarget's moment (`life_rows.wgsl`'s `shownRow`, from its own
+// captured start if it has one), into the new record's captured rows, by the cell's index in
+// that shape (the new record's previous shape). The new fade then starts from the colour
+// on screen, for any retarget, however often.
+@compute @workgroup_size(64)
+fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let j = wg.y * groups.x + wg.x;
+    if (j >= p.captures) {
+        return;
+    }
+    let job = captureJobs[j];
+    let inst = instances[job.x];
+    let species = (inst.bits >> 8u) & 0xFFu;
+    let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
+    let cur = sideOf(inst, false);
+    let prv = sideOf(inst, true);
+    let settled = (inst.bits & SETTLED_BIT) != 0u || sameState(inst);
+    let same = cur.shape == prv.shape;
+    let v = RowView(p.row_base, p.rows_len, p.keys_len, p.colour_fade);
+    let share = fadeShare(bitcast<f32>(job.w), inst.t0, p.colour_fade);
+    for (var k = li; k < cur.head.y; k += WG) {
+        let c = lib[p.shapes + cur.head.x + k];
+        let off = offsetOf(c);
+        let tag = c.y & 0xFFu;
+        let key = keyOf(species, cur, idmix, tag, (c.y >> 8u) & 0xFFu, off).key;
+        var shown = rowAt(v, key);
+        if (!settled) {
+            var pj = -1;
+            if (same) {
+                pj = select(-1, i32(k), kept(prv.fill, idmix, tag, off));
+            } else {
+                pj = holds(prv, idmix, off);
+            }
+            if (pj >= 0) {
+                var start: Row;
+                if (job.y != 0u) {
+                    start = rows[job.y - 1u + u32(pj)];
+                } else {
+                    let pc = lib[p.shapes + prv.head.x + u32(pj)];
+                    start = rowAt(v, keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key);
+                }
+                shown = blendRows(start, shown, share);
+            }
+        }
+        rows[job.z + k] = shown;
+    }
+}
+
+// --- the emitter table (CELL-SHRINK) --------------------------------------------------------
+
+// `plants::cell_scale` at `ep.clock`.
+fn sizeAt(time: f32, leaving: bool) -> f32 {
+    let since = ep.clock - time;
+    var r = 0.0;
+    if (ep.grow > 0.0) {
+        r = clamp(since / ep.grow, 0.0, 1.0);
+    } else if (since >= 0.0) {
+        r = 1.0;
+    }
+    let s = r * r * (3.0 - 2.0 * r);
+    return select(s, 1.0 - s, leaving);
+}
+
+// The table entry of world cell `cell` (`world.wgsl`'s `cellEntry`), claimed if new; −1
+// when none is free within `EMIT_PROBE` (32) steps.
+fn claim(cell: vec3<u32>) -> i32 {
+    let key = (cell.z * p.height + cell.y) * p.width + cell.x + 1u;
+    let cap = ep.cap;
+    var h = ((key * 0x9E3779B1u) >> (32u - min(firstTrailingBit(cap), 31u))) & (cap - 1u);
+    for (var i = 0u; i < 32u; i += 1u) {
+        loop {
+            let r = atomicCompareExchangeWeak(&table[h * 4u], 0u, key);
+            if (r.exchanged || r.old_value == key) {
+                return i32(h);
+            }
+            if (r.old_value != 0u) {
+                break;
+            }
+        }
+        h = (h + 1u) & (cap - 1u);
+    }
+    return -1;
+}
+
+fn code(share: f32, steps: f32) -> u32 {
+    return 1u + u32(floor(clamp(share, 0.0, 1.0) * steps + 0.5));
+}
+
+// A changing cell: its size (when under whole) and, on each crown neighbour of the same
+// key across world x, the share of that neighbour's edge toward it (one less its size).
+fn lightCell(species: u32, own: Side, idmix: vec2<u32>, inst: Instance, c: vec4<u32>, off: vec3<i32>, cell: vec3<u32>, leaving: bool) {
+    let size = sizeAt(moment(inst, c.y >> 16u, cell, leaving), leaving);
+    if (size < 1.0) {
+        let h = claim(cell);
+        if (h >= 0) {
+            atomicMax(&side[u32(h) * 4u + 2u], code(size, 125.0));
+        }
+    }
+    let keyed = keyOf(species, own, idmix, c.y & 0xFFu, (c.y >> 8u) & 0xFFu, off);
+    if (keyed.part == PART_TRUNK) {
+        return;
+    }
+    let quarter = inst.bits & 3u;
+    let edge = 256u - code(1.0 - size, 254.0);
+    for (var m = 0u; m < 2u; m += 1u) {
+        let minus = m == 0u;
+        let s = worldSide(quarter, minus);
+        if (!continues(species, own, own, true, false, idmix, c, off, s, keyed.key)) {
+            continue;
+        }
+        let n = place(inst.anchor, quarter, off + sideStep(s));
+        if (n.x == OUTSIDE) {
+            continue;
+        }
+        let h = claim(n);
+        if (h >= 0) {
+            // The neighbour at x − 1 shows its right edge toward the cell, at x + 1 its left.
+            atomicMax(&side[u32(h) * 4u + select(0u, 1u, minus)], edge);
+        }
+    }
+}
+
+// One workgroup per changing slot: its arriving and leaving cells (`walk`'s split) into the
+// table.
+@compute @workgroup_size(64)
+fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let j = wg.y * groups.x + wg.x;
+    if (j >= ep.jobs) {
+        return;
+    }
+    let inst = instances[emitJobs[j]];
+    let leavingAll = (inst.bits & LEAVING) != 0u;
+    if ((inst.bits & ALIVE) == 0u || (!leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst)))) {
+        return;
+    }
+    let species = (inst.bits >> 8u) & 0xFFu;
+    let quarter = inst.bits & 3u;
+    let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
+    let cur = sideOf(inst, false);
+    let prv = sideOf(inst, true);
+    let same = cur.shape == prv.shape;
+    if (!leavingAll) {
+        for (var k = li; k < cur.head.y; k += WG) {
+            let c = lib[p.shapes + cur.head.x + k];
+            let off = offsetOf(c);
+            let cell = place(inst.anchor, quarter, off);
+            let tag = c.y & 0xFFu;
+            if (cell.x == OUTSIDE || !kept(cur.fill, idmix, tag, off)) {
+                continue;
+            }
+            var stays = false;
+            if (same) {
+                stays = kept(prv.fill, idmix, tag, off);
+            } else {
+                stays = holds(prv, idmix, off) >= 0;
+            }
+            if (!stays) {
+                lightCell(species, cur, idmix, inst, c, off, cell, false);
+            }
+        }
+    }
+    for (var k = li; k < prv.head.y; k += WG) {
+        let c = lib[p.shapes + prv.head.x + k];
+        let off = offsetOf(c);
+        let cell = place(inst.anchor, quarter, off);
+        let tag = c.y & 0xFFu;
+        if (cell.x == OUTSIDE || !kept(prv.fill, idmix, tag, off)) {
+            continue;
+        }
+        if (!leavingAll) {
+            var stays = false;
+            if (same) {
+                stays = kept(cur.fill, idmix, tag, off);
+            } else {
+                stays = holds(cur, idmix, off) >= 0;
+            }
+            if (stays) {
+                continue;
+            }
+        }
+        lightCell(species, prv, idmix, inst, c, off, cell, true);
+    }
+}
+
+// The host's entries, each a cell it merged already.
+@compute @workgroup_size(64)
+fn emit_extras(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = id.y * groups.x * 64u + id.x;
+    if (i >= ep.extras) {
+        return;
+    }
+    let e = extras[i];
+    let key = e.x;
+    if (key == 0u) {
+        return;
+    }
+    let cell = key - 1u;
+    let h = claim(vec3<u32>(cell % p.width, (cell / p.width) % p.height, cell / (p.width * p.height)));
+    if (h < 0) {
+        return;
+    }
+    let at = u32(h) * 4u;
+    atomicStore(&table[at + 1u], e.y);
+    atomicStore(&table[at + 2u], e.z);
+    atomicOr(&side[at + 3u], e.w ^ 0x80000000u);
+}
+
+// Every entry's fourth word: the host's (no emission when it gave none), its crown edges
+// (unless it carries a vine cell's old tile) and its plant size (`voxel::emit_word`).
+@compute @workgroup_size(64)
+fn emit_finish(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let h = id.y * groups.x * 64u + id.x;
+    if (h >= ep.cap) {
+        return;
+    }
+    let at = h * 4u;
+    if (atomicLoad(&table[at]) == 0u) {
+        return;
+    }
+    var w = atomicLoad(&side[at + 3u]) ^ 0x80000000u;
+    if ((w & 0xFF0000u) == 0u) {
+        for (var e = 0u; e < 2u; e += 1u) {
+            let v = atomicLoad(&side[at + e]);
+            if (v != 0u) {
+                w |= (256u - v) << (8u * e);
+            }
+        }
+    }
+    let size = atomicLoad(&side[at + 2u]);
+    if (size != 0u) {
+        w = (w & ~(0x7Fu << 24u)) | (min(size, 127u) << 24u);
+    }
+    atomicStore(&table[at + 3u], w);
 }

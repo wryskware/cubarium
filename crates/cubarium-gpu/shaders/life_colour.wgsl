@@ -1,15 +1,16 @@
 // RF-LIFE: plant colours from the colour table (`life_feed::LifeFeed::colour_rows`, plan
 // §2.5). A row is a `voxel::VoxelStyle` (wood, crown, heart, emission; the alphas are the
 // texture role, the face slots and the whole-emitter flag), found through `rowOf`, indexed
-// by the cell's `ModelKey` index; row 0 is "no row yet".
+// by the cell's `ModelKey` index. `life_rows.wgsl` (prepended) holds the rows and fades.
 //
-// **A colour fade** ("Nothing pops"): a cell whose instance changed colour state draws a
-// straight line from its previous key's row to its current key's, over `fade` seconds of
-// the frame clock from the instance's `t0`, and ends on the current row exactly. Emission
-// eases the same way. The alphas are not blended: they are the current row's.
-//
-// `resolve` writes every cell's row at `now`: the tests' and diagnostics' view of what the
-// plant pass draws (checkpoint 4 takes `rowAt`, `fadeShare` and `blendRows` into it).
+// Entry points:
+// - `resolve`: every cell's row at `now`, the tests' and diagnostics' view of what the
+//   plant pass draws (checkpoint 4 takes `shownRow` into it);
+// - `emissive`: each binned crown or heart cell's emissive glyph bit (`appearance::
+//   GLYPH_EMIT_BIT`, the texel's `r`): set while its row, or the row it fades from, emits,
+//   so a cell ramping out keeps its emitting texels to fade on (GLOW-EASE's hold);
+// - `glow_sources`: each emitting cell's eased emission × its candle curve's gain × the
+//   glow gain × its grow-in size, added into its glow cell (`glow_build.wgsl` spreads it).
 
 struct ColourParams {
     now: f32,
@@ -17,16 +18,20 @@ struct ColourParams {
     cells: u32,
     rows: u32,
     keys: u32,
+    base: u32,
+    slot_cap: u32,
+    slots: u32,
+    // Glow: the grid, the gain and the grow-in length.
+    gw: u32,
+    gh: u32,
+    gd: u32,
+    gain: f32,
+    grow: f32,
     _pad0: u32,
     _pad1: u32,
     _pad2: u32,
-}
-
-struct Row {
-    wood: vec4<f32>,
-    crown: vec4<f32>,
-    heart: vec4<f32>,
-    emit: vec4<f32>,
+    // Each candle curve's gain (curve 0 steady; `candle::CLASSES` = 16 curves after it).
+    gains: array<vec4<f32>, 5>,
 }
 
 @group(0) @binding(0) var<uniform> cp: ColourParams;
@@ -34,57 +39,137 @@ struct Row {
 @group(0) @binding(1) var<storage, read> cells: array<vec4<u32>>;
 @group(0) @binding(2) var<storage, read> keys: array<u32>;
 @group(0) @binding(3) var<storage, read> prevKeys: array<u32>;
-// The instance table, `GpuInstance` as eight vec4 words: `t0` is word 18.
+// The instance table, `GpuInstance` as eight vec4 words: `t0` is word 18, `emit` word 23.
 @group(0) @binding(4) var<storage, read> instances: array<vec4<u32>>;
 @group(0) @binding(5) var<storage, read> rowOf: array<u32>;
 @group(0) @binding(6) var<storage, read> rows: array<Row>;
 @group(0) @binding(7) var<storage, read_write> outRows: array<Row>;
+// Per slot its first cell, the total at [slots]; from `slot_cap + 1` on, each slot's
+// captured rows (their start plus one, 0: none).
+@group(0) @binding(8) var<storage, read> offsets: array<u32>;
+// `LifeOut::bins`' cells (`emissive` rewrites their `w1`).
+@group(0) @binding(9) var<storage, read_write> binCells: array<vec4<u32>>;
+// `glow_build.wgsl`'s work buffer: per glow cell its sources' light (r, g, b fixed point)
+// and a flag, then the light, then the source list, its count and dispatch.
+@group(0) @binding(10) var<storage, read_write> glowWork: array<atomic<u32>>;
 
-// How far a fade begun at `t0` has gone at `t`: 0 at its start, 1 from `t0 + fade` on.
-fn fadeShare(t: f32, t0: f32, fade: f32) -> f32 {
-    if (fade <= 0.0) {
-        return 1.0;
-    }
-    return clamp((t - t0) / fade, 0.0, 1.0);
+// `glow_build.wgsl`'s fixed point.
+const GLOW_SCALE: f32 = 65536.0;
+const SETTLED_TIME: f32 = -1.0e30;
+// `appearance::GLYPH_EMIT_BIT` in a bin cell's `w1` (the glyph from bit 3).
+const EMIT_BIT: u32 = 32u;
+
+fn view() -> RowView {
+    return RowView(cp.base, cp.rows, cp.keys, cp.fade);
 }
 
-fn rowAt(key: u32) -> Row {
-    var r = 0u;
-    if (key < cp.keys) {
-        r = rowOf[key];
-    }
-    if (r >= cp.rows) {
-        r = 0u;
-    }
-    return rows[r];
+fn index(id: vec3<u32>, groups: vec3<u32>) -> u32 {
+    return id.y * groups.x * 64u + id.x;
 }
 
-// `a` blended `s` of the way to `b`, `b` itself from 1 on; the alphas are `b`'s.
-fn blendRows(a: Row, b: Row, s: f32) -> Row {
-    if (s >= 1.0) {
-        return b;
-    }
-    var o = b;
-    o.wood = vec4<f32>(mix(a.wood.xyz, b.wood.xyz, s), b.wood.w);
-    o.crown = vec4<f32>(mix(a.crown.xyz, b.crown.xyz, s), b.crown.w);
-    o.heart = vec4<f32>(mix(a.heart.xyz, b.heart.xyz, s), b.heart.w);
-    o.emit = vec4<f32>(mix(a.emit.xyz, b.emit.xyz, s), b.emit.w);
-    return o;
+// Slot `slot`'s captured rows' start plus one (0: none).
+fn fromOf(slot: u32) -> u32 {
+    return offsets[cp.slot_cap + 1u + slot];
+}
+
+// Cell `i`'s row at `now`.
+fn cellRow(i: u32, now: f32) -> Row {
+    let slot = cells[i].y & 0x7FFFFu;
+    let t0 = bitcast<f32>(instances[slot * 8u + 4u].z);
+    return shownRow(view(), keys[i], prevKeys[i], fromOf(slot), t0, now);
+}
+
+// Cells of the last expansion.
+fn total() -> u32 {
+    return min(offsets[cp.slots], cp.cells);
 }
 
 @compute @workgroup_size(64)
 fn resolve(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
-    let i = id.y * groups.x * 64u + id.x;
-    if (i >= cp.cells) {
+    let i = index(id, groups);
+    if (i >= total()) {
         return;
     }
-    let slot = cells[i].y & 0x7FFFFu;
-    let t0 = bitcast<f32>(instances[slot * 8u + 4u].z);
-    let key = keys[i];
-    let prev = prevKeys[i];
-    if (prev == key) {
-        outRows[i] = rowAt(key);
-    } else {
-        outRows[i] = blendRows(rowAt(prev), rowAt(key), fadeShare(cp.now, t0, cp.fade));
+    outRows[i] = cellRow(i, cp.now);
+}
+
+fn emits(r: Row) -> bool {
+    return max(r.emit.x, max(r.emit.y, r.emit.z)) > 0.0;
+}
+
+@compute @workgroup_size(64)
+fn emissive(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let b = index(id, groups);
+    if (b >= total()) {
+        return;
+    }
+    let e = binCells[b];
+    let part = e.y & 7u;
+    var on = false;
+    if (part == 2u || part == 3u) {
+        let i = e.z;
+        let key = keys[i];
+        let prev = prevKeys[i];
+        let slot = cells[i].y & 0x7FFFFu;
+        on = emits(rowAt(view(), key)) || (prev != key && emits(startRow(view(), prev, fromOf(slot))));
+    }
+    binCells[b].y = select(e.y & ~EMIT_BIT, e.y | EMIT_BIT, on);
+}
+
+// `plants::cell_scale`: a cell's grow-in size at `t` (1 for a settled cell).
+fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
+    if (time == SETTLED_TIME) {
+        return 1.0;
+    }
+    let since = t - time;
+    var r = 0.0;
+    if (cp.grow > 0.0) {
+        r = clamp(since / cp.grow, 0.0, 1.0);
+    } else if (since >= 0.0) {
+        r = 1.0;
+    }
+    let s = r * r * (3.0 - 2.0 * r);
+    return select(s, 1.0 - s, leaving);
+}
+
+fn gainOf(curve: u32) -> f32 {
+    if (curve >= 20u) {
+        return 1.0;
+    }
+    return cp.gains[curve >> 2u][curve & 3u];
+}
+
+@compute @workgroup_size(64)
+fn glow_sources(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = index(id, groups);
+    if (i >= total()) {
+        return;
+    }
+    let c = cells[i];
+    let e = cellRow(i, cp.now).emit.xyz;
+    if (max(e.x, max(e.y, e.z)) <= 0.0) {
+        return;
+    }
+    let slot = c.y & 0x7FFFFu;
+    let curve = instances[slot * 8u + 5u].w & 0xFFu;
+    let size = cellScale(cp.now, bitcast<f32>(c.z), (c.y & 0x80000u) != 0u);
+    let v = max(e * (gainOf(curve) * cp.gain * size), vec3<f32>(0.0));
+    if (max(v.x, max(v.y, v.z)) <= 0.0) {
+        return;
+    }
+    let x = (c.x & 4095u) >> 2u;
+    let y = ((c.x >> 12u) & 1023u) >> 2u;
+    let z = (c.x >> 22u) >> 2u;
+    let n = cp.gw * cp.gh * cp.gd;
+    let g = (z * cp.gh + y) * cp.gw + x;
+    if (g >= n) {
+        return;
+    }
+    atomicAdd(&glowWork[g * 4u], u32(round(v.x * GLOW_SCALE)));
+    atomicAdd(&glowWork[g * 4u + 1u], u32(round(v.y * GLOW_SCALE)));
+    atomicAdd(&glowWork[g * 4u + 2u], u32(round(v.z * GLOW_SCALE)));
+    if (atomicOr(&glowWork[g * 4u + 3u], 1u) == 0u) {
+        let k = atomicAdd(&glowWork[8u * n], 1u);
+        atomicStore(&glowWork[7u * n + k], g);
     }
 }
