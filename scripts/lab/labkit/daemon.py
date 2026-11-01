@@ -2687,9 +2687,56 @@ class Daemon:
             self.events.emit("tree-pruned", path=str(tree))
             return
 
+    # Saved programs and sources (artifacts) are caches: a key with a recipe that has lost its file is rebuilt by
+    # ensure_input. Above [build] artifact_cache_gb (default 25) of files, newest first by `created`, the older
+    # ones go oldest first, at most artifact_prune_per_tick (default 50) a tick: the file, its folder when empty,
+    # and its artifacts and providers rows (a provider row left for an ended job would abort the next job that
+    # needs the key). The recipe stays. Never deleted: a key without a recipe (study outputs nothing can
+    # rebuild), one made in the last artifact_min_age_h (default 24), or one an active job or its tasks names.
+    # No deletes while IO pressure "full" avg60 exceeds janitor_io_full_max. Before 2026-10-31 nothing pruned
+    # them: 170 GB of old commits' builds (Wrysk: "seems unnecessary still").
+    def prune_artifacts(self):
+        from .snaprun import io_full_avg60
+        build = self.inv.build
+        if io_full_avg60() > float(build.get("janitor_io_full_max", 20)):
+            return 0
+        cap = float(build.get("artifact_cache_gb", 25)) * 1e9
+        min_age = float(build.get("artifact_min_age_h", 24)) * 3600
+        per_tick = int(build.get("artifact_prune_per_tick", 50))
+        marks = ", ".join("?" * len(ACTIVE))
+        active = [row["id"] for row in self.store.q(f"SELECT id FROM jobs WHERE state IN ({marks})", *ACTIVE)]
+        named = "\n".join([row["spec"] + "\n" + (row["kstate"] or "")
+                           for row in self.store.q(f"SELECT spec, kstate FROM jobs WHERE state IN ({marks})", *ACTIVE)]
+                          + [row["spec"] for job in active
+                             for row in self.store.q("SELECT spec FROM tasks WHERE job=?", job)])
+        recipes = {row["key"] for row in self.store.q("SELECT key FROM recipes")}
+        now, total, doomed = self.clock(), 0, []
+        for row in self.store.q("SELECT key, path, created FROM artifacts ORDER BY created DESC"):
+            path = Path(row["path"])
+            try:
+                total += path.stat().st_size
+            except OSError:
+                pass
+            key = row["key"]
+            if (total > cap and key in recipes and now - (row["created"] or now) >= min_age
+                    and key not in named):
+                doomed.append((key, path))
+        for key, path in reversed(doomed[-per_tick:] if per_tick > 0 else []):   # oldest first
+            path.unlink(missing_ok=True)
+            if path.parent.name == safe_key(key):
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
+            self.store.x("DELETE FROM artifacts WHERE key=?", key)
+            self.store.x("DELETE FROM providers WHERE key=?", key)
+            self.events.emit("artifact-pruned", key=key, path=str(path))
+        return min(len(doomed), max(per_tick, 0))
+
     def janitor(self):
         if self._due("janitor", 600):
             self.prune_trees(paced=True)
+            self.prune_artifacts()
 
     # ------------------------------------------------------------------ loop
     def step(self):

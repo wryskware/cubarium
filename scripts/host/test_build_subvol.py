@@ -152,11 +152,13 @@ def test_owned_incremental_package_names_and_build_scripts(tmp_path):
             paths[name, index] = path
     package_units = [cache_unit(target, "debug", "our-pkg", f"{i:016x}", i * 10) for i in range(1, 4)]
     result = build_cache.prune(target, {"our_test", "our-pkg", "build-script-build"}, keep=2)
-    assert result["units"] == 4
-    assert result["bytes"] == 3 * len(b"query") + 3 * len(b"unit")
+    # Cargo builds incrementally for local packages only, so an incremental dir named for no
+    # workspace target is an orphan (a renamed test, an old path dependency): all of it goes.
+    assert result["units"] == 7
+    assert result["bytes"] == 6 * len(b"query") + 3 * len(b"unit")
     for (name, index), path in paths.items():
-        assert path.exists() == (name == "external" or index > 1)
-        if name != "external" and index == 1:
+        assert path.exists() == (name != "external" and index > 1)
+        if name == "external" or index == 1:
             assert not path.parent.parent.exists()
     for index, unit_paths in enumerate(package_units, start=1):
         assert all(path.exists() == (index > 1) for path in unit_paths)
@@ -179,7 +181,8 @@ def test_owned_age_rules_and_dry_run_never_touch_external(tmp_path):
     assert not any(path.exists() for path in own)
     assert all(path.exists() for path in external)
     assert not (target / "debug/incremental/ours-abc").exists()
-    assert (target / "debug/incremental/external-abc/query.bin").exists()
+    # External libraries stay; an incremental dir is never an external crate's (orphans go).
+    assert not (target / "debug/incremental/external-abc").exists()
 
 
 def test_workspace_names_include_packages_and_every_target_kind(tmp_path):
