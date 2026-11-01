@@ -162,3 +162,6 @@ fn a_crown_pick_with_its_stand_resolves_to_that_stand_in_jobs_at_and_paint() {
     assert_eq!(hunt["ok"], false, "hunt takes no stand: {hunt}");
     s.close();
 }
+
+#[path = "stand_w5_independent_tests.rs"]
+mod w5_independent;
