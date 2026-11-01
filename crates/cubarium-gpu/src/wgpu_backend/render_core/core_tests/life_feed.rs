@@ -275,6 +275,119 @@ fn forest_still() {
     }
 }
 
+/// RF-SWITCH: **the GPU cull drops only cells wholly off screen, and the picture keeps every
+/// plant.** A grove over the whole floor, swaying, seen close up so most of it is off
+/// screen. Read back, each lap's list holds every cell part of whose drawn cube (its own tip's
+/// sway, full size) can be on screen, and drops some; drawn with the cull and without it, the
+/// pictures and the surface outputs are the same (the cull keeps the cells' order).
+#[test]
+fn the_cull_drops_only_cells_wholly_off_screen_and_the_picture_keeps_every_plant() {
+    use crate::wgpu_backend::life_feed::{CULL_LAPS, LifeCull, read_words};
+    let p = VoxelParams {
+        s: 8,
+        plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }),
+        ..params()
+    };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let tree = lib.push(&shape(3), 3, None).unwrap();
+    let mut stands = Vec::new();
+    for x in (2..W - 2).step_by(4) {
+        for z in (2..D - 2).step_by(4) {
+            let mut s = instance(stands.len() as u32, tree, (x, 2, z));
+            // Swaying hard: the tip moves the crowns about two voxels.
+            s.wind = [x as f32, 2.0, z as f32 / 8.0];
+            stands.push(s);
+        }
+    }
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.set_timing(LifeTiming::default());
+    feed.upsert(&stands);
+    let mut encoder = rig.gpu.encoder("cull test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let out = feed.read(&rig.gpu).unwrap();
+    let keys: std::collections::BTreeSet<u32> = out.keys.iter().copied().collect();
+    let green = VoxelStyle::new([0.1, 0.8, 0.15], [0.2, 0.6, 0.1], [0.1, 0.8, 0.15]);
+    feed.colour_rows(&keys.iter().map(|&k| (k, green)).collect::<Vec<_>>());
+    let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 7.25, rain: [0.0; 3] };
+    let mut encoder = rig.gpu.encoder("cull test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let draw = feed.record_draw(&rig.gpu, &mut encoder, 30.0, &wind, &[1.0; 20]).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let tips: Vec<f32> = read_words(&rig.gpu, &draw.slots, u64::from(draw.out.slot_cap) * 4)
+        .unwrap()
+        .into_iter()
+        .map(f32::from_bits)
+        .collect();
+    assert!(tips.iter().any(|t| t.abs() > 0.5), "the grove sways: {tips:?}");
+    let view = CoreCamera::perspective([10.0, 3.0, 12.0], 20.0, 25.0, 40.0, 9.0).view(PIC);
+
+    // The lists, read back: three laps (the ring's copies either side).
+    let laps = [[0.0f32, 0.0, 0.0], [W as f32, 0.0, 0.0], [-(W as f32), 0.0, 0.0]];
+    let mut cull = LifeCull::new(&rig.gpu);
+    let mut encoder = rig.gpu.encoder("cull test");
+    let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0).unwrap().expect("culled");
+    rig.gpu.queue.submit([encoder.finish()]);
+    let list = read_words(&rig.gpu, &culled.list, culled.list.size()).unwrap();
+    let args = read_words(&rig.gpu, &culled.args, culled.args.size()).unwrap();
+    // A corner outside a clip plane, as the GPU clips (`mesh_core::in_view`'s planes).
+    let outside = |c: [f32; 4]| -> u32 {
+        u32::from(c[0] < -c[3])
+            | u32::from(c[0] > c[3]) << 1
+            | u32::from(c[1] < -c[3]) << 2
+            | u32::from(c[1] > c[3]) << 3
+            | u32::from(c[2] < 0.0) << 4
+            | u32::from(c[2] > c[3]) << 5
+    };
+    let mut dropped = 0;
+    for (j, off) in laps.iter().enumerate() {
+        assert_eq!(args[j * 4], 36, "lap {j}: a cell's 36 vertices");
+        let n = args[j * 4 + 1] as usize;
+        let first = list[j] as usize;
+        let listed: Vec<u32> = list[first..first + n].to_vec();
+        assert!(listed.windows(2).all(|w| w[0] < w[1]), "lap {j}: the cells' own order");
+        let listed: std::collections::BTreeSet<u32> = listed.into_iter().collect();
+        for (i, c) in out.cells.iter().enumerate() {
+            if listed.contains(&(i as u32)) {
+                continue;
+            }
+            dropped += 1;
+            // The cube this cell draws: its centre swayed by its plant's tip times its weight.
+            let (x, y, z) = ((c[0] & 4095) as f32, ((c[0] >> 12) & 1023) as f32, (c[0] >> 22) as f32);
+            let cx = x + 0.5 + tips[(c[1] & 0x7FFFF) as usize] * (c[1] >> 20) as f32 / 4095.0;
+            let mut all = 63u32;
+            for k in 0..8 {
+                let p = [
+                    cx + if k & 1 == 0 { -0.5 } else { 0.5 } + off[0],
+                    y + if k & 2 == 0 { 0.0 } else { 1.0 } + off[1],
+                    z + if k & 4 == 0 { 0.0 } else { 1.0 } + off[2],
+                ];
+                all &= outside(super::super::camera::transform(&view.view_proj, p, 1.0));
+            }
+            assert!(all != 0, "lap {j}: cell {i} at {:?} can be on screen but was culled", (x, y, z));
+        }
+    }
+    assert!(list.len() >= CULL_LAPS, "the head");
+    assert!(dropped > out.cells.len(), "the close view culls most of the grove ({dropped} of {} x 3)", out.cells.len());
+
+    // Drawn: with the cull and without it, the same picture.
+    let look = CoreLook { life: true, water: false, ..plain() };
+    let mut shots = Vec::new();
+    for on in [true, false] {
+        let mut core = rig.core();
+        core.set_cull_life(on);
+        core.set_life_draw(Some(draw.clone()));
+        shots.push(rig.shot(&mut core, &view, look));
+    }
+    rig.no_errors();
+    let plants = shots[1].surface.iter().filter(|s| plant_pick_slot(**s).is_some()).count();
+    assert!(plants > 50, "the plants show ({plants} px)");
+    assert!(shots[0].surface == shots[1].surface, "the cull changes no pixel's surface");
+    assert!(shots[0].rgba == shots[1].rgba, "the cull changes no colour");
+}
+
 /// GPU time (ms, by timestamps around the commands; wall time where the device has none
 /// inside encoders) of what `f` records.
 fn timed<R>(gpu: &Gpu, f: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> (f64, R) {
@@ -323,87 +436,18 @@ fn median(mut v: Vec<f64>) -> f64 {
 #[test]
 #[ignore = "a timing bench: run on the timing GPU alone"]
 fn life_timestamps() {
-    use crate::wgpu_backend::life_feed::{GlowParams, fill_q24, pack_disc};
-    const DIMS: (u32, u32, u32) = (512, 256, 512);
-    const STANDS: u32 = 149_387;
-    const GROUND: u32 = 60;
-    const SIZE: (u32, u32) = (3840, 2160);
+    use crate::wgpu_backend::life_feed::{GlowParams, fill_q24};
     let reps: usize = std::env::var("LIFE_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
-    let p = VoxelParams {
-        width: DIMS.0,
-        height: DIMS.1,
-        depth: DIMS.2,
-        s: 8,
-        raster_w: 1024,
-        raster_h: 512,
-        base: 400,
-        plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }),
-        ..params()
-    };
+    let p = bench_params(true);
     let Some(mut rig) = rig_with_params(p.clone()) else { return };
-    // The ground: solid below GROUND.
-    let n = (DIMS.0 * DIMS.1 * DIMS.2) as usize;
-    let mut cells = vec![VoxelTexel::default(); n];
-    let mut sky = vec![255u8; n];
-    for z in 0..DIMS.2 {
-        for y in 0..GROUND {
-            for x in 0..DIMS.0 {
-                let i = VoxelStaging::index(DIMS.0, DIMS.1, x, y, z);
-                cells[i] = VoxelTexel::pack(if y + 1 == GROUND { 3 } else { 2 }, 0, 0.0, true, 0.0, 0);
-                sky[i] = 0;
-            }
-        }
-    }
-    rig.key += 1;
-    assert!(rig.r.stage([rig.key; SLOW_PLANES], |st| {
-        st.owed.mark_full();
-        write_upload(&cells, DIMS.0, DIMS.1, DIMS.2, st.owed, st.voxels, st.carried);
-        st.roof.fill(0);
-        st.glyphs.fill(0);
-        st.sky.copy_from_slice(&sky);
-        st.canopy.fill(0);
-        st.glow.fill(0);
-    }));
-    drop((cells, sky));
-    rig.r.force_look_for_test(crate::weather::noon(&p));
-    rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+    bench_ground(&mut rig, &p, |_, _| {});
     let gpu = &rig.gpu;
-    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
-    let sprout = lib.push(&[ShapeCell { offset: [0, 0, 0], tag: 0, material: 1, rank: 0 }, ShapeCell { offset: [0, 1, 0], tag: 0x10, material: 2, rank: 30000 }], 1, None).unwrap();
-    let tree = {
-        let mut v: Vec<ShapeCell> = (0..4).map(|dy| ShapeCell { offset: [0, dy, 0], tag: 0, material: 1, rank: (dy * 10000) as u16 }).collect();
-        for dx in -2..=2 {
-            for dz in -2..=2 {
-                v.push(ShapeCell { offset: [dx, 4, dz], tag: 0x10, material: 2, rank: 50000 });
-            }
-        }
-        lib.push(&v, 4, None).unwrap()
-    };
-    let mix = |i: u32| {
-        let x = (i ^ 0x5bd1_e995).wrapping_mul(0x9E37_79B1).rotate_left(13);
-        x ^ x >> 15
-    };
-    let stands: Vec<GpuInstance> = (0..STANDS)
-        .map(|i| {
-            let r = mix(i);
-            let big = r % 10 == 0;
-            let mut s = instance(i, if big { tree } else { sprout }, (r % DIMS.0, GROUND, (r >> 9) % DIMS.2));
-            s.id = split_id(u64::from(i) + 1);
-            s.bits |= (r >> 20) & 3;
-            s.wind = [(r % DIMS.0) as f32, if big { 1.0 } else { 0.3 }, (r >> 24) as f32 / 64.0];
-            s.emit = u32::from(r % 20 == 0) * (1 + (r >> 26) % 16);
-            s.site = (r % DIMS.0) | ((r >> 9) % DIMS.2) << 16;
-            if big {
-                s.discs[0] = pack_disc(GROUND as u16 + 4, 512, 3, 9);
-            }
-            s
-        })
-        .collect();
+    let (lib, stands) = bench_stands();
     let gains: Vec<f32> = (0..20).map(|i| 0.5 + 0.03 * i as f32).collect();
     let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 12.0, rain: [0.0; 3] };
     let mut times: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
     let mut core = rig.core();
-    let view = CoreCamera::perspective([256.0, GROUND as f32 + 4.0, 256.0], 20.0, 30.0, 35.0, 160.0).view(SIZE);
+    let view = bench_view();
     let look = CoreLook { life: true, water: false, ..Default::default() };
     for rep in 0..reps {
         let mut feed = LifeFeed::new(gpu, DIMS, true, &lib).unwrap();
@@ -444,13 +488,22 @@ fn life_timestamps() {
         let (ms, draw) = timed(gpu, |e| feed.record_draw(gpu, e, clock, &wind, &gains).unwrap());
         times.entry("slot planes and draw count").or_default().push(ms);
         core.set_life_draw(Some(draw));
-        for _ in 0..3 {
-            let (_, t) = core.render(gpu, &rig.r, &view, look, SIZE).expect("core frame");
-            if let Some(t) = t {
-                times.entry("plant pass 3840x2160 (CoreTimes::plants)").or_default().push(t.plants);
-                times.entry("core frame 3840x2160").or_default().push(t.frame());
+        // RF-SWITCH: the GPU cull on (the app's), then off (every cell on every lap).
+        for (cull, key, frame) in [
+            (true, "plant pass 3840x2160 (CoreTimes::plants)", "core frame 3840x2160"),
+            (false, "plant pass 3840x2160 without the cull", "core frame 3840x2160 without the cull"),
+        ] {
+            core.set_cull_life(cull);
+            for _ in 0..3 {
+                let (_, t) = core.render(gpu, &rig.r, &view, look, SIZE).expect("core frame");
+                if let Some(t) = t {
+                    times.entry(key).or_default().push(t.plants);
+                    times.entry(if cull { "plant visibility pass (of the plant pass)" } else { "plant visibility pass without the cull" }).or_default().push(t.plant_vis);
+                    times.entry(frame).or_default().push(t.frame());
+                }
             }
         }
+        core.set_cull_life(true);
         rig.no_errors();
     }
     for (k, v) in times {
@@ -458,6 +511,176 @@ fn life_timestamps() {
     }
 }
 
+
+const DIMS: (u32, u32, u32) = (512, 256, 512);
+const STANDS: u32 = 149_387;
+const GROUND: u32 = 60;
+const SIZE: (u32, u32) = (3840, 2160);
+
+/// The benches' renderer: World 5's size, plants supersampled 2x, `FEED_LIFE` or not.
+fn bench_params(feed_life: bool) -> VoxelParams {
+    VoxelParams {
+        width: DIMS.0,
+        height: DIMS.1,
+        depth: DIMS.2,
+        s: 8,
+        raster_w: 1024,
+        raster_h: 512,
+        base: 400,
+        plants: Some(PlantMotion { supersample: 2, feed_life, ..PlantMotion::default() }),
+        ..params()
+    }
+}
+
+/// The benches' view: in the forest, at 3840 x 2160.
+fn bench_view() -> CoreView {
+    CoreCamera::perspective([256.0, GROUND as f32 + 4.0, 256.0], 20.0, 30.0, 35.0, 160.0).view(SIZE)
+}
+
+/// The benches' ground (solid below `GROUND`), with `more` writing other texels (cells, sky)
+/// before it is staged and a walk frame uploads it.
+fn bench_ground(rig: &mut Rig, p: &VoxelParams, more: impl FnOnce(&mut [VoxelTexel], &mut [u8])) {
+    let n = (DIMS.0 * DIMS.1 * DIMS.2) as usize;
+    let mut cells = vec![VoxelTexel::default(); n];
+    let mut sky = vec![255u8; n];
+    for z in 0..DIMS.2 {
+        for y in 0..GROUND {
+            for x in 0..DIMS.0 {
+                let i = VoxelStaging::index(DIMS.0, DIMS.1, x, y, z);
+                cells[i] = VoxelTexel::pack(if y + 1 == GROUND { 3 } else { 2 }, 0, 0.0, true, 0.0, 0);
+                sky[i] = 0;
+            }
+        }
+    }
+    more(&mut cells, &mut sky);
+    rig.key += 1;
+    assert!(rig.r.stage([rig.key; SLOW_PLANES], |st| {
+        st.owed.mark_full();
+        write_upload(&cells, DIMS.0, DIMS.1, DIMS.2, st.owed, st.voxels, st.carried);
+        st.roof.fill(0);
+        st.glyphs.fill(0);
+        st.sky.copy_from_slice(&sky);
+        st.canopy.fill(0);
+        st.glow.fill(0);
+    }));
+    drop((cells, sky));
+    rig.r.force_look_for_test(crate::weather::noon(p));
+    rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+}
+
+/// The benches' stands: 149,387 on the ground, 90 % two-cell sprouts and 10 % 29-cell trees
+/// with a canopy disc, 5 % emitting, each swaying, and the shapes they draw.
+fn bench_stands() -> (ShapeLib, Vec<GpuInstance>) {
+    use crate::wgpu_backend::life_feed::pack_disc;
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let sprout = lib.push(&[ShapeCell { offset: [0, 0, 0], tag: 0, material: 1, rank: 0 }, ShapeCell { offset: [0, 1, 0], tag: 0x10, material: 2, rank: 30000 }], 1, None).unwrap();
+    let tree = {
+        let mut v: Vec<ShapeCell> = (0..4).map(|dy| ShapeCell { offset: [0, dy, 0], tag: 0, material: 1, rank: (dy * 10000) as u16 }).collect();
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                v.push(ShapeCell { offset: [dx, 4, dz], tag: 0x10, material: 2, rank: 50000 });
+            }
+        }
+        lib.push(&v, 4, None).unwrap()
+    };
+    let stands = (0..STANDS)
+        .map(|i| {
+            let r = mix(i);
+            let big = r % 10 == 0;
+            let mut s = instance(i, if big { tree } else { sprout }, (r % DIMS.0, GROUND, (r >> 9) % DIMS.2));
+            s.id = split_id(u64::from(i) + 1);
+            s.bits |= (r >> 20) & 3;
+            s.wind = [(r % DIMS.0) as f32, if big { 1.0 } else { 0.3 }, (r >> 24) as f32 / 64.0];
+            s.emit = u32::from(r % 20 == 0) * (1 + (r >> 26) % 16);
+            s.site = (r % DIMS.0) | ((r >> 9) % DIMS.2) << 16;
+            if big {
+                s.discs[0] = pack_disc(GROUND as u16 + 4, 512, 3, 9);
+            }
+            s
+        })
+        .collect();
+    (lib, stands)
+}
+
+fn mix(i: u32) -> u32 {
+    let x = (i ^ 0x5bd1_e995).wrapping_mul(0x9E37_79B1).rotate_left(13);
+    x ^ x >> 15
+}
+
+/// RF-SWITCH: **today's plant pass** (the stamped list, without `FEED_LIFE`) on
+/// [`life_timestamps`]' scene and view, for its old-against-new line: the same stands,
+/// expanded once, stamped into the volume and listed as today's pack lists them, up to
+/// today's cap (`MAX_PLANT_CELLS`, 262,144 of about 700,000 cells: what today's app draws of
+/// a world this size), with PLANT-CULL's blocks. The median of `LIFE_BENCH_REPS` x 3 frames.
+/// Lines start `life-bench:`.
+#[test]
+#[ignore = "a timing bench: run on the timing GPU alone"]
+fn life_timestamps_stamped() {
+    let reps: usize = std::env::var("LIFE_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let p = bench_params(false);
+    let Some(mut rig) = rig_with_params(p.clone()) else { return };
+    let (lib, stands) = bench_stands();
+    let out = {
+        let mut feed = LifeFeed::new(&rig.gpu, DIMS, true, &lib).unwrap();
+        feed.upsert(&stands);
+        let mut encoder = rig.gpu.encoder("stamped bench");
+        feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+        rig.gpu.queue.submit([encoder.finish()]);
+        feed.read(&rig.gpu).unwrap()
+    };
+    let total = out.cells.len();
+    let take = total.min(crate::plants::MAX_PLANT_CELLS);
+    // Each key a style slot (1..=254) in one of a few greens.
+    let slot_of = |key: u32| (key % 254 + 1) as u8;
+    let mut styles = vec![VoxelStyle::default(); 256];
+    for (i, s) in styles.iter_mut().enumerate().skip(1) {
+        let t = (i % 7) as f32 / 7.0;
+        *s = VoxelStyle::new([0.3, 0.2, 0.1], [0.15 + 0.1 * t, 0.45 + 0.2 * t, 0.18], [0.6, 0.3, 0.5]);
+    }
+    let mut list = Vec::with_capacity(take);
+    bench_ground(&mut rig, &p, |cells, _| {
+        for (c, &key) in out.cells.iter().zip(&out.keys).take(take) {
+            let (x, y, z) = (c[0] & 4095, (c[0] >> 12) & 1023, c[0] >> 22);
+            let r6 = (c[3] >> 24) & 63;
+            cells[VoxelStaging::index(DIMS.0, DIMS.1, x, y, z)] =
+                VoxelTexel::pack_glyph(0, (r6 & 7) as u8, (r6 >> 3) as u8, 0.0, true, 1.0, slot_of(key));
+            list.push([c[0], c[1], c[2], c[3] & !(63 << 24)]);
+        }
+    });
+    // A cell's plant index is its slot (the expansion's): the records go by slot.
+    let plants: Vec<crate::plants::PlantRec> =
+        stands.iter().map(|s| crate::plants::PlantRec { x: s.wind[0], amp: s.wind[1], lag: s.wind[2] }).collect();
+    rig.key += 1;
+    assert!(rig.r.stage([rig.key; SLOW_PLANES], |st| {
+        st.styles.copy_from_slice(&styles[..st.styles.len()]);
+        if let Some(l) = st.plants {
+            l.cells = list.clone();
+            l.plants = plants.clone();
+        }
+    }));
+    rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+    println!("life-bench: stamped: {take} of {total} cells listed (today's cap), device {}", rig.gpu.name);
+    let mut core = rig.core();
+    let view = bench_view();
+    let look = CoreLook { life: true, water: false, ..Default::default() };
+    let mut times: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    for _ in 0..reps {
+        for _ in 0..3 {
+            let (_, t) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+            if let Some(t) = t {
+                times.entry("today's plant pass 3840x2160 (stamped, CoreTimes::plants)").or_default().push(t.plants);
+                times.entry("today's plant visibility pass (stamped)").or_default().push(t.plant_vis);
+                times.entry("today's core frame 3840x2160 (stamped)").or_default().push(t.frame());
+            }
+        }
+        rig.no_errors();
+    }
+    let drew = core.life.last_draws;
+    println!("life-bench: stamped draws: {} cells, {} laps, {} instances drawn", drew.plant_cells, drew.plant_laps, drew.plant_instances);
+    for (k, v) in times {
+        println!("life-bench: {k}: {:.3} ms (median of {})", median(v.clone()), v.len());
+    }
+}
 
 // Independent plant-pass checks use geometric ownership and paired frames, without a
 // golden screenshot or an expectation copied from the current renderer's colours.

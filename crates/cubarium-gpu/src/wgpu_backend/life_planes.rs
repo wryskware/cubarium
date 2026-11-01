@@ -196,6 +196,18 @@ struct GlowTerrainParams {
     solid: [u32; 8],
 }
 
+/// `canopy_build.wgsl`'s `CrownMask`: the terrain lane's height and width and its solid
+/// codes, `on` when a lane is bound.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct CrownMask {
+    on: u32,
+    w: u32,
+    h: u32,
+    _pad: u32,
+    solid: [u32; 8],
+}
+
 /// The planes' state, inside [`LifeFeed`].
 pub(super) struct Planes {
     dims: (u32, u32, u32),
@@ -220,6 +232,10 @@ pub(super) struct Planes {
     glow_work: wgpu::Buffer,
     glow_terrain: wgpu::Buffer,
     terrain_pending: Option<Vec<u32>>,
+    /// RF-SWITCH: the terrain lane and its solid codes, from the last
+    /// [`LifeFeed::record_glow_terrain`]: crown counts skip cells inside solid terrain.
+    lane: Option<(wgpu::Buffer, [u32; 8])>,
+    crown_mask: wgpu::Buffer,
     glow_out: wgpu::Buffer,
     glow_args: wgpu::Buffer,
     marks: Vec<[u32; 4]>,
@@ -284,6 +300,8 @@ impl Planes {
             glow_work: storage(gpu, "glow work", u64::from(8 * n + 1) * 4, none),
             glow_terrain: storage(gpu, "glow terrain", u64::from(n.max(1)) * 4, wgpu::BufferUsages::COPY_DST),
             terrain_pending: None,
+            lane: None,
+            crown_mask: uniform(gpu, "crown mask", std::mem::size_of::<CrownMask>() as u64),
             glow_out: storage(gpu, "glow volume", u64::from(n.max(1)) * 4, none),
             glow_args: storage(gpu, "glow dispatch", 16, wgpu::BufferUsages::INDIRECT),
             marks: Vec::new(),
@@ -374,6 +392,9 @@ impl LifeFeed {
         let params = GlowTerrainParams { w, h, d, gw: g.0, gh: g.1, gd: g.2, cell: GLOW_CELL, _pad: 0, solid };
         let buf = filled(gpu, "glow terrain params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM)?;
         self.planes.terrain_pending = None;
+        // The crown counts follow the lane too.
+        self.planes.lane = Some((terrain.clone(), solid));
+        self.planes.bytes_stale = true;
         let pl = &self.planes;
         let group = bind(gpu, &pl.pipes.glow_terrain, "glow terrain", &[(0, &buf), (1, terrain), (2, &pl.glow_terrain)]);
         let mut cp = pass(encoder, "glow terrain");
@@ -558,8 +579,14 @@ impl LifeFeed {
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
+        let mask = match &pl.lane {
+            Some((_, solid)) => CrownMask { on: 1, w: self.dims.0, h: self.dims.1, _pad: 0, solid: *solid },
+            None => CrownMask::default(),
+        };
+        staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
         staging.record(gpu, encoder)?;
         encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
+        let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
         let crowns = bind(
             gpu,
@@ -571,6 +598,8 @@ impl LifeFeed {
                 (6, &self.bin_cells),
                 (7, &self.cells),
                 (8, &self.offsets),
+                (9, &pl.crown_mask),
+                (10, lane),
             ],
         );
         let bytes = bind(

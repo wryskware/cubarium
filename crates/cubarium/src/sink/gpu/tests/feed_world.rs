@@ -75,6 +75,8 @@ fn assert_slots(sink: &VoxelGpuSink<Offscreen>, image: &FeedImage, what: &str) {
     let f = feed(sink);
     for (&slot, r) in &image.instances {
         assert_eq!(f.stand_of_slot(slot), Some(r.stand_id()), "{what}: slot {slot}");
+        // The fine pass's way back: a live stand's slot.
+        assert_eq!(f.slot_of_stand(r.stand_id()), Some(slot), "{what}: stand {} holds slot {slot}", r.stand_id());
     }
     let top = image.instances.keys().max().map_or(0, |m| m + 64);
     for slot in (0..top).filter(|s| !image.instances.contains_key(s)) {

@@ -22,7 +22,7 @@ use super::super::voxel::VoxelRenderer;
 use super::CoreView;
 use crate::figures;
 use crate::plants;
-use crate::wgpu_backend::life_feed::LifeDraw;
+use crate::wgpu_backend::life_feed::{LifeCull, LifeDraw};
 
 /// Samples a pixel of the animals' layers.
 pub const FIG_SAMPLES: u32 = 4;
@@ -264,6 +264,8 @@ fn plant_data_entries(feed_life: bool, stages: wgpu::ShaderStages) -> Vec<wgpu::
     let mut out: Vec<_> = (0..storage).map(|b| entry(b, read)).collect();
     if feed_life {
         out.push(entry(6, wgpu::BufferBindingType::Uniform));
+        // RF-SWITCH: the cull's list (`LifeCull`).
+        out.push(entry(7, read));
     }
     out
 }
@@ -652,6 +654,10 @@ pub(super) struct Life {
     pub(super) life_draw: Option<LifeDraw>,
     /// Its group 1 (render passes, compute passes), kept while it binds the same buffers.
     life_groups: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup, wgpu::BindGroup)>,
+    /// RF-SWITCH: the cull of its cells on the GPU (made on first use), and whether it runs
+    /// (on by default; off draws every cell on every lap, a bench's and a test's switch).
+    life_cull: Option<LifeCull>,
+    pub(super) cull_life: bool,
 }
 
 /// FAR-512: voxels past a figure tile's sphere its cells may still be drawn (the pose's settle
@@ -1047,6 +1053,8 @@ impl Life {
             full_layer_b: false,
             full_layer_a: false,
             life_draw: None,
+            life_cull: None,
+            cull_life: true,
             life_groups: None,
         })
     }
@@ -1058,7 +1066,7 @@ impl Life {
 
     /// The plant pass's group 1 for `ld` (render, compute), made again when its buffers
     /// changed (an expansion that grew them).
-    fn feed_groups(&mut self, gpu: &Gpu, ld: &LifeDraw) -> Option<(wgpu::BindGroup, wgpu::BindGroup)> {
+    fn feed_groups(&mut self, gpu: &Gpu, ld: &LifeDraw, cull: &wgpu::Buffer) -> Option<(wgpu::BindGroup, wgpu::BindGroup)> {
         let bufs = vec![
             ld.out.cells.clone(),
             ld.slots.clone(),
@@ -1067,6 +1075,7 @@ impl Life {
             ld.out.rows.clone(),
             ld.out.row_of.clone(),
             ld.params.clone(),
+            cull.clone(),
         ];
         if let Some((k, a, b)) = &self.life_groups
             && *k == bufs
@@ -1487,10 +1496,25 @@ impl Life {
         gpu.queue.write_buffer(&self.life_buffer, LIFE_BYTES - 16, &lod);
         let (frame, _, plant_pass) = renderer.life_inputs();
         // RF-LIFE: under FEED_LIFE the plant pass draws the GPU expansion, nothing without one.
-        let feed = if self.feeds_life() {
-            self.life_draw.clone().and_then(|ld| self.feed_groups(gpu, &ld).map(|g| (g, ld)))
-        } else {
-            None
+        // RF-SWITCH: culled first on the GPU, each lap's cells that can be in view.
+        let plant_laps = life_laps(view, self.world_size, self.wrap_z, 8.0 + 2.0 * self.cord_reach);
+        let mut culled = None;
+        let feed = match self.life_draw.clone().filter(|_| self.feeds_life()) {
+            Some(ld) => {
+                let cull = self.life_cull.get_or_insert_with(|| LifeCull::new(gpu));
+                if self.cull_life && ld.out.slots > 0 {
+                    let (wf, df) = (w as f32, d as f32);
+                    let wrap_z = self.wrap_z;
+                    let offsets: Vec<[f32; 3]> = plant_laps
+                        .iter()
+                        .map(|&(lap, lap_z)| [lap as f32 * wf, 0.0, if wrap_z { lap_z as f32 * df } else { 0.0 }])
+                        .collect();
+                    culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach).ok().flatten();
+                }
+                let list = cull.list().clone();
+                self.feed_groups(gpu, &ld, &list).map(|g| (g, ld))
+            }
+            None => None,
         };
         let fine = self.fine.take().filter(|f| f.draws_any());
         let packed = figures::pack_core(frame, self.s);
@@ -1509,8 +1533,8 @@ impl Life {
         let mut occluded = false;
         if let (Some(pl), Some(((data, compute), ld))) = (&self.plant, &feed) {
             // RF-LIFE: every cell the expansion wrote, its count on the GPU (`LifeDraw::args`),
-            // on each lap the view sees.
-            let laps = life_laps(view, self.world_size, self.wrap_z, 8.0 + 2.0 * self.cord_reach);
+            // on each lap the view sees; RF-SWITCH: each lap's culled list where the cull ran.
+            let laps = &plant_laps;
             let wrap_z = self.wrap_z;
             let push = |(lap, lap_z): (i32, i32)| PlantPush {
                 geom: [self.s as i32, self.rise as i32, self.base, w as i32],
@@ -1536,9 +1560,20 @@ impl Life {
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, data, &[]);
                 pass.set_bind_group(2, &self.cam_group, &[]);
-                for &lap in &laps {
-                    pass.set_immediates(0, bytemuck::bytes_of(&push(lap)));
-                    pass.draw_indirect(&ld.args, 0);
+                for (j, &lap) in laps.iter().enumerate() {
+                    let mut p = push(lap);
+                    match &culled {
+                        Some(c) => {
+                            p.k[0] = j as i32;
+                            pass.set_immediates(0, bytemuck::bytes_of(&p));
+                            pass.draw_indirect(&c.args, 16 * j as u64);
+                        }
+                        None => {
+                            p.k[0] = -1;
+                            pass.set_immediates(0, bytemuck::bytes_of(&p));
+                            pass.draw_indirect(&ld.args, 0);
+                        }
+                    }
                 }
             }
             mark(encoder, 2);

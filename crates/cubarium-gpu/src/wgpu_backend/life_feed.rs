@@ -1847,6 +1847,9 @@ pub fn read_words(gpu: &Gpu, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u32
 mod planes;
 #[path = "life_draw.rs"]
 mod draw;
+#[path = "life_cull.rs"]
+mod cull;
+pub use cull::{CULL_LAPS, CULL_MARGIN, Culled, LifeCull};
 pub use draw::{LifeDraw, LifeWind};
 pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 

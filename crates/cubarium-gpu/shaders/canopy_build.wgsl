@@ -285,6 +285,27 @@ fn crownPart(e: vec4<u32>) -> bool {
     return part == 2u || part == 3u;
 }
 
+// RF-SWITCH: RF-WORLD's terrain lane (`world_feed::terrain_word`s, x fastest, then y, then z)
+// and one bit a solid `Material` code: a crown cell inside solid terrain is not counted, as
+// `count_crowns` (which never sees it) does not. `on == 0`: no lane bound, every cell counts.
+struct CrownMask {
+    on: u32,
+    w: u32,
+    h: u32,
+    _pad: u32,
+    solid: array<vec4<u32>, 2>,
+}
+@group(0) @binding(9) var<uniform> crownMask: CrownMask;
+@group(0) @binding(10) var<storage, read> lane: array<u32>;
+
+fn insideSolid(c: vec3<u32>) -> bool {
+    if (crownMask.on == 0u) {
+        return false;
+    }
+    let code = lane[(c.z * crownMask.h + c.y) * crownMask.w + c.x] & 0xFFu;
+    return ((crownMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) != 0u;
+}
+
 @compute @workgroup_size(64)
 fn canopy_crowns(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let b = index(id, groups);
@@ -296,6 +317,9 @@ fn canopy_crowns(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_work
         return;
     }
     let c = xyzOf(e.z);
+    if (insideSolid(c)) {
+        return;
+    }
     atomicAdd(&canopy[8u * q.cols + c.z * q.width + c.x], 1u);
 }
 

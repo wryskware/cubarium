@@ -30,6 +30,17 @@ struct LifeDrawParams {
 }
 @group(1) @binding(6) var<uniform> lifeDraw: LifeDrawParams;
 
+// RF-SWITCH: the cull's list (`life_feed::LifeCull`): a head of one first place a lap, then
+// the cells each lap draws, in order. The visibility pass draws lap `k.x` through it, or
+// every cell where `k.x` is negative (no cull).
+@group(1) @binding(7) var<storage, read> lifeCull: array<u32>;
+
+// The cell the visibility pass's instance `i` draws.
+fn lifeCellOf(i: u32) -> u32 {
+    if (pc.k.x < 0) { return i; }
+    return lifeCull[lifeCull[u32(pc.k.x)] + i];
+}
+
 // Cell `i`'s voxel: its part and glyph from the expansion, its plant byte from the volume
 // (every nibble lit where the volume holds no plant there); false inside solid terrain.
 fn lifeVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {

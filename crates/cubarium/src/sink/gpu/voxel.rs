@@ -950,7 +950,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             None => self.packer.fine_animals.iter().map(|&(id, _)| (id, None)).collect(),
         };
         let plants = self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default();
-        let plants: Vec<_> = plants.into_iter().filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand)).map(|s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect();
+        // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
+        // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
+        let by_slot = self.feed_world.as_ref().filter(|_| self.core.as_ref().is_some_and(|(c, _)| c.feeds_life()));
+        let plants: Vec<_> = plants
+            .into_iter()
+            .filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand))
+            .filter_map(|mut s| {
+                if let Some(f) = by_slot {
+                    s.plant = f.slot_of_stand(s.stand)?;
+                }
+                Some((s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 }))
+            })
+            .collect();
         let instances = crate::voxel::fine::instances(&self.fine_config, &animals, &plants, self.fine_exponent);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {

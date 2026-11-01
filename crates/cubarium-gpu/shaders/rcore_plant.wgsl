@@ -114,7 +114,7 @@ fn plantFaceV(n: vec3<i32>) -> vec3<f32> {
 @vertex
 fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_index) vertexIndex: u32) -> PlantV {
     setWorld();
-    let inst = i32(instanceIndex);
+    let inst = i32(lifeCellOf(instanceIndex));
     let vertex = i32(vertexIndex);
     if (u32(inst) >= arrayLength(&cells)) { return plantCull(); }
     let c = cells[inst];

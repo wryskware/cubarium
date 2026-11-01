@@ -2144,6 +2144,13 @@ impl RenderCore {
         self.life.life_draw = draw;
     }
 
+    /// **RF-SWITCH**: whether the plant pass culls the expansion's cells on the GPU before it
+    /// draws them ([`super::life_feed::LifeCull`]; on by default). Off draws every cell on
+    /// every lap: the bench's and the tests' comparison.
+    pub fn set_cull_life(&mut self, on: bool) {
+        self.life.cull_life = on;
+    }
+
     /// Whether the plant pass draws the GPU expansion (`FEED_LIFE`).
     pub fn feeds_life(&self) -> bool {
         self.life.feeds_life()

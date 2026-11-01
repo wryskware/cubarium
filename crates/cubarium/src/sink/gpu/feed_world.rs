@@ -119,6 +119,8 @@ pub(super) struct FeedWorld {
     /// Slots holding a record (a whole instance list clears them), and each one's stand: the
     /// slot table picks name stands by (RF-SWITCH 3), as of the versions applied.
     live: FxHashMap<u32, u64>,
+    /// Its reverse: each live stand's slot (the fine pass names a plant's tips by it).
+    by_stand: FxHashMap<u64, u32>,
     /// The epoch of the records applied: the life clock is the frame clock less it.
     epoch: f64,
     /// The mark style table (the encoder's palette), its candle curves, and its key.
@@ -204,6 +206,7 @@ impl FeedWorld {
             pending: VecDeque::new(),
             load: None,
             live: FxHashMap::default(),
+            by_stand: FxHashMap::default(),
             epoch: 0.0,
             styles: vec![VoxelStyle::default(); MAX_STYLES],
             curves: [0; MAX_STYLES],
@@ -243,6 +246,12 @@ impl FeedWorld {
     /// applied (what the frames since show).
     pub(super) fn stand_of_slot(&self, slot: u32) -> Option<u64> {
         self.live.get(&slot).copied()
+    }
+
+    /// **A stand's slot** in the versions applied: what the plant pass's per-slot planes (the
+    /// tips the fine pass reads) index it by.
+    pub(super) fn slot_of_stand(&self, stand: u64) -> Option<u32> {
+        self.by_stand.get(&stand).copied()
     }
 
     /// What the plant pass drew in the last frame (a render core made since draws it).
@@ -461,13 +470,27 @@ impl FeedWorld {
                 let mut all: Vec<u32> = self.live.drain().map(|(slot, _)| slot).collect();
                 all.sort_unstable();
                 self.life.remove(&all);
+                self.by_stand.clear();
             }
             self.life.colour_rows(&v.rows);
             self.life.upsert(&v.upserts);
-            self.live.extend(v.upserts.iter().map(|r| (r.slot, r.stand_id())));
+            for r in &v.upserts {
+                let stand = r.stand_id();
+                if let Some(old) = self.live.insert(r.slot, stand)
+                    && old != stand
+                    && self.by_stand.get(&old) == Some(&r.slot)
+                {
+                    self.by_stand.remove(&old);
+                }
+                self.by_stand.insert(stand, r.slot);
+            }
             self.life.remove(&v.removes);
             for s in &v.removes {
-                self.live.remove(s);
+                if let Some(stand) = self.live.remove(s)
+                    && self.by_stand.get(&stand) == Some(s)
+                {
+                    self.by_stand.remove(&stand);
+                }
             }
             self.terrain.merge(v.boxes);
             self.epoch = v.epoch;

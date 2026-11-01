@@ -680,6 +680,55 @@ fn every_life_cell_names_its_rows_role_slot() {
     }
 }
 
+/// RF-SWITCH: **crown counts ignore crown cells inside solid terrain** (the CPU's
+/// `count_crowns` never sees them). The tree's two 9x9 crowns stand at y 5 and 6; the terrain
+/// lane makes y 5 solid in the columns x 16..=19 only. Against the same counts with no lane
+/// bound, exactly those columns lose one crown cell, every other column keeps its count.
+#[test]
+fn crown_counts_ignore_crown_cells_inside_solid_terrain() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let (w, h, d) = DIMS;
+    let counts = |lane: Option<&wgpu::Buffer>| {
+        let mut f = feed(&gpu, &lib, timing());
+        f.upsert(&[record(a, [1.0, 1.0], 0)]);
+        let mut encoder = gpu.encoder("crown mask test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        if let Some(lane) = lane {
+            let mut solid = [0u32; 8];
+            solid[0] = 1 << 1;
+            f.record_glow_terrain(&gpu, &mut encoder, lane, solid).unwrap();
+        }
+        let canopy = f.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
+        f.record_plant_bytes(&gpu, &mut encoder).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        let cols = (w * d) as usize;
+        read_words(&gpu, &canopy.buffer, 9 * cols as u64 * 4).unwrap()[8 * cols..].to_vec()
+    };
+    // Code 1 (solid) at y 5 under x 16..=19, code 0 (air) everywhere else.
+    let mut words = vec![0u32; (w * h * d) as usize];
+    for z in 0..d {
+        for x in 16..=19 {
+            words[((z * h + 5) * w + x) as usize] = 1;
+        }
+    }
+    let lane = filled(&gpu, "crown mask lane", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE).unwrap();
+    let (open_counts, masked) = (counts(None), counts(Some(&lane)));
+    let col = |x: u32, z: u32| (z * w + x) as usize;
+    let (ax, az) = (ANCHOR.0, ANCHOR.2);
+    assert_eq!(open_counts[col(ax, az)], 2, "fixture: two crown layers over the trunk");
+    for z in 0..d {
+        for x in 0..w {
+            let lost = open_counts[col(x, z)] - masked[col(x, z)];
+            let crowned = open_counts[col(x, z)] > 0;
+            let want = u32::from(crowned && (16..=19).contains(&x));
+            assert_eq!(lost, want, "column ({x}, {z})");
+        }
+    }
+}
+
 /// Each cell's size on screen at `t` (`plants::cell_scale`), 0 for a cell not drawn.
 fn sizes_at(out: &LifeRead, slot: u32, t: f32, grow: f32) -> BTreeMap<(u32, u32, u32), f32> {
     cells(out, slot)
