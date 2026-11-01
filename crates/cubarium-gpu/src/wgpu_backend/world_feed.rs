@@ -14,8 +14,18 @@
 //! record stores the whole word, and each record ORs its brick's dirty bit. Loads and
 //! resyncs write whole slices instead ([`WorldFeed::upload_whole`]).
 //!
+//! [`WorldFeed::record_compose`] then rebuilds the volume's texels of the dirty bricks from the
+//! lanes and the [`LifeBins`] (§4.2), and [`WorldFeed::record_scrub`] recomposes a few bricks a
+//! frame against the volume to heal any brick a dirty mark missed (§4.3): `world_feed/compose.rs`.
+//!
 //! Nothing in the app calls this yet: RF-SWITCH wires it.
 #![forbid(unsafe_code)]
+
+mod compose;
+mod life_bins;
+
+pub use compose::{COMPOSE_BUDGET, ComposeStats, FeedCounters, SCRUB, VOLUME_USAGE};
+pub use life_bins::{LifeBins, LifeCell};
 
 use std::time::Duration;
 
@@ -128,7 +138,9 @@ pub struct WorldFeed {
     materials: Vec<FeedMaterial>,
     terrain: wgpu::Buffer,
     marks: wgpu::Buffer,
-    /// One bit a brick of [`BRICK`]³, in `brick_of` order, u32 words.
+    /// Two sets of one bit a brick of [`BRICK`]³, in `brick_of` order, u32 words: every dirty
+    /// brick, then (from word [`Self::dirty_words`]) the bricks a lane record touched, which
+    /// the compose takes first.
     dirty: wgpu::Buffer,
     /// The records of one batch, or one whole byte slice. Grows to the largest seen.
     list: wgpu::Buffer,
@@ -140,6 +152,7 @@ pub struct WorldFeed {
     mark_bricks: wgpu::ComputePipeline,
     staged: Vec<Batch>,
     max_groups: u32,
+    composer: compose::Composer,
 }
 
 fn storage(gpu: &Gpu, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -171,7 +184,7 @@ impl WorldFeed {
             let copy_src = wgpu::BufferUsages::COPY_SRC;
             let terrain = storage(gpu, "feed terrain lane", lane, copy_src);
             let marks = storage(gpu, "feed mark lane", lane, copy_src);
-            let dirty = storage(gpu, "feed dirty bricks", bricks.div_ceil(32) * 4, copy_src);
+            let dirty = storage(gpu, "feed dirty bricks", bricks.div_ceil(32) * 8, copy_src);
             let list = storage(gpu, "feed list", 64 * 1024, wgpu::BufferUsages::empty());
             let params = gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("feed params"),
@@ -217,6 +230,7 @@ impl WorldFeed {
                 })
             };
             let group = Self::bind(gpu, &layout, &params, &list, &terrain, &marks, &dirty);
+            let composer = compose::Composer::new(gpu, materials, bricks)?;
             Ok(WorldFeed {
                 dims,
                 wrap_z,
@@ -233,6 +247,7 @@ impl WorldFeed {
                 group,
                 staged: Vec::new(),
                 max_groups: limits.max_compute_workgroups_per_dimension,
+                composer,
             })
         })
     }
@@ -274,13 +289,26 @@ impl WorldFeed {
         &self.marks
     }
     /// The dirty-brick bits: one a brick, `brick_of` order, u32 words (§5.3: RF-LIFE ORs into
-    /// it; the compose takes them).
+    /// words `0..dirty_words()`; the compose takes them). Words from [`Self::dirty_words`] on
+    /// are the scatter's own second set (bricks a lane record touched), which only RF-WORLD
+    /// writes.
     pub fn dirty(&self) -> &wgpu::Buffer {
         &self.dirty
     }
     /// Batches staged and not yet recorded.
     pub fn staged(&self) -> usize {
         self.staged.len()
+    }
+
+    /// Words of one dirty set: `bricks.div_ceil(32)`.
+    pub fn dirty_words(&self) -> u32 {
+        self.bricks().div_ceil(32)
+    }
+
+    /// Bricks of [`BRICK`]³ in the world (the last along each axis may be partial).
+    pub fn bricks(&self) -> u32 {
+        let (bw, bh, bd) = brick_dims(self.dims.0, self.dims.1, self.dims.2);
+        bw * bh * bd
     }
 
     fn cells(&self) -> u32 {
@@ -292,6 +320,7 @@ impl WorldFeed {
         let (bw, bh, _) = brick_dims(w, h, d);
         let mut p = [0u32; 16];
         p[..5].copy_from_slice(&[w, h, d, bw, bh]);
+        p[13] = self.dirty_words();
         p
     }
 
@@ -490,11 +519,14 @@ impl WorldFeed {
     /// The dirty-brick bits, read back (tests and tools; it waits on the GPU).
     #[doc(hidden)]
     pub fn read_dirty(&self, gpu: &Gpu) -> Result<Vec<u32>> {
-        let (bw, bh, bd) = brick_dims(self.dims.0, self.dims.1, self.dims.2);
-        self.read_u32(gpu, &self.dirty, u64::from(bw * bh * bd).div_ceil(32))
+        self.read_u32(gpu, &self.dirty, u64::from(self.dirty_words()))
     }
 }
 
 #[cfg(test)]
 #[path = "world_feed_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "world_feed_compose_tests.rs"]
+mod compose_tests;

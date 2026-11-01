@@ -34,7 +34,9 @@ struct Params {
     a0: u32,
     a1: u32,
     a2: u32,
-    _p0: u32,
+    // Words of one dirty set. `scatter` also ORs a record's brick into the second set (from
+    // this word): the bricks a lane record touched, which the compose takes first.
+    dirty_words: u32,
     _p1: u32,
     _p2: u32,
 }
@@ -66,6 +68,7 @@ fn brick_of(cell: u32) -> u32 {
 fn set_dirty(cell: u32) {
     let b = brick_of(cell);
     atomicOr(&dirty[b >> 5u], 1u << (b & 31u));
+    atomicOr(&dirty[P.dirty_words + (b >> 5u)], 1u << (b & 31u));
 }
 
 fn write_byte(cell: u32, shift: u32, v: u32) {
