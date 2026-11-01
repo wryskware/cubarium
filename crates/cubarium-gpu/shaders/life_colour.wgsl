@@ -10,7 +10,8 @@
 //   GLYPH_EMIT_BIT`, the texel's `r`): set while its row, or the row it fades from, emits,
 //   so a cell ramping out keeps its emitting texels to fade on (GLOW-EASE's hold);
 // - `glow_sources`: each emitting cell's eased emission × its candle curve's gain × the
-//   glow gain × its grow-in size, added into its glow cell (`glow_build.wgsl` spreads it).
+//   glow gain × its size as drawn (a claim loser's goes with it), added into its glow cell
+//   (`glow_build.wgsl` spreads it); none from a cell inside solid terrain.
 
 struct ColourParams {
     now: f32,
@@ -52,6 +53,18 @@ struct ColourParams {
 // `glow_build.wgsl`'s work buffer: per glow cell its sources' light (r, g, b fixed point)
 // and a flag, then the light, then the source list, its count and dispatch.
 @group(0) @binding(10) var<storage, read_write> glowWork: array<atomic<u32>>;
+// RF-GLOW: RF-WORLD's terrain lane and its solid codes (`canopy_build.wgsl`'s `CrownMask`, the
+// same buffers): the CPU stamp holds no cell inside solid terrain, so a cell there emits
+// nothing. `on == 0`: no lane bound, nothing is solid.
+struct GlowMask {
+    on: u32,
+    w: u32,
+    h: u32,
+    _pad: u32,
+    solid: array<vec4<u32>, 2>,
+}
+@group(0) @binding(13) var<uniform> glowMask: GlowMask;
+@group(0) @binding(14) var<storage, read> glowLane: array<u32>;
 
 // `glow_build.wgsl`'s fixed point.
 const GLOW_SCALE: f32 = 65536.0;
@@ -126,11 +139,10 @@ fn emissive(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
 const PLANT_ROLES: u32 = 5u;
 const PLANT_ROLE_BASE: u32 = 251u;
 
-// `plants::cell_scale`: a cell's grow-in size at `t` (1 for a settled cell).
+// `plants::cell_scale`: a cell's grow-in size at `t`, as the plant pass draws it
+// (`life_cull.wgsl`'s `cullScale`): 1 for a settled cell, and 0 for a leaving one whose time
+// is `SETTLED_TIME`, a voxel's claim loser under a settled winner (`claim_voxels`: gone).
 fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
-    if (time == SETTLED_TIME) {
-        return 1.0;
-    }
     let since = t - time;
     var r = 0.0;
     if (cp.grow > 0.0) {
@@ -159,6 +171,13 @@ fn glow_sources(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     let e = cellRow(i, cp.now).emit.xyz;
     if (max(e.x, max(e.y, e.z)) <= 0.0) {
         return;
+    }
+    if (glowMask.on != 0u) {
+        let at = ((c.x >> 22u) * glowMask.h + ((c.x >> 12u) & 1023u)) * glowMask.w + (c.x & 4095u);
+        let code = glowLane[at] & 0xFFu;
+        if (((glowMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) != 0u) {
+            return;
+        }
     }
     let slot = c.y & 0x7FFFFu;
     let curve = instances[slot * 8u + 5u].w & 0xFFu;

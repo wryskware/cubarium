@@ -722,7 +722,8 @@ impl LifeFeed {
 
     /// **The glow volume** at frame-clock `clock` (`glow_build.wgsl`): every plant cell's
     /// emission as it shows then (its fade eased, times its candle curve's gain from
-    /// `gains`, index 0 steady, times its grow-in size) and the [`LifeFeed::mark_emitters`],
+    /// `gains`, index 0 steady, times its size as the plant pass draws it, so a voxel's claim
+    /// loser adds nothing; none inside solid terrain) and the [`LifeFeed::mark_emitters`],
     /// spread by [`LifeFeed::set_glow`]'s rule through [`LifeFeed::set_glow_terrain`]'s air.
     /// Returns the volume, one RGBA8 word per glow cell in the plane's order.
     pub fn record_glow(
@@ -752,9 +753,15 @@ impl LifeFeed {
             gain: pl.glow.gain,
             ..GlowUniform::default()
         };
+        // RF-GLOW: no source inside solid terrain (the crown counts' mask and lane).
+        let mask = match &pl.lane {
+            Some((_, solid)) => CrownMask { on: 1, w: self.dims.0, h: self.dims.1, _pad: 0, solid: *solid },
+            None => CrownMask::default(),
+        };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
         staging.put(bytemuck::bytes_of(&glow), &pl.glow_uniform);
+        staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
         if let Some(t) = pl.terrain_pending.take() {
             let words = t.len().min(n as usize);
             staging.put(bytemuck::cast_slice(&t[..words]), &pl.glow_terrain);
@@ -781,6 +788,8 @@ impl LifeFeed {
                 (6, &self.colours.rows_buf),
                 (8, &self.offsets),
                 (10, &pl.glow_work),
+                (13, &pl.crown_mask),
+                (14, pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0)),
             ],
         );
         let glow_marks = bind(
@@ -988,6 +997,31 @@ impl LifeFeed {
         let g = self.planes.glow_grid;
         let n = u64::from(g.0 * g.1 * g.2);
         Ok(bytemuck::cast_slice(&read_words(gpu, &self.planes.glow_out, n * 4)?).to_vec())
+    }
+
+    /// The glow's sources as the last [`LifeFeed::record_glow`] added them (diagnostics; waits
+    /// for the device): per glow cell, the light its emitters put there before the spread
+    /// (plants and [`LifeFeed::mark_emitters`] alike, times the glow gain), in linear light.
+    pub fn read_glow_sources(&self, gpu: &Gpu) -> Result<Vec<[f32; 3]>> {
+        let g = self.planes.glow_grid;
+        let n = u64::from(g.0 * g.1 * g.2);
+        let w = read_words(gpu, &self.planes.glow_work, n * 16)?;
+        Ok(w.chunks_exact(4).map(|c| [0, 1, 2].map(|k| c[k] as f32 / 65536.0)).collect())
+    }
+
+    /// The glow's gain, its grid, and the [`LifeFeed::mark_emitters`] it holds, each a voxel
+    /// and its colour (diagnostics).
+    pub fn glow_marks(&self) -> (f32, (u32, u32, u32), Vec<([u32; 3], [f32; 3])>) {
+        let marks = self
+            .planes
+            .marks
+            .iter()
+            .map(|m| {
+                let v = m[0];
+                ([v & 4095, (v >> 12) & 1023, v >> 22], [1, 2, 3].map(|k| f32::from_bits(m[k])))
+            })
+            .collect();
+        (self.planes.glow.gain, self.planes.glow_grid, marks)
     }
 
     /// The first `cap` entries of the emitter table.

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::plants::{cell_scale, unpack_cell};
+use crate::voxel::GLOW_CELL;
 
 fn open() -> Option<Gpu> {
     match Gpu::open() {
@@ -172,4 +173,98 @@ fn a_stand_arriving_over_another_never_leaves_a_voxel_empty() {
     // The old bush's voxels nobody else claims stay as they were.
     let own = late.iter().filter(|(_, v)| v.len() == 1 && v[0].0 == 8).count();
     assert!(own > 0 && late.iter().filter(|(_, v)| v.len() == 1 && v[0].0 == 8).all(|(_, v)| v[0].1 == 1.0));
+}
+
+/// RF-GLOW: the glow's sources per glow cell after one record of every emitting bush (all
+/// rows emit `EMIT`, gain 1), with the terrain `lane` (one bit a code in `solid`) if given.
+fn glow_sources(gpu: &Gpu, feed: &mut LifeFeed, lane: Option<(&wgpu::Buffer, [u32; 8])>) -> Vec<[f32; 3]> {
+    let out = expand(gpu, feed);
+    let mut keys = out.keys.clone();
+    keys.sort_unstable();
+    keys.dedup();
+    let rows: Vec<_> = keys.iter().map(|&k| (k, crate::voxel::VoxelStyle { emit: EMIT, ..Default::default() })).collect();
+    feed.colour_rows(&rows);
+    feed.set_glow(GlowParams { gain: 1.0, reach: 1 });
+    feed.set_glow_terrain(&glow_terrain_counts(DIMS, |_, _, _| false));
+    let mut encoder = gpu.encoder("glow sources test");
+    feed.record_expand(gpu, &mut encoder, None).unwrap();
+    if let Some((lane, solid)) = lane {
+        feed.record_glow_terrain(gpu, &mut encoder, lane, solid).unwrap();
+    }
+    feed.record_plant_bytes(gpu, &mut encoder).unwrap();
+    feed.record_glow(gpu, &mut encoder, 100.0, &[1.0; 20]).unwrap();
+    gpu.queue.submit([encoder.finish()]);
+    assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+    feed.read_glow_sources(gpu).unwrap()
+}
+
+const EMIT: [f32; 4] = [0.5, 0.2, 0.05, 0.0];
+
+/// Each glow cell's sources when every voxel in `voxels` emits [`EMIT`] once.
+fn one_a_voxel(voxels: &[[u32; 3]]) -> Vec<[f32; 3]> {
+    let g = (DIMS.0.div_ceil(GLOW_CELL), DIMS.1.div_ceil(GLOW_CELL), DIMS.2.div_ceil(GLOW_CELL));
+    let mut want = vec![[0.0f32; 3]; (g.0 * g.1 * g.2) as usize];
+    for v in voxels {
+        let c = ((v[2] / GLOW_CELL * g.1 + v[1] / GLOW_CELL) * g.0 + v[0] / GLOW_CELL) as usize;
+        for k in 0..3 {
+            want[c][k] += EMIT[k];
+        }
+    }
+    want
+}
+
+/// A bush's voxels at `anchor`: trunk (x, y..y+2, z), crown y+2 over x±2, z±2.
+fn bush_voxels((x, y, z): (u32, u32, u32), crown: bool) -> Vec<[u32; 3]> {
+    let mut v = vec![[x, y, z], [x, y + 1, z]];
+    if crown {
+        for dx in 0..5 {
+            for dz in 0..5 {
+                v.push([x + dx - 2, y + 2, z + dz - 2]);
+            }
+        }
+    }
+    v
+}
+
+fn assert_sources(got: &[[f32; 3]], want: &[[f32; 3]]) {
+    assert_eq!(got.len(), want.len());
+    for (c, (a, b)) in got.iter().zip(want).enumerate() {
+        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-3), "glow cell {c}: sources {a:?}, one a voxel {b:?}");
+    }
+}
+
+/// RF-GLOW: **a voxel's claim emits once.** Two settled emitting bushes on one anchor share
+/// every voxel; the glow's sources are one emitter a voxel, as the CPU stamp's one owner a
+/// voxel gives them, not two (the loser drawn at size 0 put its light in as well).
+#[test]
+fn overlapping_emitting_stands_light_the_glow_once_a_voxel() {
+    let Some(gpu) = open() else { return };
+    let (mut feed, bush, _) = setup(&gpu);
+    feed.upsert(&[stand(3, bush, (20, 2, 20), (5, 0, 5), 0), stand(7, bush, (20, 2, 20), (6, 0, 5), 0)]);
+    let got = glow_sources(&gpu, &mut feed, None);
+    assert_sources(&got, &one_a_voxel(&bush_voxels((20, 2, 20), true)));
+}
+
+/// RF-GLOW: **no light from inside solid terrain.** A bush whose crown layer (y 4) the terrain
+/// lane makes solid: only its two trunk voxels emit, as the CPU stamp (which holds nothing in
+/// solid terrain) has it; with no lane bound, all 27 do.
+#[test]
+fn an_emitting_cell_inside_solid_terrain_lights_nothing() {
+    let Some(gpu) = open() else { return };
+    let (w, h, d) = DIMS;
+    let mut words = vec![0u32; (w * h * d) as usize];
+    for z in 0..d {
+        for x in 0..w {
+            words[((z * h + 4) * w + x) as usize] = 1;
+        }
+    }
+    let lane = filled(&gpu, "glow lane", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE).unwrap();
+    let mut solid = [0u32; 8];
+    solid[0] = 1 << 1;
+    let (mut feed, bush, _) = setup(&gpu);
+    feed.upsert(&[stand(3, bush, (20, 2, 20), (5, 0, 5), 0)]);
+    let open_sources = glow_sources(&gpu, &mut feed, None);
+    assert_sources(&open_sources, &one_a_voxel(&bush_voxels((20, 2, 20), true)));
+    let buried = glow_sources(&gpu, &mut feed, Some((&lane, solid)));
+    assert_sources(&buried, &one_a_voxel(&bush_voxels((20, 2, 20), false)));
 }

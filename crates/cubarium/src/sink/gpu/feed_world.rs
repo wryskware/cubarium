@@ -313,6 +313,12 @@ impl FeedWorld {
         self.life.row_of(key)
     }
 
+    /// The life feed (tests: its glow's sources).
+    #[cfg(test)]
+    pub(super) fn life(&self) -> &LifeFeed {
+        &self.life
+    }
+
     /// What the plant pass drew in the last frame (a render core made since draws it).
     pub(super) fn life_draw(&self) -> Option<LifeDraw> {
         self.draw.clone()

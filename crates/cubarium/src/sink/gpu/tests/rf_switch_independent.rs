@@ -1142,6 +1142,74 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
         "step {step}: of {crowns} shown crown voxels, {edge_cell} draw other edges than the encoder's in the plant pass, \
          {edge_bin} in the volume's bin entry ({edge_absent} beside an absent voxel not counted)"
     );
+    // RF-GLOW: the glow's sources per glow cell, as `record_glow` added them on the GPU (less
+    // the host's mark emitters), against main's (`voxel.rs` glow emitters): every stamped
+    // emitting voxel of a modelled stand, its stamp emission times the glow gain times its
+    // owner's candle curve gain. Each emitting expanded cell is also sorted by kind: drawn (the
+    // plant pass shows it), lost (a claim loser or a gone cell: drawn at size 0) or buried.
+    let life = feed.life();
+    let sources = life.read_glow_sources(&sink.gpu).unwrap();
+    let (gain, grid, marks) = life.glow_marks();
+    let gains = sink.renderer.emit_gains();
+    let candle = crate::voxel::candle::Candle::of(&d.host.shared.cfg.light);
+    let cell_of = |x: u32, y: u32, z: u32| {
+        let g = cubarium_gpu::voxel::GLOW_CELL;
+        ((z / g * grid.1 + y / g) * grid.0 + x / g) as usize
+    };
+    let mut gpu_glow = sources;
+    for ([x, y, z], rgb) in &marks {
+        let c = cell_of(*x, *y, *z);
+        if c < gpu_glow.len() {
+            for k in 0..3 {
+                gpu_glow[c][k] -= (rgb[k] * gain).max(0.0);
+            }
+        }
+    }
+    let mut cpu_glow = vec![[0.0f32; 3]; gpu_glow.len()];
+    for (x, y, z) in cpu.cells() {
+        let Some(owner) = cpu.owner_id(x.into(), y, z) else { continue };
+        let part = cpu.at(x.into(), y.into(), z);
+        let Some((species, _)) = cpu.model_cell(part) else { continue };
+        let Some(e) = cpu.emission(part) else { continue };
+        let curve = if candle.on() && species == Species::Glowcap { candle.class_of(owner) } else { 0 };
+        let g = gain * gains.get(usize::from(curve)).copied().unwrap_or(1.0);
+        let c = cell_of(x, y, z);
+        for k in 0..3 {
+            cpu_glow[c][k] += (e[k] * g).max(0.0);
+        }
+    }
+    let (mut glow_cells, mut glow_differ, mut glow_more) = (0, 0, [0.0f64; 3]);
+    for (a, b) in gpu_glow.iter().zip(&cpu_glow) {
+        glow_cells += usize::from(a.iter().chain(b).any(|&v| v.abs() > 1e-4));
+        let off = (0..3).any(|k| (a[k] - b[k]).abs() > 2e-3 + 1e-4 * b[k].abs());
+        glow_differ += usize::from(off);
+        for k in 0..3 {
+            glow_more[k] += f64::from(a[k] - b[k]);
+        }
+    }
+    let mut kinds: BTreeMap<&str, (usize, BTreeSet<(u32, u32, u32)>)> = BTreeMap::new();
+    for (i, w) in cells.chunks_exact(4).enumerate() {
+        let (xyz, _, _, dying, time) = unpack_cell([w[0], w[1], w[2], w[3]]);
+        if feed.row_of_key(keys[i]).emit[..3].iter().all(|&v| v <= 0.0) {
+            continue;
+        }
+        let kind = if view.material_at(xyz[0].into(), xyz[1], xyz[2]).is_solid() {
+            "buried"
+        } else if cell_scale(draw.clock, time, dying, draw.grow_s) > 0.0 {
+            "drawn"
+        } else {
+            "lost"
+        };
+        let k = kinds.entry(kind).or_default();
+        k.0 += 1;
+        k.1.insert((xyz[0], xyz[1], xyz[2]));
+    }
+    let kinds: Vec<_> = kinds.iter().map(|(k, (n, v))| format!("{k} {n} cells in {} voxels", v.len())).collect();
+    eprintln!(
+        "step {step}: glow sources: {glow_differ} of {glow_cells} lit glow cells differ from main's; the feed's sum less main's \
+         {glow_more:.2?}; emitting cells: {}",
+        kinds.join(", ")
+    );
     assert_eq!(differ, 0, "step {step}: each voxel shows the stamp's owner");
     assert_eq!(shade_cell, 0, "step {step}: the plant pass shades each shown cell as itself");
     assert_eq!(shade_wrong, 0, "step {step}: the plant pass shades each voxel in its stamp's colour");
@@ -1155,6 +1223,7 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
     let living: BTreeSet<u64> = live.flora.view().stands.iter().map(|s| s.id).collect();
     eprintln!("step {step}: {} slots held, {} living stands", slots.len(), living.len());
     assert_eq!(distinct.len(), slots.len(), "step {step}: a stand holds one slot");
+    assert_eq!(glow_differ, 0, "step {step}: the glow's sources are main's, glow cell by glow cell");
 }
 
 /// RF-CLAIM-ORDER, a measurement rather than a check: in each of `hosted_capture`'s four
