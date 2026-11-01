@@ -890,6 +890,10 @@ the captures show a visible difference. Each would be brought with the side-by-s
 - **Crown outlines where two stands' crowns meet.** The edge is computed per instance, so it no
   longer breaks at a neighbouring stand's cell (§2.3). If the thinning hash is not ported
   exactly, which cells thin also changes, though not how many.
+  **Wrysk's call (2026-11-01): match main.** The captures showed the per-stand edge striping World 5's
+  Springturf meadows (an outline line at almost every x-border). Asked whether the feed should outline
+  crowns as main does, Wrysk: "yeah lets fix". The edge breaks at any neighbouring crown of the same style
+  (`crown_continues`), as main's does.
 
 ### 10.2 Engineering
 
