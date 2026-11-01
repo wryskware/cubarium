@@ -4,17 +4,24 @@
 //!
 //! Layout, both storage buffers:
 //! - `offsets: array<u32, bricks + 1>`: brick `b`'s entries are `cells[offsets[b] ..
-//!   offsets[b + 1]]` (`brick_of` order, so the cells are sorted by brick);
+//!   offsets[b + 1]]` (`brick_of` order, so the cells are sorted by brick); the buffer may run
+//!   on past `bricks + 1` words (RF-LIFE keeps scratch there);
 //! - `cells: array<vec4<u32>>`, one entry a life cell:
-//!   - `w0` = the cell within its brick, `lx + 8·ly + 64·lz` (9 bits)
+//!   - `w0` = the cell within its brick, `x & 7 | (y & 7) << 3 | (z & 7) << 6` (9 bits)
 //!     | priority (3 bits) << 9 | slot (20 bits) << 12;
 //!   - `w1` = the life bits, the texel's `r >> 2` (part in bits 0–2, glyph in 3–5)
 //!     | `b` << 8 | leaving << 24;
-//!   - `w2` and `w3` reserved, 0.
+//!   - `w2` = the producer's own index of the cell (RF-LIFE: its index in `LifeOut::cells` and
+//!     `keys`); the compose does not read it;
+//!   - `w3` = 0.
+//!
+//! This is RF-LIFE's `life_feed::LifeBins` (commit 520a5203) field for field; RF-SWITCH keeps
+//! one of the two.
 //!
 //! Priority: 0 over-plant mark, 1 plant, 2 leaving plant (taken only where the cell is dry and
 //! holds no vine), 3 mark. In a cell the lowest `(priority, slot, entry order in the brick)`
-//! wins; the mark lane's word ranks as 0 (over plants) or 3 and wins a tie. A plant cell
+//! wins (RF-LIFE's order within a brick is not fixed, so only entries of one slot and
+//! priority in one cell could tie that way); the mark lane's word ranks as 0 (over plants) or 3 and wins a tie. A plant cell
 //! writes `a` = 0. RF-LIFE ORs the bricks it changed into [`super::WorldFeed::dirty`].
 #![forbid(unsafe_code)]
 
@@ -25,9 +32,12 @@ use crate::voxel::{BRICK, brick_dims, brick_of};
 
 /// The life bins the compose reads. The buffers need `STORAGE` usage; `offsets` holds at
 /// least `bricks + 1` words and `cells` at least one entry.
+#[derive(Clone, Debug)]
 pub struct LifeBins {
     pub offsets: wgpu::Buffer,
     pub cells: wgpu::Buffer,
+    /// Bricks of the world the bins are for.
+    pub bricks: u32,
 }
 
 /// One life cell, as [`LifeBins::build`] takes it.
@@ -105,6 +115,7 @@ impl LifeBins {
         Ok(LifeBins {
             offsets: buffer(gpu, "life bin offsets", bytemuck::cast_slice(&offsets)),
             cells: buffer(gpu, "life bin cells", bytemuck::cast_slice(&words)),
+            bricks: bricks as u32,
         })
     }
 }

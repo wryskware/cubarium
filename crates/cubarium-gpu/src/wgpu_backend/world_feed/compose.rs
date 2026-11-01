@@ -244,7 +244,8 @@ impl WorldFeed {
         );
         ensure!(volume.usage().contains(VOLUME_USAGE), "the volume lacks {VOLUME_USAGE:?}");
         ensure!(
-            bins.offsets.size() >= (u64::from(self.bricks()) + 1) * 4 && bins.cells.size() >= 16,
+            bins.bricks == self.bricks()
+                && bins.offsets.size() >= (u64::from(self.bricks()) + 1) * 4 && bins.cells.size() >= 16,
             "the life bins are not this world's {} bricks",
             self.bricks()
         );
