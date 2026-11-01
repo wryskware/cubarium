@@ -141,6 +141,11 @@ impl PlaneCosts {
         if row >= self.rows.len() { *self.before.last().unwrap_or(&0) } else { self.before[row] + (i % self.w) * self.rows[row] }
     }
 
+    /// Cells in the plane.
+    pub(crate) fn cells(&self) -> u64 {
+        self.n
+    }
+
     /// Words of four cells in the plane.
     pub(crate) fn words(&self) -> u64 {
         self.n.div_ceil(4)
