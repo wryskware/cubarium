@@ -149,14 +149,7 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     return out;
 }
 
-// VRAM-PLANT-IDS: one word for the instance + original texel bits, one for the
-// unchanged interpolated f32 depth. MAX_PLANT_CELLS = 2^18, including the fine
-// replacement list: inst+1 needs 19 bits. The old texel word needs at most 13
-// bits at MAX_PX_PER_VOXEL = 64 (11 at S=16). Zero remains the empty sample.
-// Under FEED_LIFE (S at most 16, as the texel's decode takes it) 11 texel bits, so 21 bits
-// name up to 2,097,150 cells (World 5 expands about 700,000).
-fn plantVisBits() -> u32 { return select(13u, 11u, FEED_LIFE); }
-fn plantVisMask() -> u32 { return (1u << plantVisBits()) - 1u; }
+// The sample's words: `rcore_plant_id.wgsl` (prepended).
 
 // A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
 fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
@@ -178,7 +171,7 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
     if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
     let texel = u32(k) | (u32(du) << 3u) | (u32(dv) << 7u);
-    *out = vec2((u32(inst + 1) << plantVisBits()) | texel, bitcast<u32>(in.vDepth));
+    *out = plantIdPack(u32(inst + 1), texel, in.vDepth);
     return true;
 }
 
@@ -241,13 +234,13 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
     for (var j = 0; j < aa; j++) {
         for (var i = 0; i < aa; i++) {
             let s = textureLoad(plantLayer, px * aa + vec2(i, j), 0);
-            if (s.x == 0u) { continue; }
+            if (plantIdEmpty(s.xy)) { continue; }
             g.samples += 1u;
-            let z = bitcast<f32>(s.y);
+            let z = plantIdDepth(s.xy);
             // The core's own surface in front hides the sample.
             if (z > wz + life.k.y) { g.hidden += 1u; continue; }
-            let texel = s.x & plantVisMask();
-            var key = vec2(s.x >> plantVisBits(), texel);
+            let texel = plantIdTexel(s.xy);
+            var key = vec2(plantIdCell(s.xy), texel);
             if (plantOneBox(z)) { key.y = key.y & 7u; }
             var e = 0;
             for (; e < g.m; e++) {

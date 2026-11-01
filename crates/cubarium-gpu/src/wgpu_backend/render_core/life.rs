@@ -40,6 +40,8 @@ const _: () = assert!(plants::MAX_PX_PER_VOXEL <= 64);
 pub(super) const LIFE: &str = include_str!("../../../shaders/rcore_life.wgsl");
 const FIGURE: &str = include_str!("../../../shaders/rcore_figure.wgsl");
 const PLANT: &str = include_str!("../../../shaders/rcore_plant.wgsl");
+/// RF-W5-COLOUR: the visibility sample's words (also in `life_feed::probe_shown_cells`).
+const PLANT_ID: &str = include_str!("../../../shaders/rcore_plant_id.wgsl");
 
 /// `rcore.wgsl` for a pass beside the core's: its camera in group 2, its outputs in group 3.
 pub(super) fn regrouped(plant_pass: bool) -> String {
@@ -85,11 +87,12 @@ pub fn plant_source_for(feed_life: bool) -> Result<String> {
         include_str!("../../../shaders/rcore_plant_stamped.wgsl").to_owned()
     };
     Ok(format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         shader::compose("voxel.wgsl")?,
         regrouped(true),
         LIFE,
         shader::compose("plant.wgsl")?,
+        PLANT_ID,
         PLANT,
         cells
     ))

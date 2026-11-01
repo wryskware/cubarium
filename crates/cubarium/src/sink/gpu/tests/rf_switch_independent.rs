@@ -1041,6 +1041,10 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
     let of = |id: u64| live.flora.view().stands.iter().find(|s| s.id == id).map(|s| (s.id, s.site, s.place, s.species, s.foliage));
     let (mut wrong, mut differ, mut absent) = (0, 0, 0);
     let (mut lit_cpu, mut lit_gpu, mut emit_wrong) = (0, 0, 0);
+    // RF-W5-COLOUR: what the plant pass shades for each cell: its visibility sample read back
+    // by the pass's own words, coloured through the table as the pass binds it.
+    let probe = cubarium_gpu::wgpu_backend::life_feed::probe_shown_cells(&sink.gpu, &draw, count).unwrap();
+    let (mut shade_cell, mut shade_wrong, mut shade_emit) = (0, 0, 0);
     for (p, v) in &shown {
         let (stand, i) = v[0];
         let owner = cpu.owner_id(p.0.into(), p.1, p.2);
@@ -1075,6 +1079,10 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
         lit_cpu += usize::from(e != [0.0; 3]);
         lit_gpu += usize::from(row.emit[..3] != [0.0; 3]);
         emit_wrong += usize::from((0..3).any(|k| (e[k] - row.emit[k]).abs() > 0.03));
+        let pr = probe[i as usize];
+        shade_cell += usize::from(pr.cell != Some(i));
+        shade_wrong += usize::from((0..3).any(|k| (c[k] - pr.colour[k]).abs() > 0.03));
+        shade_emit += usize::from((0..3).any(|k| (e[k] - pr.emit[k]).abs() > 0.03));
     }
     eprintln!(
         "step {step}: of {} voxels, {differ} show another stand than the stamp's owner though it has a cell there, \
@@ -1082,7 +1090,14 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
          emissive: {lit_cpu} on the stamp, {lit_gpu} on the feed, {emit_wrong} differ",
         shown.len()
     );
+    eprintln!(
+        "step {step}: the plant pass shades {shade_cell} of them as another cell, {shade_wrong} in another colour than the stamp's, \
+         {shade_emit} with another emission"
+    );
     assert_eq!(differ, 0, "step {step}: each voxel shows the stamp's owner");
+    assert_eq!(shade_cell, 0, "step {step}: the plant pass shades each shown cell as itself");
+    assert_eq!(shade_wrong, 0, "step {step}: the plant pass shades each voxel in its stamp's colour");
+    assert_eq!(shade_emit, 0, "step {step}: the plant pass shades each voxel with its stamp's emission");
     assert_eq!(wrong, 0, "step {step}: a stamp owner's cells draw its stamp's colours");
     assert_eq!(emit_wrong, 0, "step {step}: a stamp owner's cells emit its stamp's emissive colour");
     let slots: Vec<u64> = (0..draw.out.slots).filter_map(|s| feed.stand_of_slot(s)).collect();

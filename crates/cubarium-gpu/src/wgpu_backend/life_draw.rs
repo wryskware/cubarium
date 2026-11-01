@@ -211,3 +211,150 @@ impl LifeFeed {
         })
     }
 }
+
+/// What the plant pass shades for one expanded cell ([`probe_shown_cells`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownCell {
+    /// The cell the shade reads back from the visibility sample of this cell (`None`: the
+    /// sample reads as empty).
+    pub cell: Option<u32>,
+    /// That cell's colour as it shows at the draw's clock, of its own part (wood for a trunk,
+    /// heart for a heart, crown otherwise).
+    pub colour: [f32; 3],
+    /// Its row's emission (before its candle curve's gain).
+    pub emit: [f32; 3],
+}
+
+const PROBE_WGSL: &str = r#"
+const FEED_LIFE = true;
+
+@group(0) @binding(0) var<storage, read> cells: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> tips: array<f32>;
+@group(0) @binding(2) var<storage, read> lifeKeys: array<u32>;
+@group(0) @binding(3) var<storage, read> lifePrevKeys: array<u32>;
+@group(0) @binding(4) var<storage, read> rows: array<Row>;
+@group(0) @binding(5) var<storage, read> rowOf: array<u32>;
+struct LifeDrawParams {
+    base: u32,
+    rows: u32,
+    keys: u32,
+    fade: f32,
+    slot_cap: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+@group(0) @binding(6) var<uniform> lifeDraw: LifeDrawParams;
+struct Probe {
+    first: u32,
+    n: u32,
+    now: f32,
+    _pad: u32,
+}
+@group(0) @binding(7) var<uniform> probe: Probe;
+@group(0) @binding(8) var<storage, read_write> shown: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let k = gid.x + gid.y * groups.x * 64u;
+    if (k >= probe.n) { return; }
+    let i = probe.first + k;
+    // The visibility pass's sample of cell i (texel bits 0: face 0's corner texel), read back
+    // as the shade reads it.
+    let s = plantIdPack(i + 1u, 0u, 1234.5);
+    if (plantIdEmpty(s) || plantIdCell(s) == 0u) {
+        shown[2u * k] = vec4(0.0, 0.0, 0.0, bitcast<f32>(0xFFFFFFFFu));
+        shown[2u * k + 1u] = vec4(0.0);
+        return;
+    }
+    let j = plantIdCell(s) - 1u;
+    let c = cells[j];
+    // `rcore_plant_feed.wgsl`'s lifeColours for cell j.
+    let slot = c.y & 0x7FFFFu;
+    let cap = lifeDraw.slot_cap;
+    let t0 = tips[cap + slot];
+    let fromAt = bitcast<u32>(tips[3u * cap + slot]);
+    let view = RowView(lifeDraw.base, lifeDraw.rows, lifeDraw.keys, lifeDraw.fade);
+    let row = shownRow(view, lifeKeys[j], lifePrevKeys[j], fromAt, t0, probe.now);
+    let part = (c.w >> 24u) & 7u;
+    var col = row.crown;
+    if (part == 1u) { col = row.wood; }
+    if (part == 3u) { col = row.heart; }
+    shown[2u * k] = vec4(col.rgb, bitcast<f32>(j));
+    shown[2u * k + 1u] = vec4(row.emit.rgb, 0.0);
+}
+"#;
+
+/// **What the plant pass resolves for each of the first `cells` cells of `draw`** (a
+/// diagnostic and the tests' probe, RF-W5-COLOUR): each cell's visibility sample packed and
+/// read back by the plant pass's own words (`rcore_plant_id.wgsl`), then the cell that names
+/// coloured through the colour table bound as the plant pass binds it (`life_rows.wgsl`'s
+/// `shownRow` at the draw's clock). Waits for the device.
+pub fn probe_shown_cells(gpu: &Gpu, draw: &LifeDraw, cells: u32) -> Result<Vec<ShownCell>> {
+    let source = format!(
+        "{}\n{}\n{}",
+        include_str!("../../shaders/rcore_plant_id.wgsl"),
+        include_str!("../../shaders/life_rows.wgsl"),
+        PROBE_WGSL
+    );
+    let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("life shown probe"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = crate::pipeline_cache::compute_pipeline(
+        &gpu.device,
+        &wgpu::ComputePipelineDescriptor {
+            label: Some("life shown probe"),
+            layout: None,
+            module: &module,
+            entry_point: Some("probe_main"),
+            compilation_options: Default::default(),
+            cache: gpu.disk_pipeline_cache(),
+        },
+    );
+    const CHUNK: u32 = 1 << 20;
+    let out = storage(gpu, "life shown probe out", u64::from(CHUNK) * 32, wgpu::BufferUsages::empty());
+    let params = crate::wgpu_backend::upload::buffer(gpu, "life shown probe params", 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let mut shown = Vec::with_capacity(cells as usize);
+    let mut first = 0u32;
+    while first < cells {
+        let n = (cells - first).min(CHUNK);
+        gpu.queue.write_buffer(&params, 0, bytemuck::cast_slice(&[first, n, draw.clock.to_bits(), 0]));
+        let group = bind(
+            gpu,
+            &pipeline,
+            "life shown probe",
+            &[
+                (0, &draw.out.cells),
+                (1, &draw.slots),
+                (2, &draw.out.keys),
+                (3, &draw.out.prev_keys),
+                (4, &draw.out.rows),
+                (5, &draw.out.row_of),
+                (6, &draw.params),
+                (7, &params),
+                (8, &out),
+            ],
+        );
+        let mut encoder = gpu.encoder("life shown probe");
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("life shown probe"), timestamp_writes: None });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let (x, y) = grid(n, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let words = super::read_words(gpu, &out, u64::from(n) * 32)?;
+        for w in words.chunks_exact(8) {
+            let f = |k: usize| f32::from_bits(w[k]);
+            shown.push(ShownCell {
+                cell: (w[3] != u32::MAX).then_some(w[3]),
+                colour: [f(0), f(1), f(2)],
+                emit: [f(4), f(5), f(6)],
+            });
+        }
+        first += n;
+    }
+    Ok(shown)
+}

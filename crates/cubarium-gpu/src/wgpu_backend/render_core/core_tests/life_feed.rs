@@ -102,6 +102,90 @@ fn the_plant_pass_draws_the_expansion_and_its_pixels_name_their_slots() {
     assert!(floor_rgb[1] < 2.0 * floor_rgb[0], "the floor is not: {floor_rgb:?}");
 }
 
+/// RF-W5-COLOUR: a cell past the 2^21st of the expansion is shaded as itself. World 5's
+/// expansion holds 2.63M cells (a voxel's claim losers included), and the visibility sample
+/// kept 21 bits of the cell's index: past 2^21 - 2 it wrapped, and the shade lit and coloured
+/// another cell. Here 1,093 slab stands buried in the floor (2,098,560 cells, never drawn)
+/// come first, then a tree whose cells all lie past 2^21: its pixels name its slot and take
+/// its green row, never the buried slabs' red.
+#[test]
+fn a_cell_past_two_to_the_21_shades_as_itself() {
+    let p = VoxelParams {
+        s: 8,
+        plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }),
+        ..params()
+    };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let mut core = rig.core();
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let tree = lib.push(&shape(3), 3, None).unwrap();
+    // The floor's two layers, the whole world wide: 1,920 cells inside solid ground.
+    let mut slab = Vec::new();
+    for dy in 0..2 {
+        for dz in 0..D as i32 {
+            for dx in 0..W as i32 {
+                slab.push(ShapeCell { offset: [dx, dy, dz], tag: 0x10, material: 4, rank: 0 });
+            }
+        }
+    }
+    let slab_shape = lib.push(&slab, 1, None).unwrap();
+    let fillers = ((1u32 << 21) + 64).div_ceil(slab.len() as u32);
+    let mut records: Vec<GpuInstance> = (0..fillers)
+        .map(|s| {
+            let mut r = instance(s, slab_shape, (0, 0, 0));
+            r.bits = BIT_ALIVE | 2 << crate::wgpu_backend::life_feed::SPECIES_SHIFT;
+            r
+        })
+        .collect();
+    let tree_slot = fillers;
+    records.push(instance(tree_slot, tree, (12, 2, 10)));
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.set_timing(LifeTiming::default());
+    feed.upsert(&records);
+    let mut encoder = rig.gpu.encoder("life feed core test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let read = feed.read(&rig.gpu).unwrap();
+    let first_tree_cell = read.offsets[tree_slot as usize];
+    assert!(first_tree_cell >= 1 << 21, "the tree's cells lie past 2^21: from {first_tree_cell}");
+    let green = VoxelStyle::new([0.1, 0.8, 0.15], [0.1, 0.8, 0.15], [0.1, 0.8, 0.15]);
+    let red = VoxelStyle::new([0.9, 0.1, 0.1], [0.9, 0.1, 0.1], [0.9, 0.1, 0.1]);
+    let mut rows = std::collections::BTreeMap::new();
+    for (c, &k) in read.cells.iter().zip(&read.keys) {
+        let row = if c[1] & 0x7FFFF == tree_slot { green } else { red };
+        assert_eq!(*rows.entry(k).or_insert(row), row, "the tree and the slabs share no key");
+    }
+    feed.colour_rows(&rows.into_iter().collect::<Vec<_>>());
+    let wind = LifeWind { breeze: crate::plants::Breeze { period_s: 0.0, ..Default::default() }, seconds: 0.0, rain: [0.0; 3] };
+    let mut encoder = rig.gpu.encoder("life feed core test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let draw = feed.record_draw(&rig.gpu, &mut encoder, 0.0, &wind, &[1.0; 20]).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    core.set_life_draw(Some(draw));
+    let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC);
+    let look = CoreLook { life: true, water: false, ..plain() };
+    let shot = rig.shot(&mut core, &view, look);
+    rig.no_errors();
+    let (mut tree_px, mut other) = (0, Vec::new());
+    let mut rgb = [0.0f64; 3];
+    for (i, s) in shot.surface.iter().enumerate() {
+        match plant_pick_slot(*s) {
+            Some(slot) if slot == tree_slot => {
+                tree_px += 1;
+                for c in 0..3 {
+                    rgb[c] += f64::from(shot.rgba[i * 4 + c]);
+                }
+            }
+            Some(slot) => other.push((i, slot)),
+            None => {}
+        }
+    }
+    assert!(other.is_empty(), "plant pixels name only the tree's slot: {:?}", &other[..other.len().min(4)]);
+    assert!(tree_px >= 4, "the tree shows: {tree_px} pixels");
+    assert!(rgb[1] > 2.0 * rgb[0] && rgb[1] > 2.0 * rgb[2], "its pixels take its green row: {rgb:?}");
+}
+
 /// Every pipeline RF-LIFE adds builds and runs without a validation error: the plant pass
 /// with `FEED_LIFE` off and on, and the feed's kernels (scatter, capture, count, scans,
 /// write, the canopy, the plant bytes, the glow, the emitter table, the slot planes). The

@@ -475,6 +475,11 @@ struct ScanParams {
     _pad: [u32; 2],
 }
 
+/// RF-W5-COLOUR: the most cells an expansion may hold for the plant pass to name each one
+/// (`rcore_plant_id.wgsl`: a 24-bit index plus one, zero the empty sample). World 5 holds
+/// 2.63M.
+pub const MAX_DRAWN_CELLS: u64 = (1 << 24) - 2;
+
 const WG: u32 = 64;
 const ROW: u32 = 65535;
 const SCAN_BLOCK: u32 = 1024;
@@ -1260,6 +1265,11 @@ impl LifeFeed {
             self.slot_cap = cap;
             moved = true;
         }
+        debug_assert!(
+            self.bound <= MAX_DRAWN_CELLS,
+            "{} expanded cells: the plant pass names {MAX_DRAWN_CELLS} at most (rcore_plant_id.wgsl)",
+            self.bound
+        );
         if self.bound > self.cell_cap {
             let cap = (self.bound + self.bound / 4).max(4096);
             self.cells = storage(gpu, "life cells", cap * 16, wgpu::BufferUsages::VERTEX);
@@ -1917,7 +1927,7 @@ mod draw;
 #[path = "life_cull.rs"]
 mod cull;
 pub use cull::{CULL_LAPS, CULL_MARGIN, Culled, LifeCull};
-pub use draw::{LifeDraw, LifeWind};
+pub use draw::{LifeDraw, LifeWind, ShownCell, probe_shown_cells};
 pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 
 #[cfg(test)]
