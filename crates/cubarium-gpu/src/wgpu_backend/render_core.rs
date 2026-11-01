@@ -196,6 +196,30 @@ pub enum SunPath {
     /// handed in ([`RenderCore::set_hardware_sun`], compiled ahead off the frame path); the
     /// march until then and everywhere else.
     Hardware,
+    /// RF-SWITCH 4a (render-feed plan §2.4): the terrain traced in hardware, then the march
+    /// over the bricks holding sun-stopping parts (`MeshSun::HardwarePlantMarch`): plants
+    /// leave the chunk meshes under the render feed, so their shadows come from the volume's
+    /// parts, not stop geometry. The app's ([`CoreLook::app`]); the march where
+    /// [`Self::Hardware`] would march.
+    HardwarePlantMarch,
+}
+
+impl SunPath {
+    /// Whether the sun is traced in hardware where the device can.
+    pub fn hardware(self) -> bool {
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch)
+    }
+
+    /// The mesh path's shade passes this sun draws with.
+    #[cfg(feature = "rtx")]
+    fn mesh_sun(self) -> super::mesh_core::rtx::MeshSun {
+        use super::mesh_core::rtx::MeshSun;
+        match self {
+            Self::March => MeshSun::March,
+            Self::Hardware => MeshSun::Hardware,
+            Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
+        }
+    }
 }
 
 /// RC-STREAM (2026-10-20): softer falling-water candidates, each keeping today's water
@@ -239,7 +263,7 @@ impl CoreLook {
     pub fn app() -> Self {
         Self {
             primary: MESH_4X,
-            sun: SunPath::Hardware,
+            sun: SunPath::HardwarePlantMarch,
             ..Self::default()
         }
     }
@@ -354,6 +378,13 @@ pub struct CoreTimes {
     /// The plant pass (RC-LIFE): visibility and shade; FAR-512: its visibility alone.
     pub plants: f64,
     pub plant_vis: f64,
+    /// RF-PLANT-COST: of `plants`, the GPU cull (inside `plant_vis`), the shade's plan and
+    /// arguments, its job pass (each texel lit: the sun, AO and sky) and the full-screen
+    /// shade (0 where a part did not run).
+    pub plant_cull: f64,
+    pub plant_plan: f64,
+    pub plant_jobs: f64,
+    pub plant_shade: f64,
     /// FAR-512: on [`Primary::Mesh`], the extra pass alone (`primary - raster - shade` is it
     /// and the motion pass).
     pub extra: f64,
@@ -401,6 +432,10 @@ impl CoreTimes {
             refine: ms(2, 3),
             plants: ms(3, 4),
             plant_vis: ms(3, 14),
+            plant_cull: ms(3, 20),
+            plant_plan: ms(14, 21),
+            plant_jobs: ms(21, 22),
+            plant_shade: ms(22, 4),
             extra: if mesh { ms(12, 15) } else { 0.0 },
             extra_plan: if mesh { ms(12, 16) } else { 0.0 },
             extra_jobs: if mesh { ms(16, 17) } else { 0.0 },
@@ -476,7 +511,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 20;
+pub const STAMPS: u32 = 23;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -1591,6 +1626,25 @@ impl RenderCore {
 
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
     /// up to what the volume holds since the bricks last changed.
+    /// RF-SWITCH 4a: **the first meshes from whole meshes made off the presenter** (the render
+    /// feed's pack; [`super::mesh_core::MeshCore::with_whole`]): nothing read back or meshed
+    /// here. A core that has meshes stages them instead ([`Self::install_meshes`]).
+    pub fn build_meshes_from(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, whole: super::mesh_core::WholeMeshes) -> Result<()> {
+        ensure!(self.mesh.is_none(), "the core has meshes: stage whole meshes instead");
+        let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
+        self.mesh = Some(super::mesh_core::MeshCore::with_whole(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), whole)?);
+        if self.counting {
+            self.mesh.as_mut().unwrap().set_counting(gpu, true);
+        }
+        self.set_sample_offer_mask(self.sample_offer);
+        #[cfg(feature = "rtx")]
+        {
+            self.hw.rtx = None;
+        }
+        self.mesh_stale = MeshStale::Fresh;
+        Ok(())
+    }
+
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
@@ -1811,9 +1865,9 @@ impl RenderCore {
     /// yet, the march (and the structures dropped).
     #[cfg(feature = "rtx")]
     fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
-        use super::mesh_core::rtx::{MeshRtx, MeshSun};
+        use super::mesh_core::rtx::MeshRtx;
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|_| sun == SunPath::Hardware && gpu.ray_queries());
+        let pipes = self.hw.pipes.as_ref().filter(|_| sun.hardware() && gpu.ray_queries());
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 MeshRtx::detach(mesh);
@@ -1831,7 +1885,7 @@ impl RenderCore {
         };
         self.hw.remember_build(built);
         if let Some(rtx) = &self.hw.rtx {
-            rtx.shade(mesh, MeshSun::Hardware);
+            rtx.shade(mesh, sun.mesh_sun());
         }
         self.hw.drawn = true;
         Ok(())
@@ -2144,9 +2198,34 @@ impl RenderCore {
         self.life.life_draw = draw;
     }
 
+    /// **RF-SWITCH**: whether the plant pass culls the expansion's cells on the GPU before it
+    /// draws them ([`super::life_feed::LifeCull`]; on by default). Off draws every cell on
+    /// every lap: the bench's and the tests' comparison.
+    pub fn set_cull_life(&mut self, on: bool) {
+        self.life.cull_life = on;
+    }
+
+    /// RF-PLANT-COST: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
+    /// sample, up to 4); `Some(1)` is the room before RF-PLANT-COST, for the bench's
+    /// before-and-after. The targets are made again.
+    #[cfg(test)]
+    pub(crate) fn set_plant_job_room(&mut self, room: Option<u64>) {
+        if self.life.job_room != room {
+            self.life.job_room = room;
+            self.life.release_targets();
+        }
+    }
+
     /// Whether the plant pass draws the GPU expansion (`FEED_LIFE`).
     pub fn feeds_life(&self) -> bool {
         self.life.feeds_life()
+    }
+
+    /// RF-SWITCH 4b: whether the plant pass culls the expansion for `view`, leaving out every
+    /// cell of the slots the fine pass draws; `false`: it draws them all (the cull off, or
+    /// more laps than the cull lists), so a fine plant must not be drawn by the fine pass too.
+    pub fn culls_life(&self, view: &CoreView) -> bool {
+        self.life.culls_life(view)
     }
 
     /// Time as viewed, independent of simulation speed and render duration. Live hosts
@@ -2577,9 +2656,12 @@ impl RenderCore {
                 let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
                 self.life.fine = Some(f.prepare(gpu, renderer, view, size, life_tips)?);
             }
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14][i as usize]));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
         } else {
+            stamp(encoder, 20);
             stamp(encoder, 14);
+            stamp(encoder, 21);
+            stamp(encoder, 22);
             stamp(encoder, 4);
             stamp(encoder, 5);
         }
@@ -2922,6 +3004,24 @@ impl RenderCore {
                 self.water_layer.mark_stale();
                 self.encode_patch(gpu, encoder, &all, terrain)
             }
+        }
+    }
+
+    /// **RENDER-FEED: what the GPU world's columns tell the core** (RF-SWITCH, the plan's §4.4):
+    /// the water surfaces over `water` are rebuilt (`None`: all of them, `mark_stale`), and the
+    /// slicer's sky fan follows `terrain` as a patch's would. The bricks are not touched: the
+    /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
+    /// [`Self::bricks`]), and the meshes are the pack thread's.
+    pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        match water {
+            None => self.water_layer.mark_stale(),
+            Some([]) => {}
+            Some(tiles) => self.water_layer.mark_tiles(tiles),
+        }
+        match terrain {
+            TerrainChange::Unknown => self.sky_cut.invalidate(),
+            TerrainChange::None => {}
+            TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
         }
     }
 

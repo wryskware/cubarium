@@ -42,8 +42,28 @@ pub const BIT_LEAVING: u32 = 1 << 3;
 /// [`GpuInstance::bits`]: draw the current state as it stands, nothing arriving, leaving or
 /// fading (a clock jump). A record whose two states are equal draws so without it.
 pub const BIT_SETTLED: u32 = 1 << 4;
+/// [`GpuInstance::bits`]: a stand come back while its slot was still leaving
+/// ([`LifeFeed::upsert`] sets it): never drawn as settled by its two states being equal, so
+/// its cells grow back from the sizes they shrank to (captured, "Nothing pops") until its
+/// change has landed ([`LifeFeed::expire`] settles it). Hosts never set it.
+pub const BIT_RETURN: u32 = 1 << 5;
 /// [`GpuInstance::bits`]: the species index (`Species::index`), bits 8–15.
 pub const SPECIES_SHIFT: u32 = 8;
+/// [`GpuInstance::bits`]: the stand's place in the CPU stamp's order, bits 16–29
+/// ([`pack_order`]): its site's `y` (12 bits), then its face layer (`FaceLayer::index`, 2
+/// bits). With `site`'s `x` and `z` it is the order `Stands::place` stamps stands in, by
+/// site `(x, y, z)` and then face layer: of two claims of one rank on a voxel the later
+/// stand's wins (RF-CLAIM-ORDER).
+pub const ORDER_SHIFT: u32 = 16;
+/// **A plant cell's `a` in the composed volume** (RF-SWITCH 3): `PLANT_ROLE_BASE` plus its
+/// colour row's texture role (`voxel::ROLE_*`, the wood alpha), one of the mark style
+/// table's last [`PLANT_ROLES`] slots, which the host fills with that role (and a plain
+/// colour). The plant pass and the walk never read it (colours come from the rows); readers
+/// that see only the volume (`cordCell` in the sun march, AO and the sky; the mirror) get the
+/// role right. The mark palette never hands these slots out.
+pub const PLANT_ROLES: u32 = 5;
+pub const PLANT_ROLE_BASE: u32 = crate::voxel::MAX_STYLES as u32 - PLANT_ROLES;
+const _: () = assert!(PLANT_ROLE_BASE == 251 && crate::voxel::ROLE_ACCENT as u32 == PLANT_ROLES - 1);
 
 /// **One stand, as the GPU draws it** (§2.2, §5.2): 128 bytes, `#[repr(C)]`, 16-byte aligned.
 /// RF-ENCODE fills it; the packing is this type's, through the helpers below.
@@ -53,7 +73,7 @@ pub const SPECIES_SHIFT: u32 = 8;
 /// - `anchor`: the anchor cell, `x | y << 12 | z << 22` ([`pack_anchor`]; `x` in `0..width`).
 /// - `shape`, `prev_shape`: shape ids in the [`ShapeLib`] (the previous for grow-in and ghosts).
 /// - `bits`: [`BIT_QUARTER`], [`BIT_ALIVE`], [`BIT_LEAVING`], [`BIT_SETTLED`], species at
-///   [`SPECIES_SHIFT`].
+///   [`SPECIES_SHIFT`], the stamp order's site `y` and face layer at [`ORDER_SHIFT`].
 /// - `look`: the colour state, current in bits 0–7 and previous in 8–15, each [`pack_look`]:
 ///   wilt level (4 bits), glowcap lip (`colours::Lip as u8`, 2 bits), cured, crop ripe.
 /// - `fill`, `prev_fill`: each foliage layer's fill as [`fill_q24`] (layers past the stand's
@@ -134,6 +154,27 @@ impl GpuInstance {
 /// The two id words of a stand id.
 pub fn split_id(id: u64) -> [u32; 2] {
     [id as u32, (id >> 32) as u32]
+}
+
+/// A stand's [`ORDER_SHIFT`] bits of [`GpuInstance::bits`]: its site's `y` and its face
+/// layer (`FaceLayer::index`, 0..3).
+pub fn pack_order(site_y: u32, layer: u32) -> u32 {
+    ((site_y & 4095) | (layer & 3) << 12) << ORDER_SHIFT
+}
+
+/// Whether a `dims` world's stamp order keys fit the expansion's 32-bit order word
+/// (`life_expand.wgsl`'s `orderKey`: `((x · height + y) · depth + z) · 4 + layer`).
+pub fn check_order_dims(dims: (u32, u32, u32)) -> Result<()> {
+    let n = u64::from(dims.0) * u64::from(dims.1) * u64::from(dims.2) * 4;
+    if n > 1 << 32 || dims.1 > 4096 {
+        bail!(
+            "the GPU world's plant claim orders stands by site in one 32-bit word: a {}x{}x{} world needs {n} keys",
+            dims.0,
+            dims.1,
+            dims.2
+        );
+    }
+    Ok(())
 }
 
 /// An anchor cell as [`GpuInstance::anchor`] holds it (`x` already on the ring).
@@ -434,6 +475,11 @@ struct ScanParams {
     _pad: [u32; 2],
 }
 
+/// RF-W5-COLOUR: the most cells an expansion may hold for the plant pass to name each one
+/// (`rcore_plant_id.wgsl`: a 24-bit index plus one, zero the empty sample). World 5 holds
+/// 2.63M.
+pub const MAX_DRAWN_CELLS: u64 = (1 << 24) - 2;
+
 const WG: u32 = 64;
 const ROW: u32 = 65535;
 const SCAN_BLOCK: u32 = 1024;
@@ -443,7 +489,8 @@ const SCAN_BLOCK: u32 = 1024;
 fn settled(r: &GpuInstance) -> bool {
     r.bits & BIT_LEAVING == 0
         && (r.bits & BIT_SETTLED != 0
-            || (r.shape == r.prev_shape
+            || (r.bits & BIT_RETURN == 0
+                && r.shape == r.prev_shape
                 && r.fill == r.prev_fill
                 && r.accent == r.prev_accent
                 && r.look & 0xFF == (r.look >> 8) & 0xFF))
@@ -456,8 +503,33 @@ fn settle(r: &GpuInstance) -> GpuInstance {
         prev_fill: r.fill,
         prev_accent: r.accent,
         look: (r.look & !0xFF00) | (r.look & 0xFF) << 8,
-        bits: r.bits & !BIT_SETTLED,
+        bits: r.bits & !(BIT_SETTLED | BIT_RETURN),
         ..*r
+    }
+}
+
+/// Whether `new`, written over `old`, is a stand **coming back while its slot is still
+/// leaving** (`old`'s leave not yet over at `new`'s `t0`, within `window`): it must grow back
+/// from what is on screen, as a fill reversal does, not stand at once.
+fn returns(old: &GpuInstance, new: &GpuInstance, window: f32) -> bool {
+    old.alive()
+        && old.bits & BIT_LEAVING != 0
+        && new.alive()
+        && new.bits & (BIT_LEAVING | BIT_SETTLED) == 0
+        && new.t0 < old.t0 + window
+}
+
+/// `new` as a return over the leaving `old` ([`returns`]): its previous state what `old`
+/// draws leaving (its previous state), marked [`BIT_RETURN`].
+fn return_from(old: &GpuInstance, new: &GpuInstance) -> GpuInstance {
+    GpuInstance {
+        prev_shape: old.prev_shape,
+        prev_fill: old.prev_fill,
+        prev_accent: old.prev_accent,
+        look: (new.look & !0xFF00) | (old.look & 0xFF00),
+        emit: (new.emit & 0xFFFF) | (old.emit & 0xFFFF_0000),
+        bits: new.bits | BIT_RETURN,
+        ..*new
     }
 }
 
@@ -527,6 +599,9 @@ struct Pipelines {
     dirty_or: wgpu::ComputePipeline,
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
+    claim: wgpu::ComputePipeline,
+    crown_edges: wgpu::ComputePipeline,
+    crown_glyphs: wgpu::ComputePipeline,
     scan_blocks: wgpu::ComputePipeline,
     scan_sums: wgpu::ComputePipeline,
     scan_add: wgpu::ComputePipeline,
@@ -538,6 +613,7 @@ struct Groups {
     scatter: wgpu::BindGroup,
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
+    claim: wgpu::BindGroup,
     scan_slots: [wgpu::BindGroup; 3],
     scan_bins: [wgpu::BindGroup; 3],
 }
@@ -580,6 +656,9 @@ pub struct LifeFeed {
     cell_keys: wgpu::Buffer,
     prev_keys: wgpu::Buffer,
     bin_cells: wgpu::Buffer,
+    /// RF-OUTLINE: per cell, its crown edges over the claimed world and the neighbours whose
+    /// edge toward it it fades (`life_expand.wgsl`'s `crown_edges`, `emit_edges`).
+    cell_edges: wgpu::Buffer,
     cell_cap: u64,
     bins: wgpu::Buffer,
     brick_list: wgpu::Buffer,
@@ -596,6 +675,8 @@ pub struct LifeFeed {
     /// Slots whose fade starts were captured: their region of the rows buffer (first row,
     /// rows).
     captures: HashMap<u32, (u32, u32)>,
+    /// Each captured slot's orphan bound (`plan_captures`), counted in `bound`.
+    orphans: HashMap<u32, u32>,
     /// The captured regions' allocator, in rows from the start of the rows buffer.
     spans: Spans,
     /// Each slot's captured region's first row plus one (0: none), to write into `offsets`.
@@ -741,10 +822,31 @@ fn grid(n: u32, per: u32) -> (u32, u32) {
     (groups.min(ROW), groups.div_ceil(ROW))
 }
 
+/// RF-SWITCH 4b: storage buffers the expansion's count and write passes bind in their
+/// compute stage (`life_expand.wgsl`).
+pub const EXPAND_STORAGE_BUFFERS: u32 = 9;
+
+/// RF-SWITCH 4b: refuse loudly a device that binds fewer than
+/// [`EXPAND_STORAGE_BUFFERS`] storage buffers a stage (`limit`, its
+/// `max_storage_buffers_per_shader_stage`).
+pub fn check_storage_limit(limit: u32) -> Result<()> {
+    if limit < EXPAND_STORAGE_BUFFERS {
+        bail!(
+            "the GPU world's plant expansion (the life count and life write passes) binds {EXPAND_STORAGE_BUFFERS} storage buffers in one stage; \
+             this device allows {limit} (max_storage_buffers_per_shader_stage), and there is no CPU fallback"
+        );
+    }
+    Ok(())
+}
+
 impl LifeFeed {
     /// A feed for a `dims = (width, height, depth)` world (a torus when `wrap_z`) drawing the
     /// shapes of `lib`. No instance yet.
     pub fn new(gpu: &Gpu, dims: (u32, u32, u32), wrap_z: bool, lib: &ShapeLib) -> Result<LifeFeed> {
+        // RF-SWITCH 4b: the expansion's count and write passes bind this many storage buffers
+        // in one stage; a device that allows fewer cannot run them (there is no CPU fallback).
+        check_storage_limit(gpu.device.limits().max_storage_buffers_per_shader_stage)?;
+        check_order_dims(dims)?;
         let brick_grid = brick_dims(dims.0, dims.1, dims.2);
         let bricks = brick_grid.0 * brick_grid.1 * brick_grid.2;
         let mut words = lib.words();
@@ -794,6 +896,7 @@ impl LifeFeed {
             cell_keys: storage(gpu, "life cell keys", 4, wgpu::BufferUsages::VERTEX),
             prev_keys: storage(gpu, "life cell prev keys", 4, wgpu::BufferUsages::VERTEX),
             bin_cells: storage(gpu, "life bin cells", 16, wgpu::BufferUsages::empty()),
+            cell_edges: storage(gpu, "life cell edges", 4, wgpu::BufferUsages::empty()),
             cell_cap: 1,
             bins: storage(
                 gpu,
@@ -820,6 +923,7 @@ impl LifeFeed {
             },
             before: HashMap::new(),
             captures: HashMap::new(),
+            orphans: HashMap::new(),
             spans: Spans::default(),
             from_dirty: Vec::new(),
             planes: planes::Planes::new(gpu, dims),
@@ -859,12 +963,40 @@ impl LifeFeed {
             dirty_or: make(&expand, "dirty_or"),
             count: make(&expand, "count"),
             write: make(&expand, "write"),
+            claim: make(&expand, "claim_voxels"),
+            crown_edges: make(&expand, "crown_edges"),
+            crown_glyphs: make(&expand, "crown_glyphs"),
             scan_blocks: make(&scan, "scan_blocks"),
             scan_sums: make(&scan, "scan_sums"),
             scan_add: make(&scan, "scan_add"),
             resolve: make(&colour, "resolve"),
             capture: make(&expand, "capture"),
         }
+    }
+
+    /// **The shape library grown** (RF-SWITCH: the encoder makes dressed and under shapes on
+    /// first use, and sends them on): `lib` holds every shape this feed had, in the same ids,
+    /// and the new ones after them. It goes up whole; the next expansion re-expands every
+    /// instance against it.
+    pub fn set_shapes(&mut self, gpu: &Gpu, lib: &ShapeLib) -> Result<()> {
+        if lib.heads.len() as u32 == self.shapes {
+            return Ok(());
+        }
+        if lib.heads.len() < self.shape_cells.len() || lib.keys != self.keys {
+            bail!("a shape library must grow from the one the feed has");
+        }
+        let mut words = lib.words();
+        if words.is_empty() {
+            words.push([0; 4]);
+        }
+        self.lib = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE)?;
+        self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
+        self.extents = lib.extents.clone();
+        self.shapes = lib.heads.len() as u32;
+        self.groups = None;
+        self.dirty_group = None;
+        self.stale = true;
+        Ok(())
     }
 
     /// `PlantConfig::bend_exponent`: how a cell's share of its plant's sway grows with its
@@ -905,10 +1037,15 @@ impl LifeFeed {
 
     /// Write or replace these records in their slots. A record without [`BIT_ALIVE`] draws
     /// nothing. Lands at the next [`LifeFeed::record_expand`].
+    /// A record over a slot still leaving is a return ([`BIT_RETURN`]): its cells grow back
+    /// from the sizes they shrank to.
     pub fn upsert(&mut self, records: &[GpuInstance]) {
+        let window = self.timing.window();
         for r in records {
-            self.set_slot(*r);
-            self.pending.push(*r);
+            let old = self.record(r.slot);
+            let r = if returns(&old, r, window) { return_from(&old, r) } else { *r };
+            self.set_slot(r);
+            self.pending.push(r);
         }
     }
 
@@ -944,9 +1081,12 @@ impl LifeFeed {
 
     /// **Expiry** at frame-clock `now`: every changing record whose change has landed
     /// ([`LifeTiming::window`] after its `t0`) is settled (previous state := current, so its
-    /// leaving cells go and its arriving ones stand), and every leaving one is removed. The
-    /// removed slots, ascending: the caller may reuse them.
-    pub fn expire(&mut self, now: f32) -> Vec<u32> {
+    /// leaving cells go and its arriving ones stand), and every leaving one is cleared, so it
+    /// draws nothing. **The host's encoder is the single owner of slots** (RF-SWITCH): a slot
+    /// cleared here is not free for reuse; the encoder removes it (a no-op here) and only
+    /// then gives it to another stand, once its own clock, which never runs ahead of the
+    /// frame clock, has passed the same window ([`LifeTiming::window`] of the same config).
+    pub fn expire(&mut self, now: f32) {
         let window = self.timing.window();
         let mut due: Vec<u32> = self
             .changing
@@ -955,17 +1095,14 @@ impl LifeFeed {
             .map(|(&slot, _)| slot)
             .collect();
         due.sort_unstable();
-        let mut freed = Vec::new();
         for slot in due {
             let r = self.record(slot);
             if r.bits & BIT_LEAVING != 0 {
                 self.remove(&[slot]);
-                freed.push(slot);
             } else {
                 self.upsert(&[settle(&r)]);
             }
         }
-        freed
     }
 
     /// Slots changing (not settled), leaving ones included.
@@ -1074,7 +1211,9 @@ impl LifeFeed {
         if ys.is_empty() {
             return;
         }
-        let mut bxs: Vec<u32> = (ax - r..=ax + r)
+        // RF-OUTLINE: a column more each way along x, whose crown edges toward the box
+        // (`crown_edges`) change with it.
+        let mut bxs: Vec<u32> = (ax - r - 1..=ax + r + 1)
             .map(|x| x.rem_euclid(i64::from(w)) as u32 / BRICK)
             .collect();
         bxs.sort_unstable();
@@ -1136,12 +1275,18 @@ impl LifeFeed {
             self.slot_cap = cap;
             moved = true;
         }
+        debug_assert!(
+            self.bound <= MAX_DRAWN_CELLS,
+            "{} expanded cells: the plant pass names {MAX_DRAWN_CELLS} at most (rcore_plant_id.wgsl)",
+            self.bound
+        );
         if self.bound > self.cell_cap {
             let cap = (self.bound + self.bound / 4).max(4096);
             self.cells = storage(gpu, "life cells", cap * 16, wgpu::BufferUsages::VERTEX);
             self.cell_keys = storage(gpu, "life cell keys", cap * 4, wgpu::BufferUsages::VERTEX);
             self.prev_keys = storage(gpu, "life cell prev keys", cap * 4, wgpu::BufferUsages::VERTEX);
             self.bin_cells = storage(gpu, "life bin cells", cap * 16, wgpu::BufferUsages::empty());
+            self.cell_edges = storage(gpu, "life cell edges", cap * 4, wgpu::BufferUsages::empty());
             self.cell_cap = cap;
             moved = true;
         }
@@ -1293,6 +1438,12 @@ impl LifeFeed {
             ),
             count: group(&p.count, "life count", &expand),
             write: group(&p.write, "life write", &expand),
+            claim: group(
+                &p.claim,
+                "life claim",
+                &[(0, &self.params), (5, &self.cells), (7, &self.bins), (8, &self.bin_cells)],
+            ),
+
             scan_slots: scan(&self.scan_slots, &self.offsets, "life slot scan"),
             scan_bins: scan(&self.scan_bins, &self.bins, "life brick scan"),
         }
@@ -1467,6 +1618,12 @@ impl LifeFeed {
                 pass.set_pipeline(&p.write);
                 pass.set_bind_group(0, &groups.write, &[]);
                 pass.dispatch_workgroups(x, y, 1);
+                // One stand a voxel (`life_expand.wgsl`'s `claim_voxels`): a workgroup a brick.
+                let (bx, by) = grid(bricks, 1);
+                pass.set_pipeline(&p.claim);
+                pass.set_bind_group(0, &groups.claim, &[]);
+                pass.dispatch_workgroups(bx, by, 1);
+                // The crown edges over the claimed world follow in `record_plant_bytes`.
             }
         }
         Ok(self.out())
@@ -1496,21 +1653,32 @@ impl LifeFeed {
             if live && same_change && had.is_some() {
                 continue;
             }
+            // A return ([`BIT_RETURN`]) runs from its leave, as a retarget.
             let running = old.alive()
-                && old.bits & BIT_LEAVING == 0
+                && (old.bits & BIT_LEAVING == 0 || new.bits & BIT_RETURN != 0)
                 && !settled(&old)
                 && fade > 0.0
                 && new.t0 < old.t0 + fade;
             let shape_cells = |id: u32| self.shape_cells.get(id as usize).copied().unwrap_or(0);
-            let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16);
+            // Orphans (`life_expand.wgsl`): at most the old change's leaving cells and the
+            // orphans it carried itself; a header row, then two rows each.
+            let orphans = if old.alive() && old.bits & BIT_LEAVING == 0 && !settled(&old) {
+                shape_cells(old.prev_shape) + self.orphans.get(&slot).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16) + 1 + 2 * orphans;
             let want = live && running && !same_change && new.prev_shape == old.shape && shape_cells(old.shape) > 0;
             if let Some(h) = had {
                 frees.push(h);
                 self.captures.remove(&slot);
+                self.bound -= u64::from(self.orphans.remove(&slot).unwrap_or(0));
             }
             if want {
                 let at = self.spans.alloc(cells);
                 self.captures.insert(slot, (at, cells));
+                self.orphans.insert(slot, orphans);
+                self.bound += u64::from(orphans);
                 self.from_dirty.push((slot, at + 1));
                 jobs.push(([slot, had.map_or(0, |h| h.0 + 1), at, new.t0.to_bits()], new));
             } else if had.is_some() {
@@ -1607,6 +1775,12 @@ impl LifeFeed {
             rows: self.colours.rows_buf.clone(),
             row_base: self.colours.from_cap,
         }
+    }
+
+    /// RF-SWITCH 4b (the bench's `plant_cell_count`): copy the last expansion's cell total
+    /// (a `u32`) to `dst` at `offset`, in `encoder`'s order, after [`Self::record_expand`].
+    pub fn copy_cell_total(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64) {
+        encoder.copy_buffer_to_buffer(&self.offsets, u64::from(self.slots) * 4, dst, offset, 4);
     }
 
     /// The last expansion read back (tests and diagnostics; waits for the device).
@@ -1763,12 +1937,23 @@ pub fn read_words(gpu: &Gpu, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u32
 mod planes;
 #[path = "life_draw.rs"]
 mod draw;
-pub use draw::{LifeDraw, LifeWind};
+#[path = "life_cull.rs"]
+mod cull;
+pub use cull::{CULL_LAPS, CULL_MARGIN, Culled, LifeCull};
+pub use draw::{LifeDraw, LifeWind, ShownCell, probe_shown_cells};
 pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 
 #[cfg(test)]
 #[path = "life_feed_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "life_claim_tests.rs"]
+mod claim_tests;
+
+#[cfg(test)]
+#[path = "life_outline_tests.rs"]
+mod outline_tests;
 
 #[cfg(test)]
 #[path = "life_cycle_tests.rs"]

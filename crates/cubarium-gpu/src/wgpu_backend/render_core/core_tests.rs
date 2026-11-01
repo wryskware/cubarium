@@ -1689,3 +1689,5 @@ mod torus_haze;
 
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
+
+mod w5_independent;

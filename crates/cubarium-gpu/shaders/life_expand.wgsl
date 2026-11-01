@@ -126,6 +126,22 @@ struct Instance {
 // The colour table (`life_rows.wgsl`): `capture` writes the fade starts into `rows`.
 @group(0) @binding(18) var<storage, read> rowOf: array<u32>;
 @group(0) @binding(19) var<storage, read_write> rows: array<Row>;
+// RF-OUTLINE: per cell (parallel to `outCells`), its crown edges over the claimed world
+// (bits 0-1, `crown_edges`) and which neighbours across world x show an edge toward it that
+// it fades (bit 2: the voxel at x - 1, bit 3: at x + 1; `emit_edges`).
+@group(0) @binding(20) var<storage, read_write> edges: array<u32>;
+// RF-OUTLINE: RF-WORLD's terrain lane and its solid codes (`canopy_build.wgsl`'s `CrownMask`,
+// the same buffer): the CPU stamp holds no cell inside solid terrain, so a winner there
+// closes no edge. `on == 0`: no lane bound, nothing is solid.
+struct EdgeMask {
+    on: u32,
+    w: u32,
+    h: u32,
+    _pad: u32,
+    solid: array<vec4<u32>, 2>,
+}
+@group(0) @binding(21) var<uniform> edgeMask: EdgeMask;
+@group(0) @binding(22) var<storage, read> edgeLane: array<u32>;
 
 struct EmitParams {
     clock: f32,
@@ -145,6 +161,8 @@ const WG: u32 = 64u;
 const ALIVE: u32 = 4u;
 const LEAVING: u32 = 8u;
 const SETTLED_BIT: u32 = 16u;
+// `life_feed::BIT_RETURN`: a stand come back mid-leave never counts as settled by sameness.
+const RETURN_BIT: u32 = 32u;
 // `plants::SETTLED`: a cell neither arriving nor leaving.
 const SETTLED_TIME: f32 = -1.0e30;
 // A world cell past the world's edge (`place`).
@@ -290,7 +308,7 @@ fn sideOf(inst: Instance, prev: bool) -> Side {
 // Whether both states draw the same: nothing arrives, leaves or fades.
 fn sameState(inst: Instance) -> bool {
     var same = inst.shape == inst.prev_shape && inst.accent == inst.prev_accent
-        && (inst.look & 0xFFu) == ((inst.look >> 8u) & 0xFFu);
+        && (inst.look & 0xFFu) == ((inst.look >> 8u) & 0xFFu) && (inst.bits & RETURN_BIT) == 0u;
     for (var i = 0u; i < 4u; i += 1u) {
         same = same && inst.fill[i] == inst.prev_fill[i];
     }
@@ -411,72 +429,6 @@ fn keyOf(species: u32, side: Side, idmix: vec2<u32>, tag: u32, material: u32, of
     i = i * p.wilt_levels + min(tint, p.wilt_levels - 1u);
     i = ((i * 4u + heart * 2u + ripe) * 3u + lipKey) * 2u + curedKey;
     return Keyed(part, i);
-}
-
-// --- crown edges ----------------------------------------------------------------------------
-
-// The unturned neighbour slot (0 +x, 1 −x, 2 +z, 3 −z) that lies at world x + 1 (or x − 1
-// when `minus`) for a model turned `quarter`.
-fn worldSide(quarter: u32, minus: bool) -> u32 {
-    var s = array<u32, 4>(0u, 2u, 1u, 3u);
-    var m = array<u32, 4>(1u, 3u, 0u, 2u);
-    if (minus) {
-        return m[quarter & 3u];
-    }
-    return s[quarter & 3u];
-}
-
-fn sideStep(side: u32) -> vec3<i32> {
-    switch side {
-        case 0u: { return vec3<i32>(1, 0, 0); }
-        case 1u: { return vec3<i32>(-1, 0, 0); }
-        case 2u: { return vec3<i32>(0, 0, 1); }
-        default: { return vec3<i32>(0, 0, -1); }
-    }
-}
-
-// Whether the crown goes on across the world-x side of a cell (`Stands::crown_continues`,
-// within the instance): the state `own` keeps a neighbour there of the same key. With
-// `arrivals` (the current state of a changing instance), a neighbour the previous state
-// `was` does not hold is still arriving, and the edge toward it stays drawn until it has
-// grown (CELL-SHRINK; the emitter table fades the edge by its size).
-fn continues(species: u32, own: Side, was: Side, same: bool, arrivals: bool, idmix: vec2<u32>, c: vec4<u32>, off: vec3<i32>, side: u32, key: u32) -> bool {
-    let tag = (c.z >> (8u * side)) & 0xFFu;
-    if (tag == NO_TAG || (tag >> 4u) == 0u) {
-        return false;
-    }
-    let n = off + sideStep(side);
-    if (!kept(own.fill, idmix, tag, n)) {
-        return false;
-    }
-    if (arrivals) {
-        var before = false;
-        if (same) {
-            before = kept(was.fill, idmix, tag, n);
-        } else {
-            before = holds(was, idmix, n) >= 0;
-        }
-        if (!before) {
-            return false;
-        }
-    }
-    let material = (c.w >> (8u * side)) & 0xFFu;
-    return keyOf(species, own, idmix, tag, material, n).key == key;
-}
-
-// Crown edges (`appearance::plant_glyph`): bit 0 open toward −x, bit 1 toward +x.
-fn glyphOf(species: u32, own: Side, was: Side, same: bool, arrivals: bool, idmix: vec2<u32>, c: vec4<u32>, off: vec3<i32>, quarter: u32, keyed: Keyed) -> u32 {
-    if (keyed.part == PART_TRUNK) {
-        return 0u;
-    }
-    var glyph = 0u;
-    if (!continues(species, own, was, same, arrivals, idmix, c, off, worldSide(quarter, true), keyed.key)) {
-        glyph |= 1u;
-    }
-    if (!continues(species, own, was, same, arrivals, idmix, c, off, worldSide(quarter, false), keyed.key)) {
-        glyph |= 2u;
-    }
-    return glyph;
 }
 
 // --- grow-in --------------------------------------------------------------------------------
@@ -637,6 +589,18 @@ struct Drawn {
     time: f32,
 }
 
+// A stand's place in the CPU stamp's order (`Stands::place` stamps stands by site `(x, y,
+// z)`, then face layer): `site`'s `x` and `z`, and `bits`' order field
+// (`life_feed::ORDER_SHIFT`: the site's `y`, then the layer). The host refuses a world whose
+// keys do not fit (`life_feed::check_order_dims`). A bin entry carries it in `w`.
+fn orderKey(inst: Instance) -> u32 {
+    let x = inst.site & 0xFFFFu;
+    let z = inst.site >> 16u;
+    let y = (inst.bits >> 16u) & 0xFFFu;
+    let layer = (inst.bits >> 28u) & 3u;
+    return ((x * p.height + y) * p.depth + z) * 4u + layer;
+}
+
 fn put(s: u32, at: u32, d: Drawn) {
     let h = f32(d.dy);
     if (at < arrayLength(&outCells)) {
@@ -659,7 +623,7 @@ fn put(s: u32, at: u32, d: Drawn) {
             local | (priority << 9u) | ((s & 0xFFFFFu) << 12u),
             d.keyed.part | (d.glyph << 3u) | (select(0u, 1u, d.leaving) << 24u),
             at,
-            0u,
+            orderKey(instances[s]),
         );
     }
 }
@@ -687,9 +651,9 @@ fn walk(s: u32, emit: bool) -> u32 {
     var fromRow = 0u;
     if (emit) {
         at = offsets[s];
-        if (!settled) {
-            fromRow = offsets[p.slot_cap + 1u + s];
-        }
+    }
+    if (!settled) {
+        fromRow = offsets[p.slot_cap + 1u + s];
     }
     var n = 0u;
     if (!leavingAll) {
@@ -734,7 +698,8 @@ fn walk(s: u32, emit: bool) -> u32 {
                     d.prevKey = keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key;
                 }
             }
-            d.glyph = glyphOf(species, cur, prv, same, !settled, idmix, c, off, quarter, keyed);
+            // Its crown edges are the claimed world's (`crown_edges`, after the claim).
+            d.glyph = 0u;
             d.dy = off.y;
             d.top = bitcast<i32>(cur.head.z);
             d.drape = select(0u, 1u, (tag >> 4u) == 2u);
@@ -781,7 +746,7 @@ fn walk(s: u32, emit: bool) -> u32 {
                 was = capturedPrevSize(fromRow, k);
             }
             d.time = leaveAt(inst, was, c.y >> 16u, cell);
-            d.glyph = glyphOf(species, prv, prv, true, false, idmix, c, off, quarter, keyed);
+            d.glyph = 0u;
             d.dy = off.y;
             d.top = bitcast<i32>(prv.head.z);
             d.drape = select(0u, 1u, (tag >> 4u) == 2u);
@@ -790,7 +755,75 @@ fn walk(s: u32, emit: bool) -> u32 {
             at += 1u;
         }
     }
+    // The orphans its retarget captured (`capture`): cells still leaving that neither state
+    // holds, each from the size and colour it showed then.
+    if (!settled && !leavingAll && fromRow != 0u) {
+        let hdr = orphanHeader(fromRow - 1u, prv.head.y, cur.head.y);
+        let no = bitcast<u32>(rows[hdr].wood.x);
+        for (var j = 0u; j < no; j += 1u) {
+            let info = rows[hdr + 2u + 2u * j];
+            let packed = bitcast<u32>(info.wood.x);
+            let cell = vec3<u32>(packed & 4095u, (packed >> 12u) & 1023u, packed >> 22u);
+            n += 1u;
+            if (!emit) {
+                atomicAdd(&bins[brickOf(cell)], 1u);
+                continue;
+            }
+            let bits = bitcast<u32>(info.wood.z);
+            var d: Drawn;
+            d.cell = cell;
+            d.keyed = Keyed(bits & 7u, bitcast<u32>(info.wood.y));
+            d.prevKey = FROM_BIT | (hdr + 1u + 2u * j - (fromRow - 1u));
+            d.time = orphanTime(inst.t0, rows[hdr + 1u + 2u * j].emit.w);
+            d.glyph = (bits >> 3u) & 7u;
+            d.dy = bitcast<i32>(info.wood.w);
+            d.top = bitcast<i32>(info.crown.x);
+            d.drape = (bits >> 6u) & 1u;
+            d.leaving = true;
+            put(s, at, d);
+            at += 1u;
+        }
+    }
     return n;
+}
+
+// --- orphans ("Nothing pops") ----------------------------------------------------------------
+//
+// A retarget whose new states hold neither the cells its old change was still taking away
+// (nor the orphans that change itself carried) would drop them mid-shrink. `capture` keeps
+// each one still on screen in the new record's captured region, after the sizes: a header row
+// (the count in `wood.x`), then two rows an orphan: its colour as it showed (its size in
+// `emit.w`), then its cell, key, part | glyph << 3 | drape << 6, `dy`, its state's top and its
+// offset. `walk` draws them leaving from there; they are gone within `grow` of the retarget.
+
+// The orphan header's row in a captured region starting at row `base` whose previous shape
+// has `nPrev` cells and whose current shape `nCur`.
+fn orphanHeader(base: u32, nPrev: u32, nCur: u32) -> u32 {
+    return base + nPrev + (nCur + 15u) / 16u;
+}
+
+// When an orphan captured at size `s` at `t0` started leaving.
+fn orphanTime(t0: f32, s: f32) -> f32 {
+    return t0 - unsmooth(1.0 - clamp(s, 0.0, 1.0)) * max(p.grow, 0.0);
+}
+
+var<workgroup> orphanCount: atomic<u32>;
+
+// One orphan into the region whose header is row `hdr`.
+fn putOrphan(hdr: u32, shown: Row, cell: vec3<u32>, key: u32, bits: u32, dy: i32, top: i32, off: vec3<i32>) {
+    let j = atomicAdd(&orphanCount, 1u);
+    rows[hdr + 1u + 2u * j] = shown;
+    rows[hdr + 2u + 2u * j] = Row(
+        vec4<f32>(
+            bitcast<f32>(cell.x | (cell.y << 12u) | (cell.z << 22u)),
+            bitcast<f32>(key),
+            bitcast<f32>(bits),
+            bitcast<f32>(dy),
+        ),
+        vec4<f32>(bitcast<f32>(top), bitcast<f32>(packOff(off)), 0.0, 0.0),
+        vec4<f32>(0.0),
+        vec4<f32>(0.0),
+    );
 }
 
 @compute @workgroup_size(64)
@@ -809,6 +842,297 @@ fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         return;
     }
     _ = walk(s, true);
+}
+
+// --- one stand a voxel ---------------------------------------------------------------------
+
+// **Which stand holds a voxel** (RF-W5-PLANTS, RF-CLAIM-ORDER): stands' shapes overlap (a
+// meadow's turf mats lie over each other; World 5 expands 2.6M cells into 0.69M voxels), and
+// the CPU stamp keeps one claim a voxel (`Stands::place`). The same claim draws here and goes
+// into the volume (`feed_compose.wgsl`'s `binKey` and `binOrder`):
+// - the lowest `claimRank`: a live cell before a leaving one, then a trunk before a crown
+//   (the CPU's ranks among stands' parts: Trunk 5 > Crown 4; a heart is a crown);
+// - then the highest `orderKey`: of one rank, the stand placed later in the stamp's order
+//   (`rank(part) >= rank(held)`: the later claim wins a tie);
+// - then the earliest bin entry (one stand's cells in one voxel: never for a modelled shape).
+// A losing cell leaves once the winner is whole (a settled winner: already gone), so it covers
+// the winner while that grows and then shrinks inside it; a losing cell still to arrive never
+// shows. Its bin entry is marked leaving (bit 24), so the canopy's crown count
+// (`canopy_crowns`) counts a voxel once, as `Canopy::count_crowns` does over the stamp.
+var<workgroup> claimBest: array<atomic<u32>, 512>;
+var<workgroup> claimOrder: array<atomic<u32>, 512>;
+var<workgroup> claimPick: array<atomic<u32>, 512>;
+
+const CLAIM_NONE: u32 = 0xFFFFFFFFu;
+// A bin entry's `w1` bit 6: the voxel's claim (`crown_edges` reads the neighbours' claims).
+const WINNER_BIT: u32 = 64u;
+
+// A bin entry's rank on its voxel, lowest wins: `feed_compose.wgsl`'s `binKey`.
+fn claimRank(e: vec4<u32>) -> u32 {
+    let crown = select(1u, 0u, (e.y & 7u) == PART_TRUNK);
+    return (((e.x >> 9u) & 7u) << 1u) | crown;
+}
+
+// When a cell drawn from `c` is whole: its arrival's end, long ago when settled.
+fn wholeAt(c: vec4<u32>) -> f32 {
+    let t = bitcast<f32>(c.z);
+    if (t <= SETTLED_TIME) {
+        return SETTLED_TIME;
+    }
+    return t + max(p.grow, 0.0);
+}
+
+// One workgroup a brick, after `write`: each voxel's winning bin entry, then every losing
+// cell set leaving (`outCells`' leaving bit and time).
+@compute @workgroup_size(256)
+fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let brick = wg.y * ROW + wg.x;
+    atomicStore(&claimBest[li], CLAIM_NONE);
+    atomicStore(&claimBest[li + 256u], CLAIM_NONE);
+    atomicStore(&claimOrder[li], 0u);
+    atomicStore(&claimOrder[li + 256u], 0u);
+    atomicStore(&claimPick[li], CLAIM_NONE);
+    atomicStore(&claimPick[li + 256u], CLAIM_NONE);
+    var o0 = 0u;
+    var o1 = 0u;
+    if (brick < p.bricks) {
+        o0 = atomicLoad(&bins[brick]);
+        o1 = min(atomicLoad(&bins[brick + 1u]), arrayLength(&binCells));
+    }
+    workgroupBarrier();
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        atomicMin(&claimBest[e.x & 511u], claimRank(e));
+    }
+    workgroupBarrier();
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        if (claimRank(e) == atomicLoad(&claimBest[e.x & 511u])) {
+            atomicMax(&claimOrder[e.x & 511u], e.w);
+        }
+    }
+    workgroupBarrier();
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        let c = e.x & 511u;
+        if (claimRank(e) == atomicLoad(&claimBest[c]) && e.w == atomicLoad(&claimOrder[c])) {
+            atomicMin(&claimPick[c], i);
+        }
+    }
+    workgroupBarrier();
+    let n = arrayLength(&outCells);
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        let w = atomicLoad(&claimPick[e.x & 511u]);
+        if (w == i) {
+            binCells[i].y = e.y | WINNER_BIT;
+            continue;
+        }
+        if (w == CLAIM_NONE) {
+            continue;
+        }
+        binCells[i].y = e.y | (1u << 24u);
+        if (e.z >= n) {
+            continue;
+        }
+        let won = binCells[w];
+        if (won.z >= n) {
+            continue;
+        }
+        let winner = outCells[won.z];
+        var c = outCells[e.z];
+        let leaving = (c.y & 0x80000u) != 0u;
+        let own = bitcast<f32>(c.z);
+        var at = SETTLED_TIME;
+        if ((winner.y & 0x80000u) == 0u) {
+            let whole = wholeAt(winner);
+            if (leaving) {
+                at = min(own, whole);
+            } else if (own <= SETTLED_TIME) {
+                at = whole;
+            }
+        }
+        c.y = c.y | 0x80000u;
+        c.z = bitcast<u32>(at);
+        outCells[e.z] = c;
+    }
+}
+
+// --- crown edges over the claimed world (RF-OUTLINE) ----------------------------------------
+//
+// **A crown cell's outline** (`appearance::plant_glyph`: bit 0 open toward world -x, bit 1
+// toward +x) is `encode.rs`'s, read over the claimed world as the CPU reads its stamp:
+// `Stands::crown_continues` closes a side where the voxel beside holds a crown of the same
+// style (`Part::same_crown`), from any stand. A model stand's style is one per `ModelKey`
+// (`Stands::model_style` caches one style a key, shared by every stand), and a crown's key
+// is never a trunk's, so "a crown of the same style" is "the same key" (`outKeys`). Here
+// the voxel beside is its claim's winner (`claim_voxels`, the stamp's owner).
+//
+// "Nothing pops" (CELL-SHRINK, as `PlantTracker::edges` and the CPU glyph's `arriving`):
+// - a live cell closes a side only toward a settled live winner of its key. Toward one
+//   still arriving or leaving the side stays open, and each changing crown cell of its key
+//   in that voxel (its winner, and the losers covering the winner while it grows) marks
+//   itself (`edges` bits 2-3), so `emit_edges` draws the edge at one less the largest of
+//   their sizes: it fades out as a neighbour of the style grows in, in as one leaves, and
+//   never shows while a loser of the style still covers the voxel;
+// - a leaving cell (its stand's own, or a lost claim) keeps the edges it had: closed toward
+//   a winner of its key that is not arriving.
+//
+// A winner inside solid terrain is no neighbour: the CPU stamp holds nothing there.
+// `crown_edges` writes each cell's bits into `edges`; `crown_glyphs` then puts the glyph into
+// the cell word (the plant pass) and its bin entry (the volume's texel), so no pass reads a
+// word another workgroup writes.
+
+// Per brick: each voxel's winner (its `outCells` index, or `CLAIM_NONE`), then the column
+// beside the brick at -x (8 by y, 8 by z), then the one beside it at +x.
+var<workgroup> edgeWin: array<u32, 640>;
+// The brick's cells (0: nothing to do).
+var<workgroup> edgeCells: u32;
+
+// Whether winner `w` closes the side of a crown cell of key `key` facing it: the same key
+// (so a crown), and settled when the cell is live, or not arriving when it is leaving.
+fn closes(w: u32, key: u32, live: bool) -> bool {
+    if (w == CLAIM_NONE || w >= arrayLength(&outCells) || outKeys[w] != key) {
+        return false;
+    }
+    let leaving = (outCells[w].y & 0x80000u) != 0u;
+    let settled = bitcast<f32>(outCells[w].z) <= SETTLED_TIME;
+    if (live) {
+        return settled && !leaving;
+    }
+    return settled || leaving;
+}
+
+// Whether bin entry `e` is its voxel's claim, and the voxel is not inside solid terrain.
+fn edgeWinner(e: vec4<u32>) -> bool {
+    if ((e.y & WINNER_BIT) == 0u || e.z >= arrayLength(&outCells)) {
+        return false;
+    }
+    if (edgeMask.on == 0u) {
+        return true;
+    }
+    let w = outCells[e.z].x;
+    let at = ((w >> 22u) * edgeMask.h + ((w >> 12u) & 1023u)) * edgeMask.w + (w & 4095u);
+    let code = edgeLane[at] & 0xFFu;
+    return ((edgeMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) == 0u;
+}
+
+const EDGE_WG: u32 = 64u;
+
+// Brick `nb`'s winners in its column `lx` into `edgeWin` from `base`, by (y, z).
+fn edgeColumn(nb: u32, lx: u32, base: u32, li: u32) {
+    let o0 = atomicLoad(&bins[nb]);
+    let o1 = min(atomicLoad(&bins[nb + 1u]), arrayLength(&binCells));
+    for (var i = o0 + li; i < o1; i += EDGE_WG) {
+        let e = binCells[i];
+        if ((e.x & 7u) == lx && edgeWinner(e)) {
+            edgeWin[base + ((e.x >> 3u) & 63u)] = e.z;
+        }
+    }
+}
+
+// One workgroup a brick, after `claim_voxels` and whenever the terrain lane moved
+// (`LifeFeed::record_plant_bytes`): each cell's edge bits into `edges`.
+@compute @workgroup_size(64)
+fn crown_edges(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let brick = wg.y * ROW + wg.x;
+    var o0 = 0u;
+    var o1 = 0u;
+    if (brick < p.bricks) {
+        o0 = atomicLoad(&bins[brick]);
+        o1 = min(atomicLoad(&bins[brick + 1u]), arrayLength(&binCells));
+    }
+    // Most bricks hold no plant: done at once.
+    if (li == 0u) {
+        edgeCells = select(0u, o1 - o0, o1 > o0);
+    }
+    if (workgroupUniformLoad(&edgeCells) == 0u) {
+        return;
+    }
+    for (var k = li; k < 640u; k += EDGE_WG) {
+        edgeWin[k] = CLAIM_NONE;
+    }
+    workgroupBarrier();
+    let bx = brick % p.bw;
+    let rest = brick / p.bw;
+    let x0 = bx * 8u;
+    // The brick's last column (a world whose width is no multiple of 8 ends early);
+    // x wraps, as `Stands::at` wraps it.
+    let last = min(7u, p.width - 1u - x0);
+    let xl = (x0 + p.width - 1u) % p.width;
+    let xr = (x0 + last + 1u) % p.width;
+    for (var i = o0 + li; i < o1; i += EDGE_WG) {
+        let e = binCells[i];
+        if (edgeWinner(e)) {
+            edgeWin[e.x & 511u] = e.z;
+        }
+    }
+    edgeColumn((xl >> 3u) + p.bw * rest, xl & 7u, 512u, li);
+    edgeColumn((xr >> 3u) + p.bw * rest, xr & 7u, 576u, li);
+    workgroupBarrier();
+    let n = arrayLength(&outCells);
+    for (var i = o0 + li; i < o1; i += EDGE_WG) {
+        let e = binCells[i];
+        if (e.z >= n || e.z >= arrayLength(&edges)) {
+            continue;
+        }
+        var bits = 0u;
+        if ((e.y & 7u) != PART_TRUNK) {
+            let local = e.x & 511u;
+            let lx = local & 7u;
+            let yz = local >> 3u;
+            var wl = edgeWin[512u + yz];
+            if (lx > 0u) {
+                wl = edgeWin[local - 1u];
+            }
+            var wr = edgeWin[576u + yz];
+            if (lx < last) {
+                wr = edgeWin[local + 1u];
+            }
+            let key = outKeys[e.z];
+            let live = (outCells[e.z].y & 0x80000u) == 0u;
+            if (!closes(wl, key, live)) {
+                bits |= 1u;
+            }
+            if (!closes(wr, key, live)) {
+                bits |= 2u;
+            }
+            // A changing cell (a hidden loser's time is settled): the live winners of its key
+            // beside it whose side toward this voxel is open fade that edge by its size.
+            if (bitcast<f32>(outCells[e.z].z) > SETTLED_TIME && !closes(edgeWin[local], key, true)) {
+                if (faces(wl, key)) {
+                    bits |= 4u;
+                }
+                if (faces(wr, key)) {
+                    bits |= 8u;
+                }
+            }
+        }
+        edges[e.z] = bits;
+    }
+}
+
+// Whether winner `w` is a live crown of key `key`.
+fn faces(w: u32, key: u32) -> bool {
+    return w != CLAIM_NONE && w < arrayLength(&outCells) && outKeys[w] == key
+        && (outCells[w].y & 0x80000u) == 0u;
+}
+
+// After `crown_edges`: each crown cell's edges into its cell word and its bin entry.
+@compute @workgroup_size(64)
+fn crown_glyphs(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let i = slotOf(wg, li);
+    if (i >= min(atomicLoad(&bins[p.bricks]), arrayLength(&binCells))) {
+        return;
+    }
+    let e = binCells[i];
+    if ((e.y & 7u) == PART_TRUNK || e.z >= arrayLength(&outCells) || e.z >= arrayLength(&edges)) {
+        return;
+    }
+    let g = edges[e.z] & 3u;
+    binCells[i].y = (e.y & ~(3u << 3u)) | (g << 3u);
+    let w = outCells[e.z].w;
+    outCells[e.z].w = (w & ~(3u << 27u)) | (g << 27u);
 }
 
 // --- fades that never jump ----------------------------------------------------------------
@@ -837,7 +1161,9 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
     let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
     let cur = sideOf(inst, false);
     let prv = sideOf(inst, true);
-    let settled = (inst.bits & SETTLED_BIT) != 0u || sameState(inst);
+    // A leaving instance (`LEAVING`) draws its previous cells leaving: never settled.
+    let leavingAll = (inst.bits & LEAVING) != 0u;
+    let settled = !leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst));
     let same = cur.shape == prv.shape;
     let v = RowView(p.row_base, p.rows_len, p.keys_len, p.colour_fade);
     let share = fadeShare(at, inst.t0, p.colour_fade);
@@ -905,6 +1231,77 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
             vec4<f32>(w[12], w[13], w[14], w[15]),
         );
     }
+    // The orphans: what the old change still shows leaving that the new record's states do
+    // not hold (its previous state is the old current one), at their sizes now.
+    if (li == 0u) {
+        atomicStore(&orphanCount, 0u);
+    }
+    workgroupBarrier();
+    let hdr = orphanHeader(job.z, cur.head.y, ncur.head.y);
+    let changing = !settled && (inst.bits & LEAVING) == 0u;
+    if (changing) {
+        for (var k = li; k < prv.head.y; k += WG) {
+            let c = lib[p.shapes + prv.head.x + k];
+            let off = offsetOf(c);
+            let tag = c.y & 0xFFu;
+            let cell = place(inst.anchor, quarter, off);
+            if (cell.x == OUTSIDE || !kept(prv.fill, idmix, tag, off)) {
+                continue;
+            }
+            var stays = false;
+            if (same) {
+                stays = kept(cur.fill, idmix, tag, off);
+            } else {
+                stays = holds(cur, idmix, off) >= 0;
+            }
+            if (stays || holds(ncur, nidmix, off) >= 0) {
+                continue;
+            }
+            var sp = -1.0;
+            if (job.y != 0u) {
+                sp = capturedPrevSize(job.y, k);
+            }
+            let size = scaleAt(at, leaveAt(inst, sp, c.y >> 16u, cell), true);
+            if (size <= SIZE_NONE) {
+                continue;
+            }
+            let keyed = keyOf(species, prv, idmix, tag, (c.y >> 8u) & 0xFFu, off);
+            var shown = rowAt(v, keyed.key);
+            if (job.y != 0u) {
+                shown = blendRows(rows[job.y - 1u + k], shown, share);
+            }
+            shown.emit.w = size;
+            let drape = select(0u, 1u, (tag >> 4u) == 2u);
+            putOrphan(hdr, shown, cell, keyed.key, keyed.part | (drape << 6u), off.y, bitcast<i32>(prv.head.z), off);
+        }
+        // The old record's own orphans, still on screen.
+        if (job.y != 0u) {
+            let oh = orphanHeader(job.y - 1u, prv.head.y, cur.head.y);
+            let no = bitcast<u32>(rows[oh].wood.x);
+            for (var j = li; j < no; j += WG) {
+                let info = rows[oh + 2u + 2u * j];
+                let off = offsetOf(vec4<u32>(bitcast<u32>(info.crown.y), 0u, 0u, 0u));
+                if (holds(ncur, nidmix, off) >= 0) {
+                    continue;
+                }
+                var shown = rows[oh + 1u + 2u * j];
+                let size = scaleAt(at, orphanTime(inst.t0, shown.emit.w), true);
+                if (size <= SIZE_NONE) {
+                    continue;
+                }
+                let key = bitcast<u32>(info.wood.y);
+                shown = blendRows(shown, rowAt(v, key), share);
+                shown.emit.w = size;
+                let packed = bitcast<u32>(info.wood.x);
+                let cell = vec3<u32>(packed & 4095u, (packed >> 12u) & 1023u, packed >> 22u);
+                putOrphan(hdr, shown, cell, key, bitcast<u32>(info.wood.z), bitcast<i32>(info.wood.w), bitcast<i32>(info.crown.x), off);
+            }
+        }
+    }
+    workgroupBarrier();
+    if (li == 0u) {
+        rows[hdr] = Row(vec4<f32>(bitcast<f32>(atomicLoad(&orphanCount)), 0.0, 0.0, 0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    }
 }
 
 // The index of the previous state's cell at a current cell's place (`k` in its shape),
@@ -928,6 +1325,23 @@ fn shownSize(inst: Instance, cur: Side, prv: Side, settled: bool, same: bool, id
     }
     if (settled) {
         return 1.0;
+    }
+    if ((inst.bits & LEAVING) != 0u) {
+        // Leaving whole: the previous state's cell `k` (a leave keeps both states one), as
+        // `walk` times it.
+        if (k >= prv.head.y) {
+            return 0.0;
+        }
+        var sp = -1.0;
+        if (fromRow != 0u) {
+            sp = capturedPrevSize(fromRow, k);
+        }
+        let pc = lib[p.shapes + prv.head.x + k];
+        let pcell = place(inst.anchor, inst.bits & 3u, offsetOf(pc));
+        if (pcell.x == OUTSIDE || !kept(prv.fill, idmix, pc.y & 0xFFu, offsetOf(pc))) {
+            return 0.0;
+        }
+        return scaleAt(t, leaveAt(inst, sp, pc.y >> 16u, pcell), true);
     }
     var s = -1.0;
     if (fromRow != 0u) {
@@ -977,36 +1391,13 @@ fn code(share: f32, steps: f32) -> u32 {
     return 1u + u32(floor(clamp(share, 0.0, 1.0) * steps + 0.5));
 }
 
-// A changing cell: its size (when under whole) and, on each crown neighbour of the same
-// key across world x, the share of that neighbour's edge toward it (one less its size).
-fn lightCell(species: u32, own: Side, idmix: vec2<u32>, inst: Instance, c: vec4<u32>, off: vec3<i32>, cell: vec3<u32>, leaving: bool, time: f32) {
+// A changing cell: its size, when under whole. The crown edges toward it are `emit_edges`'.
+fn lightCell(cell: vec3<u32>, leaving: bool, time: f32) {
     let size = sizeAt(time, leaving);
     if (size < 1.0) {
         let h = claim(cell);
         if (h >= 0) {
             atomicMax(&side[u32(h) * 4u + 2u], code(size, 125.0));
-        }
-    }
-    let keyed = keyOf(species, own, idmix, c.y & 0xFFu, (c.y >> 8u) & 0xFFu, off);
-    if (keyed.part == PART_TRUNK) {
-        return;
-    }
-    let quarter = inst.bits & 3u;
-    let edge = 256u - code(1.0 - size, 254.0);
-    for (var m = 0u; m < 2u; m += 1u) {
-        let minus = m == 0u;
-        let s = worldSide(quarter, minus);
-        if (!continues(species, own, own, true, false, idmix, c, off, s, keyed.key)) {
-            continue;
-        }
-        let n = place(inst.anchor, quarter, off + sideStep(s));
-        if (n.x == OUTSIDE) {
-            continue;
-        }
-        let h = claim(n);
-        if (h >= 0) {
-            // The neighbour at x − 1 shows its right edge toward the cell, at x + 1 its left.
-            atomicMax(&side[u32(h) * 4u + select(0u, 1u, minus)], edge);
         }
     }
 }
@@ -1047,7 +1438,7 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
             }
             let time = arriveAt(inst, heldBy(prv, same, k, idmix, tag, off) >= 0, s, c.y >> 16u, cell);
             if (time != SETTLED_TIME) {
-                lightCell(species, cur, idmix, inst, c, off, cell, false, time);
+                lightCell(cell, false, time);
             }
         }
     }
@@ -1074,7 +1465,41 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
         if (fromRow != 0u) {
             s = capturedPrevSize(fromRow, k);
         }
-        lightCell(species, prv, idmix, inst, c, off, cell, true, leaveAt(inst, s, c.y >> 16u, cell));
+        lightCell(cell, true, leaveAt(inst, s, c.y >> 16u, cell));
+    }
+}
+
+// RF-OUTLINE: each changing crown cell that a neighbour's open edge faces (`crown_edges`'
+// bits 2-3), that edge at one less its size, the least where several meet (CELL-SHRINK).
+@compute @workgroup_size(64)
+fn emit_edges(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let i = slotOf(wg, li);
+    if (i >= offsets[p.slots] || i >= arrayLength(&edges) || i >= arrayLength(&outCells)) {
+        return;
+    }
+    let f = (edges[i] >> 2u) & 3u;
+    if (f == 0u) {
+        return;
+    }
+    let c = outCells[i];
+    let size = sizeAt(bitcast<f32>(c.z), (c.y & 0x80000u) != 0u);
+    let edge = 256u - code(1.0 - size, 254.0);
+    let x = c.x & 4095u;
+    let y = (c.x >> 12u) & 1023u;
+    let z = c.x >> 22u;
+    if ((f & 1u) != 0u) {
+        // The neighbour at x - 1 shows its right edge toward the cell.
+        let h = claim(vec3<u32>((x + p.width - 1u) % p.width, y, z));
+        if (h >= 0) {
+            atomicMax(&side[u32(h) * 4u + 1u], edge);
+        }
+    }
+    if ((f & 2u) != 0u) {
+        // The one at x + 1, its left.
+        let h = claim(vec3<u32>((x + 1u) % p.width, y, z));
+        if (h >= 0) {
+            atomicMax(&side[u32(h) * 4u], edge);
+        }
     }
 }
 

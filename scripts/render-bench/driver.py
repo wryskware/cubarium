@@ -17,7 +17,7 @@ def summary(out):
     windows = json.loads((out / 'windows.json').read_text())
     rows = [json.loads(s) for s in (out / 'frames.jsonl').read_text().splitlines()]
     events = [json.loads(s.split('RENDER_METER ', 1)[1]) for s in (out / 'game.log').read_text().splitlines() if s.startswith('RENDER_METER ')]
-    result = {'flood_m3': windows['flood_m3'], 'windows': []}
+    result = {'flood_m3': windows['flood_m3'], 'size': os.environ.get('RENDER_BENCH_SIZE', '160x90'), 'windows': []}
     for w in windows['windows']:
         data = [r for r in rows if w['start_ms'] <= r['t_ms'] < w['end_ms']]
         before = [r for r in rows if r['t_ms'] < w['start_ms']]
@@ -65,6 +65,9 @@ def summary(out):
         lists = {key: list_values(key) for key in ('list_records', 'list_bytes')}
         scrub = [r['scrub_fixed_texels'] for r in data if r.get('scrub_fixed_texels') is not None]
         plant_cells = [r['plant_cell_count'] for r in data if r.get('plant_cell_count') is not None]
+        # RF-SWITCH 4b: memory as the frame rows sample it (MiB; last and max in the window).
+        rss = [r['rss_mib'] for r in data if r.get('rss_mib') is not None]
+        vram = [r['vram_mib'] for r in data if r.get('vram_mib') is not None]
         passes = sorted({k for r in data for k in (r.get('passes') or {})})
         gpu_ms = {}
         for key in passes:
@@ -88,6 +91,8 @@ def summary(out):
             scrub_fixed_texels=sum(scrub) if scrub else None,
             plant_cell_count=plant_cells[-1] if plant_cells else None,
             plant_cell_count_max=max(plant_cells, default=None),
+            rss_mib=rss[-1] if rss else None, rss_mib_max=max(rss, default=None),
+            vram_mib=vram[-1] if vram else None, vram_mib_max=max(vram, default=None),
             sim_ticks_s=(data[-1]['tick'] - before[-1]['tick']) / seconds, target_ticks_s=20,
             pack_ms_p50=statistics.median(packs) if packs else None, pack_ms_max=max(packs, default=None),
             presenter_wait_ms_mean=statistics.mean(waits) if waits else None, presenter_wait_ms_max=max(waits, default=None),
@@ -108,9 +113,13 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    # RF-SWITCH 4c: the window's size (plan §8, P-39's 4K run): RENDER_BENCH_SIZE=WxH, else 160x90.
+    size = os.environ.get('RENDER_BENCH_SIZE', '160x90')
+    if not re.fullmatch(r'[1-9][0-9]{1,4}x[1-9][0-9]{1,4}', size):
+        raise SystemExit(f'RENDER_BENCH_SIZE must be WxH, not {size!r}')
     env = dict(os.environ, XDG_DATA_HOME=str(out / 'data'), XDG_CACHE_HOME=str(out / 'cache'),
                CARGO_TARGET_DIR=str(ROOT / 'target'), CARGO_BUILD_JOBS='4', CUBARIUM_CPUS='',
-               CUBARIUM_GODOT_GPU='0', CUBARIUM_HIDDEN_SCREEN='160x90',
+               CUBARIUM_GODOT_GPU='0', CUBARIUM_HIDDEN_SCREEN=size,
                CUBARIUM_FRAME_LOG=str(out / 'frames.jsonl'), CUBARIUM_PACK_LAPS='1',
                CUBARIUM_PIPELINE_CACHE=str(out / 'pipelines'), __GL_SHADER_DISK_CACHE_PATH=str(out / 'nvidia'),
                RENDER_BENCH_SAVES=str(out / 'data/godot/app_userdata/Cubarium/saves'),
@@ -139,7 +148,7 @@ def main():
             return
         with (out / 'game.log').open('w') as log:
             subprocess.run(['timeout', '--kill-after=10', '600', 'scripts/run-study.py', '--slot', '0', '--',
-                            'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', '160x90',
+                            'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', size,
                             '--script', 'res://tests/render_meter.gd'], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         summary(out)
         (out / 'DONE').write_text('PASS\n')

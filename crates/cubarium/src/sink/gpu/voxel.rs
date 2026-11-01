@@ -104,6 +104,10 @@ pub mod feed;
 #[path = "encode.rs"]
 pub mod encode;
 
+/// RENDER-FEED: the presenter's GPU world, composed from the encoder's lists (RF-SWITCH).
+#[path = "feed_world.rs"]
+mod feed_world;
+
 /// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
 #[path = "prepared.rs"]
 mod prepared;
@@ -330,6 +334,14 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// RB-UNTANGLE: the pack runs on a thread of its own and this sink adopts its packets
     /// ([`Self::split_pack_side`]); `None` while this sink packs for itself.
     split: Option<prepared::Split>,
+    /// RENDER-FEED (RF-SWITCH): a hosted live world's GPU world ([`Self::open_feed`]): it
+    /// composes the volume and owns the roof and sky planes; `None` for every other sink
+    /// (the fixed renderer, the tools), which keep today's texel path.
+    feed_world: Option<feed_world::FeedWorld>,
+    /// RF-SWITCH 4a: the figure models of the newest lists staged and how many of their
+    /// cells the renderer holds (a replacement renderer takes them all); `None` without
+    /// lists. The figure track draws with these, never the packer's.
+    feed_figures: Option<(crate::voxel::figure::FigureModels, usize)>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -527,6 +539,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             behind: None,
             tufts: Default::default(),
             split: None,
+            feed_world: None,
+            feed_figures: None,
         })
     }
 
@@ -552,8 +566,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.packer.glyphs = vec![0; p.glyph_bytes()];
         let used = appearance::atlas_len(p.s, p.rise);
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
-        let models = self.packer.figure_models.voxels();
-        next.put_figure_models(0, &models);
+        match &self.feed_figures {
+            Some((models, _)) => next.put_figure_models(0, &models.voxels()),
+            None => next.put_figure_models(0, &self.packer.figure_models.voxels()),
+        };
         if self.split.is_some() {
             // RB-UNTANGLE-2: a split sink's packer is the presenter's twin (no planes, stands,
             // animals or palette of its own: a one-cell world's). The new renderer takes the
@@ -643,6 +659,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub(super) fn replace_renderer(&mut self, mut next: VoxelRenderer) {
         // RB-UNTANGLE-3: a split sink's renderers take whole volumes in slices.
         next.set_sliced_whole(self.split.is_some());
+        // RENDER-FEED: the GPU world draws into the new renderer's planes, composed again.
+        if let Some(f) = self.feed_world.as_mut()
+            && let Err(e) = f.rebind(&self.gpu, &mut next)
+        {
+            eprintln!("cubarium voxel: the GPU world could not take the new renderer: {e:#}");
+        }
         // RB-UNTANGLE-4 (pre-split, Astra): the free camera's core reads the new renderer's
         // volume from now on (never the destroyed one's), its bricks rebuilt whole at its next
         // upload.
@@ -653,6 +675,153 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut old = std::mem::replace(&mut self.renderer, next);
         old.destroy(&self.gpu);
         self.figure_tick = None;
+    }
+
+    /// **RENDER-FEED: this hosted live world's volume is composed on the GPU** (RF-SWITCH
+    /// checkpoint 2): the GPU world is made over this renderer (its volume, and where the
+    /// device can, its roof and sky planes), and when the sky is resident the packer bakes
+    /// none (no `SkyWorker`, no read-back, never waiting for light). Call it before the world
+    /// is staged and before the pack side splits off. `cfg` is the presentation's config,
+    /// `world` the world's own (a hosted config's `sim.world` is not it). Where the GPU world cannot be made
+    /// (a device without the limits), today's texel path stays and this says why.
+    pub(super) fn open_feed(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
+        let fan = super::light::fan_steps(world);
+        let tables = fan.as_ref().map(|f| cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables {
+            steps: &f.steps,
+            rays: &f.rays,
+            lut: &f.lut,
+            wrap_z: world.wrap().wrap_z,
+        });
+        let e = Emission::of(cfg);
+        let glow = cubarium_gpu::wgpu_backend::life_feed::GlowParams { gain: if e.on { e.glow } else { 0.0 }, reach: e.reach };
+        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
+        if feed.sky_resident() {
+            self.packer.feed_sky();
+        }
+        self.feed_world = Some(feed);
+        Ok(())
+    }
+
+    /// RENDER-FEED: the GPU world takes `e`'s mark style table now (an install, before its
+    /// world is staged: the first pack's style plane is then the encoder's).
+    pub(super) fn feed_styles(&mut self, e: &encode::Encoded) {
+        if let Some(f) = self.feed_world.as_mut() {
+            f.set_styles(e);
+        }
+    }
+
+    /// **RF-SWITCH 4c: stage a fed world at its install with no CPU pack** (plan §4.6): the
+    /// GPU world composes the whole volume from the install's whole lists, so the renderer's
+    /// first pack carries nothing of it (taken as whole: the GPU world's volume counts as up).
+    /// What the first frame reads beside it is set here: the glyph plane (this sink's own,
+    /// of its projection), the style plane and emit curves (the GPU world's mark table, from
+    /// [`Self::feed_styles`]), no poses or plant list (figures and plants ride the lists), the
+    /// weather, the fog floor and the column tops the pack side patches from. The roof, sky,
+    /// canopy and glow are the GPU world's ([`Self::feeds_all`]) and never go up from the
+    /// store. False when the renderer had no staging buffer (never at an install).
+    pub(super) fn stage_fed(&mut self, view: &VoxelView<'_>) -> bool {
+        if !self.renderer.can_stage() {
+            self.packs_skipped += 1;
+            return false;
+        }
+        let started = Instant::now();
+        let p = self.renderer.params();
+        let (tops, floor) = super::weather::column_tops(view);
+        self.tops = (Some(view.terrain_version), tops);
+        self.renderer.set_fog_floor(floor);
+        let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
+        let raining = view.is_raining() && self.weather_preview.is_none();
+        let rain_tick = if p.sky_gradient && (raining || self.force_rain) { view.tick as f32 } else { 0.0 };
+        self.renderer.update_weather(atmosphere, rain_tick);
+        if self.weather_preview.is_none() {
+            let mut w = view.weather;
+            if self.force_rain && w.mode == cubarium_voxel::weather::RainMode::Clear {
+                w.mode = cubarium_voxel::weather::RainMode::Shower;
+                w.rain_m_per_s = cubarium_gpu::weather::R0;
+            }
+            let tops = &self.tops.1;
+            self.renderer.set_weather(super::weather::weather_of(&w, |x, z| super::weather::top_of(tops, p.width, x, z)));
+        }
+        // The GPU world holds the water.
+        self.renderer.set_water_visible(true);
+        let mut keys = [0; SLOW_PLANES];
+        keys[PLANE_GLYPHS] = GLYPHS_KEY;
+        let marks = self.feed_world.as_ref().map(|f| f.mark_styles());
+        let glyphs = &self.packer.glyphs;
+        self.renderer.stage(keys, |out| {
+            out.carried.full = true;
+            out.carried.bricks.clear();
+            if out.write[PLANE_GLYPHS] && out.glyphs.len() == glyphs.len() {
+                out.glyphs.copy_from_slice(glyphs);
+            }
+            if let Some((styles, curves, key)) = marks {
+                let n = styles.len().min(out.styles.len());
+                out.styles[..n].copy_from_slice(&styles[..n]);
+                out.styles[n..].fill(VoxelStyle::default());
+                *out.emit_curves = *curves;
+                *out.styles_key = key;
+            }
+        });
+        self.ticks_staged += 1;
+        self.staged_tick = Some(view.tick);
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        self.pack_ms += ms;
+        self.last_pack_ms = ms;
+        true
+    }
+
+    /// RF-SWITCH 3: the stand a plant pick's instance `slot` names (`None` without a GPU world
+    /// or a record in that slot).
+    pub(super) fn feed_stand(&self, slot: u32) -> Option<u64> {
+        self.feed_world.as_ref().and_then(|f| f.stand_of_slot(slot))
+    }
+
+    /// Whether this sink's volume is the GPU world's ([`Self::open_feed`]).
+    pub(super) fn feeds(&self) -> bool {
+        self.feed_world.is_some()
+    }
+
+    /// RF-SWITCH 4b: the GPU world's last timed frame ([`feed_world::FeedWorld::take_times`]),
+    /// once.
+    pub(super) fn feed_times(&mut self) -> Option<feed_world::FeedTimes> {
+        let period = self.gpu.queue.get_timestamp_period();
+        self.feed_world.as_mut()?.take_times(period)
+    }
+
+    /// RF-SWITCH 4b: whether the GPU world makes every plane the pack made (the volume, the
+    /// roof, the sky on the lit tier, the plants' canopy, glow and emitters): only then does
+    /// the hosted pack stop packing. A device without `R8Uint` storage keeps the roof and the
+    /// sky on today's path, and with them the packer.
+    pub(super) fn feeds_all(&self) -> bool {
+        let f = self.renderer.feed_planes();
+        self.feeds() && f.volume && f.roof && (f.sky || !self.renderer.params().lit) && f.life
+    }
+
+    /// RENDER-FEED: no frame is shown yet: the GPU world is loading, or holds a carried
+    /// version it has not applied.
+    pub(super) fn feed_withholds(&self) -> bool {
+        self.feed_world.as_ref().is_some_and(|f| f.withholds())
+    }
+
+    /// RENDER-FEED: the GPU world wants frames whether or not anything moved (the load, the
+    /// compose's leftover, the sky bake).
+    pub fn feed_owed(&self) -> bool {
+        self.feed_world.as_ref().is_some_and(|f| f.owed())
+    }
+
+    /// **RENDER-FEED: one frame of the GPU world** (`feed_world`'s header), recorded and
+    /// submitted before the frame's own draw: `carried` when this frame's upload carried the
+    /// renderer's waiting pack (the flip). A whole sky bake landing eases in as a fresh sky
+    /// plane did.
+    pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
+        let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
+        let core = self.core.as_mut().map(|(c, _)| c);
+        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s)?;
+        if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
+            self.renderer.set_sky_lift(1.0);
+            self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));
+        }
+        Ok(())
     }
 
     /// Resident compiled-pipeline reuse counters for this sink's device.
@@ -679,11 +848,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             None => {
                 // Pipelines compiled ahead (`super::warm`, RCG-WARM) when there are some for
                 // this world; otherwise compiled here, on the calling thread.
-                let core = match warm::core_for(&self.renderer) {
+                let mut core = match warm::core_for(&self.renderer) {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
                 core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
+                if let Some(f) = self.feed_world.as_ref() {
+                    core.set_life_draw(f.life_draw());
+                }
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {
@@ -695,7 +867,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
-        self.prepare_fine(size)?;
+        self.prepare_fine(size, view)?;
         let (core, _) = self.core.as_mut().unwrap();
         let now = self.presenter_now.unwrap_or_else(Instant::now);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
@@ -763,7 +935,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
-    fn prepare_fine(&mut self, size: (u32, u32)) -> Result<()> {
+    fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         if !self.fine_config.enabled {
@@ -860,8 +1032,28 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             None => self.packer.fine_animals.iter().map(|&(id, _)| (id, None)).collect(),
         };
-        let plants = self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default();
-        let plants: Vec<_> = plants.into_iter().filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand)).map(|s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect();
+        // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
+        // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
+        // RF-SWITCH 4b: a fed pack sends them so (the encoder's slots, no plant tracker).
+        let by_slot = self.feed_world.as_ref().filter(|_| self.core.as_ref().is_some_and(|(c, _)| c.feeds_life()));
+        // RF-SWITCH 4b: a fine plant is drawn once. Where the plant pass will not cull this
+        // view (the cull off, or more laps than it lists) it draws every cell, the fine
+        // plants' too: the fine pass then draws none.
+        let culls = self.core.as_ref().is_some_and(|(c, _)| c.culls_life(view));
+        let plants: Vec<_> = match &self.packer.fed_plants {
+            _ if by_slot.is_some() && !culls => Vec::new(),
+            Some(fed) => fed.iter().filter(|_| by_slot.is_some()).map(|&s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect(),
+            None => self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default()
+                .into_iter()
+                .filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand))
+                .filter_map(|mut s| {
+                    if let Some(f) = by_slot {
+                        s.plant = f.slot_of_stand(s.stand)?;
+                    }
+                    Some((s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 }))
+                })
+                .collect(),
+        };
         let instances = crate::voxel::fine::instances(&self.fine_config, &animals, &plants, self.fine_exponent);
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
@@ -1029,6 +1221,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 clock_s: self.clock_s,
                 weather_preview: self.weather_preview.is_some(),
                 force_rain: self.force_rain,
+                marks: self.feed_world.as_ref().map(|f| f.mark_styles()),
             },
             &mut self.mirror,
         )
@@ -1178,7 +1371,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             self.figure_tick = Some(tick);
         }
-        let (frame, figures) = track.frame(t, self.figure_highlight, &self.packer.figure_models);
+        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m);
+        let (frame, figures) = track.frame(t, self.figure_highlight, models);
         self.fine_seen.clear();
         if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
             let ids: rustc_hash::FxHashSet<u64> = self.packer.fine_animals.iter().map(|a| a.0).collect();
@@ -1809,7 +2003,16 @@ struct Stager<'a> {
     clock_s: f64,
     weather_preview: bool,
     force_rain: bool,
+    /// RENDER-FEED: the GPU world's mark style table, which the style plane holds instead of
+    /// the packer's palette (the GPU world composes with the encoder's slots).
+    marks: Option<(&'a [VoxelStyle], &'a [u8; cubarium_gpu::voxel::MAX_STYLES], u64)>,
 }
+
+#[cfg(test)]
+thread_local!(
+    /// RF-SWITCH 4c (tests): the CPU packs ([`Stager::stage`]) run on this thread.
+    pub(super) static CPU_PACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }
+);
 
 impl Stager<'_> {
     /// [`VoxelGpuSink::stage_world`]'s pack: see there.
@@ -1825,6 +2028,8 @@ impl Stager<'_> {
             *self.last_pack_ms = 0.0;
             return false;
         }
+        #[cfg(test)]
+        CPU_PACKS.with(|c| c.set(c.get() + 1));
         super::pack_timer::start();
         let p = self.renderer.params();
         // The candles' light at the frame clock's time (the tick's, before a clock is set).
@@ -1875,8 +2080,27 @@ impl Stager<'_> {
         for (plane, from, to, boxes) in packer.plane_notes.drain(..) {
             self.renderer.note_plane_change(plane, from, to, boxes);
         }
+        let marks = self.marks;
         self.renderer.stage(slow, |out| {
-            packer.fill_with(view, p.width, p.height, p.depth, out, hint)
+            let Some((feed_styles, feed_curves, feed_key)) = marks else {
+                return packer.fill_with(view, p.width, p.height, p.depth, out, hint);
+            };
+            // RF-SWITCH: the GPU world composes marks with the encoder's style slots, so the
+            // style plane and emit curves are its table, never the packer's palette.
+            let VoxelStaging { plants, voxels, roof, styles, glyphs, sky, canopy, glow, poses, emit_curves, write, regions, owed, carried, styles_key } = out;
+            packer.fill_with(
+                view,
+                p.width,
+                p.height,
+                p.depth,
+                VoxelStaging { plants, voxels, roof, styles: &mut *styles, glyphs, sky, canopy, glow, poses, emit_curves: &mut *emit_curves, write, regions, owed, carried, styles_key: &mut *styles_key },
+                hint,
+            );
+            let n = feed_styles.len().min(styles.len());
+            styles[..n].copy_from_slice(&feed_styles[..n]);
+            styles[n..].fill(VoxelStyle::default());
+            *emit_curves = *feed_curves;
+            *styles_key = feed_key;
         });
         lap!("stage");
         let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 {
@@ -1969,6 +2193,9 @@ struct Packer {
     /// FINE-VOXEL trial: the adult frondgrazers drawn fine, and whether each is eating.
     fine_animals: Vec<(u64, bool)>,
     fine_bloomcrowns: Vec<u64>,
+    /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
+    /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
+    fed_plants: Option<Vec<PlantSlot>>,
     /// A capture's own cells for some animals, by id, in place of their baked model
     /// ([`VoxelGpuSink::set_figure_cells`]; the FEED-RIG flipbook arm).
     figure_cells: rustc_hash::FxHashMap<u64, Arc<Vec<crate::voxel::model::ModelCell>>>,
@@ -2504,6 +2731,32 @@ const GLYPHS_KEY: u64 = 0;
 /// style it draws with, if any.
 type Composed = (VoxelTexel, Option<StyleKey>);
 
+/// FINE-VOXEL trial: the bloomcrowns drawn fine (ripe, at full fruit), into `out`.
+pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
+    use cubarium_voxel_flora::{CropStage, Species};
+    out.clear();
+    out.extend(flora.stands.iter().filter(|s| {
+        s.species == Species::Bloomcrown
+            && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species)) == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
+    }).map(|s| s.id));
+}
+
+/// FINE-VOXEL trial: the adult frondgrazers drawn fine (`models`' largest bin), and whether
+/// each is eating, into `out`.
+pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, out: &mut Vec<(u64, bool)>) {
+    use cubarium_voxel_fauna::Founder;
+    out.clear();
+    out.extend(fauna.animals.iter()
+        .filter(|a| {
+            if a.founder != Some(Founder::Browser) { return false; }
+            let Some(model) = models.and_then(|l| l.animal(Founder::Browser)) else { return false; };
+            let length = fauna.config.founder(Founder::Browser).body_at(a.body).length_m;
+            crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
+                .is_some_and(|i| i + 1 == model.bins.len())
+        })
+        .map(|a| (a.id, a.state == cubarium_voxel_fauna::State::Cropping)));
+}
+
 impl Packer {
     /// `tiles`: the vine tile atlas is loaded, so the latticevine is drawn as the tile
     /// layer; otherwise it is plain voxel cells in the stands' grid.
@@ -2560,6 +2813,7 @@ impl Packer {
             figure_specs: Vec::new(),
             fine_animals: Vec::new(),
             fine_bloomcrowns: Vec::new(),
+            fed_plants: None,
             figure_cells: Default::default(),
             figure_emitters: Vec::new(),
             specimens: Vec::new(),
@@ -2750,6 +3004,17 @@ impl Packer {
         self.light.as_ref().is_some_and(|l| !l.current)
     }
 
+    /// **RENDER-FEED: the sky is the GPU world's** (RF-SWITCH): no plane is baked or read back
+    /// here (the hosted `SkyWorker` goes), and the light is never waited for. The sky plane in
+    /// packets stays the open sky, which the renderer no longer uploads.
+    pub(super) fn feed_sky(&mut self) {
+        if let Some(l) = self.light.as_mut() {
+            l.bake = false;
+            l.current = true;
+            l.worker = SkyWorker::none();
+        }
+    }
+
     /// P-32: wait up to `timeout` for the sky plane being computed, without packing ([`VoxelGpuSink::wait_sky`]
     /// for a bare packer): true once it has finished (the next pack takes it in) or when none is awaited.
     fn wait_sky(&mut self, timeout: Duration) -> bool {
@@ -2880,24 +3145,9 @@ impl Packer {
             t.detect(view, flora, &self.stands, &delta.master, |i| delta.is_keyed(i), &mut self.palette, view.tick, candle_s);
             lap!("plant changes");
         }
-        self.fine_bloomcrowns.clear();
-        self.fine_bloomcrowns.extend(flora.stands.iter().filter(|s| {
-            use cubarium_voxel_flora::{Species, CropStage};
-            s.species == Species::Bloomcrown && crate::voxel::fruit::FruitDraw::of(s, flora.config.species(s.species))
-                == crate::voxel::fruit::FruitDraw::new(CropStage::Ripe, 1.0, 1.0)
-        }).map(|s| s.id));
+        fine_bloomcrowns(flora, &mut self.fine_bloomcrowns);
         if self.figures {
-            self.fine_animals.clear();
-            self.fine_animals.extend(fauna.animals.iter()
-                .filter(|a| {
-                    use cubarium_voxel_fauna::Founder;
-                    if a.founder != Some(Founder::Browser) { return false; }
-                    let Some(model) = self.models.as_deref().and_then(|l| l.animal(Founder::Browser)) else { return false; };
-                    let length = fauna.config.founder(Founder::Browser).body_at(a.body).length_m;
-                    crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
-                        .is_some_and(|i| i + 1 == model.bins.len())
-                })
-                .map(|a| (a.id, a.state == cubarium_voxel_fauna::State::Cropping)));
+            fine_animals(fauna, self.models.as_deref(), &mut self.fine_animals);
             figure::specs(&self.animals, view, fauna, self.models.as_deref(), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
             self.figure_emitters.clear();
             if self.light.as_ref().is_some_and(|l| l.emission.on) {
@@ -4656,7 +4906,7 @@ pub fn check(proj: Projection) -> Result<()> {
 /// on: off, the sun is marched even on a device opened with ray queries.
 pub(crate) fn sun_allowed(look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> cubarium_gpu::wgpu_backend::render_core::CoreLook {
     use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
-    if look.sun == SunPath::Hardware && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
+    if look.sun.hardware() && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
         CoreLook { sun: SunPath::March, ..look }
     } else {
         look
@@ -4681,7 +4931,7 @@ pub(crate) fn mesh_frame_inputs(
     // DIG-PATH (D5): queued, never waited on; the frame's submission orders the writes.
     let remesh = core.sync_meshes_queued(gpu, renderer, cells)?;
     #[cfg(feature = "rtx")]
-    if look.sun == cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware
+    if look.sun.hardware()
         && !core.hardware_sun_ready()
         && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines())
     {

@@ -1037,11 +1037,13 @@ func _write_frame_log(delta: float) -> void:
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var nf: float = d.call("pass_fixed_n")
 	var nfree: float = d.call("pass_free_n")
+	# RF-SWITCH 4b: the GPU world's stages are timed per feed frame of their own.
+	var nfeed: float = d.call("feed_pass_n")
 	var passes := {}
 	for k in s1.keys():
 		var key := str(k)
 		if key.begins_with("pass_") and key.ends_with("_ms"):
-			var n := nf if key.begins_with("pass_fixed_") else nfree
+			var n := nf if key.begins_with("pass_fixed_") else (nfeed if key.begins_with("pass_feed_") else nfree)
 			if n > 0.0:
 				passes[key.trim_prefix("pass_").trim_suffix("_ms")] = d.call(key) / n
 	# RB-PACK: the pack phases' ms (and `#` counts) summed over this frame's packs.
@@ -1099,6 +1101,15 @@ func _write_frame_log(delta: float) -> void:
 	line["step_ms"] = status.get("step_ms", 0.0)
 	line["feed_ms"] = status.get("feed_ms", 0.0)
 	line["pass_free_n"] = nfree
+	# RF-SWITCH 4b (the render feed's bench keys): interval deltas of the list and scrub
+	# counters; the post and producer as cumulative means with counts; the latest plant cell
+	# count, RSS and VRAM. Absent from a renderer that has none.
+	for key in ["list_records", "list_bytes", "scrub_fixed_texels"]:
+		if s1.has(key):
+			line[key] = d.call(key)
+	for key in ["post_ms", "post_updates", "producer_ms", "producer_updates", "plant_cell_count", "rss_mib", "vram_mib"]:
+		if s1.has(key):
+			line[key] = s1[key]
 	_frame_log.store_line(JSON.stringify(line))
 
 

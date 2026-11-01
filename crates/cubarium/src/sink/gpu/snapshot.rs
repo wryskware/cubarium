@@ -125,6 +125,8 @@ pub struct PackSnapshot {
     /// edit log and the session's water and pore records since the last snapshot the
     /// encoder took ([`PackSnapshot::take_feed`]).
     feed_material: Lane,
+    /// RF-SWITCH 4b: the last post's producer milliseconds (the water and pore records).
+    producer_ms: f64,
     fields: FieldDelta,
 }
 
@@ -214,6 +216,7 @@ impl Default for PackSnapshot {
             dirty: None,
             world_id: None,
             feed_material: Lane::default(),
+            producer_ms: 0.0,
             fields: FieldDelta::default(),
         }
     }
@@ -279,6 +282,32 @@ impl PackSnapshot {
     pub fn take_feed(&mut self) -> (Lane, FieldDelta) {
         self.applied = true;
         (std::mem::take(&mut self.feed_material), std::mem::take(&mut self.fields))
+    }
+
+    /// RF-SWITCH 4b: the last post's producer milliseconds (the material and field records:
+    /// [`SnapshotCopier::fill_scene`]'s or [`SnapshotCopier::fill_feed`]'s).
+    pub fn producer_ms(&self) -> f64 {
+        self.producer_ms
+    }
+
+    /// RF-SWITCH 4b: the columns (`x + z·width`) its material records moved, ascending,
+    /// before the encoder takes them (the weather's column tops patch these); `None` when
+    /// the records are whole.
+    pub(crate) fn feed_material_columns(&self) -> Option<Vec<u32>> {
+        if self.feed_material.whole {
+            return None;
+        }
+        let (w, h) = (self.world.config.width.max(1), self.world.config.height.max(1));
+        let mut cols: Vec<u32> = self.feed_material.cells.iter().map(|&t| t % w + (t / (w * h)) * w).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        Some(cols)
+    }
+
+    /// RENDER-FEED: drop the records it still holds (a snapshot of another world).
+    pub fn drop_feed(&mut self) {
+        self.feed_material.clear();
+        self.fields.clear();
     }
 
     /// RENDER-FEED: the views of its scene parts. The terrain view holds material only (no
@@ -787,7 +816,29 @@ impl SnapshotCopier {
         }
         snap.copy_parts = parts;
         snap.applied = false;
+        snap.producer_ms = fields_ms;
         snap.copy_ms = at.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// **RENDER-FEED beside [`SnapshotCopier::fill`]** (RF-SWITCH, until the hosted pack's old
+    /// path goes): the material records from the edit log and the water and pore records
+    /// from `feed`, the session's producer, into a snapshot `fill` just filled. Records the
+    /// encoder has not taken yet (a snapshot of this world not encoded) are kept, the new
+    /// ones merged in.
+    pub fn fill_feed(&mut self, view: &VoxelView<'_>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+        let at = std::time::Instant::now();
+        let (mut m, mut d) = (Lane::default(), FieldDelta::default());
+        let material_feed = &mut self.material_feed;
+        feed.pool().clone().install(|| rayon::join(|| material_feed.fill(view, &mut m), || feed.fill(view, &mut d)));
+        snap.producer_ms = at.elapsed().as_secs_f64() * 1e3;
+        snap.feed_material.merge(m);
+        snap.fields.merge(d);
+    }
+
+    /// RENDER-FEED: an install sent `view`'s material whole: the next fill's material records
+    /// are only what moved since.
+    pub fn sent_material(&mut self, view: &VoxelView<'_>) {
+        self.material_feed.sent_whole(view);
     }
 
     /// RB-PACK-2: bring `snap`'s soil buckets to `view`'s, whatever the snapshot held: left

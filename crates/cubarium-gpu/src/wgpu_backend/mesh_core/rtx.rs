@@ -65,6 +65,8 @@ pub(super) struct ShadeOverride {
     /// WATER-SPEED: the water layer's shade and extra passes with its mirror rays (and sun)
     /// in hardware, one sample and multisampled; WATER-V2's screen water with its sun there.
     pub(super) water: Option<[super::water::WaterRtx; 2]>,
+    /// RF-SWITCH 4a: the sun these passes trace ([`MeshRtx::shade`] swaps them when it moves).
+    pub(super) sun: MeshSun,
 }
 
 /// What a build or rebuild cost.
@@ -218,7 +220,8 @@ impl RtxPipelines {
             let plants = s.spawn(|| {
                 crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
             });
-            let sun = out.compile(gpu, &[MeshSun::Hardware]);
+            // RF-SWITCH 4a: the app's terrain-then-plant-march sun beside the full query.
+            let sun = out.compile(gpu, &[MeshSun::Hardware, MeshSun::HardwarePlantMarch]);
             (
                 sun,
                 water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))),
@@ -682,13 +685,13 @@ impl MeshRtx {
     /// The shade passes `sun` draws with, compiled ([`Self::prepare`]); `None` for the march.
     pub(super) fn shade_override(&self, sun: MeshSun) -> Option<ShadeOverride> {
         let p = self.pipes.shades.get(&sun)?;
-        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone(), water: self.pipes.water.clone() })
+        Some(ShadeOverride { pipes: p.clone(), group: self.group.clone(), water: self.pipes.water.clone(), sun })
     }
 
     /// Draw `mesh`'s frames with `sun`'s shade passes, compiled ([`Self::prepare`]), unless it
-    /// already draws with some (the frame path's, each frame).
+    /// already draws with that sun's (the frame path's, each frame).
     pub fn shade(&self, mesh: &mut MeshCore, sun: MeshSun) {
-        if mesh.rt_shade.is_none() {
+        if mesh.rt_shade.as_ref().is_none_or(|s| s.sun != sun) {
             mesh.rt_shade = self.shade_override(sun);
         }
     }

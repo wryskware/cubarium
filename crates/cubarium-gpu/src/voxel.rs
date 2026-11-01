@@ -1322,7 +1322,7 @@ impl VoxelParams {
     }
 
     /// The canopy image's extent: two RGBA16Uint texels per column, `(x, 2z)` and `(x, 2z+1)`.
-    pub(crate) fn canopy_extent(&self) -> (u32, u32) {
+    pub fn canopy_extent(&self) -> (u32, u32) {
         if self.lit {
             (self.width, self.depth * (CANOPY_STEPS as u32 / 2))
         } else {

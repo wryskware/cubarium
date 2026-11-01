@@ -6,7 +6,10 @@
 //! - the list hierarchy and the roof after it (the roof walks the 16 × 16 brick columns
 //!   under the box top to bottom);
 //! - a whole sky bake at World 5's size, frame by frame at `FEED_BENCH_SKY_STEPS` (default
-//!   `sky_bake::CELL_STEPS_DEFAULT`) fan steps a frame, and a dig's region re-bake.
+//!   `SKY_FRAME_STEPS`, the app's; a comma list runs each) fan steps a frame, and a 5 × 3 × 5
+//!   pit's region re-bake, each frame split by the bake's own timestamps (regions, whole bake,
+//!   the swap's copy); the mean and worst frame. `FEED_BENCH_SKY_FRAMES` stops a whole bake
+//!   after that many frames (a probe: the line says CAPPED).
 //!
 //! Synthetic lanes, no save. `FEED_BENCH_DIMS=WxHxD` (default World 5: 512x256x512) and
 //! `FEED_BENCH_REPS` (default 7; the median is reported). Run on the timing GPU alone:
@@ -18,7 +21,6 @@ use std::time::Instant;
 
 use super::sky_tests::fan;
 use super::*;
-use crate::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT;
 use crate::wgpu_backend::upload::UploadRing;
 
 fn env_u64(key: &str, default: u64) -> u64 {
@@ -101,6 +103,68 @@ fn timed<R>(gpu: &Gpu, ring: u64, f: impl FnOnce(&mut wgpu::CommandEncoder, &mut
     (t[1].saturating_sub(t[0]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6, r)
 }
 
+/// The resident sky's own timestamps ([`sky::STAMPS`]), read after each frame.
+struct SkySplit {
+    q: wgpu::QuerySet,
+}
+
+impl SkySplit {
+    fn new(gpu: &Gpu) -> Self {
+        SkySplit { q: gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("sky split"), ty: wgpu::QueryType::Timestamp, count: sky::STAMPS }) }
+    }
+
+    /// The frame's regions, whole bake and copy, in ms.
+    fn read(&self, gpu: &Gpu) -> [f64; 3] {
+        let n = u64::from(sky::STAMPS) * 8;
+        let resolve = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("sky split resolve"),
+            size: n,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = gpu.buffer(&wgpu::BufferDescriptor { label: Some("sky split read"), size: n, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut e = gpu.encoder("sky split");
+        e.resolve_query_set(&self.q, 0..sky::STAMPS, &resolve, 0);
+        e.copy_buffer_to_buffer(&resolve, 0, &read, 0, n);
+        let submission = gpu.queue.submit([e.finish()]);
+        let slice = read.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        gpu.wait(Some(submission), Duration::from_secs(60)).expect("resolved");
+        let t: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+        let ms = |a: usize, b: usize| t[b].saturating_sub(t[a]) as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+        [ms(0, 1), ms(1, 2), ms(2, 3)]
+    }
+}
+
+/// A run of sky frames: GPU time, the worst frame and its split, the split's totals.
+#[derive(Default)]
+struct SkyTally {
+    gpu_ms: f64,
+    frames: u64,
+    steps: u64,
+    worst: f64,
+    worst_split: [f64; 3],
+    split_total: [f64; 3],
+    max_words: u64,
+}
+
+impl SkyTally {
+    fn add(&mut self, ms: f64, split: Option<[f64; 3]>, s: SkyStep) {
+        self.gpu_ms += ms;
+        self.frames += 1;
+        self.steps += s.steps;
+        self.max_words = self.max_words.max(s.words);
+        let split = split.unwrap_or([f64::NAN; 3]);
+        if ms > self.worst {
+            self.worst = ms;
+            self.worst_split = split;
+        }
+        for (t, v) in self.split_total.iter_mut().zip(split) {
+            *t += v;
+        }
+    }
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
@@ -146,8 +210,13 @@ fn feed_timestamps() {
     let dims = dims();
     let (w, h, d) = dims;
     let reps = env_u64("FEED_BENCH_REPS", 7).max(1) as usize;
-    let sky_steps = env_u64("FEED_BENCH_SKY_STEPS", CELL_STEPS_DEFAULT);
+    // The sky's frame budgets: the app's, or `FEED_BENCH_SKY_STEPS` (a comma list).
+    let sky_budgets: Vec<u64> = std::env::var("FEED_BENCH_SKY_STEPS")
+        .ok()
+        .map(|v| v.split(',').map(|b| b.trim().parse().expect("FEED_BENCH_SKY_STEPS is a list of steps")).collect())
+        .unwrap_or_else(|| vec![SKY_FRAME_STEPS]);
     let info = gpu.adapter.get_info();
+    let stamps = gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
     println!("feed-bench: adapter={} driver={} dims={w}x{h}x{d}", info.name, info.driver_info);
     let materials: Vec<FeedMaterial> = (0..=8u8).map(|c| FeedMaterial::of_code(c, matches!(c, 2 | 3))).collect();
     let mut feed = WorldFeed::new(&gpu, dims, false, &materials).expect("a feed");
@@ -212,31 +281,8 @@ fn feed_timestamps() {
         if roofs.is_empty() { f64::NAN } else { median(roofs) },
     );
 
-    // The whole sky bake at `sky_steps` a frame, then a dig's region.
-    let fan = fan(h);
-    let mut sky = match SkyResident::new(&gpu, &feed, &fan.tables(false)) {
-        Ok(s) => s,
-        Err(e) => {
-            println!("feed-bench: sky skipped: {e}");
-            return;
-        }
-    };
-    sky.bake_whole();
-    let (mut gpu_ms, mut frames, mut steps, mut worst) = (0.0, 0u64, 0u64, 0.0f64);
-    let at = Instant::now();
-    while !sky.idle() {
-        let (ms, s) = timed(&gpu, 1 << 20, |e, up| sky.bake_step(&gpu, e, up, &feed, &sky_plane, sky_steps).expect("a step"));
-        gpu_ms += ms;
-        worst = worst.max(ms);
-        frames += 1;
-        steps += s.steps;
-    }
-    println!(
-        "feed-bench: sky_whole_gpu_ms={gpu_ms:.1} frames={frames} worst_frame_ms={worst:.3} budget_steps={sky_steps} planned_steps={steps} wall_s={:.1} solid_top={:?}",
-        at.elapsed().as_secs_f64(),
-        feed.solid_top()
-    );
-    // A 5 × 3 × 5 pit at the surface of the world's middle.
+    // A 5 × 3 × 5 pit at the surface of the world's middle, dug before the sky bakes: its sky
+    // boxes are queued after each whole bake.
     let (cx, cz) = (w / 2, d / 2);
     let ground = (0..h).rev().find(|&y| lanes[((cz * h + y) * w + cx) as usize] & 0xff != 0).unwrap_or(0);
     let mut cells: Vec<u32> = (cx - 2..=cx + 2)
@@ -246,15 +292,65 @@ fn feed_timestamps() {
     let n = cells.len();
     feed.stage(&LaneLists { material: LaneList { cells, vals: vec![0; n] }, ..Default::default() }, &MarkList::default()).expect("staged");
     timed(&gpu, 1 << 20, |e, up| feed.record_apply(&gpu, e, up).expect("applied"));
-    sky.bake_columns(&feed.take_columns().sky);
-    let groups = sky.region_groups();
-    let (mut gpu_ms, mut frames, mut worst) = (0.0, 0u64, 0.0f64);
-    while !sky.idle() {
-        let (ms, _) = timed(&gpu, 1 << 20, |e, up| sky.bake_step(&gpu, e, up, &feed, &sky_plane, sky_steps).expect("a step"));
-        gpu_ms += ms;
-        worst = worst.max(ms);
-        frames += 1;
+    let pit = feed.take_columns().sky;
+
+    // For each budget, the whole sky bake at that many steps a frame, then the pit's region.
+    // Each frame split by the bake's own timestamps (regions, whole bake, the swap's copy).
+    let fan = fan(h);
+    let split = stamps.then(|| SkySplit::new(&gpu));
+    let cap = env_u64("FEED_BENCH_SKY_FRAMES", u64::MAX);
+    for sky_steps in &sky_budgets {
+        let sky_steps = *sky_steps;
+        let mut sky = match SkyResident::new(&gpu, &feed, &fan.tables(false)) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("feed-bench: sky skipped: {e}");
+                return;
+            }
+        };
+        if let Some(s) = &split {
+            sky.stamp_with(Some(s.q.clone()));
+        }
+        sky.bake_whole();
+        let mut t = SkyTally::default();
+        let at = Instant::now();
+        while !sky.idle() && t.frames < cap {
+            let (ms, s) = timed(&gpu, 1 << 20, |e, up| sky.bake_step(&gpu, e, up, &feed, &sky_plane, sky_steps).expect("a step"));
+            t.add(ms, split.as_ref().map(|q| q.read(&gpu)), s);
+        }
+        println!(
+            "feed-bench: sky_whole_gpu_ms={:.1} frames={} mean_frame_ms={:.3} worst_frame_ms={:.3} worst_split_ms={:.3?} split_total_ms={:.1?} budget_steps={sky_steps} planned_steps={} max_words={} wall_s={:.1} solid_top={:?}{}",
+            t.gpu_ms,
+            t.frames,
+            t.gpu_ms / t.frames.max(1) as f64,
+            t.worst,
+            t.worst_split,
+            t.split_total,
+            t.steps,
+            t.max_words,
+            at.elapsed().as_secs_f64(),
+            feed.solid_top(),
+            if sky.idle() { "" } else { " CAPPED" },
+        );
+        let mut sky = SkyResident::new(&gpu, &feed, &fan.tables(false)).expect("the sky again");
+        if let Some(s) = &split {
+            sky.stamp_with(Some(s.q.clone()));
+        }
+        sky.bake_columns(&pit);
+        let cells = sky.region_cells();
+        let mut t = SkyTally::default();
+        while !sky.idle() {
+            let (ms, s) = timed(&gpu, 1 << 20, |e, up| sky.bake_step(&gpu, e, up, &feed, &sky_plane, sky_steps).expect("a step"));
+            t.add(ms, split.as_ref().map(|q| q.read(&gpu)), s);
+        }
+        println!(
+            "feed-bench: sky_pit_gpu_ms={:.2} frames={} mean_frame_ms={:.3} worst_frame_ms={:.3} worst_split_ms={:.3?} budget_steps={sky_steps} queued_cells={cells} ground={ground}",
+            t.gpu_ms,
+            t.frames,
+            t.gpu_ms / t.frames.max(1) as f64,
+            t.worst,
+            t.worst_split
+        );
     }
-    println!("feed-bench: sky_pit_gpu_ms={gpu_ms:.2} frames={frames} worst_frame_ms={worst:.3} cone_cells={} ground={ground}", groups * 64);
     println!("feed-bench: DONE");
 }

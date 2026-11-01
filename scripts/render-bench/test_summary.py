@@ -47,7 +47,7 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(row['installed_chunks'], 7)
             for key in ('encoder_ms_p50', 'encoder_ms_mean', 'encoder_ms_max',
                         'producer_ms', 'post_ms', 'list_records', 'list_bytes',
-                        'scrub_fixed_texels', 'plant_cell_count'):
+                        'scrub_fixed_texels', 'plant_cell_count', 'rss_mib', 'vram_mib'):
                 self.assertIsNone(row[key])
             self.assertEqual(row['encoder_phases_ms_p50'], {})
             # Per-phase medians over the window's packs; a pack without a phase counts 0.
@@ -62,10 +62,10 @@ class SummaryTest(unittest.TestCase):
             rows = [dict(t_ms=900, tick=10, producer_updates=2, producer_ms=4, post_updates=2, post_ms=1),
                     dict(t_ms=1500, tick=11, producer_updates=4, producer_ms=7, post_updates=4, post_ms=2,
                          pass_free_n=2, passes={'scatter': 2, 'compose': 4, 'expansion': 3, 'canopy': 1, 'glow': 5, 'emit': 6},
-                         scrub_fixed_texels=3, plant_cell_count=90),
+                         scrub_fixed_texels=3, plant_cell_count=90, rss_mib=3000, vram_mib=900),
                     dict(t_ms=2500, tick=12, producer_updates=6, producer_ms=8, post_updates=6, post_ms=3,
                          pass_free_n=1, passes={'scatter': 8, 'compose': 10},
-                         scrub_fixed_texels=2, plant_cell_count=80),
+                         scrub_fixed_texels=2, plant_cell_count=80, rss_mib=2900, vram_mib=950),
                     # No optional fields: the parser must retain the measured samples.
                     dict(t_ms=2900, tick=13, pass_free_n=100)]
             (out / 'frames.jsonl').write_text('\n'.join(json.dumps(r) for r in rows))
@@ -85,6 +85,8 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(row['scrub_fixed_texels'], 5)
             self.assertEqual(row['plant_cell_count'], 80)
             self.assertEqual(row['plant_cell_count_max'], 90)
+            # RF-SWITCH 4b: memory, the window's last sample and its max.
+            self.assertEqual([row[k] for k in ('rss_mib', 'rss_mib_max', 'vram_mib', 'vram_mib_max')], [2900, 3000, 950, 950])
             self.assertEqual(row['gpu_pass_ms'], {'scatter': 4, 'compose': 6, 'expansion': 3, 'canopy': 1, 'glow': 5, 'emit': 6})
             # Alternate telemetry path: producer events and per-frame list counters.
             for r in rows:

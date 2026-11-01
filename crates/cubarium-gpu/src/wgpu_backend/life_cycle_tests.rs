@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::plants::{SETTLED, unpack_cell};
+use crate::voxel::GLOW_CELL;
 
 fn open() -> Option<Gpu> {
     match Gpu::open() {
@@ -102,6 +103,8 @@ fn feed(gpu: &Gpu, lib: &ShapeLib, timing: LifeTiming) -> LifeFeed {
 fn expand(gpu: &Gpu, feed: &mut LifeFeed) -> LifeRead {
     let mut encoder = gpu.encoder("life cycle test");
     feed.record_expand(gpu, &mut encoder, None).unwrap();
+    // RF-OUTLINE: the crown edges over the claimed world come with the plant bytes.
+    feed.record_plant_bytes(gpu, &mut encoder).unwrap();
     gpu.queue.submit([encoder.finish()]);
     let out = feed.read(gpu).unwrap();
     assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
@@ -225,9 +228,10 @@ fn a_change_makes_exactly_the_dropped_cells_leave_and_the_new_ones_arrive() {
         }
 
         // Expiry settles it: what stands is the new state, nothing changing.
-        assert_eq!(f.expire(t0 + t.window() - 0.01), Vec::<u32>::new());
+        f.expire(t0 + t.window() - 0.01);
         assert_eq!(f.changing(), 1);
-        assert_eq!(f.expire(t0 + t.window()), Vec::<u32>::new(), "a settle frees nothing");
+        f.expire(t0 + t.window());
+        assert!(f.record(SLOT).alive(), "a settle keeps the stand");
         assert_eq!(f.changing(), 0);
         let after = cells(&expand(&gpu, &mut f), SLOT);
         assert_eq!(set(&after), now);
@@ -236,9 +240,10 @@ fn a_change_makes_exactly_the_dropped_cells_leave_and_the_new_ones_arrive() {
 }
 
 /// A stand that leaves draws every cell it showed leaving (priority 2 in the bins); its slot
-/// stays until the window has passed and is then freed and draws nothing.
+/// stays until the window has passed and then draws nothing (RF-SWITCH: the slot stays the
+/// encoder's to remove and reuse).
 #[test]
-fn a_stand_that_leaves_fades_whole_and_its_slot_is_freed_after_the_window() {
+fn a_stand_that_leaves_fades_whole_and_draws_nothing_after_the_window() {
     let Some(gpu) = open() else { return };
     let mut lib = ShapeLib::new(keys());
     let a = lib.push(&tree(0), 4, None).unwrap();
@@ -256,12 +261,12 @@ fn a_stand_that_leaves_fades_whole_and_its_slot_is_freed_after_the_window() {
         assert!(s.time >= t0 && s.time <= t0 + t.fade_s - t.grow_s, "{xyz:?} at {}", s.time);
         assert_eq!(s.key, before[xyz].key);
     }
-    assert_eq!(f.expire(t0 + t.window() - 0.01), Vec::<u32>::new(), "not yet");
-    assert!(f.record(SLOT).alive());
-    assert_eq!(f.expire(t0 + t.window()), vec![SLOT], "freed after the window");
-    assert!(!f.record(SLOT).alive());
+    f.expire(t0 + t.window() - 0.01);
+    assert!(f.record(SLOT).alive(), "not yet");
+    f.expire(t0 + t.window());
+    assert!(!f.record(SLOT).alive(), "cleared after the window");
     let out = expand(&gpu, &mut f);
-    assert!(cells(&out, SLOT).is_empty(), "a freed slot draws nothing");
+    assert!(cells(&out, SLOT).is_empty(), "a cleared slot draws nothing");
     assert_eq!(*out.bin_offsets.last().unwrap(), 0, "and bins nothing");
 }
 
@@ -485,7 +490,7 @@ fn entry(table: &[[u32; 4]], cap: u32, cell: u32) -> Option<[u32; 4]> {
 
 /// CELL-SHRINK on the GPU: a fill change on one stand and a shape change on another. At two
 /// moments of the change, `cellEntry` finds every arriving and leaving cell with its grow-in
-/// size, and each crown neighbour of the same key across x with the share of its edge
+/// size, and each live crown neighbour of the same key across x with the share of its edge
 /// toward it (one less the size, the arriving neighbour's fading in); the host's entry is
 /// there as `emit_table` packs it; a standing cell with no changing neighbour is not.
 #[test]
@@ -548,15 +553,14 @@ fn every_arriving_and_leaving_cell_is_in_the_emitter_table() {
                 let key = out.keys[i];
                 for (nx, side) in [((x + w - 1) % w, 1usize), ((x + 1) % w, 0)] {
                     let Some(&n) = drawn.get(&(nx, y, z)) else { continue };
+                    // RF-OUTLINE: a live neighbour of its key keeps its edge toward a changing
+                    // cell open (a leaving one keeps its old edges), drawn at one less its size.
                     let n_leaving = out.cells[n][1] & 0x80000 != 0;
-                    let continues = if leaving {
-                        (n_leaving && out.keys[n] == key) || (!n_leaving && out.prev_keys[n] == key)
-                    } else {
-                        !n_leaving && out.keys[n] == key
-                    };
-                    if !continues {
+                    if n_leaving || out.keys[n] != key {
                         continue;
                     }
+                    let open = (out.cells[n][3] >> 27) & if side == 1 { 2 } else { 1 };
+                    assert_ne!(open, 0, "neighbour {nx} of {:?}: open toward it", (x, y, z));
                     let ne = entry(&table, e.cap, (z * h + y) * w + nx).expect("the neighbour is in the table");
                     let share = edge_share_of(ne[3], side);
                     assert!(
@@ -637,6 +641,127 @@ fn the_emissive_bit_follows_the_row_and_holds_while_fading_out() {
     assert!(crowns(&bits(&mut f), true), "held while it fades out");
     f.expire(60.0);
     assert!(crowns(&bits(&mut f), false), "and gone once it has");
+}
+
+/// RF-SWITCH 3: **every life cell's bin entry names its row's role slot** (`w1` bits 16–23 =
+/// `PLANT_ROLE_BASE` + the row's texture role, the wood alpha), which the compose writes as
+/// the cell's `a`: what `cordCell` (the sun march, AO, the sky) and the mirror read. Roles
+/// are given per key here, independently of the cell's part; a role past the last clamps.
+#[test]
+fn every_life_cell_names_its_rows_role_slot() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let mut f = feed(&gpu, &lib, timing());
+    f.upsert(&[record(a, [1.0, 1.0], 0)]);
+    let keys: BTreeSet<u32> = expand(&gpu, &mut f).keys.into_iter().collect();
+    assert!(keys.len() > 1, "fixture: several keys");
+    let role_of = |k: u32| k % 7;
+    let rows: Vec<(u32, VoxelStyle)> = keys
+        .iter()
+        .map(|&k| {
+            let mut r = row(k);
+            r.wood[3] = role_of(k) as f32;
+            (k, r)
+        })
+        .collect();
+    f.colour_rows(&rows);
+    let mut encoder = gpu.encoder("role slot test");
+    f.record_expand(&gpu, &mut encoder, None).unwrap();
+    f.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
+    f.record_plant_bytes(&gpu, &mut encoder).unwrap();
+    gpu.queue.submit([encoder.finish()]);
+    let out = f.read(&gpu).unwrap();
+    assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+    assert!(!out.bin_cells.is_empty());
+    for e in &out.bin_cells {
+        let key = out.keys[e[2] as usize];
+        let want = super::PLANT_ROLE_BASE + role_of(key).min(super::PLANT_ROLES - 1);
+        assert_eq!((e[1] >> 16) & 0xFF, want, "cell of key {key}");
+        assert!(want < 256);
+    }
+}
+
+/// RF-SWITCH: **crown counts ignore crown cells inside solid terrain** (the CPU's
+/// `count_crowns` never sees them). The tree's two 9x9 crowns stand at y 5 and 6; the terrain
+/// lane makes y 5 solid in the columns x 16..=19 only. Against the same counts with no lane
+/// bound, exactly those columns lose one crown cell, every other column keeps its count.
+#[test]
+fn crown_counts_ignore_crown_cells_inside_solid_terrain() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let (w, h, d) = DIMS;
+    let counts = |lane: Option<&wgpu::Buffer>| {
+        let mut f = feed(&gpu, &lib, timing());
+        f.upsert(&[record(a, [1.0, 1.0], 0)]);
+        let mut encoder = gpu.encoder("crown mask test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        if let Some(lane) = lane {
+            let mut solid = [0u32; 8];
+            solid[0] = 1 << 1;
+            f.record_glow_terrain(&gpu, &mut encoder, lane, solid).unwrap();
+        }
+        let canopy = f.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
+        f.record_plant_bytes(&gpu, &mut encoder).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        let cols = (w * d) as usize;
+        read_words(&gpu, &canopy.buffer, 9 * cols as u64 * 4).unwrap()[8 * cols..].to_vec()
+    };
+    // Code 1 (solid) at y 5 under x 16..=19, code 0 (air) everywhere else.
+    let mut words = vec![0u32; (w * h * d) as usize];
+    for z in 0..d {
+        for x in 16..=19 {
+            words[((z * h + 5) * w + x) as usize] = 1;
+        }
+    }
+    let lane = filled(&gpu, "crown mask lane", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE).unwrap();
+    let (open_counts, masked) = (counts(None), counts(Some(&lane)));
+    let col = |x: u32, z: u32| (z * w + x) as usize;
+    let (ax, az) = (ANCHOR.0, ANCHOR.2);
+    assert_eq!(open_counts[col(ax, az)], 2, "fixture: two crown layers over the trunk");
+    for z in 0..d {
+        for x in 0..w {
+            let lost = open_counts[col(x, z)] - masked[col(x, z)];
+            let crowned = open_counts[col(x, z)] > 0;
+            let want = u32::from(crowned && (16..=19).contains(&x));
+            assert_eq!(lost, want, "column ({x}, {z})");
+        }
+    }
+}
+
+/// RF-SWITCH: **the host's mark emitters light the glow** with no instance at all (the
+/// figures', carcasses' and vines' glow, `MarkGlow`'s sources): its own glow cell is lit in
+/// its colour's hue, a cell past the reach is not, and replacing the list with nothing puts
+/// the light out.
+#[test]
+fn mark_emitters_light_the_glow_without_instances() {
+    let Some(gpu) = open() else { return };
+    let lib = ShapeLib::new(keys());
+    let mut f = feed(&gpu, &lib, timing());
+    let (w, h, d) = DIMS;
+    f.set_glow(GlowParams { gain: 1.0, reach: 2 });
+    f.set_glow_terrain(&glow_terrain_counts(DIMS, |_, _, _| false));
+    let g = (w.div_ceil(GLOW_CELL), h.div_ceil(GLOW_CELL), d.div_ceil(GLOW_CELL));
+    let at = |x: u32, y: u32, z: u32| ((((z / GLOW_CELL) * g.1 + y / GLOW_CELL) * g.0 + x / GLOW_CELL) * 4) as usize;
+    let glow = |f: &mut LifeFeed| {
+        let mut encoder = gpu.encoder("mark glow test");
+        f.record_glow(&gpu, &mut encoder, 1.0, &[1.0; 20]).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        f.read_glow(&gpu).unwrap()
+    };
+    f.mark_emitters(&[([20, 10, 30], [0.9, 0.1, 0.05])]);
+    let lit = glow(&mut f);
+    let own = &lit[at(20, 10, 30)..at(20, 10, 30) + 3];
+    assert!(own[0] > 0 && own[0] > own[1] && own[0] > own[2], "the source's cell glows in its hue: {own:?}");
+    let far = at((20 + 8 * GLOW_CELL) % w, 10, (30 + 8 * GLOW_CELL) % d);
+    assert_eq!(&lit[far..far + 3], &[0, 0, 0], "past the reach: dark");
+    assert!(h > 10);
+    f.mark_emitters(&[]);
+    let out = glow(&mut f);
+    assert!(out.chunks(4).all(|c| c[..3] == [0, 0, 0]), "no source, no glow");
 }
 
 /// Each cell's size on screen at `t` (`plants::cell_scale`), 0 for a cell not drawn.
@@ -1031,8 +1156,13 @@ fn rf_life_random_fill_reversals_keep_size_and_emit_entries() {
                 arrivals += 1;
             }
             let packed = (xyz.2 * DIMS.1 + xyz.1) * DIMS.0 + xyz.0;
-            let entry = entry(&entries, table.cap, packed)
-                .unwrap_or_else(|| panic!("missing emitter at {xyz:?}"));
+            // A cell drawn whole needs no entry (`cellEntry` finds none: whole). RF-OUTLINE: a
+            // whole leaving cell beside its own leaving neighbour no longer gets one as that
+            // neighbour's edge (a leaving cell keeps its old edges, closed toward it).
+            let Some(entry) = entry(&entries, table.cap, packed) else {
+                assert!(after[&xyz] >= 1.0 - 1.0 / 125.0, "missing emitter at {xyz:?}");
+                continue;
+            };
             // emit_table's low seven bits: 0 means full, otherwise 1+round(125*s).
             let decoded = crate::voxel::plant_size_of(entry[3]);
             assert!(
@@ -1087,16 +1217,18 @@ fn rf_life_removed_slots_wait_for_fade() {
                 .all(|s| s.leaving && s.priority == 2 && s.bin_leaving)
         );
         let now = t0 + t.window() * rf_life_random(&mut seed);
-        assert!(f.expire(now).is_empty());
+        // Mid-leave: still drawn (the encoder owns the slot; expiry never frees it).
+        f.expire(now);
+        assert!(f.record(SLOT).alive(), "slot drawn mid-leave");
         let leave_at = now + 5.0;
         f.leave(&[SLOT], leave_at);
         expand(&gpu, &mut f);
-        assert!(f.expire(leave_at + t.window() - 0.01).is_empty());
+        f.expire(leave_at + t.window() - 0.01);
         assert!(
             f.record(SLOT).alive(),
             "slot retained through complete window"
         );
-        assert_eq!(f.expire(leave_at + t.window() + 0.01), [SLOT]);
+        f.expire(leave_at + t.window() + 0.01);
         let empty = expand(&gpu, &mut f);
         assert!(empty.cells.is_empty() && empty.bin_cells.is_empty());
         assert!(!f.record(SLOT).alive());
@@ -1105,7 +1237,6 @@ fn rf_life_removed_slots_wait_for_fade() {
 }
 
 #[test]
-#[ignore = "known pop: a leaving cell absent from the next retarget vanishes immediately"]
 fn rf_life_absent_ghost_survives_retarget() {
     let Some(gpu) = open() else { return };
     println!("rf_life: GPU executing known absent-ghost regression");
@@ -1198,10 +1329,9 @@ fn rf_life_canopy_dirty_is_changed_columns() {
     assert!(gpu.take_errors().is_empty());
 }
 
-// Newly exposed defect: whole-stand leave/re-add takes the settled full size, unlike a
-// per-cell fill reversal. RF-SWITCH's life checkpoint fixes it and removes the ignore.
+// A whole stand re-added mid-leave grows back from the size it shrank to, as a per-cell fill
+// reversal does (`BIT_RETURN`).
 #[test]
-#[ignore = "known pop: a stand re-added mid-leave jumps to full size"]
 fn rf_life_removed_readd_keeps_size() {
     let Some(gpu) = open() else { return };
     println!("rf_life: GPU executing whole-stand re-add continuity");
@@ -1224,7 +1354,8 @@ fn rf_life_removed_readd_keeps_size() {
         before.values().all(|&s| s > 0.4 && s < 0.6),
         "all cells visibly half shrunk"
     );
-    assert!(f.expire(clock).is_empty());
+    f.expire(clock);
+    assert!(f.record(SLOT).alive(), "slot drawn mid-leave");
     f.upsert(&[changing(&full, &full, clock)]);
     let new = expand(&gpu, &mut f);
     let after = sizes_at(&new, SLOT, clock, t.grow_s);
@@ -1282,7 +1413,8 @@ fn rf_life_shape_reversals_preserve_visible_cells() {
         "nested shape fades were visibly running"
     );
     let end = clock + t.window() + 0.01;
-    assert!(f.expire(end).is_empty(), "live slot retained");
+    f.expire(end);
+    assert!(f.record(SLOT).alive(), "live slot retained");
     out = expand(&gpu, &mut f);
     // Twelve A/B reversals end on A: the anchor, crown above it and crown one cell
     // along negative world x (the record has quarter turn two).

@@ -62,10 +62,22 @@ pub(crate) struct Palette {
     free: Vec<u8>,
     version: u64,
     made: u64,
+    /// Slots it hands out: `0..limit` (the rest are the host's).
+    limit: u16,
 }
 
 impl Palette {
     pub(crate) fn new() -> Palette {
+        Palette::with_limit(MAX_STYLES as u16)
+    }
+
+    /// **The render feed's mark palette** (RF-SWITCH 3): every slot but the last
+    /// `life_feed::PLANT_ROLES`, which hold the plant cells' roles (`PLANT_ROLE_BASE`).
+    pub(crate) fn marks() -> Palette {
+        Palette::with_limit(cubarium_gpu::wgpu_backend::life_feed::PLANT_ROLE_BASE as u16)
+    }
+
+    fn with_limit(limit: u16) -> Palette {
         let mut p = Palette {
             keys: vec![None; MAX_STYLES],
             count: vec![0; MAX_STYLES],
@@ -73,6 +85,7 @@ impl Palette {
             free: Vec::with_capacity(MAX_STYLES),
             version: 0,
             made: 0,
+            limit,
         };
         p.reset();
         p
@@ -84,7 +97,7 @@ impl Palette {
         self.count.fill(0);
         self.map.clear();
         self.free.clear();
-        self.free.extend((0..MAX_STYLES as u16).rev().map(|s| s as u8));
+        self.free.extend((0..self.limit).rev().map(|s| s as u8));
         self.version += 1;
     }
 

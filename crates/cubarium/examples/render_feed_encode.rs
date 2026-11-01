@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release -p cubarium --example render_feed_encode -- --save DIR \
 //!     [--config config/desktop/terrarium.toml] [--set 'k = v']... [--dry 60] [--rain 60] \
-//!     [--threads 10] [--csv OUT.csv] [--keep-rain]
+//!     [--threads 10] [--csv OUT.csv] [--keep-rain] [--serial]
 //! ```
 //!
 //! Loads an app save as `render_delta_count` does (the app's sim settings), ends its rain
@@ -33,7 +33,7 @@ use cubarium::sink::gpu::voxel::snapshot::{PackSnapshot, SnapshotCopier};
 use cubarium::voxel::VoxelConfig;
 
 /// One tick's numbers, in [`COLUMNS`] order after the tick and phase.
-const COLUMNS: [&str; 19] = [
+const COLUMNS: [&str; 24] = [
     "sim_ms",
     "post_ms",
     "feed_ms",
@@ -44,6 +44,12 @@ const COLUMNS: [&str; 19] = [
     "marks_ms",
     "instances_ms",
     "figures_ms",
+    // RF-SWITCH 4b: the mark walk's laps, and the process's resident set (MiB).
+    "marks_stands_ms",
+    "marks_cands_ms",
+    "marks_judge_ms",
+    "marks_apply_ms",
+    "rss_mib",
     "material",
     "water",
     "pore",
@@ -85,7 +91,7 @@ fn main() -> Result<()> {
     let mut save: Option<PathBuf> = None;
     let (mut dry, mut rain, mut threads) = (60usize, 60usize, 10usize);
     let mut csv_path = PathBuf::from("render_feed_encode.csv");
-    let mut keep_rain = false;
+    let (mut keep_rain, mut serial) = (false, false);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().context("missing value");
@@ -98,6 +104,7 @@ fn main() -> Result<()> {
             "--threads" => threads = v()?.parse()?,
             "--csv" => csv_path = v()?.into(),
             "--keep-rain" => keep_rain = true,
+            "--serial" => serial = true,
             _ => bail!("unknown argument {k}"),
         }
     }
@@ -127,6 +134,11 @@ fn main() -> Result<()> {
     let lib = cubarium::voxel::load_models(&cfg).context("the baked models (organisms = models)")?;
     let mut enc = Encoder::new(&cfg, lib)?;
     let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("feed-{i}")).build()?);
+    // RF-SWITCH: the encoder's instance compare runs on the same pool, as in the hosted pack
+    // (`--serial` times it on one thread, as before).
+    if !serial {
+        enc.set_pool(Some(pool.clone()));
+    }
     let mut feed = FieldFeed::new(pool);
     let mut copier = SnapshotCopier::new(0);
     let mut snap = PackSnapshot::default();
@@ -156,7 +168,7 @@ fn main() -> Result<()> {
 
     let mut csv = std::io::BufWriter::new(std::fs::File::create(&csv_path)?);
     writeln!(csv, "tick,phase,{}", COLUMNS.join(","))?;
-    let mut rows: Vec<(&'static str, [f64; 19])> = Vec::new();
+    let mut rows: Vec<(&'static str, [f64; 24])> = Vec::new();
     let total = dry + 1 + rain;
     for t in 1..=total {
         if t == dry + 1 {
@@ -196,6 +208,11 @@ fn main() -> Result<()> {
             p.laps[0],
             p.laps[1],
             p.laps[2],
+            p.mark_laps[0],
+            p.mark_laps[1],
+            p.mark_laps[2],
+            p.mark_laps[3],
+            cubarium::render_meter::rss_bytes().map_or(0.0, |b| b as f64 / (1u64 << 20) as f64),
             z[0],
             z[1],
             z[2],
@@ -207,14 +224,17 @@ fn main() -> Result<()> {
             z[8],
         ];
         writeln!(csv, "{tick},{phase},{}", row.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(","))?;
-        eprintln!("tick {tick} {phase}: sim {sim_ms:.0} ms, post {post_ms:.1} ms, encode {encode_ms:.1} ms; water {} pore {} upserts {}", z[1], z[2], z[4]);
+        eprintln!(
+            "tick {tick} {phase}: sim {sim_ms:.0} ms, post {post_ms:.1} ms, encode {encode_ms:.1} ms (marks {:.1}: judge {:.1}); water {} pore {} upserts {} marks {}",
+            p.laps[0], p.mark_laps[2], z[1], z[2], z[4], z[3]
+        );
         rows.push((phase, row));
     }
     csv.flush()?;
 
     println!("phase,stat,{}", COLUMNS.join(","));
     for phase in ["dry", "shower", "rain", "plant"] {
-        let of: Vec<&[f64; 19]> = rows.iter().filter(|r| r.0 == phase).map(|r| &r.1).collect();
+        let of: Vec<&[f64; 24]> = rows.iter().filter(|r| r.0 == phase).map(|r| &r.1).collect();
         if of.is_empty() {
             println!("{phase},none");
             continue;

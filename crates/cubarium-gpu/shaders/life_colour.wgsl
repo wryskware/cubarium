@@ -10,7 +10,8 @@
 //   GLYPH_EMIT_BIT`, the texel's `r`): set while its row, or the row it fades from, emits,
 //   so a cell ramping out keeps its emitting texels to fade on (GLOW-EASE's hold);
 // - `glow_sources`: each emitting cell's eased emission × its candle curve's gain × the
-//   glow gain × its grow-in size, added into its glow cell (`glow_build.wgsl` spreads it).
+//   glow gain × its glow weight (claim losers crossfade as their winner grows), into its glow cell
+//   (`glow_build.wgsl` spreads it); none from a cell inside solid terrain.
 
 struct ColourParams {
     now: f32,
@@ -52,12 +53,28 @@ struct ColourParams {
 // `glow_build.wgsl`'s work buffer: per glow cell its sources' light (r, g, b fixed point)
 // and a flag, then the light, then the source list, its count and dispatch.
 @group(0) @binding(10) var<storage, read_write> glowWork: array<atomic<u32>>;
+// RF-GLOW: RF-WORLD's terrain lane and its solid codes (`canopy_build.wgsl`'s `CrownMask`, the
+// same buffers): the CPU stamp holds no cell inside solid terrain, so a cell there emits
+// nothing. `on == 0`: no lane bound, nothing is solid.
+struct GlowMask {
+    on: u32,
+    w: u32,
+    h: u32,
+    _pad: u32,
+    solid: array<vec4<u32>, 2>,
+}
+@group(0) @binding(13) var<uniform> glowMask: GlowMask;
+@group(0) @binding(14) var<storage, read> glowLane: array<u32>;
+// The claim bins' offsets; glowMask.w/h carry the world dimensions even without terrain.
+@group(0) @binding(15) var<storage, read> glowBins: array<u32>;
 
 // `glow_build.wgsl`'s fixed point.
 const GLOW_SCALE: f32 = 65536.0;
 const SETTLED_TIME: f32 = -1.0e30;
 // `appearance::GLYPH_EMIT_BIT` in a bin cell's `w1` (the glyph from bit 3).
 const EMIT_BIT: u32 = 32u;
+// `claim_voxels` marks exactly one bin entry per voxel.
+const WINNER_BIT: u32 = 64u;
 
 fn view() -> RowView {
     return RowView(cp.base, cp.rows, cp.keys, cp.fade);
@@ -113,14 +130,23 @@ fn emissive(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
         let slot = cells[i].y & 0x7FFFFu;
         on = emits(rowAt(view(), key)) || (prev != key && emits(startRow(view(), prev, fromOf(slot))));
     }
-    binCells[b].y = select(e.y & ~EMIT_BIT, e.y | EMIT_BIT, on);
+    // The texel's `a` (`life_feed::PLANT_ROLE_BASE` + the row's texture role): what a
+    // reader that never sees the colour rows (the sun march's and AO's `cordCell`, the
+    // mirror) takes the cell's role, and a plain colour, from.
+    let role = min(u32(max(rowAt(view(), keys[e.z]).wood.a, 0.0) + 0.5), PLANT_ROLES - 1u);
+    let y = select(e.y & ~EMIT_BIT, e.y | EMIT_BIT, on);
+    binCells[b].y = (y & ~0xFF0000u) | ((PLANT_ROLE_BASE + role) << 16u);
 }
 
-// `plants::cell_scale`: a cell's grow-in size at `t` (1 for a settled cell).
+// `life_feed::PLANT_ROLE_BASE` and `PLANT_ROLES`: the mark style table's last slots, one per
+// texture role (`voxel::ROLE_*`).
+const PLANT_ROLES: u32 = 5u;
+const PLANT_ROLE_BASE: u32 = 251u;
+
+// `plants::cell_scale`: a cell's grow-in size at `t`, as the plant pass draws it
+// (`life_cull.wgsl`'s `cullScale`): 1 for a settled cell, and 0 for a leaving one whose time
+// is `SETTLED_TIME`, a voxel's claim loser under a settled winner (`claim_voxels`: gone).
 fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
-    if (time == SETTLED_TIME) {
-        return 1.0;
-    }
     let since = t - time;
     var r = 0.0;
     if (cp.grow > 0.0) {
@@ -130,6 +156,34 @@ fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
     }
     let s = r * r * (3.0 - 2.0 * r);
     return select(s, 1.0 - s, leaving);
+}
+
+// Draw coverage stays full until the winner is whole. Light instead hands over during
+// grow-in. Only a leaving emitter with nonzero size scans its brick; settled losers
+// return immediately. Ordinary departing winners keep their own fade unchanged.
+fn glowWeight(i: u32, c: vec4<u32>) -> f32 {
+    let leaving = (c.y & 0x80000u) != 0u;
+    let size = cellScale(cp.now, bitcast<f32>(c.z), leaving);
+    if (!leaving || size <= 0.0) {
+        return size;
+    }
+    let xyz = vec3<u32>(c.x & 4095u, (c.x >> 12u) & 1023u, c.x >> 22u);
+    let bw = (glowMask.w + 7u) >> 3u;
+    let bh = (glowMask.h + 7u) >> 3u;
+    let brick = (xyz.x >> 3u) + bw * ((xyz.y >> 3u) + bh * (xyz.z >> 3u));
+    let local = (xyz.x & 7u) | ((xyz.y & 7u) << 3u) | ((xyz.z & 7u) << 6u);
+    let end = min(glowBins[brick + 1u], arrayLength(&binCells));
+    for (var b = glowBins[brick]; b < end; b += 1u) {
+        let e = binCells[b];
+        if ((e.x & 511u) == local && (e.y & WINNER_BIT) != 0u) {
+            if (e.z == i) {
+                return size;
+            }
+            let winner = cells[e.z];
+            return size * (1.0 - cellScale(cp.now, bitcast<f32>(winner.z), (winner.y & 0x80000u) != 0u));
+        }
+    }
+    return size;
 }
 
 fn gainOf(curve: u32) -> f32 {
@@ -150,9 +204,16 @@ fn glow_sources(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     if (max(e.x, max(e.y, e.z)) <= 0.0) {
         return;
     }
+    if (glowMask.on != 0u) {
+        let at = ((c.x >> 22u) * glowMask.h + ((c.x >> 12u) & 1023u)) * glowMask.w + (c.x & 4095u);
+        let code = glowLane[at] & 0xFFu;
+        if (((glowMask.solid[code >> 7u][(code >> 5u) & 3u] >> (code & 31u)) & 1u) != 0u) {
+            return;
+        }
+    }
     let slot = c.y & 0x7FFFFu;
     let curve = instances[slot * 8u + 5u].w & 0xFFu;
-    let size = cellScale(cp.now, bitcast<f32>(c.z), (c.y & 0x80000u) != 0u);
+    let size = glowWeight(i, c);
     let v = max(e * (gainOf(curve) * cp.gain * size), vec3<f32>(0.0));
     if (max(v.x, max(v.y, v.z)) <= 0.0) {
         return;

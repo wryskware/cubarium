@@ -384,9 +384,9 @@ fn sky_boxes_carry_each_runs_highest_row() {
     assert_eq!(
         got,
         SkyBoxes::Listed(vec![
-            SkyBox { x: 2..5, z: 1..2, top: 7 },
-            SkyBox { x: 6..7, z: 1..2, top: 5 },
-            SkyBox { x: 2..3, z: 4..5, top: 9 },
+            SkyBox { x: 2..5, z: 1..2, top: 7, lo: 1 },
+            SkyBox { x: 6..7, z: 1..2, top: 5, lo: 5 },
+            SkyBox { x: 2..3, z: 4..5, top: 9, lo: 9 },
         ])
     );
     assert_eq!(feed.take_columns().sky, SkyBoxes::default(), "a take empties them");
@@ -409,4 +409,61 @@ fn every_new_pipeline_builds() {
     let fan = fan(dims.1);
     SkyResident::new(&gpu, &feed, &fan.tables(false)).expect("the resident sky's pipelines");
     eprintln!("rf-world: every pipeline built");
+}
+
+/// RF-SWITCH: **a dig re-bakes only the cells its edits can touch**, and those get the bytes a
+/// whole re-bake gives. The live plane is poisoned before the region runs: a cell still holding
+/// the poison was left alone; every cell the dig changed must have been re-baked, every re-baked
+/// cell must hold the whole bake's byte, and the cells re-baked are a small part of the cone.
+#[test]
+fn a_dig_rebakes_only_the_cells_it_can_touch() {
+    let Some(gpu) = device() else { return };
+    const POISON: u8 = 0xAB;
+    for (dims, wrap_z) in [((64, 24, 56), false), ((48, 24, 40), true)] {
+        let (w, h, d) = dims;
+        let fan = fan(h);
+        let mut terrain = hills(dims, 3);
+        let (mut feed, mut sky) = world(&gpu, dims, wrap_z, &fan, &terrain);
+        let live = plane(&gpu, dims);
+        let before = oracle(&gpu, dims, &fan, wrap_z, &terrain);
+        assert!(!before.contains(&POISON), "{dims:?}: the poison is no byte of the plane");
+        // A 3 × 3 × 3 pit at the surface of the middle.
+        let surface = h * 2 / 5;
+        let (cx, cz) = (w / 2, d / 2);
+        let pit: Vec<_> = (cx - 1..=cx + 1).flat_map(|x| (cz - 1..=cz + 1).flat_map(move |z| (surface - 2..=surface).map(move |y| (x, y, z, 0)))).collect();
+        let lanes = dig(dims, &mut terrain, &pit);
+        feed.stage(&lanes, &MarkList::default()).expect("staged");
+        frame(&gpu, |e, up| feed.record_apply(&gpu, e, up).expect("applied"));
+        let want = oracle(&gpu, dims, &fan, wrap_z, &terrain);
+        let changed = before.iter().zip(&want).filter(|(a, b)| a != b).count();
+        assert!(changed > 0, "{dims:?}: the pit changes the sky");
+        frame(&gpu, |e, up| {
+            up.texture(e, &live, wgpu::Origin3d::ZERO, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d }, 1, &vec![POISON; (w * h * d) as usize])
+                .expect("poisoned")
+        });
+        let cols = feed.take_columns();
+        let SkyBoxes::Listed(boxes) = &cols.sky else { panic!("listed boxes") };
+        // The pit's cone: every row under its top, widened by the fan's reach.
+        let union = SkyBox {
+            x: boxes.iter().map(|b| b.x.start).min().expect("boxes")..boxes.iter().map(|b| b.x.end).max().expect("boxes"),
+            z: boxes.iter().map(|b| b.z.start).min().expect("boxes")..boxes.iter().map(|b| b.z.end).max().expect("boxes"),
+            top: boxes.iter().map(|b| b.top).max().expect("boxes"),
+            lo: boxes.iter().map(|b| b.lo).min().expect("boxes"),
+        };
+        let cone = sky.cone_cells(&union);
+        sky.bake_columns(&cols.sky);
+        run(&gpu, &feed, &mut sky, &live, SKY_FRAME_STEPS);
+        let got = sky.read_plane(&gpu, &feed, &live).expect("read");
+        let mut rebaked = 0usize;
+        for (i, ((&g, &b), &wnt)) in got.iter().zip(&before).zip(&want).enumerate() {
+            if g == POISON {
+                assert_eq!(b, wnt, "{dims:?}: cell {i} changed ({b} -> {wnt}) and was not re-baked");
+            } else {
+                rebaked += 1;
+                assert_eq!(g, wnt, "{dims:?}: cell {i} re-baked to another byte than the whole bake's");
+            }
+        }
+        assert!(rebaked >= changed);
+        assert!((rebaked as u64) * 4 < cone, "{dims:?}: {rebaked} of the cone's {cone} cells re-baked");
+    }
 }

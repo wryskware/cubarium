@@ -318,6 +318,18 @@ impl Solid {
         }
     }
 
+    /// RF-SWITCH 4a: chunk `c`'s box (clipped to the world as [`Self::put_box`] clips it).
+    pub fn chunk_box(c: [u32; 3]) -> ([u32; 3], [u32; 3]) {
+        (c.map(|v| v * CHUNK), [CHUNK; 3])
+    }
+
+    /// RF-SWITCH 4a: the classes held in chunk `c`'s box, in [`Self::put_box`]'s order.
+    pub fn chunk_classes(&self, c: [u32; 3]) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.box_indices(Self::chunk_box(c), |i| out.push(self.cells[i]));
+        out
+    }
+
     /// RB-UNTANGLE-4: the classes `cells` give box `b`, worked out without taking them in
     /// ([`Self::put_box`] takes them in later, at once).
     pub fn classes_of(&self, cells: &[[u8; 4]], b: ([u32; 3], [u32; 3])) -> Vec<u8> {
@@ -382,6 +394,11 @@ pub struct ChunkMesh {
     pub glyphs: usize,
     pub glyph_cells: Vec<u32>,
     pub stop_cells: Vec<u32>,
+    /// RF-SWITCH 4a: the chunk's classes it was meshed from ([`Solid::chunk_classes`]), carried
+    /// with a mesh made from classes given (the render feed's encoder, `MeshPrep::from_classes`):
+    /// the receiver takes them in with the mesh, so its classes need no texels. `None` for a
+    /// mesh of texels, whose classes come by their own boxes.
+    pub classes: Option<Vec<u8>>,
 }
 
 impl ChunkMesh {

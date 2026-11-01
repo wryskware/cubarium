@@ -95,6 +95,8 @@ pub struct GlowParams {
 pub struct CanopyOut {
     pub buffer: wgpu::Buffer,
     pub words: u32,
+    /// This call rebuilt it (else it is the last build's, as it was).
+    pub rebuilt: bool,
 }
 
 /// [`LifeFeed::record_emit_table`]'s table: `cap` entries of `voxel::emit_table`'s four
@@ -174,8 +176,37 @@ struct Pipes {
     glow_spread: wgpu::ComputePipeline,
     glow_write: wgpu::ComputePipeline,
     emit_plants: wgpu::ComputePipeline,
+    emit_edges: wgpu::ComputePipeline,
     emit_extras: wgpu::ComputePipeline,
     emit_finish: wgpu::ComputePipeline,
+    glow_terrain: wgpu::ComputePipeline,
+}
+
+/// `glow_terrain.wgsl`'s `Params`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct GlowTerrainParams {
+    w: u32,
+    h: u32,
+    d: u32,
+    gw: u32,
+    gh: u32,
+    gd: u32,
+    cell: u32,
+    _pad: u32,
+    solid: [u32; 8],
+}
+
+/// `canopy_build.wgsl`'s `CrownMask`: the terrain lane's height and width and its solid
+/// codes, `on` when a lane is bound.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct CrownMask {
+    on: u32,
+    w: u32,
+    h: u32,
+    _pad: u32,
+    solid: [u32; 8],
 }
 
 /// The planes' state, inside [`LifeFeed`].
@@ -202,6 +233,10 @@ pub(super) struct Planes {
     glow_work: wgpu::Buffer,
     glow_terrain: wgpu::Buffer,
     terrain_pending: Option<Vec<u32>>,
+    /// RF-SWITCH: the terrain lane and its solid codes, from the last
+    /// [`LifeFeed::record_glow_terrain`]: crown counts skip cells inside solid terrain.
+    lane: Option<(wgpu::Buffer, [u32; 8])>,
+    crown_mask: wgpu::Buffer,
     glow_out: wgpu::Buffer,
     glow_args: wgpu::Buffer,
     marks: Vec<[u32; 4]>,
@@ -228,6 +263,7 @@ impl Planes {
         let glow = module("glow build", include_str!("../../shaders/glow_build.wgsl"));
         let colour = module("life colour", super::COLOUR_WGSL);
         let expand = module("life expand", super::EXPAND_WGSL);
+        let terrain = module("glow terrain", include_str!("../../shaders/glow_terrain.wgsl"));
         let make = |module: &wgpu::ShaderModule, entry: &str| {
             crate::pipeline_cache::compute_pipeline(
                 &gpu.device,
@@ -265,6 +301,8 @@ impl Planes {
             glow_work: storage(gpu, "glow work", u64::from(8 * n + 1) * 4, none),
             glow_terrain: storage(gpu, "glow terrain", u64::from(n.max(1)) * 4, wgpu::BufferUsages::COPY_DST),
             terrain_pending: None,
+            lane: None,
+            crown_mask: uniform(gpu, "crown mask", std::mem::size_of::<CrownMask>() as u64),
             glow_out: storage(gpu, "glow volume", u64::from(n.max(1)) * 4, none),
             glow_args: storage(gpu, "glow dispatch", 16, wgpu::BufferUsages::INDIRECT),
             marks: Vec::new(),
@@ -286,8 +324,10 @@ impl Planes {
                 glow_spread: make(&glow, "glow_spread"),
                 glow_write: make(&glow, "glow_write"),
                 emit_plants: make(&expand, "emit_plants"),
+                emit_edges: make(&expand, "emit_edges"),
                 emit_extras: make(&expand, "emit_extras"),
                 emit_finish: make(&expand, "emit_finish"),
+                glow_terrain: make(&terrain, "glow_terrain"),
             },
         }
     }
@@ -307,6 +347,7 @@ impl Planes {
         CanopyOut {
             buffer: self.canopy.clone(),
             words: 4 * self.dims.0 * self.dims.2,
+            rebuilt: false,
         }
     }
 }
@@ -334,6 +375,35 @@ impl LifeFeed {
     /// the terrain lane.
     pub fn set_glow_terrain(&mut self, counts: &[u32]) {
         self.planes.terrain_pending = Some(counts.to_vec());
+    }
+
+    /// The canopy and the plant bytes are made again at their next record (a new renderer
+    /// took the planes: its canopy plane holds nothing yet).
+    pub fn rebuild_planes(&mut self) {
+        self.planes.canopy_stale = true;
+        self.planes.bytes_stale = true;
+    }
+
+    /// **The glow's air from RF-WORLD's terrain lane** (RF-SWITCH 3; `set_glow_terrain`'s
+    /// counts, counted on the GPU): `terrain` the lane (`world_feed::terrain_word`s of this
+    /// feed's dims), `solid` one bit a `Material` code, set where the code is solid. Record
+    /// after the lane changed and before [`LifeFeed::record_glow`].
+    pub fn record_glow_terrain(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, terrain: &wgpu::Buffer, solid: [u32; 8]) -> Result<()> {
+        let (w, h, d) = self.dims;
+        let g = self.planes.glow_grid;
+        let params = GlowTerrainParams { w, h, d, gw: g.0, gh: g.1, gd: g.2, cell: GLOW_CELL, _pad: 0, solid };
+        let buf = filled(gpu, "glow terrain params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM)?;
+        self.planes.terrain_pending = None;
+        // The crown counts follow the lane too.
+        self.planes.lane = Some((terrain.clone(), solid));
+        self.planes.bytes_stale = true;
+        let pl = &self.planes;
+        let group = bind(gpu, &pl.pipes.glow_terrain, "glow terrain", &[(0, &buf), (1, terrain), (2, &pl.glow_terrain)]);
+        let mut cp = pass(encoder, "glow terrain");
+        cp.set_pipeline(&pl.pipes.glow_terrain);
+        cp.set_bind_group(0, &group, &[]);
+        per_item(&mut cp, g.0 * g.1 * g.2);
+        Ok(())
     }
 
     /// **The host's glow sources** (the plan's `mark_emitters`): every emitter the instances
@@ -478,12 +548,14 @@ impl LifeFeed {
         cp.set_bind_group(0, &resolve, &[]);
         per_item(&mut cp, cols);
         drop(cp);
-        Ok(pl.canopy_out())
+        Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() })
     }
 
     /// **The plant bytes** (`Canopy::plant_byte`, §2.4) and the **emissive bits**: every
     /// binned life cell's `b` and its emissive glyph bit, after an expansion, a canopy
-    /// rebuild or a colour change (else nothing). Record after both.
+    /// rebuild or a colour change (else nothing). Record after both. First, RF-OUTLINE: every
+    /// crown cell's edges over the claimed world (`life_expand.wgsl`'s `crown_edges`), the
+    /// terrain lane's solid voxels holding no neighbour.
     pub fn record_plant_bytes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
         if !self.planes.bytes_stale || self.slots == 0 {
             return Ok(());
@@ -511,8 +583,14 @@ impl LifeFeed {
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
+        let mask = match &pl.lane {
+            Some((_, solid)) => CrownMask { on: 1, w: self.dims.0, h: self.dims.1, _pad: 0, solid: *solid },
+            None => CrownMask::default(),
+        };
+        staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
         staging.record(gpu, encoder)?;
         encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
+        let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
         let crowns = bind(
             gpu,
@@ -524,6 +602,8 @@ impl LifeFeed {
                 (6, &self.bin_cells),
                 (7, &self.cells),
                 (8, &self.offsets),
+                (9, &pl.crown_mask),
+                (10, lane),
             ],
         );
         let bytes = bind(
@@ -554,6 +634,9 @@ impl LifeFeed {
                 (9, &self.bin_cells),
             ],
         );
+        // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
+        // emissive bit write the same bin words.
+        self.record_crown_edges(gpu, encoder);
         let mut cp = pass(encoder, "plant bytes");
         for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
             cp.set_pipeline(pipe);
@@ -561,6 +644,53 @@ impl LifeFeed {
             per_item(&mut cp, n);
         }
         Ok(())
+    }
+
+    /// **The crown edges** (RF-OUTLINE, `life_expand.wgsl`'s `crown_edges` then
+    /// `crown_glyphs`): every crown cell's outline over the claimed world, from any stand,
+    /// into its cell word, its bin entry and the emitter table's edge links. Recorded by
+    /// [`LifeFeed::record_plant_bytes`] (after an expansion or a terrain lane change); public
+    /// for the timing bench.
+    pub fn record_crown_edges(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        let pl = &self.planes;
+        let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
+        let lp = &self.pipelines;
+        let crown_edges = bind(
+            gpu,
+            &lp.crown_edges,
+            "life crown edges",
+            &[
+                (0, &self.params),
+                (5, &self.cells),
+                (6, &self.cell_keys),
+                (7, &self.bins),
+                (8, &self.bin_cells),
+                (20, &self.cell_edges),
+                (21, &pl.crown_mask),
+                (22, lane),
+            ],
+        );
+        let crown_glyphs = bind(
+            gpu,
+            &lp.crown_glyphs,
+            "life crown glyphs",
+            &[
+                (0, &self.params),
+                (5, &self.cells),
+                (7, &self.bins),
+                (8, &self.bin_cells),
+                (20, &self.cell_edges),
+            ],
+        );
+        let n = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
+        let mut cp = pass(encoder, "crown edges");
+        let (bx, by) = grid(self.bricks(), 1);
+        cp.set_pipeline(&lp.crown_edges);
+        cp.set_bind_group(0, &crown_edges, &[]);
+        cp.dispatch_workgroups(bx, by, 1);
+        cp.set_pipeline(&lp.crown_glyphs);
+        cp.set_bind_group(0, &crown_glyphs, &[]);
+        per_item(&mut cp, n);
     }
 
     /// `life_colour.wgsl`'s parameters at clock `now`.
@@ -592,7 +722,8 @@ impl LifeFeed {
 
     /// **The glow volume** at frame-clock `clock` (`glow_build.wgsl`): every plant cell's
     /// emission as it shows then (its fade eased, times its candle curve's gain from
-    /// `gains`, index 0 steady, times its grow-in size) and the [`LifeFeed::mark_emitters`],
+    /// `gains`, index 0 steady, times its size as the plant pass draws it, so a voxel's claim
+    /// loser adds nothing; none inside solid terrain) and the [`LifeFeed::mark_emitters`],
     /// spread by [`LifeFeed::set_glow`]'s rule through [`LifeFeed::set_glow_terrain`]'s air.
     /// Returns the volume, one RGBA8 word per glow cell in the plane's order.
     pub fn record_glow(
@@ -622,9 +753,16 @@ impl LifeFeed {
             gain: pl.glow.gain,
             ..GlowUniform::default()
         };
+        // RF-GLOW: no source inside solid terrain (the crown counts' mask and lane).
+        // Dimensions also locate claim bins when there is no terrain lane.
+        let mask = match &pl.lane {
+            Some((_, solid)) => CrownMask { on: 1, w: self.dims.0, h: self.dims.1, _pad: 0, solid: *solid },
+            None => CrownMask { w: self.dims.0, h: self.dims.1, ..CrownMask::default() },
+        };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
         staging.put(bytemuck::bytes_of(&glow), &pl.glow_uniform);
+        staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
         if let Some(t) = pl.terrain_pending.take() {
             let words = t.len().min(n as usize);
             staging.put(bytemuck::cast_slice(&t[..words]), &pl.glow_terrain);
@@ -650,7 +788,11 @@ impl LifeFeed {
                 (5, &self.colours.row_of_buf),
                 (6, &self.colours.rows_buf),
                 (8, &self.offsets),
+                (9, &self.bin_cells),
                 (10, &pl.glow_work),
+                (13, &pl.crown_mask),
+                (14, pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0)),
+                (15, &self.bins),
             ],
         );
         let glow_marks = bind(
@@ -709,9 +851,10 @@ impl LifeFeed {
     }
 
     /// **The emitter table** at frame-clock `clock`: every arriving and leaving cell of a
-    /// changing instance with its size (`plants::cell_scale`) when under whole, every crown
-    /// neighbour of the same key across world x with the share of its edge toward it drawn
-    /// (one less the size, the least where two meet), and the [`LifeFeed::vine_fades`]
+    /// changing instance with its size (`plants::cell_scale`) when under whole, every live
+    /// crown winner across world x whose edge faces a changing crown cell of its key (from any
+    /// stand: `life_expand.wgsl`'s `crown_edges`) with the share of that edge drawn (one less
+    /// the cell's size, the least where two meet), and the [`LifeFeed::vine_fades`]
     /// entries, laid out as `voxel::emit_table` lays them for `cellEntry`. Sized to twice
     /// the entries it may hold (at most [`MAX_EMIT_TABLE`]); a cell that finds no entry
     /// within the probe is drawn whole.
@@ -778,6 +921,20 @@ impl LifeFeed {
                 (19, &self.colours.rows_buf),
             ],
         );
+        let edges = bind(
+            gpu,
+            &p.emit_edges,
+            "emit edges",
+            &[
+                (0, &self.params),
+                (4, &self.offsets),
+                (5, &self.cells),
+                (12, &pl.emit_params),
+                (15, &pl.table),
+                (16, &pl.side),
+                (20, &self.cell_edges),
+            ],
+        );
         let host = bind(
             gpu,
             &p.emit_extras,
@@ -808,6 +965,10 @@ impl LifeFeed {
                 cp.set_bind_group(0, &plants, &[]);
                 let (x, y) = grid(jobs.len() as u32, 1);
                 cp.dispatch_workgroups(x, y, 1);
+                // RF-OUTLINE: the edges facing changing crown cells, from any stand.
+                cp.set_pipeline(&p.emit_edges);
+                cp.set_bind_group(0, &edges, &[]);
+                per_item(&mut cp, self.cell_cap.min(u64::from(u32::MAX)) as u32);
             }
             cp.set_pipeline(&p.emit_finish);
             cp.set_bind_group(0, &finish, &[]);
@@ -839,6 +1000,31 @@ impl LifeFeed {
         let g = self.planes.glow_grid;
         let n = u64::from(g.0 * g.1 * g.2);
         Ok(bytemuck::cast_slice(&read_words(gpu, &self.planes.glow_out, n * 4)?).to_vec())
+    }
+
+    /// The glow's sources as the last [`LifeFeed::record_glow`] added them (diagnostics; waits
+    /// for the device): per glow cell, the light its emitters put there before the spread
+    /// (plants and [`LifeFeed::mark_emitters`] alike, times the glow gain), in linear light.
+    pub fn read_glow_sources(&self, gpu: &Gpu) -> Result<Vec<[f32; 3]>> {
+        let g = self.planes.glow_grid;
+        let n = u64::from(g.0 * g.1 * g.2);
+        let w = read_words(gpu, &self.planes.glow_work, n * 16)?;
+        Ok(w.chunks_exact(4).map(|c| [0, 1, 2].map(|k| c[k] as f32 / 65536.0)).collect())
+    }
+
+    /// The glow's gain, its grid, and the [`LifeFeed::mark_emitters`] it holds, each a voxel
+    /// and its colour (diagnostics).
+    pub fn glow_marks(&self) -> (f32, (u32, u32, u32), Vec<([u32; 3], [f32; 3])>) {
+        let marks = self
+            .planes
+            .marks
+            .iter()
+            .map(|m| {
+                let v = m[0];
+                ([v & 4095, (v >> 12) & 1023, v >> 22], [1, 2, 3].map(|k| f32::from_bits(m[k])))
+            })
+            .collect();
+        (self.planes.glow.gain, self.planes.glow_grid, marks)
     }
 
     /// The first `cap` entries of the emitter table.

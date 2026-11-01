@@ -189,11 +189,13 @@ fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl
     }
 }
 
-/// **PICK-STAND: what the pointer is over is what the pick names.** A still world (a soil
-/// floor) with a mature vaulttree and an awake browser well apart, seen through the hosted
-/// free camera. (1) The pointer at the projected centre of the stand's highest drawn crown
-/// cell (read off the packer's own stand grid, so above its root): the pick is a stamped
-/// plant cell (kind 2) above the root and its `stand` is that stand's id, with no animal.
+/// **PICK-STAND: what the pointer is over is what the pick names.** A world (a soil floor)
+/// with a mature vaulttree and an awake browser well apart, installed live through the hook
+/// (RF-SWITCH 4a: the render feed's path, plants as instances, picks by slot, figures from the
+/// encoder's lists), seen through the hosted free camera. (1) The pointer at the projected
+/// centre of the stand's highest crown cell (read off its instance in the presenter's image of
+/// the lists, so above its root): the pick is a plant cell (kind 2) above the root and its
+/// `stand` is that stand's id, with no animal.
 /// (2) The pointer at `free_animal_screen(id)`: the pick's `animal` is the browser's id and
 /// its `stand` none. (3) The pointer on bare floor: neither. Rejects a pick that carries no
 /// stand id (the crown unpickable: the bug the live loop found), one that names the stand
@@ -224,22 +226,32 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     else {
         panic!("fixture: a body")
     };
+    // RF-SWITCH 4a: a live world through the hook, as the app installs one: the GPU world
+    // and its instances draw it, and the picks go by slot (the render feed's path).
     let host = host("pick-stand");
-    let prepared = Arc::new(Prepared { world, flora, fauna, label: String::new(), exec: cubarium_session::SimParams::default() });
-    host.show_still(move || Some(prepared), 0, false);
-    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
+    let mut hook = host.hook();
+    hook.installed(&world, &flora, &fauna, cubarium_session::HookClock { tick: world.tick(), stepped: 0, speed: 1.0, paused: true });
     host.set_free(true);
+    until(&host, Duration::from_secs(60), "the first frame", || host.take_frame().map(|_| ()));
     host.free_edit_look(|l| l.sun = SunPath::March);
+    assert!(host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| st.sink.feeds()), "fixture: the live world is on the GPU world");
 
-    // The stand's highest drawn crown cell, from the packer's own grid.
-    let crown = until(&host, Duration::from_secs(30), "the stand's crown in the packer's grid", || {
+    // The stand's highest crown cell, from its instance in the presenter's image of the lists.
+    let width = c.width as i32;
+    let crown = until(&host, Duration::from_secs(30), "the stand's instance in the presenter's image", || {
         let guard = host.shared.sink.lock().ok()?;
-        let stands = &guard.as_ref()?.sink.packer.stands;
-        stands
-            .cells()
-            .filter(|&(x, y, z)| {
-                matches!(stands.at(i64::from(x), i64::from(y), z), crate::voxel::stand::Part::Crown { .. })
-                    && stands.owner_id(i64::from(x), y, z) == Some(stand)
+        let img = &guard.as_ref()?.sink.split()?.feed_image;
+        let r = img.instances.values().find(|r| r.stand_id() == stand && r.alive())?;
+        let shape = img.shapes.get(r.shape as usize)?;
+        let a = r.anchor;
+        let (ax, ay, az) = ((a & 4095) as i32, (a >> 12 & 1023) as i32, (a >> 22) as i32);
+        shape
+            .cells
+            .iter()
+            .filter(|k| matches!(crate::voxel::model::Tag::from_byte(k.tag), Some(crate::voxel::model::Tag::Foliage(_) | crate::voxel::model::Tag::Accent)))
+            .map(|k| {
+                let (dx, dz) = crate::voxel::model::turn((r.bits & 3) as u8, k.offset[0], k.offset[2]);
+                ((ax + dx).rem_euclid(width) as u32, (ay + k.offset[1]) as u32, (az + dz) as u32)
             })
             .max_by_key(|&(x, y, z)| (y, std::cmp::Reverse((x, z))))
     });

@@ -225,7 +225,7 @@ fn main() -> Result<()> {
         core
     };
     let app = CoreLook::app();
-    ensure!(app.sun == SunPath::Hardware, "the app's look traces the sun in hardware");
+    ensure!(app.sun.hardware(), "the app's look traces the sun in hardware");
     // V before the hardware sun's pipelines: the march draws.
     let first = CoreCamera::framing([p.width as f32 * 0.5, 40.0, p.depth as f32 * 0.5], 30.0, 35.0, FOV, 120.0, size).view(size);
     {

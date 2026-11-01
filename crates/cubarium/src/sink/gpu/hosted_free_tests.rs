@@ -304,11 +304,16 @@ fn texel(cell: [u32; 3], face: u32, du: u32, dv: u32, kind: u32, material: u32, 
 #[test]
 fn a_surface_texel_decodes_every_field_at_its_extremes_without_crosstalk() {
     // Every field at its largest at once: masks too wide or too narrow show here.
-    let t = texel([4095, 511, 2047], 5, 15, 15, 2, 3, 31, 1234.5);
+    let t = texel([4095, 511, 2047], 5, 15, 15, 1, 3, 31, 1234.5);
     assert_eq!(
         SurfaceHit::decode(t),
-        Some(SurfaceHit { cell: [4095, 511, 2047], face: 5, kind: 2, material: 3, depth: 1234.5 })
+        Some(SurfaceHit { cell: [4095, 511, 2047], face: 5, kind: 1, material: 3, depth: 1234.5, plant_slot: None })
     );
+    // RF-SWITCH 3: a kind-2 pixel's bits from 13 are its plant slot plus one, never a material.
+    let mut p = texel([4095, 511, 2047], 5, 15, 15, 2, 0, 0, 1234.5);
+    p[1] |= 77 << cubarium_gpu::wgpu_backend::life_feed::PLANT_PICK_SHIFT;
+    let hit = SurfaceHit::decode(p).unwrap();
+    assert_eq!((hit.kind, hit.material, hit.plant_slot), (2, 0, Some(76)));
     // One field at a time at its largest, the rest small: no field leaks into another.
     let cases = [
         ([4095, 1, 1], 0, 0, 0, 1, 0, 0),
@@ -323,7 +328,8 @@ fn a_surface_texel_decodes_every_field_at_its_extremes_without_crosstalk() {
     ];
     for (cell, face, du, dv, kind, material, bands) in cases {
         let hit = SurfaceHit::decode(texel(cell, face, du, dv, kind, material, bands, 0.25)).unwrap();
-        assert_eq!(hit, SurfaceHit { cell, face, kind, material, depth: 0.25 }, "{cell:?} face {face} du {du} dv {dv} kind {kind} mat {material} bands {bands}");
+        let material = if kind == 2 { 0 } else { material };
+        assert_eq!(hit, SurfaceHit { cell, face, kind, material, depth: 0.25, plant_slot: None }, "{cell:?} face {face} du {du} dv {dv} kind {kind} mat {material} bands {bands}");
     }
 }
 

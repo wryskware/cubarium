@@ -1,8 +1,9 @@
 //! RF-WORLD checkpoint 2: the compose and the rolling scrub. Oracle: [`reference`], the plan's
 //! §4.2 rule written out on the CPU (solid takes the terrain texel; in air the lowest
-//! `(priority, slot, entry order)` of the mark lane's word and the life bins wins, the lane's
-//! mark on a tie; a leaving plant only in dry air with no vine). The device tests skip where
-//! no GPU device opens.
+//! priority of the mark lane's word and the life bins wins, the lane's mark on a tie; among
+//! bin entries a trunk (part 1) before a crown (RF-W5-PLANTS), then the highest stamp order
+//! (RF-CLAIM-ORDER), then entry order; a leaving plant only in dry air with no vine). The
+//! device tests skip where no GPU device opens.
 #![forbid(unsafe_code)]
 
 use super::*;
@@ -44,7 +45,8 @@ struct World {
 
 /// A scrambled world: half air, water and dry cells, marks of every kind (vines, over plants,
 /// b from canopy, and words without *present*), and up to three life cells a cell with few
-/// slots, so priorities, slots and entry order all decide.
+/// slots and stamp orders, so priorities, parts, orders and entry order all decide (and the
+/// slot never does).
 fn scene(dims: (u32, u32, u32), salt: u32) -> World {
     let (w, h, d) = dims;
     let n = w * h * d;
@@ -91,6 +93,7 @@ fn scene(dims: (u32, u32, u32), salt: u32) -> World {
                 life: (r(i, 18 + j) & 0x3F) as u8,
                 b: r(i, 21 + j) as u8,
                 leaving: priority == 2,
+                order: r(i, 24 + j) % 3,
             });
         }
     }
@@ -148,8 +151,9 @@ fn reference(world: &World, canopy_on: bool) -> Vec<VoxelTexel> {
             let mark = world.marks[i];
             let present = mark & PRESENT != 0;
             let vine = present && mark & 7 == 0;
-            // (priority, 0 for the lane's mark / 1 for a bin entry, slot, entry order)
-            let mut best: Option<((u8, u8, u32, usize), VoxelTexel)> = None;
+            // (priority, 0 for the lane's mark / 1 for a bin entry, 0 for a trunk / 1 for
+            // anything else, the stamp order reversed (the later stand first), entry order)
+            let mut best: Option<((u8, u8, u8, u32, usize), VoxelTexel)> = None;
             let mut offer = |key, texel| {
                 if best.is_none_or(|(k, _)| key < k) {
                     best = Some((key, texel));
@@ -164,14 +168,15 @@ fn reference(world: &World, canopy_on: bool) -> Vec<VoxelTexel> {
                     (mark >> 8) as u8
                 };
                 let pri = if mark & OVER != 0 { 0 } else { 3 };
-                offer((pri, 0, 0, 0), VoxelTexel([r(mark), water, b, (mark >> 16) as u8]));
+                offer((pri, 0, 0, 0, 0), VoxelTexel([r(mark), water, b, (mark >> 16) as u8]));
             }
             // In the bin of the cell's brick, entries keep the input order.
             for &(order, c) in &bins[i] {
                 if c.priority == 2 && (water != 0 || vine) {
                     continue;
                 }
-                offer((c.priority, 1, c.slot, order), VoxelTexel([r(u32::from(c.life)), water, c.b, 0]));
+                let crown = u8::from(c.life & 7 != 1);
+                offer((c.priority, 1, crown, u32::MAX - c.order, order), VoxelTexel([r(u32::from(c.life)), water, c.b, 0]));
             }
             best.map_or(plain, |(_, t)| t)
         })
@@ -422,12 +427,12 @@ fn a_stale_brick_is_fixed_within_one_scrub_lap_and_counted() {
 fn life_cells_bin_by_brick_in_order() {
     let dims = (9, 5, 17);
     let cells = [
-        LifeCell { cell: 9 * 5 * 16 + 8, priority: 1, slot: 7, life: 3, b: 9, leaving: false },
-        LifeCell { cell: 1, priority: 2, slot: (1 << 20) - 1, life: 63, b: 255, leaving: true },
+        LifeCell { cell: 9 * 5 * 16 + 8, priority: 1, slot: 7, life: 3, b: 9, leaving: false, order: 0 },
+        LifeCell { cell: 1, priority: 2, slot: (1 << 20) - 1, life: 63, b: 255, leaving: true, order: u32::MAX },
     ];
     // The first: x 8, y 0, z 16, brick 5, local (0, 0, 0). The second: brick 0, local x 1.
     assert_eq!(cells[0].words(9, 5), [1 << 9 | 7 << 12, 3 | 9 << 8, 0, 0]);
-    assert_eq!(cells[1].words(9, 5), [1 | 2 << 9 | ((1 << 20) - 1) << 12, 63 | 255 << 8 | 1 << 24, 0, 0]);
+    assert_eq!(cells[1].words(9, 5), [1 | 2 << 9 | ((1 << 20) - 1) << 12, 63 | 255 << 8 | 1 << 24, 0, u32::MAX]);
     let Some(gpu) = device() else { return };
     assert!(LifeBins::build(&gpu, dims, &[LifeCell { cell: 9 * 5 * 17, ..cells[0] }]).is_err());
     assert!(LifeBins::build(&gpu, dims, &[LifeCell { slot: 1 << 20, ..cells[0] }]).is_err());

@@ -153,6 +153,18 @@ pub struct FieldFeed {
     pore: PoreShadow,
 }
 
+/// **The hosted app's feed pool**: the session thread's producer ([`FieldFeed`]) and the pack
+/// thread's encoder compare fan out on it. Every core the process may use but one (the
+/// session's own reserve), built once.
+pub fn shared_pool() -> Arc<rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Arc<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).max(1);
+        Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("cubarium-feed-{i}")).build().expect("the feed pool"))
+    })
+    .clone()
+}
+
 impl FieldFeed {
     /// A producer that fans out on `pool` (the sim's water pool). Its first fill sends both
     /// channels whole.
@@ -534,6 +546,13 @@ impl MaterialFeed {
     /// The next fill sends the lane whole.
     pub fn reset(&mut self) {
         self.key = None;
+    }
+
+    /// The receiver holds `view`'s material (a whole lane went with an install): the next
+    /// fill sends only what moved since.
+    pub fn sent_whole(&mut self, view: &VoxelView<'_>) {
+        self.key = view.terrain_cache_key();
+        self.dims = dims(view);
     }
 
     /// `out` cleared, then this fill's material records.

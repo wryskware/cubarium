@@ -851,6 +851,30 @@ impl WorldRenderer {
                 d.set("walk_unskipped_steps_p99", i64::from(wd.unskipped_p99_steps));
             }
             d.set("handoff_frames", s.handoff_frames as i64);
+            // RF-SWITCH 4b (the render feed's bench keys, plan §7): the session post and its
+            // producer as cumulative means with their counts; the encoder's mean and max;
+            // list records and bytes, the scrub's fixed texels (running totals); the plant
+            // cells expanded; the GPU world's stages per timed frame; RSS and VRAM.
+            let mean = |ms: f64, n: u64| if n > 0 { ms / n as f64 } else { 0.0 };
+            d.set("post_ms", mean(s.snapshot_ms, s.snapshots));
+            d.set("post_updates", s.snapshots as i64);
+            d.set("producer_ms", mean(s.producer_ms, s.producers));
+            d.set("producer_updates", s.producers as i64);
+            d.set("encoder_ms", mean(s.encode_ms, s.encodes));
+            d.set("encoder_max_ms", s.encode_max_ms);
+            d.set("encodes", s.encodes as i64);
+            d.set("list_records", s.list_records as i64);
+            d.set("list_bytes", s.list_bytes as i64);
+            d.set("scrub_fixed_texels", s.scrub_fixed_texels as i64);
+            d.set("plant_cell_count", s.plant_cells as i64);
+            for (name, ms) in cubarium::sink::gpu::voxel::hosted::FEED_PASS_NAMES.iter().zip(s.feed_passes) {
+                d.set(format!("pass_{name}_ms").as_str(), ms);
+            }
+            d.set("feed_pass_n", s.feed_pass_n as i64);
+            d.set("vram_mib", s.vram_bytes as f64 / (1u64 << 20) as f64);
+            if let Some(rss) = cubarium::render_meter::rss_bytes() {
+                d.set("rss_mib", rss as f64 / (1u64 << 20) as f64);
+            }
         }
         if let Some(p) = &self.handoff {
             let hs = p.stats();

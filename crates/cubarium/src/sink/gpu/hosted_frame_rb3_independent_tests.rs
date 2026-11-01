@@ -395,6 +395,7 @@ fn rb3_gpu_stand_reply_checks_pick_identity_and_world_in_the_real_handler() {
         kind: 2,
         material: 4,
         depth: 1.0,
+        plant_slot: None,
     });
     write(10, plant);
     h.shared.stand_ask.ask(10, 1, cell);

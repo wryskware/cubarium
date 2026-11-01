@@ -132,6 +132,7 @@ fn grid() {
 
 var<workgroup> best: array<atomic<u32>, 512>;
 var<workgroup> pick: array<atomic<u32>, 512>;
+var<workgroup> order: array<atomic<u32>, 512>;
 // Bit 0: the cell is in the world and air. Bit 1: a leaving plant cell may take it.
 var<workgroup> open: array<u32, 512>;
 var<workgroup> differing: atomic<u32>;
@@ -200,6 +201,15 @@ fn canopy_byte(xyz: vec3<u32>) -> u32 {
     return u32(floor(clamp(canopy_at(xyz.x, xyz.z, xyz.y), 0.0, 1.0) * 15.0 + 0.5));
 }
 
+// A bin entry's rank on its voxel, lowest wins: its priority, then a trunk before a crown
+// (`Stands::place`: a trunk through another stand's crown is a trunk). Of one rank the highest
+// `w` wins (the stand placed later in the stamp's order), then the earliest entry:
+// `life_expand.wgsl`'s `claim_voxels` draws the same winner (RF-CLAIM-ORDER).
+fn binKey(e: vec4<u32>) -> u32 {
+    let crown = select(1u, 0u, (e.y & 7u) == 1u);
+    return (((e.x >> 9u) & 7u) << 1u) | crown;
+}
+
 // §4.2 step 3, for a cell whose bin winner (or NONE) is known.
 fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
     let code = k.terrain & 0xFFu;
@@ -216,7 +226,7 @@ fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
     }
     var bin_pri = 8u;
     if (key != NONE) {
-        bin_pri = key >> 20u;
+        bin_pri = key >> 1u;
     }
     let present = (k.mark & PRESENT) != 0u;
     if (present) {
@@ -234,7 +244,8 @@ fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
         }
     }
     if (key != NONE) {
-        return vec4(r | ((entry.y & 0x3Fu) << 2u), water, (entry.y >> 8u) & 0xFFu, 0u);
+        // `a`: the role slot the plant bytes pass gave it (`life_colour.wgsl`'s `emissive`).
+        return vec4(r | ((entry.y & 0x3Fu) << 2u), water, (entry.y >> 8u) & 0xFFu, (entry.y >> 16u) & 0xFFu);
     }
     return plain;
 }
@@ -248,28 +259,39 @@ fn brick_texels(brick: u32, li: u32, k0: ptr<function, Cell>, k1: ptr<function, 
     atomicStore(&best[li + 256u], NONE);
     atomicStore(&pick[li], NONE);
     atomicStore(&pick[li + 256u], NONE);
+    atomicStore(&order[li], 0u);
+    atomicStore(&order[li + 256u], 0u);
     open[li] = open_bits(*k0);
     open[li + 256u] = open_bits(*k1);
     workgroupBarrier();
     let o0 = bin_offsets[brick];
     let o1 = bin_offsets[brick + 1u];
-    // The lowest (priority, slot) per cell, among the entries the cell admits.
+    // The lowest rank per cell, among the entries the cell admits.
     for (var i = o0 + li; i < o1; i += GROUP) {
-        let w0 = bin_cells[i].x;
-        let c = w0 & 511u;
-        let pri = (w0 >> 9u) & 7u;
+        let e = bin_cells[i];
+        let c = e.x & 511u;
+        let pri = (e.x >> 9u) & 7u;
         let o = open[c];
         if ((o & 1u) == 0u || (pri == PRI_LEAVING && (o & 2u) == 0u)) {
             continue;
         }
-        atomicMin(&best[c], pri << 20u | (w0 >> 12u));
+        atomicMin(&best[c], binKey(e));
     }
     workgroupBarrier();
-    // Then the earliest entry holding it.
+    // Then the stand placed last among them (`binKey`)...
     for (var i = o0 + li; i < o1; i += GROUP) {
-        let w0 = bin_cells[i].x;
-        let c = w0 & 511u;
-        if ((((w0 >> 9u) & 7u) << 20u | (w0 >> 12u)) == atomicLoad(&best[c])) {
+        let e = bin_cells[i];
+        let c = e.x & 511u;
+        if (binKey(e) == atomicLoad(&best[c])) {
+            atomicMax(&order[c], e.w);
+        }
+    }
+    workgroupBarrier();
+    // ...and the earliest entry of it.
+    for (var i = o0 + li; i < o1; i += GROUP) {
+        let e = bin_cells[i];
+        let c = e.x & 511u;
+        if (binKey(e) == atomicLoad(&best[c]) && e.w == atomicLoad(&order[c])) {
             atomicMin(&pick[c], i - o0);
         }
     }

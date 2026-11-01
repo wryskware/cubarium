@@ -191,6 +191,26 @@ pub struct VoxelRenderer {
     world_groups: Vec<[wgpu::BindGroup; 6]>,
     figure_frame: crate::figures::FigureFrame,
     figures_dropped: u64,
+    /// RENDER-FEED: the planes the GPU world writes ([`Self::take_feed_planes`]); frames never
+    /// upload them from the staging store.
+    feed: FeedPlanes,
+    /// RF-SWITCH 3: the GPU instances' emitter table, which every frame slot binds once the
+    /// feed owns life ([`Self::take_feed_life`]), and its `view.w` (cap and flags).
+    feed_emit: Option<wgpu::Buffer>,
+    feed_emit_view: u32,
+}
+
+/// RENDER-FEED (RF-SWITCH): which world planes the GPU-resident world
+/// (`super::world_feed`) owns: the volume (composed), the roof (its kernel) and the sky plane
+/// (the resident bake). A frame carries the rest of a pack as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeedPlanes {
+    pub volume: bool,
+    pub roof: bool,
+    pub sky: bool,
+    /// The GPU instances' planes (RF-SWITCH 3, [`VoxelRenderer::take_feed_life`]): the canopy
+    /// and glow planes and the emitter table come from `life_feed::LifeFeed`, never the pack.
+    pub life: bool,
 }
 impl VoxelRenderer {
     /// Preview refinement: lift unbaked sky visibility toward fully open sky.
@@ -496,8 +516,10 @@ impl VoxelRenderer {
 
     /// RB-UNTANGLE-3: carry whole volumes up in slices across frames into a back image,
     /// flipped onto the volume in one GPU copy once complete ([`Self::slicing`]), instead of
-    /// in one frame. Costs a second volume image on the GPU. Off by default.
+    /// in one frame. Costs a second volume image on the GPU. Off by default, and always off
+    /// once the GPU world owns the volume ([`Self::take_feed_planes`]): nothing goes up.
     pub fn set_sliced_whole(&mut self, on: bool) {
+        let on = on && !self.feed.volume;
         self.sliced_whole = on;
         if !on {
             self.back = None;
@@ -1323,6 +1345,9 @@ impl VoxelRenderer {
             last_done: None,
             figure_frame: Default::default(),
             figures_dropped: 0,
+            feed: FeedPlanes::default(),
+            feed_emit: None,
+            feed_emit_view: 0,
         };
         renderer.world_groups = (0..STAGING_RING)
             .map(|slot| renderer.make_world_groups(gpu, slot))
@@ -1416,7 +1441,7 @@ impl VoxelRenderer {
         entries.extend([
             wgpu::BindGroupEntry {
                 binding: 14,
-                resource: self.emit_buffers[slot].as_entire_binding(),
+                resource: self.feed_emit.as_ref().unwrap_or(&self.emit_buffers[slot]).as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 32,
@@ -1493,6 +1518,111 @@ impl VoxelRenderer {
     /// core's brick hierarchy is built from.
     pub fn volume_view(&self) -> &wgpu::TextureView {
         &self.world[0].view
+    }
+    /// **RENDER-FEED: hand the volume, and the roof and sky planes where `roof` and `sky`, to
+    /// the GPU world** (`super::world_feed`): they are made again with the usages its kernels
+    /// write them by (`VOLUME_USAGE`, `ROOF_USAGE`, `SKY_USAGE`; the sky plane only on the lit
+    /// tier), every bind group over them with them, and from now on no frame uploads them.
+    /// The walk's skip map, which follows uploads, is turned off. Call it before any frame and
+    /// before a render core is made over this renderer.
+    pub fn take_feed_planes(&mut self, gpu: &Gpu, roof: bool, sky: bool) -> Result<()> {
+        use super::world_feed::{ROOF_USAGE, SKY_USAGE, VOLUME_USAGE};
+        ensure!(!self.feed.volume, "the feed planes are taken once");
+        let p = &self.params;
+        let volume = (p.width, p.height, p.depth);
+        let copies = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
+        let make = |name: &str, format, usage| {
+            let texture = gpu.texture(name, extent(volume), wgpu::TextureDimension::D3, format, usage | copies);
+            let view = texture.create_view(&Default::default());
+            Plane { texture, view }
+        };
+        self.world[0] = make("voxel cells", wgpu::TextureFormat::Rgba8Uint, VOLUME_USAGE);
+        if roof {
+            self.world[1] = make("roof", wgpu::TextureFormat::R8Uint, ROOF_USAGE);
+        }
+        let sky = sky && p.lit;
+        if sky {
+            self.world[6] = make("sky visibility", wgpu::TextureFormat::R8Uint, SKY_USAGE);
+        }
+        self.walk_skip = super::walk_skip::WalkSkip::new(gpu, &self.world[0].view, volume);
+        self.walk_skip_on = false;
+        self.world_groups = (0..STAGING_RING).map(|slot| self.make_world_groups(gpu, slot)).collect();
+        self.feed = FeedPlanes { volume: true, roof, sky, life: false };
+        gpu.check_alive()
+    }
+    /// **RF-SWITCH 3: the plants are the GPU instances'** (`life_feed::LifeFeed`): the plant
+    /// pass draws the expansion (`PlantMotion::feed_life`, so a render core made from now on
+    /// is built with `FEED_LIFE`), and the canopy and glow planes and the emitter table are
+    /// the feed's ([`Self::canopy_texture`], [`Self::glow_texture`], [`Self::feed_emit`]):
+    /// no frame uploads them from a pack. After [`Self::take_feed_planes`], before any core.
+    pub fn take_feed_life(&mut self, gpu: &Gpu) -> Result<()> {
+        ensure!(self.feed.volume, "the volume is the feed's first");
+        if let Some(m) = self.params.plants.as_mut() {
+            m.feed_life = true;
+        }
+        self.feed.life = true;
+        self.feed_emit = Some(upload::buffer(gpu, "feed emitter table", (EMIT_TABLE * 16) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
+        self.feed_emit_view = 0;
+        self.world_groups = (0..STAGING_RING).map(|slot| self.make_world_groups(gpu, slot)).collect();
+        gpu.check_alive()
+    }
+    /// The canopy plane (`RGBA16Uint`, [`VoxelParams::canopy_extent`]).
+    pub fn canopy_texture(&self) -> &wgpu::Texture {
+        &self.world[7].texture
+    }
+    /// The glow volume (`RGBA8Unorm`, [`VoxelParams::glow_extent`]).
+    pub fn glow_texture(&self) -> &wgpu::Texture {
+        &self.world[8].texture
+    }
+    /// The candle curves' gains this frame (index 0 steady, as `life_feed` takes them).
+    pub fn emit_gains(&self) -> Vec<f32> {
+        let mut g: Vec<f32> = self.curve_gain.clone();
+        if g.is_empty() {
+            g.push(1.0);
+        }
+        g[0] = 1.0;
+        g
+    }
+    /// The breeze the plant pass sways in, its clock and the rain (`None`: no plant pass).
+    pub fn life_wind(&self) -> Option<super::life_feed::LifeWind> {
+        self.plants.as_ref().map(|p| p.wind())
+    }
+    /// **RF-SWITCH 3: this frame's emitter table** (`life_feed::LifeFeed::record_emit_table`'s
+    /// `cap` entries in `table`, its `view.w`), into `encoder` ahead of the frame that draws
+    /// with it: copied into the table every frame slot binds, and the view into the frame
+    /// last recorded (the free camera's core draws with it) and every frame recorded after.
+    pub fn feed_emit(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, up: &mut super::upload::Upload<'_>, table: &wgpu::Buffer, cap: u32, view: u32) -> Result<()> {
+        let bytes = u64::from(cap) * 16;
+        if self.feed_emit.as_ref().is_some_and(|b| b.size() < bytes) {
+            self.feed_emit = Some(upload::buffer(gpu, "feed emitter table", bytes.next_power_of_two(), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
+            self.world_groups = (0..STAGING_RING).map(|slot| self.make_world_groups(gpu, slot)).collect();
+        }
+        let Some(dst) = &self.feed_emit else { return Ok(()) };
+        if bytes > 0 {
+            encoder.copy_buffer_to_buffer(table, 0, dst, 0, bytes);
+        }
+        self.feed_emit_view = view;
+        if let Some(slot) = self.last_done {
+            let at = self.uniform_stride * slot as u64 + std::mem::offset_of!(crate::voxel::VoxelUniforms, view) as u64 + 12;
+            up.bytes(encoder, &self.uniforms, at, bytemuck::bytes_of(&view))?;
+        }
+        Ok(())
+    }
+    /// The planes the GPU world owns ([`Self::take_feed_planes`]).
+    pub fn feed_planes(&self) -> FeedPlanes {
+        self.feed
+    }
+    /// The volume texture (the GPU world composes it).
+    pub fn volume_texture(&self) -> &wgpu::Texture {
+        &self.world[0].texture
+    }
+    /// The roof texture (`R8Uint`, the world's dims).
+    pub fn roof_texture(&self) -> &wgpu::Texture {
+        &self.world[1].texture
+    }
+    /// The sky plane (`R8Uint`, the world's dims on the lit tier; one texel otherwise).
+    pub fn sky_texture(&self) -> &wgpu::Texture {
+        &self.world[6].texture
     }
     /// RC-LIFE: what the render core's animal and plant passes draw from: the figures this
     /// frame draws, the figure pass (its model cells), and the plant pass, if any.
@@ -1874,6 +2004,7 @@ impl VoxelRenderer {
         self.dirty = if held { self.dirty } else { slice.is_some_and(|s| !s.2) };
         if let Some((z0, z1, last)) = slice
             && !last
+            && !self.feed.volume
         {
             write_slice(gpu, &mut self.back, &self.world[0].texture, &self.staging.voxels, (w, h, dd), &mut writer, encoder, z0, z1)?;
             self.back_z = z1;
@@ -1935,13 +2066,14 @@ impl VoxelRenderer {
         }
         block.fog_k[1] = self.fog_floor;
         block.clock[3] = self.sky_lift;
-        // The emitter table into this frame's own region (GLOW-EASE).
-        if self.emit_written[frame.slot] != self.emit_version {
+        // The emitter table into this frame's own region (GLOW-EASE); the GPU instances' own
+        // under the feed (RF-SWITCH 3, `feed_emit`).
+        if self.emit_written[frame.slot] != self.emit_version && !self.feed.life {
             emit_table(&self.emit_cells, &mut self.emit_scratch);
         }
         let cap = self.emit_scratch.len() as u32;
         block.view[2] = 0;
-        block.view[3] = emit_view(cap, &self.emit_cells) as i32;
+        block.view[3] = if self.feed.life { self.feed_emit_view as i32 } else { emit_view(cap, &self.emit_cells) as i32 };
         // The figures go into this slot's buffer now: the sun map is drawn before the walk.
         let p = &self.params;
         let sun_map = if redraw {
@@ -1995,6 +2127,14 @@ impl VoxelRenderer {
             let i = frame.staging.unwrap();
             let b = &self.staging;
             let carried = &self.carried[i];
+            if self.feed.volume {
+                // RENDER-FEED: the GPU world composes the volume; what the pack carried counts
+                // as up.
+                if carried.full && !self.front_complete {
+                    self.front_complete = true;
+                    self.front_first = Some(frame.slot);
+                }
+            } else {
             ensure!(
                 b.voxels.len() >= if carried.full { self.params.voxel_count() } else { carried.bricks.len() * BRICK_TEXELS },
                 "the staging store does not hold what its frame carries"
@@ -2058,6 +2198,7 @@ impl VoxelRenderer {
                     bytemuck::cast_slice(&b.voxels[..carried.bricks.len() * BRICK_TEXELS]),
                 )?;
             }
+            }
             let (cw, ch) = self.params.canopy_extent();
             let planes: [(bool, usize, (u32, u32, u32), u32, &[u8]); 6] = [
                 (slow[PLANE_ROOF], 1, (w, h, dd), 1, &b.roof),
@@ -2098,6 +2239,11 @@ impl VoxelRenderer {
             for (k, (on, i, size, bytes, data)) in planes.into_iter().enumerate() {
                 // SKY-PLANES: the roof and the sky only where they changed, when known.
                 let plane = [PLANE_ROOF, PLANE_STYLES, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][k];
+                // RENDER-FEED: the GPU world's own planes never go up from the store.
+                let on = on
+                    && !(plane == PLANE_ROOF && self.feed.roof)
+                    && !(plane == PLANE_SKY && self.feed.sky)
+                    && !((plane == PLANE_CANOPY || plane == PLANE_GLOW) && self.feed.life);
                 if on && let Some(list) = &boxes[plane] {
                     for bx in list {
                         let at = ((bx.z0 * h + bx.y0) * w + bx.x0) as usize;
@@ -2151,7 +2297,7 @@ impl VoxelRenderer {
             self.uniform_stride * frame.slot as u64,
             bytemuck::bytes_of(&block),
         )?;
-        if self.emit_written[frame.slot] != self.emit_version {
+        if self.emit_written[frame.slot] != self.emit_version && !self.feed.life {
             writer.bytes(
                 encoder,
                 &self.emit_buffers[frame.slot],
