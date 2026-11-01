@@ -1134,6 +1134,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         } else if want {
             let p = self.renderer.params();
             tiles = match self.renderer.waiting_carried() {
+                // RF-SWITCH 4c: the GPU world keeps the core's bricks (its hierarchy pass): a
+                // pack carries no bricks to tile.
+                _ if self.feed_world.is_some() => Some(Vec::new()),
                 None => Some(Vec::new()),
                 Some(c) if c.full => None,
                 Some(c) => Some(brick_tiles(&c.bricks, (p.width, p.height, p.depth))),

@@ -21,6 +21,7 @@ mod gpu_life_expand;
 mod gpu_plant_models;
 mod gpu_voxel;
 mod gpu_voxel_light;
+mod hosted_capture;
 mod hunter_charge_capability;
 mod hunter_present;
 mod lanternjaw;

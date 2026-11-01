@@ -710,6 +710,66 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
+    /// **RF-SWITCH 4c: stage a fed world at its install with no CPU pack** (plan §4.6): the
+    /// GPU world composes the whole volume from the install's whole lists, so the renderer's
+    /// first pack carries nothing of it (taken as whole: the GPU world's volume counts as up).
+    /// What the first frame reads beside it is set here: the glyph plane (this sink's own,
+    /// of its projection), the style plane and emit curves (the GPU world's mark table, from
+    /// [`Self::feed_styles`]), no poses or plant list (figures and plants ride the lists), the
+    /// weather, the fog floor and the column tops the pack side patches from. The roof, sky,
+    /// canopy and glow are the GPU world's ([`Self::feeds_all`]) and never go up from the
+    /// store. False when the renderer had no staging buffer (never at an install).
+    pub(super) fn stage_fed(&mut self, view: &VoxelView<'_>) -> bool {
+        if !self.renderer.can_stage() {
+            self.packs_skipped += 1;
+            return false;
+        }
+        let started = Instant::now();
+        let p = self.renderer.params();
+        let (tops, floor) = super::weather::column_tops(view);
+        self.tops = (Some(view.terrain_version), tops);
+        self.renderer.set_fog_floor(floor);
+        let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
+        let raining = view.is_raining() && self.weather_preview.is_none();
+        let rain_tick = if p.sky_gradient && (raining || self.force_rain) { view.tick as f32 } else { 0.0 };
+        self.renderer.update_weather(atmosphere, rain_tick);
+        if self.weather_preview.is_none() {
+            let mut w = view.weather;
+            if self.force_rain && w.mode == cubarium_voxel::weather::RainMode::Clear {
+                w.mode = cubarium_voxel::weather::RainMode::Shower;
+                w.rain_m_per_s = cubarium_gpu::weather::R0;
+            }
+            let tops = &self.tops.1;
+            self.renderer.set_weather(super::weather::weather_of(&w, |x, z| super::weather::top_of(tops, p.width, x, z)));
+        }
+        // The GPU world holds the water.
+        self.renderer.set_water_visible(true);
+        let mut keys = [0; SLOW_PLANES];
+        keys[PLANE_GLYPHS] = GLYPHS_KEY;
+        let marks = self.feed_world.as_ref().map(|f| f.mark_styles());
+        let glyphs = &self.packer.glyphs;
+        self.renderer.stage(keys, |out| {
+            out.carried.full = true;
+            out.carried.bricks.clear();
+            if out.write[PLANE_GLYPHS] && out.glyphs.len() == glyphs.len() {
+                out.glyphs.copy_from_slice(glyphs);
+            }
+            if let Some((styles, curves, key)) = marks {
+                let n = styles.len().min(out.styles.len());
+                out.styles[..n].copy_from_slice(&styles[..n]);
+                out.styles[n..].fill(VoxelStyle::default());
+                *out.emit_curves = *curves;
+                *out.styles_key = key;
+            }
+        });
+        self.ticks_staged += 1;
+        self.staged_tick = Some(view.tick);
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        self.pack_ms += ms;
+        self.last_pack_ms = ms;
+        true
+    }
+
     /// RF-SWITCH 3: the stand a plant pick's instance `slot` names (`None` without a GPU world
     /// or a record in that slot).
     pub(super) fn feed_stand(&self, slot: u32) -> Option<u64> {
@@ -1948,6 +2008,12 @@ struct Stager<'a> {
     marks: Option<(&'a [VoxelStyle], &'a [u8; cubarium_gpu::voxel::MAX_STYLES], u64)>,
 }
 
+#[cfg(test)]
+thread_local!(
+    /// RF-SWITCH 4c (tests): the CPU packs ([`Stager::stage`]) run on this thread.
+    pub(super) static CPU_PACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }
+);
+
 impl Stager<'_> {
     /// [`VoxelGpuSink::stage_world`]'s pack: see there.
     fn stage(self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, hint: Hint<'_>) -> bool {
@@ -1962,6 +2028,8 @@ impl Stager<'_> {
             *self.last_pack_ms = 0.0;
             return false;
         }
+        #[cfg(test)]
+        CPU_PACKS.with(|c| c.set(c.get() + 1));
         super::pack_timer::start();
         let p = self.renderer.params();
         // The candles' light at the frame clock's time (the tick's, before a clock is set).

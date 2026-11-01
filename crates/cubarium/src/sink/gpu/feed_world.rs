@@ -56,6 +56,22 @@ use super::palette::{curve_of, voxel_style};
 
 /// Bytes of whole lanes a load frame uploads (§4.6: 32 MiB slices).
 pub(super) const LOAD_SLICE: usize = 32 << 20;
+/// RF-SWITCH 4c (tests): a smaller load slice than [`LOAD_SLICE`] (0: that), so a small
+/// world's load spans frames. One process per test (nextest): a global is the test's own.
+#[cfg(test)]
+pub(super) static TEST_LOAD_SLICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The bytes one load frame carries ([`LOAD_SLICE`], or a test's).
+fn load_slice() -> usize {
+    #[cfg(test)]
+    {
+        let s = TEST_LOAD_SLICE.load(std::sync::atomic::Ordering::Relaxed);
+        if s > 0 {
+            return s;
+        }
+    }
+    LOAD_SLICE
+}
 /// The feed's own upload ring: slots and their size (a version's lists; more spills).
 const RING_SLOTS: usize = 6;
 const RING_SLOT: u64 = 4 << 20;
@@ -301,8 +317,7 @@ impl FeedWorld {
         self.sky.is_some()
     }
 
-    /// The GPU world (tests).
-    #[cfg(test)]
+    /// The GPU world (tests, and [`super::hosted::Hosted::read_volume`]).
     pub(super) fn world(&self) -> &WorldFeed {
         &self.world
     }
@@ -440,7 +455,7 @@ impl FeedWorld {
         if std::mem::take(&mut load.dirty_all) {
             self.world.dirty_all(encoder, up)?;
         }
-        let mut budget = LOAD_SLICE;
+        let mut budget = load_slice();
         while budget > 0 && load.lane < load.lanes.len() {
             let (lane, bytes) = &load.lanes[load.lane];
             let n = (bytes.len() - load.at).min(budget);
@@ -456,7 +471,7 @@ impl FeedWorld {
         // The live sky plane reads as open sky until the whole bake lands.
         if let Some(plane) = sky {
             let slab = (w * h) as usize;
-            let per = (LOAD_SLICE / slab.max(1)).max(1) as u32;
+            let per = (load_slice() / slab.max(1)).max(1) as u32;
             if load.sky_z < d {
                 let z1 = (load.sky_z + per).min(d);
                 let open = vec![255u8; slab * (z1 - load.sky_z) as usize];
@@ -759,8 +774,7 @@ impl FeedWorld {
         Ok(self.life.read(gpu)?.cells.iter().map(|c| c[1] & 0x7FFFF).collect())
     }
 
-    /// The compose may still be working off the last versions (tests).
-    #[cfg(test)]
+    /// The compose may still be working off the last versions (tests, [`Self::settled`]).
     pub(super) fn owed_compose(&self) -> bool {
         self.compose_tail > 0 || self.load.is_some()
     }
@@ -771,8 +785,8 @@ impl FeedWorld {
         self.shapes.len() as u32
     }
 
-    /// Every version staged has been applied and composed (tests).
-    #[cfg(test)]
+    /// Every version staged has been applied and composed (tests, and
+    /// [`super::hosted::Hosted::read_volume`]).
     pub(super) fn settled(&self) -> bool {
         self.applied == self.staged && !self.withholds() && !self.owed_compose()
     }

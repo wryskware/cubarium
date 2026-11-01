@@ -419,3 +419,110 @@ fn dev_glyphs_expand_on_the_gpu() {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+
+/// RF-SWITCH 4c: **a fed install packs nothing on the CPU.** The install of a world the GPU
+/// world takes whole (`feeds_all`) runs no CPU pack ([`super::super::Stager::stage`]): the
+/// renderer takes the glyph and style planes, the weather and the column tops alone, the GPU
+/// world the whole lists. The same install with the render feed off packs once, so the count
+/// is the pack's. Rejects an install that still runs `stage_world` before the split.
+#[test]
+fn a_fed_install_runs_no_cpu_pack() {
+    let _queues = super::super::super::light::preview_queues();
+    if let Err(e) = crate::sink::gpu::open_device() {
+        eprintln!("skipped: no GPU device: {e:#}");
+        return;
+    }
+    let rig = Rig::new(&config(Topology::Ring));
+    for (name, feed) in [("install-fed", true), ("install-today", false)] {
+        NO_FEED.with(|c| c.set(!feed));
+        let host = host(name);
+        let mut hook = host.hook();
+        let before = super::super::CPU_PACKS.with(|c| c.get());
+        hook.installed(&rig.world, &rig.flora, &rig.fauna, clock(&rig, 0));
+        let packs = super::super::CPU_PACKS.with(|c| c.get()) - before;
+        let fed = host.shared.sink.lock().unwrap().as_ref().expect("a world installed").sink.feeds_all();
+        assert_eq!(fed, feed, "{name}: fixture: the GPU world takes the world only with the render feed on");
+        assert_eq!(packs, u64::from(!feed), "{name}: CPU packs at install");
+    }
+    NO_FEED.with(|c| c.set(false));
+}
+
+/// The share of pixels whose largest channel difference passes `threshold`, and how many
+/// distinct colours `a` holds.
+fn picture_diff(a: &HostedFrame, b: &HostedFrame, threshold: u8) -> (f64, usize) {
+    assert_eq!((a.width, a.height), (b.width, b.height), "frames of one size");
+    let px = |f: &HostedFrame| f.rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>();
+    let (pa, pb) = (px(a), px(b));
+    let off = pa.iter().zip(&pb).filter(|(x, y)| (0..3).any(|i| x[i].abs_diff(y[i]) > threshold)).count();
+    let colours: std::collections::HashSet<[u8; 3]> = pa.iter().copied().collect();
+    (off as f64 / pa.len() as f64, colours.len())
+}
+
+/// RF-SWITCH 4c: **the first frame after a fed install draws the whole world.** No CPU pack
+/// went up, so the first free frame handed over is drawn from the GPU world's load: it must
+/// show the same picture as a frame drawn once everything settled (every version applied,
+/// the compose done, the sky baked), within the plants' wind and the water's motion (a share
+/// of pixels below [`FIRST_FRAME_OFF`]). Rejects a first frame drawn before the load and the
+/// compose finished (terrain missing), or without the style plane (marks in slot 0's colour).
+#[test]
+fn the_first_frame_after_a_fed_install_draws_the_whole_world() {
+    /// Pixels allowed to differ by more than 24 per channel: wind and water on a tiny world.
+    const FIRST_FRAME_OFF: f64 = 0.05;
+    let _queues = super::super::super::light::preview_queues();
+    if let Err(e) = crate::sink::gpu::open_device() {
+        eprintln!("skipped: no GPU device: {e:#}");
+        return;
+    }
+    let mut rig = Rig::new(&cubarium_voxel::Config { width: 48, depth: 16, ..config(Topology::Ring) });
+    for t in 0..4 {
+        script(&mut rig, t);
+    }
+    // The load spans frames (about 40 here), as a large world's does.
+    super::super::feed_world::TEST_LOAD_SLICE.store(1024, std::sync::atomic::Ordering::Relaxed);
+    let host = host("first-frame");
+    host.set_core_only(true);
+    host.free_set_size((320, 180));
+    let mut hook = host.hook();
+    hook.installed(&rig.world, &rig.flora, &rig.fauna, clock(&rig, 0));
+    let g = generation(&host);
+    assert!(host.shared.pack_side.lock().unwrap().as_ref().is_some_and(|s| s.fed()), "fixture: the world is fed");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let first = loop {
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        if let Some(f) = std::iter::from_fn(|| host.take_frame()).find(|f| f.free && f.generation == g && f.width == 320) {
+            break f;
+        }
+        assert!(Instant::now() < deadline, "no free frame of the installed world");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    // The session's periods go on (paused: the install's own tick posts once), until settled.
+    let mut last = None;
+    let mut quiet = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        hook.period(&rig.world, &rig.flora, &rig.fauna, false, clock(&rig, 0));
+        while let Some(f) = host.take_frame() {
+            if f.free && f.generation == g && f.width == 320 {
+                last = Some(f);
+            }
+        }
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        let settled = host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| !st.sink.feed_owed() && st.sink.feed_world.as_ref().is_some_and(|f| f.settled()));
+        if !settled {
+            quiet = Instant::now();
+        }
+        if last.is_some() && settled && quiet.elapsed() > Duration::from_millis(1000) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the GPU world did not settle");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let last = last.expect("a settled frame");
+    let (off, colours) = picture_diff(&first, &last, 24);
+    assert!(colours > 16, "fixture: the settled frame draws a world ({colours} colours)");
+    assert!(off < FIRST_FRAME_OFF, "the first frame differs from the settled one in {:.1} % of its pixels", off * 100.0);
+}

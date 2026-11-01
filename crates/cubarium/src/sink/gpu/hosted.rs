@@ -791,6 +791,10 @@ pub struct HostedStats {
     pub vram_frame: u64,
 }
 
+/// RF-SWITCH 4c: [`Hosted::read_volume`]'s answer: dimensions, the tick last adopted,
+/// whether the GPU world has settled, and the texels.
+pub type VolumeRead = ([u32; 3], Option<u64>, bool, Vec<u8>);
+
 /// RF-SWITCH 4b: the GPU world's timed stages ([`HostedStats::feed_passes`]).
 pub const FEED_PASS_NAMES: [&str; 9] = super::feed_world::FEED_PASS_NAMES;
 
@@ -3070,6 +3074,21 @@ impl Hosted {
         s
     }
 
+    /// RF-SWITCH 4c, **diagnostics only** (the capture's texel diff, plan §7): the live
+    /// world's voxel volume as the GPU world composed it (`rgba8uint`, index
+    /// `(z·height + y)·width + x`), its `[width, height, depth]`, the tick last adopted and
+    /// whether the GPU world has settled (loaded, applied and composed; the sky may still
+    /// bake). `None` before a world, or for a world not on the GPU world. Waits on the GPU
+    /// under the renderer's lock: a tool's call, never a frame's.
+    pub fn read_volume(&self) -> Result<Option<VolumeRead>> {
+        let guard = self.shared.sink.lock().map_err(|_| anyhow::anyhow!("the renderer's lock is poisoned"))?;
+        let Some(st) = guard.as_ref() else { return Ok(None) };
+        let Some(feed) = st.sink.feed_world.as_ref() else { return Ok(None) };
+        let p = st.sink.renderer.params();
+        let texels = feed.world().read_volume(&st.sink.gpu, st.sink.renderer.volume_texture())?;
+        Ok(Some(([p.width, p.height, p.depth], st.sink.staged_tick(), feed.settled(), bytemuck::cast_slice(&texels).to_vec())))
+    }
+
     /// The last thing that went wrong, if anything.
     pub fn error(&self) -> Option<String> {
         self.shared.error.lock().ok()?.clone()
@@ -3286,6 +3305,7 @@ impl LoopHook for LiveHook {
                 // before the world is staged, so the first pack's style plane is the encoder's
                 // table (the GPU world composes marks with its slots).
                 let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
+                let at = Instant::now();
                 let lists = match self.whole_lists(world, flora, fauna, &sink.packer, now) {
                     Ok((encoder, whole, mesh)) => {
                         sink.feed_styles(&whole);
@@ -3296,16 +3316,27 @@ impl LoopHook for LiveHook {
                         None
                     }
                 };
-                let staged = sink.stage_world(world, flora, fauna);
+                let lists_ms = at.elapsed().as_secs_f64() * 1e3;
+                // RF-SWITCH 4b: a fed world's pack packs nothing (the encoder makes its
+                // lists), the presenter keeps no texels, the session posts only the scene.
+                self.fed = lists.is_some() && sink.feeds_all();
+                // RF-SWITCH 4c: nor does its install: the GPU world composes the whole volume
+                // from the whole lists; the renderer takes the glyph and style planes, the
+                // weather and the column tops alone ([`VoxelGpuSink::stage_fed`]).
+                let at = Instant::now();
+                let staged = if self.fed { sink.stage_fed(&world.view()) } else { sink.stage_world(world, flora, fauna) };
+                timing(format_args!("install: whole lists {lists_ms:.0} ms, {} {:.0} ms", if self.fed { "fed stage" } else { "CPU pack" }, at.elapsed().as_secs_f64() * 1e3));
                 let pending = sink.light_pending();
                 let ready = staged;
                 self.proj = Some(proj);
                 let solid = Arc::new(PickMap::solid_bits(world));
-                self.shared.publish_pick(&sink, &proj, solid);
+                match &lists {
+                    // A fed world's pick map holds the encoder's carcasses (living animals are
+                    // figures), as every fed pack's does.
+                    Some((encoder, ..)) if self.fed => self.shared.publish_pick_cells(&encoder.animal_cells(), &proj, sink.renderer.params().wrap_z, solid),
+                    _ => self.shared.publish_pick(&sink, &proj, solid),
+                }
                 // RB-UNTANGLE: from here on the pack thread owns the pack's state.
-                // RF-SWITCH 4b: a fed world's pack packs nothing (the encoder makes its
-                // lists), the presenter keeps no texels, the session posts only the scene.
-                self.fed = lists.is_some() && sink.feeds_all();
                 let mut side = match lists {
                     Some((encoder, whole, mesh)) if self.fed => {
                         let side = sink.split_fed(0, encoder, now, mesh);
@@ -3338,7 +3369,10 @@ impl LoopHook for LiveHook {
                 // Not ready yet (the sky plane is coming): the pack thread packs the next
                 // snapshot until it is.
                 self.shared.unlit.store(pending, Ordering::SeqCst);
-                self.owed = !ready || pending;
+                // RF-SWITCH 4c: a fed install packed nothing, so the presenter's particles,
+                // candle and fine lists come with the first packet: the install's tick is
+                // posted at the next period, paused or not.
+                self.owed = !ready || pending || self.fed;
             }
             Err(e) => {
                 self.proj = None;

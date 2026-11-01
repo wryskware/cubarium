@@ -17,7 +17,7 @@ def summary(out):
     windows = json.loads((out / 'windows.json').read_text())
     rows = [json.loads(s) for s in (out / 'frames.jsonl').read_text().splitlines()]
     events = [json.loads(s.split('RENDER_METER ', 1)[1]) for s in (out / 'game.log').read_text().splitlines() if s.startswith('RENDER_METER ')]
-    result = {'flood_m3': windows['flood_m3'], 'windows': []}
+    result = {'flood_m3': windows['flood_m3'], 'size': os.environ.get('RENDER_BENCH_SIZE', '160x90'), 'windows': []}
     for w in windows['windows']:
         data = [r for r in rows if w['start_ms'] <= r['t_ms'] < w['end_ms']]
         before = [r for r in rows if r['t_ms'] < w['start_ms']]
@@ -113,9 +113,13 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    # RF-SWITCH 4c: the window's size (plan §8, P-39's 4K run): RENDER_BENCH_SIZE=WxH, else 160x90.
+    size = os.environ.get('RENDER_BENCH_SIZE', '160x90')
+    if not re.fullmatch(r'[1-9][0-9]{1,4}x[1-9][0-9]{1,4}', size):
+        raise SystemExit(f'RENDER_BENCH_SIZE must be WxH, not {size!r}')
     env = dict(os.environ, XDG_DATA_HOME=str(out / 'data'), XDG_CACHE_HOME=str(out / 'cache'),
                CARGO_TARGET_DIR=str(ROOT / 'target'), CARGO_BUILD_JOBS='4', CUBARIUM_CPUS='',
-               CUBARIUM_GODOT_GPU='0', CUBARIUM_HIDDEN_SCREEN='160x90',
+               CUBARIUM_GODOT_GPU='0', CUBARIUM_HIDDEN_SCREEN=size,
                CUBARIUM_FRAME_LOG=str(out / 'frames.jsonl'), CUBARIUM_PACK_LAPS='1',
                CUBARIUM_PIPELINE_CACHE=str(out / 'pipelines'), __GL_SHADER_DISK_CACHE_PATH=str(out / 'nvidia'),
                RENDER_BENCH_SAVES=str(out / 'data/godot/app_userdata/Cubarium/saves'),
@@ -144,7 +148,7 @@ def main():
             return
         with (out / 'game.log').open('w') as log:
             subprocess.run(['timeout', '--kill-after=10', '600', 'scripts/run-study.py', '--slot', '0', '--',
-                            'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', '160x90',
+                            'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', size,
                             '--script', 'res://tests/render_meter.gd'], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         summary(out)
         (out / 'DONE').write_text('PASS\n')
