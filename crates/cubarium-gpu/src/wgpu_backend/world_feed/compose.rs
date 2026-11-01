@@ -418,6 +418,13 @@ impl WorldFeed {
         &self.composer.args
     }
 
+    /// RF-SWITCH 4b (the bench's `scrub_fixed_texels`): copy the scrub's running count of
+    /// stale texels fixed (a `u32`) to `dst` at `offset`, in `encoder`'s order: a frame
+    /// reads it back without waiting.
+    pub fn copy_scrub_fixed(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64) {
+        encoder.copy_buffer_to_buffer(&self.composer.work, 12, dst, offset, 4);
+    }
+
     /// The compose and scrub counts, read back (tests and tools; it waits on the GPU).
     #[doc(hidden)]
     pub fn read_counters(&self, gpu: &Gpu) -> Result<FeedCounters> {

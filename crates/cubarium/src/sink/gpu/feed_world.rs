@@ -148,6 +148,28 @@ pub(super) struct FeedWorld {
     /// Versions staged and applied, ever (tests).
     pub(super) staged: u64,
     pub(super) applied: u64,
+    /// RF-SWITCH 4b: each frame's GPU timestamps between its stages, with the scrub's fixed
+    /// count and the plant cell total in the read-back's two spare words (where the device
+    /// stamps inside encoders); a frame's stamps are read at the next frame, once.
+    timing: cubarium_gpu::wgpu_backend::timing::Timing,
+    timed: bool,
+}
+
+/// RF-SWITCH 4b: **the GPU world's stages a frame, timed** ([`FeedWorld::take_times`]): the
+/// scatter (and load slices), the instance expansion, the canopy, the plant bytes, scrub and
+/// compose, the hierarchy and roof, the sky bake, the glow, the emitter table, and the plant
+/// pass's draw list. The plant cull runs inside the core's plant pass (its `plants` time).
+pub(crate) const FEED_PASS_NAMES: [&str; FEED_STAMPS as usize - 1] =
+    ["feed_scatter", "feed_expand", "feed_canopy", "feed_compose", "feed_derive", "feed_sky", "feed_glow", "feed_emit", "feed_draw"];
+const FEED_STAMPS: u32 = 10;
+
+/// RF-SWITCH 4b: one timed GPU-world frame: each stage's GPU ms ([`FEED_PASS_NAMES`]), the
+/// scrub's running count of stale texels fixed, and the plant cells expanded.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FeedTimes {
+    pub(crate) ms: [f64; FEED_STAMPS as usize - 1],
+    pub(crate) scrub_fixed_texels: u32,
+    pub(crate) plant_cells: u32,
 }
 
 /// RF-SWITCH 4b: the largest S (pixels a voxel) the plant pass's visibility key holds under
@@ -232,6 +254,8 @@ impl FeedWorld {
             draw: None,
             staged: 0,
             applied: 0,
+            timing: Default::default(),
+            timed: false,
         })
     }
 
@@ -552,6 +576,19 @@ impl FeedWorld {
         let planes = renderer.feed_planes();
         let lit = renderer.params().lit;
         let mut encoder = gpu.encoder("render feed");
+        // The last frame's stamps are readable from here on ([`Self::take_times`]).
+        self.timing.retire();
+        self.timed = true;
+        let stamps = self.timing.begin(gpu, FEED_STAMPS);
+        let mut k = 0u32;
+        let mut mark = |encoder: &mut wgpu::CommandEncoder| {
+            if let Some(f) = &stamps
+                && k < FEED_STAMPS
+            {
+                f.stamp(encoder, k);
+            }
+            k += 1;
+        };
         let mut up = match ring.begin(gpu, slot) {
             Ok(up) => up,
             Err(e) => {
@@ -561,6 +598,7 @@ impl FeedWorld {
             }
         };
         let recorded = (|| -> Result<()> {
+            mark(&mut encoder);
             let lanes_up = match self.load.is_some() {
                 true => {
                     let sky_plane = self.sky.is_some().then(|| renderer.sky_texture());
@@ -571,10 +609,12 @@ impl FeedWorld {
             if lanes_up {
                 out.applied = self.apply(gpu, &mut encoder, &mut up)?;
             }
+            mark(&mut encoder);
             // The life clock: the frame clock from the records' epoch.
             let clock = (now - self.epoch) as f32;
             self.life.expire(clock);
             let life = self.life.record_expand(gpu, &mut encoder, Some(self.world.dirty()))?;
+            mark(&mut encoder);
             if !lanes_up {
                 return Ok(());
             }
@@ -591,12 +631,14 @@ impl FeedWorld {
                     copy_plane(&mut encoder, &canopy.buffer, renderer.canopy_texture(), (cw, ch, 1), 8);
                 }
             }
+            mark(&mut encoder);
             self.life.record_plant_bytes(gpu, &mut encoder)?;
             let bins = LifeBins { offsets: life.bins.offsets.clone(), cells: life.bins.cells.clone(), bricks: life.bins.bricks };
             let volume = renderer.volume_texture();
             let canopy = (planes.life && lit).then(|| renderer.canopy_texture());
             self.world.record_scrub(gpu, &mut encoder, &mut up, volume, &bins, canopy, SCRUB)?;
             self.world.record_compose(gpu, &mut encoder, &mut up, volume, &bins, canopy, COMPOSE_BUDGET)?;
+            mark(&mut encoder);
             if out.applied > 0 {
                 self.compose_tail = self.world.bricks().div_ceil(COMPOSE_BUDGET);
             } else {
@@ -641,6 +683,7 @@ impl FeedWorld {
             if planes.roof && !loading {
                 self.world.record_roof(gpu, &mut encoder, &mut up, renderer.roof_texture(), whole)?;
             }
+            mark(&mut encoder);
             if let Some(sky) = self.sky.as_mut() {
                 if whole {
                     sky.bake_whole();
@@ -649,6 +692,7 @@ impl FeedWorld {
                     out.sky_swapped = sky.bake_step(gpu, &mut encoder, &mut up, &self.world, renderer.sky_texture(), SKY_FRAME_STEPS)?.swapped;
                 }
             }
+            mark(&mut encoder);
             // The glow, the emitter table and what the plant pass draws, on the frame clock.
             if planes.life {
                 let gains = renderer.emit_gains();
@@ -661,8 +705,10 @@ impl FeedWorld {
                     let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
                     copy_plane(&mut encoder, &glow, renderer.glow_texture(), renderer.params().glow_extent(), 4);
                 }
+                mark(&mut encoder);
                 let emit = self.life.record_emit_table(gpu, &mut encoder, clock)?;
                 renderer.feed_emit(gpu, &mut encoder, &mut up, &emit.table, emit.cap, emit.view)?;
+                mark(&mut encoder);
                 if let Some(wind) = renderer.life_wind() {
                     let draw = self.life.record_draw(gpu, &mut encoder, clock, &wind, &gains)?;
                     if let Some(core) = core.as_mut() {
@@ -673,6 +719,15 @@ impl FeedWorld {
             }
             Ok(())
         })();
+        // Every stamp written (a stage skipped: none of its time), the counters beside them.
+        for _ in 0..FEED_STAMPS {
+            mark(&mut encoder);
+        }
+        if let Some(f) = stamps {
+            self.world.copy_scrub_fixed(&mut encoder, f.read_buffer(), f.aux_offset());
+            self.life.copy_cell_total(&mut encoder, f.read_buffer(), f.aux_offset() + 4);
+            self.timing.finish(&mut encoder, f);
+        }
         up.finish(&mut encoder);
         // Submitted whatever happened: what was recorded has advanced (the scatter's batches,
         // the sky's cursor) and must run.
@@ -681,6 +736,21 @@ impl FeedWorld {
         recorded?;
         self.applied += out.applied as u64;
         Ok(out)
+    }
+
+    /// RF-SWITCH 4b: **the last frame's GPU stages and counters**, once per frame recorded
+    /// (`None`: already taken, not yet read back, or the device stamps no encoders).
+    /// `period_ns`: the queue's timestamp period.
+    pub(super) fn take_times(&mut self, period_ns: f32) -> Option<FeedTimes> {
+        if !std::mem::take(&mut self.timed) {
+            return None;
+        }
+        let (stamps, aux) = self.timing.stamps_and_aux()?;
+        let mut t = FeedTimes { scrub_fixed_texels: aux[0], plant_cells: aux[1], ..FeedTimes::default() };
+        for (i, ms) in t.ms.iter_mut().enumerate() {
+            *ms = stamps.get(i + 1).zip(stamps.get(i)).map_or(0.0, |(b, a)| b.saturating_sub(*a) as f64 * f64::from(period_ns) * 1e-6);
+        }
+        Some(t)
     }
 
     /// The compose may still be working off the last versions (tests).

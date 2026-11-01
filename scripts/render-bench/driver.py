@@ -65,6 +65,9 @@ def summary(out):
         lists = {key: list_values(key) for key in ('list_records', 'list_bytes')}
         scrub = [r['scrub_fixed_texels'] for r in data if r.get('scrub_fixed_texels') is not None]
         plant_cells = [r['plant_cell_count'] for r in data if r.get('plant_cell_count') is not None]
+        # RF-SWITCH 4b: memory as the frame rows sample it (MiB; last and max in the window).
+        rss = [r['rss_mib'] for r in data if r.get('rss_mib') is not None]
+        vram = [r['vram_mib'] for r in data if r.get('vram_mib') is not None]
         passes = sorted({k for r in data for k in (r.get('passes') or {})})
         gpu_ms = {}
         for key in passes:
@@ -88,6 +91,8 @@ def summary(out):
             scrub_fixed_texels=sum(scrub) if scrub else None,
             plant_cell_count=plant_cells[-1] if plant_cells else None,
             plant_cell_count_max=max(plant_cells, default=None),
+            rss_mib=rss[-1] if rss else None, rss_mib_max=max(rss, default=None),
+            vram_mib=vram[-1] if vram else None, vram_mib_max=max(vram, default=None),
             sim_ticks_s=(data[-1]['tick'] - before[-1]['tick']) / seconds, target_ticks_s=20,
             pack_ms_p50=statistics.median(packs) if packs else None, pack_ms_max=max(packs, default=None),
             presenter_wait_ms_mean=statistics.mean(waits) if waits else None, presenter_wait_ms_max=max(waits, default=None),

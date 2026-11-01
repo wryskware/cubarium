@@ -765,7 +765,34 @@ pub struct HostedStats {
     /// RB-PACK: each pack phase's cumulative ms over the published packs, when the laps are
     /// on ([`crate::sink::gpu::pack_timer`]); `#` names are cumulative counts.
     pub pack_laps: PackLaps,
+    /// RF-SWITCH 4b (plan §7, the bench's keys; measurement only). The session post's
+    /// producer (water and pore records) ms over `producers` posts (the post itself is
+    /// `snapshot_ms` over `snapshots`); the encoder's ms on the pack thread (the fed
+    /// preparation, the encode and the meshes) over `encodes` versions, and its lifetime max;
+    /// the records and bytes those versions' lists carried.
+    pub producer_ms: f64,
+    pub producers: u64,
+    pub encode_ms: f64,
+    pub encodes: u64,
+    pub encode_max_ms: f64,
+    pub list_records: u64,
+    pub list_bytes: u64,
+    /// The GPU world's stages' cumulative GPU ms ([`FEED_PASS_NAMES`]) over `feed_pass_n`
+    /// timed frames (devices that stamp inside encoders); the scrub's running count of stale
+    /// texels fixed and the plant cells expanded, as of the last timed frame.
+    pub feed_passes: [f64; FEED_PASS_NAMES.len()],
+    pub feed_pass_n: u64,
+    pub scrub_fixed_texels: u64,
+    pub plant_cells: u64,
+    /// The device allocator's live bytes (VRAM), sampled about every 60 free frames
+    /// (`vram_frame`: the free frame it was last sampled at); 0 where the backend keeps no
+    /// report.
+    pub vram_bytes: u64,
+    pub vram_frame: u64,
 }
+
+/// RF-SWITCH 4b: the GPU world's timed stages ([`HostedStats::feed_passes`]).
+pub const FEED_PASS_NAMES: [&str; 9] = super::feed_world::FEED_PASS_NAMES;
 
 /// RB-PACK: cumulative pack phases by name ([`HostedStats::pack_laps`]), a fixed table so the
 /// stats stay `Copy`; a name past the table's room is dropped.
@@ -1344,7 +1371,13 @@ impl Shared {
         // RENDER-FEED: the same version's lists, on the frame clock the pack read (the
         // snapshot's tick before the first frame).
         let now = if ctx.clock_s > 0.0 { ctx.clock_s } else { snap.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ) };
+        let encode_at = Instant::now();
         let mut lists = side.encode(snap, now);
+        let mut encode_ms = encode_at.elapsed().as_secs_f64() * 1e3;
+        let fed = side.fed();
+        let (records, bytes) = lists.as_ref().map_or((0, 0), |l| (l.records(), l.bytes()));
+        let enc_laps = lists.as_ref().map(|l| (l.laps, l.mark_laps));
+        let mut mesh_ms = 0.0;
         let (mut full, mut published) = (false, false);
         let packed = match prep {
             Prep::AwaitingLight => {
@@ -1355,7 +1388,10 @@ impl Shared {
             }
             Prep::Ready(mut p) => {
                 p.lists = lists.take();
+                let meshes_at = Instant::now();
                 side.feed_meshes(snap, &mut p, &ctx);
+                mesh_ms = meshes_at.elapsed().as_secs_f64() * 1e3;
+                encode_ms += mesh_ms;
                 full = p.carried.full;
                 published = true;
                 // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
@@ -1394,6 +1430,18 @@ impl Shared {
         // A plant pick the presenter could not name while this pack ran.
         self.answer_stand(side);
         drop(guard);
+        // RF-SWITCH 4b: a fed version's encoder: its preparation, encode and meshes.
+        if fed && published {
+            let ms = pack_ms + encode_ms;
+            if let Ok(mut s) = self.stats.lock() {
+                s.encode_ms += ms;
+                s.encodes += 1;
+                s.encode_max_ms = s.encode_max_ms.max(ms);
+                s.list_records += records;
+                s.list_bytes += bytes;
+            }
+            meter_encoder(ms, pack_ms, mesh_ms, enc_laps, records, bytes);
+        }
         meter_pack(pack_ms);
         if let Ok(mut s) = self.stats.lock() {
             s.pack_max_ms = s.pack_max_ms.max(pack_ms);
@@ -2116,6 +2164,22 @@ impl Shared {
             };
             st.free_flight.set_probe(probe);
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
+            let feed_times = st.sink.feed_times();
+            if let Ok(mut s) = self.stats.lock() {
+                if let Some(t) = feed_times {
+                    for (acc, ms) in s.feed_passes.iter_mut().zip(t.ms) {
+                        *acc += ms;
+                    }
+                    s.feed_pass_n += 1;
+                    s.scrub_fixed_texels = u64::from(t.scrub_fixed_texels);
+                    s.plant_cells = u64::from(t.plant_cells);
+                }
+                if s.vram_bytes == 0 || s.free_frames >= s.vram_frame + 60 {
+                    s.vram_frame = s.free_frames;
+                    s.vram_bytes = st.sink.gpu.device.generate_allocator_report().map_or(0, |r| r.total_allocated_bytes);
+                }
+            }
             // RB-UNTANGLE-4: a withheld frame's upload went up all the same.
             if sub.withheld && sub.uploaded && !sub.upload_owed {
                 st.free_uploaded = Some(version);
@@ -3160,10 +3224,13 @@ impl LiveHook {
         }
         snap.generation = self.generation;
         let ms = snap.copy_ms();
+        let producer_ms = snap.producer_ms();
         self.shared.lane.post(snap);
         if let Ok(mut s) = self.shared.stats.lock() {
             s.snapshot_ms += ms;
             s.snapshots += 1;
+            s.producer_ms += producer_ms;
+            s.producers += 1;
         }
         true
     }
@@ -4036,6 +4103,31 @@ fn meter_on() -> bool {
 
 /// RB-PACK: one pack's event, with its phases ([`crate::sink::gpu::pack_timer`], ms; `#`
 /// names are counts) when the laps are on, so the bench reads each window's phase medians.
+/// RF-SWITCH 4b: one fed version's encoder as a `RENDER_METER` `encoder` event (the bench's
+/// `encoder_ms_*` and `encoder_phases_ms_p50`): its whole ms, the fed preparation's, the
+/// encode's laps and the mark walk's, the meshes', and the list's records and bytes.
+fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3], [f64; super::encode::MARK_LAPS])>, records: u64, bytes: u64) {
+    if !meter_on() {
+        return;
+    }
+    let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let mut phases = serde_json::Map::new();
+    phases.insert("prepare".into(), serde_json::json!(prepare_ms));
+    if let Some((l, m)) = laps {
+        for (k, v) in ["marks", "instances", "figures"].into_iter().zip(l) {
+            phases.insert(k.into(), serde_json::json!(v));
+        }
+        for (k, v) in ["marks_stands", "marks_cands", "marks_judge", "marks_apply"].into_iter().zip(m) {
+            phases.insert(k.into(), serde_json::json!(v));
+        }
+    }
+    phases.insert("meshes".into(), serde_json::json!(mesh_ms));
+    eprintln!(
+        "RENDER_METER {}",
+        serde_json::json!({"event":"encoder","wall_s":wall_s,"ms":ms,"phases":phases,"list_records":records,"list_bytes":bytes})
+    );
+}
+
 fn meter_pack(ms: f64) {
     if meter_on() {
         let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();

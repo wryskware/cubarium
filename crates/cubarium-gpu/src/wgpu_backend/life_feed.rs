@@ -1713,6 +1713,12 @@ impl LifeFeed {
         }
     }
 
+    /// RF-SWITCH 4b (the bench's `plant_cell_count`): copy the last expansion's cell total
+    /// (a `u32`) to `dst` at `offset`, in `encoder`'s order, after [`Self::record_expand`].
+    pub fn copy_cell_total(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64) {
+        encoder.copy_buffer_to_buffer(&self.offsets, u64::from(self.slots) * 4, dst, offset, 4);
+    }
+
     /// The last expansion read back (tests and diagnostics; waits for the device).
     pub fn read(&self, gpu: &Gpu) -> Result<LifeRead> {
         let offsets = read_words(gpu, &self.offsets, u64::from(self.slots + 1) * 4)?;

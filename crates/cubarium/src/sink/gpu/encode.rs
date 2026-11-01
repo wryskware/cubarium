@@ -546,6 +546,36 @@ impl Encoded {
             && self.rows.is_empty()
     }
 
+    /// RF-SWITCH 4b (the bench's `list_records`): records this packet carries: lane and mark
+    /// records (a whole lane's every cell), instance upserts and removals, colour rows, and
+    /// new shapes' cells.
+    pub fn records(&self) -> u64 {
+        let lane = |l: &Lane| if l.whole { l.vals.len() } else { l.cells.len() } as u64;
+        lane(&self.material)
+            + lane(&self.fields.water)
+            + lane(&self.fields.pore)
+            + self.marks.cells.len() as u64
+            + self.upserts.len() as u64
+            + self.removes.len() as u64
+            + self.rows.len() as u64
+            + self.shapes.iter().map(|s| s.cells.len() as u64).sum::<u64>()
+    }
+
+    /// RF-SWITCH 4b (the bench's `list_bytes`): the bytes those records take as the GPU
+    /// receives them: a lane record 5 (a whole lane 1 a cell), a mark 8, an instance 128, a
+    /// removal 4, a colour row its index and key, a shape cell 16.
+    pub fn bytes(&self) -> u64 {
+        let lane = |l: &Lane| if l.whole { l.vals.len() as u64 } else { l.cells.len() as u64 * 5 };
+        lane(&self.material)
+            + lane(&self.fields.water)
+            + lane(&self.fields.pore)
+            + self.marks.cells.len() as u64 * 8
+            + self.upserts.len() as u64 * std::mem::size_of::<Instance>() as u64
+            + self.removes.len() as u64 * 4
+            + self.rows.len() as u64 * (4 + std::mem::size_of::<StyleKey>()) as u64
+            + self.shapes.iter().map(|s| s.cells.len() as u64).sum::<u64>() * 16
+    }
+
     /// **Take in `older`**, a packet encoded before this one and never applied (the plan's
     /// §5.4, [`super::prepared::Prepared::absorb`]): afterwards this packet applied alone
     /// gives what `older` then this one gave. Lanes and marks merge by cell, instances by
