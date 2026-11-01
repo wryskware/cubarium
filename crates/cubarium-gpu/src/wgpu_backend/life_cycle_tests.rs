@@ -615,7 +615,7 @@ fn the_emissive_bit_follows_the_row_and_holds_while_fading_out() {
     let bits = |f: &mut LifeFeed| {
         let mut encoder = gpu.encoder("emissive test");
         f.record_expand(&gpu, &mut encoder, None).unwrap();
-        f.record_canopy(&gpu, &mut encoder, None).unwrap();
+        f.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
         f.record_plant_bytes(&gpu, &mut encoder).unwrap();
         gpu.queue.submit([encoder.finish()]);
         let out = f.read(&gpu).unwrap();
@@ -637,4 +637,167 @@ fn the_emissive_bit_follows_the_row_and_holds_while_fading_out() {
     assert!(crowns(&bits(&mut f), true), "held while it fades out");
     f.expire(60.0);
     assert!(crowns(&bits(&mut f), false), "and gone once it has");
+}
+
+/// Each cell's size on screen at `t` (`plants::cell_scale`), 0 for a cell not drawn.
+fn sizes_at(out: &LifeRead, slot: u32, t: f32, grow: f32) -> BTreeMap<(u32, u32, u32), f32> {
+    cells(out, slot)
+        .into_iter()
+        .map(|(xyz, s)| (xyz, crate::plants::cell_scale(t, s.time, s.leaving, grow)))
+        .collect()
+}
+
+/// "Nothing pops", sizes: a thinning makes a layer leave; at 30 %, 50 % and 90 % of those
+/// cells' shrink the stand is retargeted back to full. Every cell's size is the same just
+/// before and just after the retarget (within one of the emitter table's 125 size steps):
+/// a cell part way out grows back from the size it had, not from nothing. Each then ends at
+/// full size.
+#[test]
+fn a_cell_that_leaves_and_arrives_again_grows_from_the_size_it_had() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let step = 1.0 / 125.0;
+    let (full, thin) = (record(a, [1.0, 1.0], 0), record(a, [0.4, 1.0], 0));
+    for share in [0.3f32, 0.5, 0.9] {
+        let mut f = feed(&gpu, &lib, t);
+        f.upsert(&[full]);
+        expand(&gpu, &mut f);
+        let t0 = 40.0;
+        f.upsert(&[changing(&full, &thin, t0)]);
+        let first = expand(&gpu, &mut f);
+        let leaving: Vec<f32> = cells(&first, SLOT).values().filter(|s| s.leaving).map(|s| s.time).collect();
+        assert!(leaving.len() > 10, "the thinning drops cells");
+        // No jitter and one height: every leaving cell starts its shrink together.
+        let start = leaving[0];
+        assert!(leaving.iter().all(|&m| m == start));
+        let t1 = start + share * t.grow_s;
+        let before = sizes_at(&first, SLOT, t1, t.grow_s);
+        f.upsert(&[changing(&thin, &full, t1)]);
+        let second = expand(&gpu, &mut f);
+        let after = sizes_at(&second, SLOT, t1, t.grow_s);
+        let mut mid = 0;
+        for xyz in before.keys().chain(after.keys()) {
+            let (b, a) = (before.get(xyz).copied().unwrap_or(0.0), after.get(xyz).copied().unwrap_or(0.0));
+            assert!((b - a).abs() <= step, "share {share}: cell {xyz:?} jumps from {b} to {a}");
+            if b > 1e-3 && b < 0.999 {
+                mid += 1;
+            }
+        }
+        assert!(mid > 10, "share {share}: {mid} cells were part way out");
+        let end = sizes_at(&second, SLOT, t1 + t.fade_s, t.grow_s);
+        assert_eq!(end.len(), before.len(), "share {share}: every cell of the full stand is back");
+        for (xyz, s) in &end {
+            assert!((s - 1.0).abs() < 1e-6, "share {share}: cell {xyz:?} ends at {s}, not full");
+        }
+        assert!(cells(&second, SLOT).values().all(|s| !s.leaving), "nothing leaves on the way back");
+    }
+}
+
+/// The canopy shade of a stand that leaves eases out: the transmission at its disc's column
+/// rises from the disc's own to clear without a step bigger than the ease allows, and the
+/// column holds no shade once the leave is over.
+#[test]
+fn a_leaving_stands_shade_eases_out_and_is_gone_at_its_end() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let mut f = feed(&gpu, &lib, t);
+    let (x, z, cell, tq) = (ANCHOR.0, ANCHOR.2, 12u16, 256u16);
+    let mut r = record(a, [1.0, 1.0], 0);
+    r.site = x | z << 16;
+    r.discs[0] = pack_disc(cell, tq, 2, 4);
+    f.upsert(&[r]);
+    let shade = |f: &mut LifeFeed, clock: f32| -> f32 {
+        let mut encoder = gpu.encoder("canopy ease test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        f.record_canopy(&gpu, &mut encoder, clock, None).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let bytes = f.read_canopy(&gpu).unwrap();
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        let words: &[u32] = bytemuck::cast_slice(&bytes);
+        let w = words[((z * 2) * DIMS.0 + x) as usize * 2];
+        if w & 0xFFFF == 0 { 1.0 } else { (w >> 16) as f32 / 255.0 }
+    };
+    let own = f32::from(tq) / 1024.0;
+    let t0 = 10.0;
+    assert!((shade(&mut f, t0 - 1.0) - own).abs() <= 1.0 / 255.0, "a standing stand shades its column");
+    f.leave(&[SLOT], t0);
+    let n = 40;
+    let mut last = shade(&mut f, t0);
+    assert!((last - own).abs() <= 1.0 / 255.0, "the leave starts from the full shade");
+    // The smoothstep's steepest slope is 1.5 a fade; a sample's step is 1/n of it.
+    let most = (1.0 - own) * 1.5 / n as f32 + 2.0 / 255.0;
+    for k in 1..=n {
+        let now = shade(&mut f, t0 + t.fade_s * k as f32 / n as f32);
+        assert!(now >= last - 1.0 / 255.0, "step {k}: the shade only lightens ({last} to {now})");
+        assert!(now - last <= most, "step {k}: a jump from {last} to {now}");
+        last = now;
+    }
+    assert_eq!(shade(&mut f, t0 + t.fade_s + 0.5), 1.0, "no shade once the leave is over");
+}
+
+/// What the plant pass reads per slot (`LifeFeed::record_draw`): each slot's tip is
+/// `plants::tips_into`'s for its wind fields (within f32 rounding of the phases), its `t0`
+/// and its candle curve's gain are its record's; a dead slot does not sway. The draw's
+/// instance count is the expansion's total.
+#[test]
+fn the_slot_planes_carry_each_slots_tip_t0_and_gain() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let mut f = feed(&gpu, &lib, timing());
+    let mut recs = Vec::new();
+    for (i, &(x, amp, lag, curve)) in [(3.0f32, 1.5f32, 0.0f32, 0u32), (21.5, -0.8, 1.25, 3), (60.0, 2.0, 7.5, 17), (40.0, 0.0, 0.0, 2)].iter().enumerate() {
+        let mut r = record(a, [1.0, 1.0], 0);
+        r.slot = i as u32 * 3;
+        r.id = split_id(0x1000 + i as u64);
+        r.wind = [x, amp, lag];
+        r.emit = curve;
+        r.t0 = 5.0 + i as f32;
+        recs.push(r);
+    }
+    f.upsert(&recs);
+    let mut gains = [1.0f32; 20];
+    for (i, g) in gains.iter_mut().enumerate() {
+        *g = 0.25 + 0.05 * i as f32;
+    }
+    let breeze = crate::plants::Breeze::default();
+    for seconds in [0.0f64, 3.7, 1234.56, 86_400.25] {
+        let wind = LifeWind { breeze, seconds, rain: [0.0, 0.5, 0.25] };
+        let mut encoder = gpu.encoder("slot planes test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        let draw = f.record_draw(&gpu, &mut encoder, 9.0, &wind, &gains).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let cap = draw.out.slot_cap as usize;
+        let planes: Vec<f32> = bytemuck::cast_slice(&read_words(&gpu, &draw.slots, 16 * cap as u64).unwrap()).to_vec();
+        let args = read_words(&gpu, &draw.args, 16).unwrap();
+        let out = f.read(&gpu).unwrap();
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        assert_eq!(args, vec![36, out.offsets[out.offsets.len() - 1], 0, 0], "every cell, 36 vertices each");
+        let plants: Vec<crate::plants::PlantRec> =
+            recs.iter().map(|r| crate::plants::PlantRec { x: r.wind[0], amp: r.wind[1], lag: r.wind[2] }).collect();
+        let mut want = Vec::new();
+        crate::plants::tips_into(&plants, &breeze, DIMS.0, seconds, wind.rain, &mut want);
+        for (r, tip) in recs.iter().zip(want) {
+            let s = r.slot as usize;
+            assert!((planes[s] - tip).abs() <= 1e-3 * (1.0 + tip.abs()), "slot {s} at {seconds}: tip {} vs {tip}", planes[s]);
+            assert_eq!(planes[cap + s], r.t0, "slot {s}: t0");
+            assert_eq!(planes[2 * cap + s], gains[r.emit as usize], "slot {s}: its curve's gain");
+            assert_eq!(planes[3 * cap + s].to_bits(), 0, "slot {s}: no captured starts");
+        }
+        assert_eq!(planes[1], 0.0, "an empty slot does not sway");
+    }
+}
+
+#[test]
+fn a_pick_names_the_slot_only_on_a_life_plant_pixel() {
+    let info = |kind: u32, slot: Option<u32>| 3 | 5 << 3 | kind << 11 | slot.map_or(0, |s| (s + 1) << PLANT_PICK_SHIFT);
+    assert_eq!(plant_pick_slot([0, info(2, Some(0)), 0, 0]), Some(0));
+    assert_eq!(plant_pick_slot([0, info(2, Some(149_386)), 0, 0]), Some(149_386));
+    assert_eq!(plant_pick_slot([0, info(2, None), 0, 0]), None, "a stamped plant cell");
+    assert_eq!(plant_pick_slot([0, info(1, None), 0, 0]), None, "terrain");
+    assert_eq!(plant_pick_slot([0, info(3, None), 0, 0]), None, "an animal");
 }

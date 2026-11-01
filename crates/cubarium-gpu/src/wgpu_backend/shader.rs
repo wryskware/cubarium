@@ -13,14 +13,20 @@ use anyhow::{Context, Result, bail, ensure};
 pub const NEAREST_BINDING: u32 = 32;
 pub const LINEAR_BINDING: u32 = 33;
 
-/// The twelve `world.wgsl` pipeline-overridable switches, indexed by their `@id`s.
+/// How many `world.wgsl` pipeline-overridable switches there are (`@id(0)` to `@id(12)`).
+pub const SPEC_IDS: usize = 13;
+/// `world.wgsl`'s `FEED_LIFE` (RF-LIFE, plan §2.4): the walk passes every plant cell, wet or
+/// dry, and the plant pass draws the GPU expansion's cells (`life_feed::LifeDraw`).
+pub const FEED_LIFE: usize = 12;
+
+/// The `world.wgsl` pipeline-overridable switches, indexed by their `@id`s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Specialization(pub [bool; 12]);
+pub struct Specialization(pub [bool; SPEC_IDS]);
 
 impl Default for Specialization {
     fn default() -> Self {
         Self([
-            false, true, true, false, true, true, false, false, false, false, false, true,
+            false, true, true, false, true, true, false, false, false, false, false, true, false,
         ])
     }
 }

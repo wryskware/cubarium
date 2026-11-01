@@ -18,6 +18,39 @@
 
 // #import world.wgsl
 
+// RF-LIFE: under FEED_LIFE the plant pass draws each cell in its colour-table row and its
+// candle curve's gain, which it sets here before shading the cell
+// (`rcore_plant_feed.wgsl`'s `lifeCell`), instead of the style slot `v.a` names.
+var<private> LIFE_ROW: array<vec4<f32>, 4>;
+var<private> LIFE_GAIN: f32;
+
+// Column `col` (wood, crown, heart, emission) of the style voxel `v` is drawn in.
+fn stylePigment(col: i32, v: vec4<u32>) -> vec4<f32> {
+    if (PLANT_PASS && FEED_LIFE) { return LIFE_ROW[col]; }
+    return textureLoad(styleTex, vec2(col, i32(v.a)), 0);
+}
+
+// Whether the plant pass's own cell `v` is a drape cord (`cordCell`; under FEED_LIFE its role
+// from the colour row).
+fn ownCord(v: vec4<u32>) -> bool {
+    if (PLANT_PASS && FEED_LIFE) {
+        return u.tex.z > 0 && partOf(v) == CROWN && i32(LIFE_ROW[0].a + 0.5) == ROLE_DRAPE;
+    }
+    return cordCell(v);
+}
+
+// `cordGlyphTexel` for a cell drawn by its own glyph (`ownCord`).
+fn ownGlyphTexel(v: vec4<u32>, dx: i32, row: i32) -> u32 {
+    if (ownCord(v)) { return glyphTexel(partOf(v), glyphOf(v), S / 2, S / 2); }
+    return glyphTexel(partOf(v), glyphOf(v), dx, row);
+}
+
+// The emission voxel `v` is drawn with (`styleEmit`).
+fn styleEmitOf(v: vec4<u32>) -> vec3<f32> {
+    if (PLANT_PASS && FEED_LIFE) { return LIFE_ROW[3].rgb * LIFE_GAIN; }
+    return styleEmit(i32(v.a));
+}
+
 // --- the faces ------------------------------------------------------------------------
 
 // Micro-dithering grain across solid voxel faces to break up flat surfaces
@@ -157,7 +190,7 @@ fn glyphPigment(v: vec4<u32>, q: u32) -> vec3<f32> {
 // The texture slot a style's cells draw with on this face, or -1: only a baked model's
 // trunk, foliage and drape have one.
 fn roleSlot(v: vec4<u32>, top: bool) -> i32 {
-    let role = i32(textureLoad(styleTex, vec2(0, i32(v.a)), 0).a + 0.5);
+    let role = i32(stylePigment(0, v).a + 0.5);
     if (role < ROLE_BARK || role > ROLE_DRAPE) { return -1; }
     return TEX_BARK_SIDE + 2 * (role - ROLE_BARK) + select(0, 1, top);
 }
@@ -165,7 +198,7 @@ fn roleSlot(v: vec4<u32>, top: bool) -> i32 {
 // A style's species face slot on this face (`VoxelStyle::with_faces`: the alpha of its
 // crown column for the side, of its heart column for the top, slot + 1), or -1.
 fn speciesSlot(v: vec4<u32>, top: bool) -> i32 {
-    return i32(textureLoad(styleTex, vec2(select(1, 2, top), i32(v.a)), 0).a + 0.5) - 1;
+    return i32(stylePigment(select(1, 2, top), v).a + 0.5) - 1;
 }
 
 // A drape cord's texel (`drape_cord.wgsl`): never its cap; on its front face, the cord's
@@ -184,11 +217,11 @@ fn cordShows(x: i32, y: i32, z: i32, top: bool, dx: i32, dy: i32) -> bool {
 // it.
 fn plantTexel(x: i32, y: i32, z: i32, v: vec4<u32>, top: bool, dx: i32, dy: i32,
               base: ptr<function, vec3<f32>>) -> bool {
-    if (cordCell(v)) { return cordShows(x, y, z, top, dx, dy); }
+    if (ownCord(v)) { return cordShows(x, y, z, top, dx, dy); }
     let own = speciesSlot(v, top);
     if (own >= 0) {
         let t = faceTexel(own, x, y, z, select(0, 1, top), dx, dy);
-        let role = i32(textureLoad(styleTex, vec2(0, i32(v.a)), 0).a + 0.5);
+        let role = i32(stylePigment(0, v).a + 0.5);
         if (role >= ROLE_BARK + 1 && role <= ROLE_DRAPE && t.a < 0.5) { return false; }
         *base = srgbToLinear(t.rgb);
         return true;

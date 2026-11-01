@@ -32,7 +32,7 @@ fn main() -> Result<()> {
     ] {
         cases.push((shader, lit));
     }
-    for id in 0..12 {
+    for id in 0..13 {
         let mut alternate = lit;
         alternate.0[id] = !alternate.0[id];
         cases.push((Shader::Voxel, alternate));

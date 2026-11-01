@@ -148,7 +148,7 @@ fn the_gpu_canopy_and_plant_bytes_equal_the_cpu_canopy() {
         feed.upsert(&stands);
         let mut encoder = gpu.encoder("canopy test");
         feed.record_expand(&gpu, &mut encoder, None).unwrap();
-        feed.record_canopy(&gpu, &mut encoder, None).unwrap();
+        feed.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
         feed.record_plant_bytes(&gpu, &mut encoder).unwrap();
         gpu.queue.submit([encoder.finish()]);
         let plane = feed.read_canopy(&gpu).unwrap();

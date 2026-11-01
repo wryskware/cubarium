@@ -31,8 +31,10 @@ struct CanopyParams {
     bh: u32,
     dirty_on: u32,
     cells: u32,
-    _pad0: u32,
-    _pad1: u32,
+    // The frame clock the plane is built at, and `LifeTiming::fade_s`: a leaving instance's
+    // discs shade less and less over its leave (`leaveWeight`).
+    clock: f32,
+    fade: f32,
     _pad2: u32,
 }
 
@@ -77,10 +79,25 @@ fn word(slot: u32, w: u32) -> u32 {
     return instances[slot * 8u + w / 4u][w % 4u];
 }
 
-// Whether slot `s` shades (alive and not leaving).
+// Whether slot `s` shades (alive; a leaving one by `leaveWeight`).
 fn shades(s: u32) -> bool {
-    let bits = word(s, 6u);
-    return (bits & ALIVE) != 0u && (bits & LEAVING) == 0u;
+    return (word(s, 6u) & ALIVE) != 0u;
+}
+
+// How much of its shade slot `s` still casts: 1, or for a leaving instance one less the
+// smoothstepped share of its leave run at `q.clock` (from its `t0`, word 18, over
+// `q.fade`), so the shade under a dying tree eases out with its cells.
+fn leaveWeight(s: u32) -> f32 {
+    if ((word(s, 6u) & LEAVING) == 0u) {
+        return 1.0;
+    }
+    var r = 1.0;
+    if (q.fade > 0.0) {
+        r = clamp((q.clock - bitcast<f32>(word(s, 18u))) / q.fade, 0.0, 1.0);
+    } else if (q.clock < bitcast<f32>(word(s, 18u))) {
+        r = 0.0;
+    }
+    return 1.0 - r * r * (3.0 - 2.0 * r);
 }
 
 // Disc `k` of slot `s`; `cell` 0 for none (no layer, or one letting everything through).
@@ -98,6 +115,13 @@ fn discOf(s: u32, k: u32) -> Disc {
     d.r2 = i32(b >> 12u);
     if (t1024 >= 1024u) {
         d.cell = 0u;
+    }
+    let w = leaveWeight(s);
+    if (w < 1.0) {
+        d.t = 1.0 - w * (1.0 - d.t);
+        if (w <= 0.0 || d.t >= 1.0) {
+            d.cell = 0u;
+        }
     }
     return d;
 }

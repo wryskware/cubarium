@@ -173,3 +173,101 @@ fn glow_sources(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
         atomicStore(&glowWork[7u * n + k], g);
     }
 }
+
+// --- what the plant pass reads per slot (`LifeFeed::record_draw`) ---------------------------
+
+// `plants::Breeze::strength`, with the clock's own terms taken round their periods on the
+// host (f64) so the f32 phases stay small.
+struct Wind {
+    width: f32,
+    env_now: f32,     // seconds rem period
+    flutter_now: f32, // (seconds / flutter_s) rem 1
+    peak_now: f32,    // (seconds / peak_s) rem 1
+    period: f32,
+    rise: f32,
+    hold: f32,
+    fall: f32,
+    flutter: f32,
+    flutter_s: f32,
+    peak_vary: f32,
+    peak_s: f32,
+    sweeps: f32,
+    waves: f32,
+    rain: f32,        // 1 + what the shower and the downpour add
+    on: u32,          // a breeze at all (a period and a finite clock)
+}
+
+// Per slot, in four planes of `slot_cap`: its tip (`plants::tips_into`'s, from its `wind`
+// fields), its `t0`, its candle curve's gain, and its captured rows' start plus one (as
+// bits). The tips plane first, so the fine pass binds the buffer as its tips.
+@group(0) @binding(11) var<storage, read_write> slotPlanes: array<f32>;
+@group(0) @binding(12) var<uniform> wind: Wind;
+
+fn hermite(t: f32) -> f32 {
+    let c = clamp(t, 0.0, 1.0);
+    return c * c * (3.0 - 2.0 * c);
+}
+
+fn envelope(at: f32) -> f32 {
+    let u = at - wind.period * floor(at / wind.period);
+    let rise = max(wind.rise, 0.0);
+    let hold = max(wind.hold, 0.0);
+    let fall = max(wind.fall, 0.0);
+    if (u < rise) {
+        return hermite(u / rise);
+    }
+    if (u < rise + hold) {
+        return 1.0;
+    }
+    if (u < rise + hold + fall) {
+        return 1.0 - hermite((u - rise - hold) / fall);
+    }
+    return 0.0;
+}
+
+fn wave(phase: f32, depth: f32) -> f32 {
+    return 1.0 - depth + depth * 0.5 * (1.0 + sin(6.283185307 * fract(phase)));
+}
+
+// How hard the breeze blows at `ring` (`x / width`) for a plant `lag` seconds late.
+fn strength(ring0: f32, lag: f32) -> f32 {
+    if (wind.on == 0u) {
+        return 0.0;
+    }
+    let ring = fract(ring0);
+    let env = envelope(wind.env_now - lag - wind.sweeps * wind.period * ring);
+    if (env <= 0.0) {
+        return 0.0;
+    }
+    var flutter = 1.0;
+    if (wind.flutter_s > 0.0) {
+        flutter = wave(wind.flutter_now - lag / wind.flutter_s - wind.waves * ring, clamp(wind.flutter, 0.0, 1.0));
+    }
+    var peak = 1.0;
+    if (wind.peak_s > 0.0) {
+        peak = wave(wind.peak_now - lag / wind.peak_s, clamp(wind.peak_vary, 0.0, 1.0));
+    }
+    return max(env * flutter * peak * max(wind.rain, 0.0), 0.0);
+}
+
+@compute @workgroup_size(64)
+fn slot_planes(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let s = index(id, groups);
+    if (s >= cp.slots || s >= cp.slot_cap) {
+        return;
+    }
+    let bits = instances[s * 8u + 1u].z;
+    let w = instances[s * 8u + 5u];
+    let x = bitcast<f32>(w.x);
+    let amp = bitcast<f32>(w.y);
+    let lag = bitcast<f32>(w.z);
+    var tip = 0.0;
+    if ((bits & 4u) != 0u && amp != 0.0 && wind.width > 0.0) {
+        tip = amp * strength(x / wind.width, lag);
+    }
+    let cap = cp.slot_cap;
+    slotPlanes[s] = tip;
+    slotPlanes[cap + s] = bitcast<f32>(instances[s * 8u + 4u].z);
+    slotPlanes[2u * cap + s] = gainOf(w.w & 0xFFu);
+    slotPlanes[3u * cap + s] = bitcast<f32>(fromOf(s));
+}

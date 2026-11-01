@@ -155,6 +155,11 @@ struct VoxelScene {
 // Off, the original whole-cell crease and sun march compile without size lookups or
 // transmission state. Other passes keep the weighted path (the default).
 @id(11) override PLANT_LIGHT: bool = true;
+// **RF-LIFE's `FEED_LIFE`** (render-feed plan §2.4): the render core's walk passes every plant
+// cell, wet or dry (`rcPassed`), and its plant pass draws the GPU expansion's cells, their
+// colours from the colour table (`rcore_plant_feed.wgsl`), instead of the stamped list and
+// the style slots. Off, both are what they were. RF-SWITCH turns it on.
+@id(12) override FEED_LIFE: bool = false;
 
 @group(0) @binding(1) var voxels: texture_3d<u32>;   // rgba8ui, one texel per voxel
 @group(0) @binding(2) var roofTex: texture_3d<u32>;  // r8ui, voxels to the solid above

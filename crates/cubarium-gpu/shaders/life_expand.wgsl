@@ -65,7 +65,8 @@ struct Params {
     rows_len: u32,
     keys_len: u32,
     captures: u32,
-    _pad0: u32,
+    // `LifeTiming::grow_s`: how long one cell takes to arrive or leave.
+    grow: f32,
     _pad1: u32,
 }
 
@@ -113,7 +114,7 @@ struct Instance {
 // The changing slots `emit_plants` walks.
 @group(0) @binding(13) var<storage, read> emitJobs: array<u32>;
 // Fade captures: (slot, the old captured rows' start plus one or 0, the new start, the
-// retarget's moment as f32 bits).
+// retarget's moment as f32 bits). `capture` binds each job's new record at `upserts[job]`.
 @group(0) @binding(14) var<storage, read> captureJobs: array<vec4<u32>>;
 // The emitter table (`voxel::emit_table`'s entries: key, rg, b·on, word) and its scratch
 // (per entry: left and right edge as 256 − code, the size code, the host's word ^ 1 << 31).
@@ -510,6 +511,86 @@ fn moment(inst: Instance, rank: u32, cell: vec3<u32>, leaving: bool) -> f32 {
     return inst.t0 + max(p.window, 0.0) * ((1.0 - j) * clamp(place, 0.0, 1.0) + j * drawOf(inst, index));
 }
 
+// --- sizes that never jump ("Nothing pops") -------------------------------------------------
+//
+// A record retargeted while its cells were still arriving or leaving (`capture`) carries
+// each cell's on-screen size at the retarget (its new `t0`): a cell of its previous shape in
+// its captured row's `emit.w`, a cell of its current shape packed 16 to a row after those
+// rows (`capturedSize`). A cell then goes on from the size it had: one arriving again grows
+// from there, one standing that was still arriving keeps growing, one leaving that had not
+// fully arrived shrinks from there (`plants::unsmooth`, as the CPU reversed a change).
+
+// `plants::unsmooth`: the ramp position whose smoothstep is `s`.
+fn unsmooth(s: f32) -> f32 {
+    let c = clamp(s, 0.0, 1.0);
+    return 0.5 - sin(asin(1.0 - 2.0 * c) / 3.0);
+}
+
+// `plants::cell_scale` at `t` with `p.grow` (1 for a settled cell).
+fn scaleAt(t: f32, time: f32, leaving: bool) -> f32 {
+    if (time == SETTLED_TIME) {
+        return 1.0;
+    }
+    let since = t - time;
+    var r = 0.0;
+    if (p.grow > 0.0) {
+        r = clamp(since / p.grow, 0.0, 1.0);
+    } else if (since >= 0.0) {
+        r = 1.0;
+    }
+    let s = r * r * (3.0 - 2.0 * r);
+    return select(s, 1.0 - s, leaving);
+}
+
+// Sizes a hair from whole or nothing count as whole or nothing.
+const SIZE_WHOLE: f32 = 0.99999;
+const SIZE_NONE: f32 = 0.00001;
+
+// When a cell of the current state starts arriving (`SETTLED_TIME`: it stands): `held` when
+// the previous state holds it; `s` its captured size at `t0` (negative: none captured).
+fn arriveAt(inst: Instance, held: bool, s: f32, rank: u32, cell: vec3<u32>) -> f32 {
+    if (s < 0.0) {
+        return select(moment(inst, rank, cell, false), SETTLED_TIME, held);
+    }
+    if (held && s >= SIZE_WHOLE) {
+        return SETTLED_TIME;
+    }
+    if (!held && s <= SIZE_NONE) {
+        return moment(inst, rank, cell, false);
+    }
+    return inst.t0 - unsmooth(s) * max(p.grow, 0.0);
+}
+
+// When a cell of the previous state starts leaving, from its captured size `s` at `t0`
+// (negative: none captured, it leaves whole at its moment).
+fn leaveAt(inst: Instance, s: f32, rank: u32, cell: vec3<u32>) -> f32 {
+    if (s < 0.0 || s >= SIZE_WHOLE) {
+        return moment(inst, rank, cell, true);
+    }
+    return inst.t0 - unsmooth(1.0 - s) * max(p.grow, 0.0);
+}
+
+// Component `i` (0..16) of a row, as the packed sizes use it.
+fn rowWord(r: Row, i: u32) -> f32 {
+    switch (i >> 2u) {
+        case 0u: { return r.wood[i & 3u]; }
+        case 1u: { return r.crown[i & 3u]; }
+        case 2u: { return r.heart[i & 3u]; }
+        default: { return r.emit[i & 3u]; }
+    }
+}
+
+// The captured size of cell `k` of the current shape, in a region starting at row
+// `fromRow − 1` whose first `nPrev` rows are the previous shape's cells.
+fn capturedSize(fromRow: u32, nPrev: u32, k: u32) -> f32 {
+    return rowWord(rows[fromRow - 1u + nPrev + k / 16u], k % 16u);
+}
+
+// The captured size of cell `k` of the previous shape (its captured row's `emit.w`).
+fn capturedPrevSize(fromRow: u32, k: u32) -> f32 {
+    return rows[fromRow - 1u + k].emit.w;
+}
+
 fn slotOf(wg: vec3<u32>, li: u32) -> u32 {
     return (wg.y * ROW + wg.x) * WG + li;
 }
@@ -563,7 +644,8 @@ fn put(s: u32, at: u32, d: Drawn) {
             d.cell.x | (d.cell.y << 12u) | (d.cell.z << 22u),
             (s & 0x7FFFFu) | (select(0u, 1u, d.leaving) << 19u) | (q12(weightAt(h, d.top)) << 20u),
             bitcast<u32>(d.time),
-            (1u << 31u) | (d.drape << 30u) | (q12(weightAt(h + 0.5, d.top)) << 12u) | q12(weightAt(h - 0.5, d.top)),
+            (1u << 31u) | (d.drape << 30u) | ((d.keyed.part | (d.glyph << 3u)) << 24u)
+                | (q12(weightAt(h + 0.5, d.top)) << 12u) | q12(weightAt(h - 0.5, d.top)),
         );
         outKeys[at] = d.keyed.key;
         outPrevKeys[at] = d.prevKey;
@@ -640,11 +722,14 @@ fn walk(s: u32, emit: bool) -> u32 {
             d.prevKey = keyed.key;
             d.time = SETTLED_TIME;
             if (!settled) {
-                if (pj < 0) {
-                    d.time = moment(inst, c.y >> 16u, cell, false);
-                } else if (fromRow != 0u) {
+                var was = -1.0;
+                if (fromRow != 0u) {
+                    was = capturedSize(fromRow, prv.head.y, k);
+                }
+                d.time = arriveAt(inst, pj >= 0, was, c.y >> 16u, cell);
+                if (pj >= 0 && fromRow != 0u) {
                     d.prevKey = FROM_BIT | u32(pj);
-                } else {
+                } else if (pj >= 0) {
                     let pc = lib[p.shapes + prv.head.x + u32(pj)];
                     d.prevKey = keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key;
                 }
@@ -690,10 +775,12 @@ fn walk(s: u32, emit: bool) -> u32 {
             d.cell = cell;
             d.keyed = keyed;
             d.prevKey = keyed.key;
+            var was = -1.0;
             if (fromRow != 0u) {
                 d.prevKey = FROM_BIT | k;
+                was = capturedPrevSize(fromRow, k);
             }
-            d.time = moment(inst, c.y >> 16u, cell, true);
+            d.time = leaveAt(inst, was, c.y >> 16u, cell);
             d.glyph = glyphOf(species, prv, prv, true, false, idmix, c, off, quarter, keyed);
             d.dy = off.y;
             d.top = bitcast<i32>(prv.head.z);
@@ -727,11 +814,14 @@ fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
 // --- fades that never jump ----------------------------------------------------------------
 
 // **The fade capture** ("Nothing pops"), one workgroup per instance retargeted while its
-// fade was running, before `scatter` replaces its record: each cell of its current shape at
-// the colour it shows at the retarget's moment (`life_rows.wgsl`'s `shownRow`, from its own
-// captured start if it has one), into the new record's captured rows, by the cell's index in
-// that shape (the new record's previous shape). The new fade then starts from the colour
-// on screen, for any retarget, however often.
+// change was running, before `scatter` replaces its record (the new one is `upserts[job]`):
+// - each cell of its current shape at the colour it shows at the retarget's moment
+//   (`life_rows.wgsl`'s `shownRow`, from its own captured start if it has one), into the
+//   new record's captured rows, by the cell's index in that shape (the new record's
+//   previous shape), with its on-screen size in the row's `emit.w`;
+// - after those rows, each cell of the new record's current shape at the size it shows now
+//   (one it had leaving, one still arriving, 0 for none), 16 to a row.
+// The new change then starts from what is on screen, for any retarget, however often.
 @compute @workgroup_size(64)
 fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let j = wg.y * groups.x + wg.x;
@@ -740,14 +830,17 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
     }
     let job = captureJobs[j];
     let inst = instances[job.x];
+    let next = upserts[j];
+    let at = bitcast<f32>(job.w);
     let species = (inst.bits >> 8u) & 0xFFu;
+    let quarter = inst.bits & 3u;
     let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
     let cur = sideOf(inst, false);
     let prv = sideOf(inst, true);
     let settled = (inst.bits & SETTLED_BIT) != 0u || sameState(inst);
     let same = cur.shape == prv.shape;
     let v = RowView(p.row_base, p.rows_len, p.keys_len, p.colour_fade);
-    let share = fadeShare(bitcast<f32>(job.w), inst.t0, p.colour_fade);
+    let share = fadeShare(at, inst.t0, p.colour_fade);
     for (var k = li; k < cur.head.y; k += WG) {
         let c = lib[p.shapes + cur.head.x + k];
         let off = offsetOf(c);
@@ -755,12 +848,7 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
         let key = keyOf(species, cur, idmix, tag, (c.y >> 8u) & 0xFFu, off).key;
         var shown = rowAt(v, key);
         if (!settled) {
-            var pj = -1;
-            if (same) {
-                pj = select(-1, i32(k), kept(prv.fill, idmix, tag, off));
-            } else {
-                pj = holds(prv, idmix, off);
-            }
+            let pj = heldBy(prv, same, k, idmix, tag, off);
             if (pj >= 0) {
                 var start: Row;
                 if (job.y != 0u) {
@@ -772,8 +860,81 @@ fn capture(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) groups
                 shown = blendRows(start, shown, share);
             }
         }
+        shown.emit.w = shownSize(inst, cur, prv, settled, same, idmix, job.y, k, at);
         rows[job.z + k] = shown;
     }
+    // The new current shape's cells, by their offsets in the old record: a row (16 cells)
+    // a thread, written whole.
+    let ncur = sideOf(next, false);
+    let nidmix = mix64(vec2<u32>(next.id_lo, next.id_hi));
+    let base = job.z + cur.head.y;
+    for (var r = li; r * 16u < ncur.head.y; r += WG) {
+        var w = array<f32, 16>();
+        for (var i = 0u; i < 16u; i += 1u) {
+            let k = r * 16u + i;
+            if (k >= ncur.head.y) {
+                break;
+            }
+            let c = lib[p.shapes + ncur.head.x + k];
+            let off = offsetOf(c);
+            if (!kept(ncur.fill, nidmix, c.y & 0xFFu, off)) {
+                continue;
+            }
+            let kb = holds(cur, idmix, off);
+            if (kb >= 0) {
+                w[i] = shownSize(inst, cur, prv, settled, same, idmix, job.y, u32(kb), at);
+            } else if (!settled) {
+                let ka = holds(prv, idmix, off);
+                if (ka >= 0) {
+                    let pc = lib[p.shapes + prv.head.x + u32(ka)];
+                    var s = -1.0;
+                    if (job.y != 0u) {
+                        s = capturedPrevSize(job.y, u32(ka));
+                    }
+                    let cell = place(inst.anchor, quarter, off);
+                    if (cell.x != OUTSIDE) {
+                        w[i] = scaleAt(at, leaveAt(inst, s, pc.y >> 16u, cell), true);
+                    }
+                }
+            }
+        }
+        rows[base + r] = Row(
+            vec4<f32>(w[0], w[1], w[2], w[3]),
+            vec4<f32>(w[4], w[5], w[6], w[7]),
+            vec4<f32>(w[8], w[9], w[10], w[11]),
+            vec4<f32>(w[12], w[13], w[14], w[15]),
+        );
+    }
+}
+
+// The index of the previous state's cell at a current cell's place (`k` in its shape),
+// or −1: by index when both states share a shape, else by offset.
+fn heldBy(prv: Side, same: bool, k: u32, idmix: vec2<u32>, tag: u32, off: vec3<i32>) -> i32 {
+    if (same) {
+        return select(-1, i32(k), kept(prv.fill, idmix, tag, off));
+    }
+    return holds(prv, idmix, off);
+}
+
+// The size cell `k` of an instance's current shape shows at `t` (0 where it draws nothing),
+// with `fromRow` its captured region (0: none), as `walk` times it.
+fn shownSize(inst: Instance, cur: Side, prv: Side, settled: bool, same: bool, idmix: vec2<u32>, fromRow: u32, k: u32, t: f32) -> f32 {
+    let c = lib[p.shapes + cur.head.x + k];
+    let off = offsetOf(c);
+    let tag = c.y & 0xFFu;
+    let cell = place(inst.anchor, inst.bits & 3u, off);
+    if (cell.x == OUTSIDE || !kept(cur.fill, idmix, tag, off)) {
+        return 0.0;
+    }
+    if (settled) {
+        return 1.0;
+    }
+    var s = -1.0;
+    if (fromRow != 0u) {
+        s = capturedSize(fromRow, prv.head.y, k);
+    }
+    let held = heldBy(prv, same, k, idmix, tag, off) >= 0;
+    return scaleAt(t, arriveAt(inst, held, s, c.y >> 16u, cell), false);
 }
 
 // --- the emitter table (CELL-SHRINK) --------------------------------------------------------
@@ -818,8 +979,8 @@ fn code(share: f32, steps: f32) -> u32 {
 
 // A changing cell: its size (when under whole) and, on each crown neighbour of the same
 // key across world x, the share of that neighbour's edge toward it (one less its size).
-fn lightCell(species: u32, own: Side, idmix: vec2<u32>, inst: Instance, c: vec4<u32>, off: vec3<i32>, cell: vec3<u32>, leaving: bool) {
-    let size = sizeAt(moment(inst, c.y >> 16u, cell, leaving), leaving);
+fn lightCell(species: u32, own: Side, idmix: vec2<u32>, inst: Instance, c: vec4<u32>, off: vec3<i32>, cell: vec3<u32>, leaving: bool, time: f32) {
+    let size = sizeAt(time, leaving);
     if (size < 1.0) {
         let h = claim(cell);
         if (h >= 0) {
@@ -869,6 +1030,8 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
     let cur = sideOf(inst, false);
     let prv = sideOf(inst, true);
     let same = cur.shape == prv.shape;
+    // The walk's times: from the sizes a retarget captured, if any.
+    let fromRow = offsets[p.slot_cap + 1u + emitJobs[j]];
     if (!leavingAll) {
         for (var k = li; k < cur.head.y; k += WG) {
             let c = lib[p.shapes + cur.head.x + k];
@@ -878,14 +1041,13 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
             if (cell.x == OUTSIDE || !kept(cur.fill, idmix, tag, off)) {
                 continue;
             }
-            var stays = false;
-            if (same) {
-                stays = kept(prv.fill, idmix, tag, off);
-            } else {
-                stays = holds(prv, idmix, off) >= 0;
+            var s = -1.0;
+            if (fromRow != 0u) {
+                s = capturedSize(fromRow, prv.head.y, k);
             }
-            if (!stays) {
-                lightCell(species, cur, idmix, inst, c, off, cell, false);
+            let time = arriveAt(inst, heldBy(prv, same, k, idmix, tag, off) >= 0, s, c.y >> 16u, cell);
+            if (time != SETTLED_TIME) {
+                lightCell(species, cur, idmix, inst, c, off, cell, false, time);
             }
         }
     }
@@ -908,7 +1070,11 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
                 continue;
             }
         }
-        lightCell(species, prv, idmix, inst, c, off, cell, true);
+        var s = -1.0;
+        if (fromRow != 0u) {
+            s = capturedPrevSize(fromRow, k);
+        }
+        lightCell(species, prv, idmix, inst, c, off, cell, true, leaveAt(inst, s, c.y >> 16u, cell));
     }
 }
 

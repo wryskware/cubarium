@@ -595,7 +595,7 @@ pub(super) struct LivePass {
 /// ([`super::RenderCore::set_fine_live_arm`]), which keeps drawing SKIN until it is here.
 pub struct LiveArm {
     pass: LivePass,
-    key: (u64, wgpu::BindGroupLayout, [bool; 12], bool),
+    key: (u64, wgpu::BindGroupLayout, [bool; crate::wgpu_backend::shader::SPEC_IDS], bool),
 }
 
 impl LiveArm {
@@ -641,7 +641,7 @@ pub struct LivePipelines {
     draw: wgpu::RenderPipeline,
     draw_layout: wgpu::BindGroupLayout,
     world_layout: wgpu::BindGroupLayout,
-    spec: [bool; 12],
+    spec: [bool; crate::wgpu_backend::shader::SPEC_IDS],
     wrap_z: bool,
     device: u64,
 }
@@ -690,12 +690,12 @@ impl LivePipelines {
     }
 
     /// The key a store keeps them by: device, world layout, effect switches, wrap.
-    pub fn key(&self) -> (u64, wgpu::BindGroupLayout, [bool; 12], bool) {
+    pub fn key(&self) -> (u64, wgpu::BindGroupLayout, [bool; crate::wgpu_backend::shader::SPEC_IDS], bool) {
         (self.device, self.world_layout.clone(), self.spec, self.wrap_z)
     }
 
     /// [`Self::key`] of the pipelines `renderer`'s world on `gpu` needs.
-    pub fn key_of(gpu: &Gpu, renderer: &VoxelRenderer) -> (u64, wgpu::BindGroupLayout, [bool; 12], bool) {
+    pub fn key_of(gpu: &Gpu, renderer: &VoxelRenderer) -> (u64, wgpu::BindGroupLayout, [bool; crate::wgpu_backend::shader::SPEC_IDS], bool) {
         let p = renderer.params();
         (gpu.id(), renderer.world_layout().clone(), super::CorePipelines::spec_of(&p), p.wrap_z)
     }

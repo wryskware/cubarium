@@ -45,7 +45,9 @@ struct CanopyParams {
     bh: u32,
     dirty_on: u32,
     cells: u32,
-    _pad: [u32; 3],
+    clock: f32,
+    fade: f32,
+    _pad: u32,
 }
 
 /// `glow_build.wgsl`'s `GlowParams`.
@@ -133,9 +135,15 @@ fn glow_grid(dims: (u32, u32, u32)) -> (u32, u32, u32) {
     )
 }
 
-/// Whether a record's discs shade the canopy (alive, not leaving).
+/// Whether a record's discs shade the canopy (alive; a leaving one eases out over its
+/// leave, `canopy_build.wgsl`'s `leaveWeight`).
 fn shading(r: &GpuInstance) -> bool {
-    r.alive() && r.bits & BIT_LEAVING == 0
+    r.alive()
+}
+
+/// Whether a record's discs cast any shade.
+fn has_discs(r: &GpuInstance) -> bool {
+    r.discs.iter().any(|d| d[0] & 0xFFFF != 0 && d[0] >> 16 < 1024)
 }
 
 /// Columns a record's discs reach at most.
@@ -176,6 +184,8 @@ pub(super) struct Planes {
     /// The plant bytes need recomputing (an expansion, a canopy rebuild, a colour change).
     pub(super) bytes_stale: bool,
     canopy_stale: bool,
+    /// The frame clock of the last canopy build (`f32::NEG_INFINITY`: none yet).
+    canopy_clock: f32,
     /// Entries the canopy's discs make at most.
     disc_bound: u64,
     canopy_params: wgpu::Buffer,
@@ -236,6 +246,7 @@ impl Planes {
             dims,
             bytes_stale: true,
             canopy_stale: true,
+            canopy_clock: f32::NEG_INFINITY,
             disc_bound: 0,
             canopy_params: uniform(gpu, "canopy params", std::mem::size_of::<CanopyParams>() as u64),
             col_counts: storage(gpu, "canopy column counts", u64::from(2 * cols + 1) * 4, none),
@@ -285,7 +296,9 @@ impl Planes {
     pub(super) fn record_moved(&mut self, old: &GpuInstance, new: &GpuInstance) {
         self.disc_bound = self.disc_bound + disc_cells(new) - disc_cells(old);
         let (a, b) = (shading(old), shading(new));
-        if a != b || (b && (old.site != new.site || old.discs != new.discs)) {
+        let leaving = |r: &GpuInstance| r.bits & BIT_LEAVING != 0;
+        let fade_moved = leaving(old) != leaving(new) || (leaving(new) && old.t0 != new.t0);
+        if a != b || (b && (old.site != new.site || old.discs != new.discs || fade_moved)) {
             self.canopy_stale = true;
         }
     }
@@ -351,18 +364,30 @@ impl LifeFeed {
         pl.extras_vines = pl.extras.iter().any(|e| e[3] & 0xFF_0000 != 0);
     }
 
-    /// **The canopy plane** (`canopy_build.wgsl`), rebuilt whole when a live instance's discs
-    /// or site moved since the last build (else the last one is returned as it is). A column
-    /// whose bytes moved ORs its bricks into `dirty` (RF-WORLD's bits, `None`: not marked).
+    /// **The canopy plane** (`canopy_build.wgsl`) at frame-clock `clock`, rebuilt whole when
+    /// a live instance's discs or site moved since the last build, or while a leaving
+    /// instance's shade eases out (its discs weighted by what is left of its leave, so the
+    /// shade under a dying tree fades over `LifeTiming::fade_s` and is gone at its end);
+    /// else the last one is returned as it is. A column whose bytes moved ORs its bricks into
+    /// `dirty` (RF-WORLD's bits, `None`: not marked).
     pub fn record_canopy(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
+        clock: f32,
         dirty: Option<&wgpu::Buffer>,
     ) -> Result<CanopyOut> {
-        if !self.planes.canopy_stale {
+        let fade = self.timing.fade_s.max(0.0);
+        let built = self.planes.canopy_clock;
+        let easing = clock != built
+            && self.changing.iter().any(|(&slot, &t0)| {
+                let r = &self.records[slot as usize];
+                r.bits & BIT_LEAVING != 0 && has_discs(r) && t0 + fade > built
+            });
+        if !self.planes.canopy_stale && !easing {
             return Ok(self.planes.canopy_out());
         }
+        self.planes.canopy_clock = clock;
         let cols = self.dims.0 * self.dims.2;
         let (bw, bh, _) = self.brick_grid;
         let slots = self.slots;
@@ -384,7 +409,9 @@ impl LifeFeed {
             bh,
             dirty_on: u32::from(dirty.is_some()),
             cells: self.cell_cap.min(u64::from(u32::MAX)) as u32,
-            _pad: [0; 3],
+            clock,
+            fade,
+            _pad: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
         let scan = ScanParams {
@@ -477,7 +504,10 @@ impl LifeFeed {
             bh: self.brick_grid.1,
             dirty_on: 0,
             cells: self.cell_cap.min(u64::from(u32::MAX)) as u32,
-            _pad: [0; 3],
+            // The plane's own: the bytes divide by the shade the plane counted.
+            clock: pl.canopy_clock,
+            fade: self.timing.fade_s.max(0.0),
+            _pad: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
@@ -534,7 +564,7 @@ impl LifeFeed {
     }
 
     /// `life_colour.wgsl`'s parameters at clock `now`.
-    fn colour_params(&self, now: f32, gain: f32, gains: &[f32]) -> ColourParams {
+    pub(super) fn colour_params(&self, now: f32, gain: f32, gains: &[f32]) -> ColourParams {
         let c = &self.colours;
         let g = self.planes.glow_grid;
         let mut all = [1.0f32; 20];
@@ -740,10 +770,12 @@ impl LifeFeed {
                 (0, &self.params),
                 (1, &self.instances),
                 (3, &self.lib),
+                (4, &self.offsets),
                 (12, &pl.emit_params),
                 (13, &job_buf),
                 (15, &pl.table),
                 (16, &pl.side),
+                (19, &self.colours.rows_buf),
             ],
         );
         let host = bind(

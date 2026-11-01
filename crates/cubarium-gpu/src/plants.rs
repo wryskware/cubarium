@@ -135,6 +135,11 @@ pub struct PlantMotion {
     /// Seconds one voxel takes to grow in from nothing, or shrink out.
     pub grow_s: f32,
     pub breeze: Breeze,
+    /// **RF-LIFE's `FEED_LIFE`** (plan §2.4): the render core's walk passes every plant cell,
+    /// wet or dry, and its plant pass draws the GPU expansion's cells
+    /// (`life_feed::LifeDraw`, handed over by `RenderCore::set_life_draw`) instead of this
+    /// renderer's plant list, with their colours from the colour table. Off: today's path.
+    pub feed_life: bool,
 }
 
 impl Default for PlantMotion {
@@ -143,6 +148,7 @@ impl Default for PlantMotion {
             supersample: 2,
             grow_s: 0.35,
             breeze: Breeze::default(),
+            feed_life: false,
         }
     }
 }

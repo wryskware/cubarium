@@ -61,8 +61,8 @@ fn main() -> Result<()> {
         let dir = std::path::PathBuf::from(args.next().context("out dir")?);
         let bits = args.next().context("spec bits")?;
         let wrap = args.next().as_deref() == Some("wrap");
-        let mut spec = [false; 12];
-        for (i, c) in bits.chars().enumerate().take(12) {
+        let mut spec = [false; 13];
+        for (i, c) in bits.chars().enumerate().take(13) {
             spec[i] = c == '1';
         }
         std::fs::create_dir_all(&dir)?;
@@ -84,8 +84,8 @@ fn main() -> Result<()> {
         anyhow::ensure!(how != core_modules::CoreModule::Wgsl, "wgsl: use --core");
         let bits = args.next().context("spec bits")?;
         let wrap = args.next().as_deref() == Some("wrap");
-        let mut spec = [false; 12];
-        for (i, c) in bits.chars().enumerate().take(12) {
+        let mut spec = [false; 13];
+        for (i, c) in bits.chars().enumerate().take(13) {
             spec[i] = c == '1';
         }
         let source = core_modules::probe_source(&source)?;
@@ -104,8 +104,8 @@ fn main() -> Result<()> {
         args.next();
         let dir = args.next().context("dump dir")?;
         let bits = args.next().context("spec bits")?;
-        let mut spec = Specialization([false; 12]);
-        for (i, c) in bits.chars().enumerate().take(12) {
+        let mut spec = Specialization([false; 13]);
+        for (i, c) in bits.chars().enumerate().take(13) {
             spec.0[i] = c == '1';
         }
         std::fs::create_dir_all(&dir)?;
@@ -125,8 +125,8 @@ fn main() -> Result<()> {
         .into_iter()
         .find(|s| s.name() == format!("{which}.frag") || s.name() == which)
         .ok_or_else(|| anyhow!("no shader {which}"))?;
-    let mut spec = Specialization([false; 12]);
-    for (i, c) in bits.chars().enumerate().take(12) {
+    let mut spec = Specialization([false; 13]);
+    for (i, c) in bits.chars().enumerate().take(13) {
         spec.0[i] = c == '1';
     }
     std::fs::create_dir_all(&out)?;
@@ -235,8 +235,8 @@ fn inline(keep: &str, output: &str, bits: &str, which: &str) -> Result<()> {
         .into_iter()
         .find(|s| s.name() == format!("{which}.frag") || s.name() == which)
         .ok_or_else(|| anyhow!("no shader {which}"))?;
-    let mut spec = Specialization([false; 12]);
-    for (i, c) in bits.chars().enumerate().take(12) {
+    let mut spec = Specialization([false; 13]);
+    for (i, c) in bits.chars().enumerate().take(13) {
         spec.0[i] = c == '1';
     }
     let source = shader.runtime_source();

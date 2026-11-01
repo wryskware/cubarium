@@ -54,8 +54,8 @@ fn main() -> Result<()> {
     let how = CoreModule::parse(&args.next().context("module setting")?)?;
     let bits = args.next().context("spec bits")?;
     let wrap = args.next().as_deref() == Some("wrap");
-    let mut spec = [false; 12];
-    for (i, c) in bits.chars().enumerate().take(12) {
+    let mut spec = [false; 13];
+    for (i, c) in bits.chars().enumerate().take(13) {
         spec[i] = c == '1';
     }
     cubarium_gpu::wgpu_backend::allow_ray_queries(true);
