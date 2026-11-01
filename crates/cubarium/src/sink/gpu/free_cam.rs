@@ -1003,6 +1003,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// the classes.
     /// The core's bricks under the uploaded 8³ bricks are rebuilt before the core draws.
     /// The walk's raster is left as it was. [`Self::free_poll`] hands the frame back.
+    /// The free camera's core, made for the renderer's current content. Pipelines compiled
+    /// ahead (`warm`, RCG-WARM) when there are some for this world; otherwise compiled here.
+    /// Its bricks are built whole, after the uploads in queue order.
+    fn make_core(&mut self) -> Result<()> {
+        let mut core = match warm::core_for(&self.renderer) {
+            warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
+            _ => RenderCore::new(&self.gpu, &self.renderer)?,
+        };
+        core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
+        // RF-SWITCH 3: the plants the GPU world last expanded, from its first frame.
+        if let Some(f) = self.feed_world.as_ref() {
+            core.set_life_draw(f.life_draw());
+        }
+        self.core = Some((core, Some(self.renderer.content_version())));
+        Ok(())
+    }
+
     pub fn free_submit<M>(
         &mut self,
         flight: &mut FreeFlight<M>,
@@ -1048,7 +1065,30 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // stages the next version's meshes and classes (never shown) while its texels wait in
         // the renderer, held; the frame that carries the texels up flips the staged meshes and
         // classes too, so a frame draws texels, classes, slice caps and meshes of one version.
-        let core_meshes = split && self.core_has_meshes();
+        let mesh_look = matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. });
+        // RF-SWITCH 4a: under the render feed the core's meshes come from the pack alone (the
+        // encoder's classes; the packer's texels are never read): the core is made here, its
+        // first meshes owed whole from the pack and built from them, frames withheld until.
+        let feeds = split && self.feeds();
+        if feeds && mesh_look && self.core.is_none() && !first {
+            self.make_core()?;
+            flight.bricks_at = Some(self.renderer.content_version());
+            flight.bricks_owed = false;
+            if let Some(s) = self.split.as_mut() {
+                s.meshes.drop_for_whole();
+                s.ask_owed();
+            }
+        }
+        let mut first_built = false;
+        if feeds && mesh_look && !self.core_has_meshes() && self.core.is_some() {
+            if let Some(w) = self.take_mesh_batch(false).and_then(|b| b.whole)
+                && let Some((core, _)) = self.core.as_mut()
+            {
+                core.build_meshes_from(&self.gpu, &self.renderer, *w)?;
+                first_built = true;
+            }
+        }
+        let core_meshes = split && self.pack_meshes();
         let mut staged = cubarium_gpu::wgpu_backend::render_core::MeshInstalled::default();
         if core_meshes && self.split.as_ref().is_some_and(|s| s.meshes.owed) {
             // Whole meshes are coming: what was staged is superseded.
@@ -1060,7 +1100,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             let budget = self.install_budget();
             if let Some(b) = self.take_mesh_batch(false).filter(|b| !b.is_empty() || staging)
                 && let Some((core, _)) = self.core.as_mut()
-                && let Some(r) = core.install_meshes(&self.gpu, &self.packer.delta.master, b.into_work(budget))?
+                && let Some(r) = core.install_meshes(&self.gpu, if feeds { &[] } else { &self.packer.delta.master }, b.into_work(budget))?
             {
                 staged = r;
                 if r.no_room
@@ -1161,10 +1201,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // texels still wait (a whole volume going up in slices, or a pack not yet carried) the
         // GPU volume shows an older one. No first meshes, nor a frame of them, until the two
         // match; the uploads above go on meanwhile.
+        // RF-SWITCH 4a: under the render feed no frame until the pack's whole meshes are in, nor
+        // one where they were built ahead of their version's lists.
         let first_meshes_ahead = split
-            && matches!(look.primary, cubarium_gpu::wgpu_backend::render_core::Primary::Mesh { .. })
-            && !self.core_has_meshes()
-            && self.renderer.waiting_carried().is_some();
+            && mesh_look
+            && if feeds {
+                !self.core_has_meshes() || (first_built && !texels_in)
+            } else {
+                !self.core_has_meshes() && self.renderer.waiting_carried().is_some()
+            };
         if behind || fresh || first_meshes_ahead {
             // No frame of mixed versions, nor of an incomplete volume: the last one stays.
             out.withheld = true;
@@ -1189,19 +1234,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let shape = if out.uploaded { self.packer.take_core_shape() } else { super::super::prepared::CoreShape::Nothing };
         match &mut self.core {
             None => {
-                // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
-                // world; otherwise compiled here. Its bricks are built whole, after the
-                // uploads in queue order.
-                let mut core = match warm::core_for(&self.renderer) {
-                    warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
-                    _ => RenderCore::new(&self.gpu, &self.renderer)?,
-                };
-                core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
-                // RF-SWITCH 3: the plants the GPU world last expanded, from its first frame.
-                if let Some(f) = self.feed_world.as_ref() {
-                    core.set_life_draw(f.life_draw());
-                }
-                self.core = Some((core, version));
+                self.make_core()?;
                 flight.bricks_at = version;
                 // Its bricks are built whole: nothing owed from a frame withheld before it.
                 flight.bricks_owed = false;
@@ -1283,7 +1316,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // back and wait); RTX-APP's hardware sun handed in once compiled. As the sink's
         // render_core.
         out.mesh_all = core.mesh_all_stale();
-        let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look);
+        // RF-SWITCH 4a: under the render feed the core never meshes the packer's texels.
+        let cells: &[cubarium_gpu::voxel::VoxelTexel] = if feeds { &[] } else { &self.packer.delta.master };
+        let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, cells, look);
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)

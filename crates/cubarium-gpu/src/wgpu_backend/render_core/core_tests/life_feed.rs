@@ -328,7 +328,7 @@ fn the_cull_drops_only_cells_wholly_off_screen_and_the_picture_keeps_every_plant
     let laps = [[0.0f32, 0.0, 0.0], [W as f32, 0.0, 0.0], [-(W as f32), 0.0, 0.0]];
     let mut cull = LifeCull::new(&rig.gpu);
     let mut encoder = rig.gpu.encoder("cull test");
-    let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0).unwrap().expect("culled");
+    let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0, &[]).unwrap().expect("culled");
     rig.gpu.queue.submit([encoder.finish()]);
     let list = read_words(&rig.gpu, &culled.list, culled.list.size()).unwrap();
     let args = read_words(&rig.gpu, &culled.args, culled.args.size()).unwrap();
@@ -386,6 +386,52 @@ fn the_cull_drops_only_cells_wholly_off_screen_and_the_picture_keeps_every_plant
     assert!(plants > 50, "the plants show ({plants} px)");
     assert!(shots[0].surface == shots[1].surface, "the cull changes no pixel's surface");
     assert!(shots[0].rgba == shots[1].rgba, "the cull changes no colour");
+}
+
+/// RF-SWITCH 4a: **a plant the fine pass draws is drawn once.** The cull given the slots the
+/// fine pass stands in for (a fine bloomcrown's) lists none of their cells on any lap, and
+/// every other cell exactly as without them.
+#[test]
+fn the_cull_lists_no_cell_of_a_slot_the_fine_pass_draws() {
+    use crate::wgpu_backend::life_feed::{LifeCull, read_words};
+    let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }), ..params() };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let tree = lib.push(&shape(3), 3, None).unwrap();
+    let stands: Vec<_> = (0..4u32).map(|i| instance(i, tree, (4 + 6 * i, 2, D / 2))).collect();
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.set_timing(LifeTiming::default());
+    feed.upsert(&stands);
+    let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 1.0, rain: [0.0; 3] };
+    let mut encoder = rig.gpu.encoder("hidden cull test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let draw = feed.record_draw(&rig.gpu, &mut encoder, 30.0, &wind, &[1.0; 20]).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let out = feed.read(&rig.gpu).unwrap();
+    // Far enough out that every cell is on screen.
+    let view = CoreCamera::perspective([W as f32 / 2.0, 3.0, D as f32 / 2.0], 20.0, 25.0, 40.0, 80.0).view(PIC);
+    let laps = [[0.0f32, 0.0, 0.0]];
+    let mut cull = LifeCull::new(&rig.gpu);
+    let mut listed = |hidden: &[u32]| -> Vec<u32> {
+        let mut encoder = rig.gpu.encoder("hidden cull test");
+        let culled = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, &laps, 0.0, hidden).unwrap().expect("culled");
+        rig.gpu.queue.submit([encoder.finish()]);
+        let list = read_words(&rig.gpu, &culled.list, culled.list.size()).unwrap();
+        let args = read_words(&rig.gpu, &culled.args, culled.args.size()).unwrap();
+        let first = list[0] as usize;
+        list[first..first + args[1] as usize].to_vec()
+    };
+    let slot_of = |i: u32| out.cells[i as usize][1] & 0x7FFFF;
+    let all = listed(&[]);
+    assert_eq!(all.len(), out.cells.len(), "fixture: every cell on screen");
+    for hidden in [vec![1u32], vec![0, 3], vec![0, 1, 2, 3]] {
+        let got = listed(&hidden);
+        let want: Vec<u32> = all.iter().copied().filter(|&i| !hidden.contains(&slot_of(i))).collect();
+        assert!(want.len() < all.len(), "fixture: the hidden slots have cells");
+        assert_eq!(got, want, "hidden {hidden:?}: exactly the other slots' cells");
+    }
+    rig.no_errors();
 }
 
 /// GPU time (ms, by timestamps around the commands; wall time where the device has none

@@ -6,7 +6,7 @@ use cubarium::sink::gpu::voxel::hosted::free_cam;
 use cubarium::sink::gpu::voxel::{OffscreenOptions, SkyBake, VoxelGpuSink};
 use cubarium::voxel::project::Projection;
 use cubarium::voxel::{Lighting, VoxelConfig};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, SunPath};
+use cubarium_gpu::wgpu_backend::render_core::CoreCamera;
 use cubarium_voxel::{Command, Config, Material, World};
 
 fn main() -> Result<()> {
@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     let size = (160, 90);
     let cam = CoreCamera::perspective([8.0, 3.0, 4.0], 20.0, 35.0, free_cam::FOV_Y_DEG, 20.0);
     let look = free_cam::app_look();
-    ensure!(look.sun == SunPath::Hardware, "the probe must request the hardware sun");
+    ensure!(look.sun.hardware(), "the probe must request the hardware sun");
     sink.free_frame(&cam.view(size), look, size, true)?;
     let fallback_threads = std::fs::read_dir("/proc/self/task")?
         .filter_map(Result::ok)

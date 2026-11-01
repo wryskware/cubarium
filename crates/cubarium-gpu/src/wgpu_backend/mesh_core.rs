@@ -197,12 +197,15 @@ pub struct Remesh {
 #[derive(Clone)]
 pub struct MeshPrep {
     solid: Solid,
+    /// RF-SWITCH 4a: the chunk meshes carry their classes ([`ChunkMesh::classes`]): classes
+    /// given ([`Self::from_classes`]), which no receiver can work out from texels.
+    carry: bool,
 }
 
 impl MeshPrep {
     /// Classes of `cells` (texture order, one texel a cell) of a `dims` world.
     pub fn new(dims: [u32; 3], wrap_z: bool, cells: &[[u8; 4]]) -> MeshPrep {
-        MeshPrep { solid: Solid::from_cells(dims, cells).with_wrap_z(wrap_z) }
+        MeshPrep { solid: Solid::from_cells(dims, cells).with_wrap_z(wrap_z), carry: false }
     }
 
     /// RENDER-FEED: classes given directly (texture order, one a cell: the encoder's, from
@@ -210,21 +213,31 @@ impl MeshPrep {
     pub fn from_classes(dims: [u32; 3], wrap_z: bool, classes: Vec<u8>) -> MeshPrep {
         let mut solid = Solid::new(dims).with_wrap_z(wrap_z);
         solid.set_all(classes);
-        MeshPrep { solid }
+        MeshPrep { solid, carry: true }
     }
 
     /// RENDER-FEED: every class given afresh, and the chunks whose meshes that changes
     /// meshed (as [`Self::reload_all`]).
     pub fn set_all_classes(&mut self, classes: Vec<u8>) -> Vec<([u32; 3], ChunkMesh)> {
         let chunks = self.solid.set_all(classes);
-        self.mesh_chunks(&chunks)
+        self.carried(self.mesh_chunks(&chunks))
     }
 
     /// RENDER-FEED: the classes of `cells` (texture-order indices) set to `class` of each,
     /// and the chunks whose meshes that changes meshed (as [`Self::update`]).
     pub fn update_cells(&mut self, cells: &[u32], class: impl Fn(u32) -> u8) -> Vec<([u32; 3], ChunkMesh)> {
         let chunks = self.solid.set_cells(cells, class);
-        self.mesh_chunks(&chunks)
+        self.carried(self.mesh_chunks(&chunks))
+    }
+
+    /// RF-SWITCH 4a: each mesh with its chunk's classes, when they are given ones.
+    fn carried(&self, mut meshes: Vec<([u32; 3], ChunkMesh)>) -> Vec<([u32; 3], ChunkMesh)> {
+        if self.carry {
+            for (c, m) in &mut meshes {
+                m.classes = Some(self.solid.chunk_classes(*c));
+            }
+        }
+        meshes
     }
 
     /// The classes held.
@@ -1627,6 +1640,32 @@ impl MeshCore {
         pipes: MeshPipelines,
         cells: Option<&[[u8; 4]]>,
     ) -> Result<Self> {
+        Self::build(gpu, renderer, bricks, sky_cut, pipes, cells, None)
+    }
+
+    /// RF-SWITCH 4a: [`Self::with_pipelines`] from whole meshes made off the presenter (the
+    /// render feed's pack, [`MeshPrep::whole`]): their classes and meshes taken as they are,
+    /// nothing read back or meshed here.
+    pub fn with_whole(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &SkyCut,
+        pipes: MeshPipelines,
+        whole: WholeMeshes,
+    ) -> Result<Self> {
+        Self::build(gpu, renderer, bricks, sky_cut, pipes, None, Some(whole))
+    }
+
+    fn build(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &SkyCut,
+        pipes: MeshPipelines,
+        cells: Option<&[[u8; 4]]>,
+        whole: Option<WholeMeshes>,
+    ) -> Result<Self> {
         let started = Instant::now();
         let p = renderer.params();
         ensure!(p.lit, "the mesh path draws the lit tier, as the core");
@@ -1636,7 +1675,34 @@ impl MeshCore {
         let world = [p.width, p.height, p.depth];
         ensure!(p.width < 4096 && p.height <= 512 && p.depth < 2048, "cells pack in 12/9/11 bits");
         ensure_torus_fits(&p)?;
-        let solid = match cells {
+        let (solid, meshes) = match whole {
+            Some(w) => {
+                ensure!(w.classes.dims() == world && w.classes.wrap_z() == p.wrap_z, "whole meshes of another world");
+                (w.classes, Some(w.meshes))
+            }
+            None => (Self::classes_of(gpu, renderer, world, cells)?.with_wrap_z(p.wrap_z), None),
+        };
+        let mut core = Self::from_solid(gpu, renderer, bricks, sky_cut, pipes, solid)?;
+        match meshes {
+            None => core.repack(gpu)?,
+            Some(given) => {
+                let mut all: Vec<ChunkMesh> = (0..core.slots.len()).map(|_| ChunkMesh::default()).collect();
+                for (c, m) in given {
+                    let i = core.chunk_index(c);
+                    all[i] = m;
+                }
+                core.repack_with(gpu, all)?;
+            }
+        }
+        core.build_ms = ms(started);
+        gpu.check_alive()?;
+        Ok(core)
+    }
+
+    /// The classes of `cells`, or of the volume read back.
+    fn classes_of(gpu: &Gpu, renderer: &VoxelRenderer, world: [u32; 3], cells: Option<&[[u8; 4]]>) -> Result<Solid> {
+        let p = renderer.params();
+        Ok(match cells {
             Some(cells) => {
                 ensure!(cells.len() == (p.width * p.height * p.depth) as usize, "one texel a cell");
                 Solid::from_cells(world, cells)
@@ -1646,8 +1712,20 @@ impl MeshCore {
                 Solid::from_volume(world, &bytes, row)
             }
         }
-        .with_wrap_z(p.wrap_z);
+        .with_wrap_z(p.wrap_z))
+    }
 
+    /// A mesh core of `solid`'s classes, its pool not laid out yet.
+    fn from_solid(
+        gpu: &Gpu,
+        renderer: &VoxelRenderer,
+        bricks: (&wgpu::TextureView, &wgpu::TextureView),
+        sky_cut: &SkyCut,
+        pipes: MeshPipelines,
+        solid: Solid,
+    ) -> Result<Self> {
+        let p = renderer.params();
+        let world = [p.width, p.height, p.depth];
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let (raster_cam, raster_group, laps_group, glyph_group, quad_index) = pipes.draw_buffers(gpu);
@@ -1716,7 +1794,7 @@ impl MeshCore {
         });
         let chunks = solid.chunk_dims();
         let n = (chunks[0] * chunks[1] * chunks[2]) as usize;
-        let mut core = Self {
+        let core = Self {
             cull: cull::Cull::default(),
             last_cull_ms: 0.0,
             world,
@@ -1772,9 +1850,6 @@ impl MeshCore {
             #[cfg(feature = "rtx")]
             rt_shade: None,
         };
-        core.repack(gpu)?;
-        core.build_ms = ms(started);
-        gpu.check_alive()?;
         Ok(core)
     }
 
@@ -1942,12 +2017,26 @@ impl MeshCore {
     }
 
     /// RB-UNTANGLE-4: stage chunk meshes on top of what is staged (the newest per chunk shows).
+    /// RF-SWITCH 4a: a mesh carrying its chunk's classes stages them too (taken in at the
+    /// flip, after any classes staged before).
     pub fn stage_meshes(&mut self, meshes: Vec<([u32; 3], ChunkMesh)>) {
         if meshes.is_empty() {
             return;
         }
-        let q: Vec<_> = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).collect();
-        self.pending.get_or_insert_with(Pending::default).queue.extend(q);
+        let mut q = Vec::with_capacity(meshes.len());
+        let mut classes = Vec::new();
+        for (c, mut m) in meshes {
+            if let Some(cls) = m.classes.take() {
+                classes.push((Solid::chunk_box(c), cls));
+            }
+            q.push((self.chunk_index(c), m));
+        }
+        let pending = self.pending.get_or_insert_with(Pending::default);
+        match &mut pending.whole {
+            Some(w) => classes.iter().for_each(|(b, cls)| w.classes.put_box(*b, cls)),
+            None => pending.classes.extend(classes),
+        }
+        pending.queue.extend(q);
     }
 
     /// RB-UNTANGLE-4: stage the classes `cells` give `boxes` (origin, extent), taken in at the
@@ -2494,6 +2583,7 @@ impl MeshCore {
                     glyphs: s.glyphs as usize,
                     glyph_cells: g.clone(),
                     stop_cells: st.clone(),
+                    classes: None,
                 }
             })
             .collect())

@@ -513,7 +513,9 @@ pub struct Encoded {
     pub shapes: Vec<ShapeDef>,
     /// New colour rows: `(ModelKey index, row)`.
     pub rows: Vec<(u32, StyleKey)>,
-    /// The figures' poses this version (§3, unchanged), and the models they draw with.
+    /// The figures' poses this version (§3, unchanged), and the models they draw with
+    /// (RF-SWITCH 4a: the presenter puts the cells it lacks and draws the track with them,
+    /// independent of the packer).
     pub figures: Vec<Spec>,
     pub figure_models: Option<FigureModels>,
     /// The glow the instances do not carry, as of this version (`None`: unlit).
@@ -989,6 +991,10 @@ impl Encoder {
         self.rows_sent.fill(0);
         self.rows_done.clear();
         self.sent_shapes = 0;
+        // The receiver's model pass starts again: every figure model cell is sent.
+        let rig = self.figure_models.rig_drawn();
+        self.figure_models = FigureModels::default();
+        self.figure_models.set_rig_drawn(rig);
         self.settle_all = true;
         self.field_img = FieldDelta::default();
     }

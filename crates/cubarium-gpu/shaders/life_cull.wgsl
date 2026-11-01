@@ -28,6 +28,11 @@ struct CullParams {
     margin: f32,
     clock: f32,
     grow: f32,
+    // RF-SWITCH 4a: how many slots `hidden` lists.
+    hiddenN: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 @group(0) @binding(0) var<uniform> cp: CullParams;
@@ -37,6 +42,8 @@ struct CullParams {
 @group(0) @binding(4) var<storage, read_write> counts: array<u32>;
 @group(0) @binding(5) var<storage, read_write> list: array<u32>;
 @group(0) @binding(6) var<storage, read_write> args: array<u32>;
+// RF-SWITCH 4a: the slots the fine pass draws instead (ascending): none of their cells drawn.
+@group(0) @binding(7) var<storage, read> hidden: array<u32>;
 
 var<workgroup> tmp: array<u32, 256>;
 var<workgroup> sums: array<atomic<u32>, 16>;
@@ -76,10 +83,24 @@ fn inView(lo: vec3<f32>, hi: vec3<f32>) -> bool {
     return allOut == 0u;
 }
 
+// Whether slot `plant` is one the fine pass draws (`hidden`, a binary search).
+fn hiddenSlot(plant: u32) -> bool {
+    var lo = 0u;
+    var hi = cp.hiddenN;
+    while (lo < hi) {
+        let mid = (lo + hi) / 2u;
+        let v = hidden[mid];
+        if (v == plant) { return true; }
+        if (v < plant) { lo = mid + 1u; } else { hi = mid; }
+    }
+    return false;
+}
+
 // Whether cell `c` can draw on lap `j`.
 fn seen(c: vec4<u32>, j: u32) -> bool {
     if (cullScale(c) <= 0.0) { return false; }
     let plant = c.y & 0x7FFFFu;
+    if (hiddenSlot(plant)) { return false; }
     if (plant >= cp.slotCap) { return true; }
     let tip = tips[plant];
     // A tip that is not finite (or absurd) is not bounded: drawn.

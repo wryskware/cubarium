@@ -399,7 +399,14 @@ pub(crate) fn build_plant_hw_shade(gpu: &Gpu, world_layout: &wgpu::BindGroupLayo
         let mut spec = spec;
         spec.0[10] = true;
         let constants = module_constants(&source, spec, wrap_z)?;
-        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let mut constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        // RF-SWITCH 4a: under FEED_LIFE the plants are in no stop geometry (they left the
+        // chunk meshes): the terrain in hardware, then the march over the plant bricks
+        // (`MeshSun::HardwarePlantMarch`'s rule).
+        if feed_life {
+            constants.retain(|(k, _)| *k != "MR_SUN");
+            constants.push(("MR_SUN", 3.0));
+        }
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("core plants (hardware sun)"),
             source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
@@ -1509,7 +1516,9 @@ impl Life {
                         .iter()
                         .map(|&(lap, lap_z)| [lap as f32 * wf, 0.0, if wrap_z { lap_z as f32 * df } else { 0.0 }])
                         .collect();
-                    culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach).ok().flatten();
+                    // RF-SWITCH 4a: a plant the fine pass draws is drawn once, by it.
+                    let hidden = self.fine.as_ref().map_or(&[][..], |f| &f.hidden_plants[..]);
+                    culled = cull.record(gpu, encoder, &ld, view.view_proj, &offsets, self.cord_reach, hidden).ok().flatten();
                 }
                 let list = cull.list().clone();
                 self.feed_groups(gpu, &ld, &list).map(|g| (g, ld))

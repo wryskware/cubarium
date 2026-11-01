@@ -39,6 +39,8 @@ struct CullParams {
     margin: f32,
     clock: f32,
     grow: f32,
+    hidden_n: u32,
+    _pad: [u32; 3],
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -64,6 +66,9 @@ pub struct LifeCull {
     list: wgpu::Buffer,
     list_cap: u64,
     args: wgpu::Buffer,
+    /// RF-SWITCH 4a: the slots the fine pass draws instead, and the room for them.
+    hidden: wgpu::Buffer,
+    hidden_cap: u64,
 }
 
 impl LifeCull {
@@ -101,6 +106,8 @@ impl LifeCull {
             list: storage(gpu, "life cull list", (CULL_LAPS as u64 + 1) * 4, wgpu::BufferUsages::empty()),
             list_cap: 1,
             args: storage(gpu, "life cull draws", CULL_LAPS as u64 * 16, wgpu::BufferUsages::INDIRECT),
+            hidden: storage(gpu, "life cull hidden slots", 16, wgpu::BufferUsages::empty()),
+            hidden_cap: 4,
         }
     }
 
@@ -112,7 +119,9 @@ impl LifeCull {
     /// **The cull** of `draw`'s cells for a view whose clip transform is `view_proj` (the
     /// plant pass's `life.viewProj`, column-major), on the laps offset by `laps` (world voxels:
     /// `k.z W`, 0, and on a torus `k.w D`), drape cords reaching `reach` voxels. `None` with
-    /// no lap, or more than [`CULL_LAPS`]: draw every cell.
+    /// no lap, or more than [`CULL_LAPS`]: draw every cell. RF-SWITCH 4a: no cell of a slot in
+    /// `hidden` (ascending: the plants the fine pass draws instead) is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         gpu: &Gpu,
@@ -121,6 +130,7 @@ impl LifeCull {
         view_proj: [[f32; 4]; 4],
         laps: &[[f32; 3]],
         reach: f32,
+        hidden: &[u32],
     ) -> Result<Option<Culled>> {
         if laps.is_empty() || laps.len() > CULL_LAPS || !reach.is_finite() {
             return Ok(None);
@@ -154,11 +164,20 @@ impl LifeCull {
             margin: CULL_MARGIN,
             clock: draw.clock,
             grow: draw.grow_s,
+            hidden_n: hidden.len() as u32,
+            _pad: [0; 3],
         };
+        if hidden.len() as u64 > self.hidden_cap {
+            self.hidden_cap = (hidden.len() as u64).next_power_of_two();
+            self.hidden = storage(gpu, "life cull hidden slots", self.hidden_cap * 4, wgpu::BufferUsages::empty());
+        }
         let scan = ScanParams { n, blocks: n.div_ceil(SCAN_BLOCK), _pad: [0; 2] };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&params), &self.params);
         staging.put(bytemuck::bytes_of(&scan), &self.scan_params);
+        if !hidden.is_empty() {
+            staging.put(bytemuck::cast_slice(hidden), &self.hidden);
+        }
         staging.record(gpu, encoder)?;
         let entries = [
             (0, &self.params),
@@ -166,6 +185,7 @@ impl LifeCull {
             (2, &draw.slots),
             (3, &out.offsets),
             (4, &self.counts),
+            (7, &self.hidden),
         ];
         let count = bind(gpu, &self.count, "life cull count", &entries);
         let mut all = entries.to_vec();

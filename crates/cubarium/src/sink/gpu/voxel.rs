@@ -338,6 +338,10 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// composes the volume and owns the roof and sky planes; `None` for every other sink
     /// (the fixed renderer, the tools), which keep today's texel path.
     feed_world: Option<feed_world::FeedWorld>,
+    /// RF-SWITCH 4a: the figure models of the newest lists staged and how many of their
+    /// cells the renderer holds (a replacement renderer takes them all); `None` without
+    /// lists. The figure track draws with these, never the packer's.
+    feed_figures: Option<(crate::voxel::figure::FigureModels, usize)>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -536,6 +540,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             tufts: Default::default(),
             split: None,
             feed_world: None,
+            feed_figures: None,
         })
     }
 
@@ -561,8 +566,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.packer.glyphs = vec![0; p.glyph_bytes()];
         let used = appearance::atlas_len(p.s, p.rise);
         appearance::write_atlas(p.s, p.rise, &mut self.packer.glyphs[..used]);
-        let models = self.packer.figure_models.voxels();
-        next.put_figure_models(0, &models);
+        match &self.feed_figures {
+            Some((models, _)) => next.put_figure_models(0, &models.voxels()),
+            None => next.put_figure_models(0, &self.packer.figure_models.voxels()),
+        };
         if self.split.is_some() {
             // RB-UNTANGLE-2: a split sink's packer is the presenter's twin (no planes, stands,
             // animals or palette of its own: a one-cell world's). The new renderer takes the
@@ -1280,7 +1287,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             self.figure_tick = Some(tick);
         }
-        let (frame, figures) = track.frame(t, self.figure_highlight, &self.packer.figure_models);
+        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m);
+        let (frame, figures) = track.frame(t, self.figure_highlight, models);
         self.fine_seen.clear();
         if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
             let ids: rustc_hash::FxHashSet<u64> = self.packer.fine_animals.iter().map(|a| a.0).collect();
@@ -4791,7 +4799,7 @@ pub fn check(proj: Projection) -> Result<()> {
 /// on: off, the sun is marched even on a device opened with ray queries.
 pub(crate) fn sun_allowed(look: cubarium_gpu::wgpu_backend::render_core::CoreLook) -> cubarium_gpu::wgpu_backend::render_core::CoreLook {
     use cubarium_gpu::wgpu_backend::render_core::{CoreLook, SunPath};
-    if look.sun == SunPath::Hardware && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
+    if look.sun.hardware() && !cubarium_gpu::wgpu_backend::ray_queries_allowed() {
         CoreLook { sun: SunPath::March, ..look }
     } else {
         look
@@ -4816,7 +4824,7 @@ pub(crate) fn mesh_frame_inputs(
     // DIG-PATH (D5): queued, never waited on; the frame's submission orders the writes.
     let remesh = core.sync_meshes_queued(gpu, renderer, cells)?;
     #[cfg(feature = "rtx")]
-    if look.sun == cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware
+    if look.sun.hardware()
         && !core.hardware_sun_ready()
         && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines())
     {

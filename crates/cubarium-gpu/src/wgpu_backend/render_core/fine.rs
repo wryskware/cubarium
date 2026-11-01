@@ -213,6 +213,9 @@ pub(super) struct FineFrame {
     /// Posed bounds of layer A's SKIN faces and LIVE lattices.
     a_spheres: Vec<([f32; 3], f32)>,
     pub(super) plant_cells: Option<(wgpu::Buffer, u32)>,
+    /// RF-SWITCH 4a: the plant indices a fine instance stands in for, ascending (under
+    /// FEED_LIFE their slots: the plant pass's cull draws none of their cells).
+    pub(super) hidden_plants: Vec<u32>,
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
 }
@@ -895,7 +898,9 @@ impl FinePass {
         let quads = self.indexed.then(|| self.quads.clone());
         cpu.prepare_ms = prepare_at.elapsed().as_secs_f64() * 1e3;
         self.cpu = cpu;
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, live })
+        let mut hidden_plants: Vec<u32> = hidden_plants.into_iter().collect();
+        hidden_plants.sort_unstable();
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live })
     }
 }
 

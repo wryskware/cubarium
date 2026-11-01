@@ -1104,6 +1104,10 @@ struct Shared {
     /// Whether the world staged wraps in z (a torus): free camera only (Wrysk 2026-10-23,
     /// "square can be free only"), so the fixed view is never drawn for it ([`Hosted::free_only`]).
     torus: AtomicBool,
+    /// RF-SWITCH 4a: whether the world staged is a live world the GPU world composes (the
+    /// render feed): drawn through the core only, as a torus is. Written by the presenter
+    /// each pass; read by [`Hosted::free_only`] on the app's thread.
+    fed: AtomicBool,
     /// APP-LOCKED-ORTHO (Wrysk 2026-10-25: "the two render modes were the same for everything
     /// but the camera"): every world this renderer draws goes through the render core, as a
     /// torus does; the fixed view (the slab walk) is never drawn ([`Hosted::set_core_only`]).
@@ -1206,7 +1210,9 @@ impl Shared {
     fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool, ticket: Ticket) -> Result<u64> {
         // The fixed view's read-back ring, for a world that has one: not a torus, nor any world
         // of a renderer drawing through the render core only (made lazily if it is asked).
-        let ring = if sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) {
+        // RF-SWITCH 4a: nor a live world on the GPU world (the render feed): drawn through the
+        // core only, its plants the colour table's.
+        let ring = if sink.renderer.params().wrap_z || self.core_only.load(Ordering::SeqCst) || sink.feeds() {
             None
         } else {
             Some(ReadbackRing::new(&sink.gpu, sink.renderer.raster_size(), RING)?)
@@ -1349,6 +1355,7 @@ impl Shared {
             }
             Prep::Ready(mut p) => {
                 p.lists = lists.take();
+                side.feed_meshes(snap, &mut p, &ctx);
                 full = p.carried.full;
                 published = true;
                 // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
@@ -1625,7 +1632,11 @@ impl Shared {
         let torus = st.ready && st.sink.renderer.params().wrap_z;
         self.torus.store(torus, Ordering::SeqCst);
         // APP-LOCKED-ORTHO: so is every world of a renderer drawing through the core only.
-        let core_only = torus || (st.ready && self.core_only.load(Ordering::SeqCst));
+        // RF-SWITCH 4a: and every live world the GPU world composes (the render feed): the fixed
+        // view's plant list and style slots are the packer's, which the feed does not keep.
+        let fed = st.ready && st.sink.feeds();
+        self.fed.store(fed, Ordering::SeqCst);
+        let core_only = torus || fed || (st.ready && self.core_only.load(Ordering::SeqCst));
         if core_only
             && let Ok(mut c) = self.controls.lock()
             && c.free.is_none()
@@ -2424,6 +2435,7 @@ impl Hosted {
             quit: AtomicBool::new(false),
             unlit: AtomicBool::new(false),
             torus: AtomicBool::new(false),
+            fed: AtomicBool::new(false),
             core_only: AtomicBool::new(false),
             still_lighting: std::sync::atomic::AtomicU8::new(1),
             still_asked: AtomicU64::new(0),
@@ -2602,7 +2614,7 @@ impl Hosted {
     /// 2026-10-23 call). The app hides the fixed view's toggle while it is; `set_free(false)`
     /// does nothing then.
     pub fn free_only(&self) -> bool {
-        self.shared.torus.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
+        self.shared.torus.load(Ordering::SeqCst) || self.shared.fed.load(Ordering::SeqCst) || self.shared.core_only.load(Ordering::SeqCst)
     }
 
     /// **APP-LOCKED-ORTHO** (Wrysk 2026-10-25): draw every world through the render core, a
@@ -3149,7 +3161,7 @@ impl LiveHook {
     /// frame-clock `now`, and the encoder that goes on from them. The producers start again
     /// here: the field producer from `world`'s lanes, the copier's material records from its
     /// terrain.
-    fn whole_lists(&mut self, world: &World, flora: &Flora, fauna: &Fauna, packer: &super::Packer, now: f64) -> Result<(super::encode::Encoder, Box<super::encode::Encoded>)> {
+    fn whole_lists(&mut self, world: &World, flora: &Flora, fauna: &Fauna, packer: &super::Packer, now: f64) -> Result<(super::encode::Encoder, Box<super::encode::Encoded>, cubarium_gpu::wgpu_backend::mesh_core::MeshPrep)> {
         let view = world.view();
         let mut fields = super::feed::FieldDelta::default();
         self.feed.reset_from(&view, &mut fields);
@@ -3160,7 +3172,9 @@ impl LiveHook {
         encoder.set_vine_tiles(packer.vine_tiles);
         encoder.set_species_faces(packer.species.clone());
         let whole = encoder.whole(&view, flora.view(), fauna.view(), fields, now);
-        Ok((encoder, Box::new(whole)))
+        // RF-SWITCH 4a: the mesh classes of the same version, which the pack's meshes go on from.
+        let mesh = encoder.mesh_prep(&view, view.config.wrap().wrap_z);
+        Ok((encoder, Box::new(whole), mesh))
     }
 }
 
@@ -3194,9 +3208,9 @@ impl LoopHook for LiveHook {
                 // table (the GPU world composes marks with its slots).
                 let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
                 let lists = match self.whole_lists(world, flora, fauna, &sink.packer, now) {
-                    Ok((encoder, whole)) => {
+                    Ok((encoder, whole, mesh)) => {
                         sink.feed_styles(&whole);
-                        Some((encoder, whole))
+                        Some((encoder, whole, mesh))
                     }
                     Err(e) => {
                         eprintln!("cubarium: the render feed's encoder could not start: {e:#}");
@@ -3211,9 +3225,9 @@ impl LoopHook for LiveHook {
                 self.shared.publish_pick(&sink, &proj, solid);
                 // RB-UNTANGLE: from here on the pack thread owns the pack's state.
                 let mut side = sink.split_pack_side(0);
-                if let Some((encoder, whole)) = lists {
+                if let Some((encoder, whole, mesh)) = lists {
                     sink.stage_lists(whole);
-                    side.set_encoder(encoder, now);
+                    side.set_encoder(encoder, now, mesh);
                 }
                 let p = side.params();
                 if let Ok(mut pp) = self.shared.pick_proj.lock() {

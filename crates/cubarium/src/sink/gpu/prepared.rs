@@ -1073,8 +1073,11 @@ impl PackSide {
 
     /// RENDER-FEED: the encoder of this world from now on, which last encoded at frame-clock
     /// `now` (the install's whole lists, [`super::encode::Encoder::whole`]).
-    pub(super) fn set_encoder(&mut self, encoder: super::encode::Encoder, now: f64) {
+    /// RF-SWITCH 4a: `mesh`, the classes of the version it encoded last (the install's), are
+    /// the ones the pack's meshes go on from ([`Self::feed_meshes`]).
+    pub(super) fn set_encoder(&mut self, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) {
         self.encoder = Some(Box::new(encoder));
+        self.mesh = Some(mesh);
         self.held_lists = None;
         self.feed_now = now;
     }
@@ -1090,6 +1093,28 @@ impl PackSide {
             lists.absorb(*older);
         }
         Some(lists)
+    }
+
+    /// RF-SWITCH 4a (plan §1.2, §2.4): **packet `p`'s meshes from the encoder's classes**
+    /// (material and mark words; plants are in none, so a growing plant remeshes nothing):
+    /// the chunks its lists reclassed, each mesh carrying its chunk's classes, or the whole
+    /// world's when the presenter asked (`ctx`). The classes start at the first version the
+    /// encoder encoded (no meshes then: the presenter asks for whole ones). Nothing without
+    /// an encoder or lists.
+    pub(super) fn feed_meshes(&mut self, snap: &mut PackSnapshot, p: &mut Prepared, ctx: &PrepCtx) {
+        let (Some(enc), Some(lists)) = (self.encoder.as_deref(), p.lists.as_deref()) else { return };
+        let (view, _, _) = snap.scene_views();
+        match self.mesh.as_mut() {
+            None => self.mesh = Some(enc.mesh_prep(&view, self.params.wrap_z)),
+            Some(m) => p.meshes = enc.update_mesh(m, &view, lists),
+        }
+        if ctx.whole_asked > self.whole_done
+            && let Some(m) = &self.mesh
+        {
+            self.whole_done = ctx.whole_asked;
+            p.whole = Some(Box::new(m.whole()));
+            p.meshes.clear();
+        }
     }
 
     /// RENDER-FEED: the frame clock the encoder last encoded at.
@@ -1157,7 +1182,8 @@ impl PackSide {
         // pack moves the texels (they are the last packet's, the presenter's front). Built
         // later, a full first pack (a dig the terrain patch could not take) found no change to
         // mesh and owed whole meshes instead: no mesh came from the pack thread.
-        if self.mesh.is_none() && self.packer.delta.master.len() == w as usize * h as usize * d as usize {
+        // RF-SWITCH 4a: with an encoder the classes are its own ([`Self::feed_meshes`]).
+        if self.mesh.is_none() && self.encoder.is_none() && self.packer.delta.master.len() == w as usize * h as usize * d as usize {
             let cells: &[[u8; 4]] = bytemuck::cast_slice(&self.packer.delta.master);
             self.mesh = Some(MeshPrep::new([w, h, d], p.wrap_z, cells));
         }
@@ -1254,7 +1280,12 @@ impl PackSide {
         // meshed here.
         let full = packer.delta.last_full;
         let cells: &[[u8; 4]] = bytemuck::cast_slice(&packer.delta.master);
-        let (shape, mut meshes) = if full {
+        let fed = self.encoder.is_some();
+        let (shape, mut meshes) = if fed {
+            // RF-SWITCH 4a: meshes come from the encoder's classes ([`Self::feed_meshes`]).
+            let _ = std::mem::take(&mut packer.delta.shape);
+            (CoreShape::Nothing, Vec::new())
+        } else if full {
             match self.mesh.as_mut() {
                 // RB-UNTANGLE-3: a full pack's classes are compared with the last ones: only
                 // the chunks whose meshes moved are meshed (none for water or colour), their
@@ -1287,7 +1318,8 @@ impl PackSide {
         // meshes the world, whenever it asks (it dropped meshes). They supersede this pack's
         // chunk meshes.
         let mut whole = None;
-        if ctx.whole_asked > self.whole_done
+        if !fed
+            && ctx.whole_asked > self.whole_done
             && let Some(mesh) = &self.mesh
         {
             self.whole_done = ctx.whole_asked;
@@ -1521,6 +1553,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         split.lists_staged += 1;
         #[cfg(test)]
         split.feed_image.apply(&lists);
+        // RF-SWITCH 4a (plan §3): the figures ride the lists: the model cells the renderer
+        // lacks, then this version's poses on the track (`FigureTrack` unchanged).
+        let mut lists = lists;
+        if let Some(track) = self.figure_track.as_mut()
+            && let Some(models) = lists.figure_models.take()
+        {
+            // A whole list is a new encoder's: its models start again from the first cell.
+            let held = if lists.whole { 0 } else { self.feed_figures.as_ref().map_or(0, |f| f.1) };
+            let cells = models.voxels();
+            if cells.len() > held && !self.renderer.put_figure_models(held, &cells[held..]) {
+                eprintln!("cubarium voxel: the model pass is full; new animal models are not drawn");
+            }
+            track.push(lists.tick, &lists.figures, self.clock_s);
+            self.figure_tick = None;
+            self.feed_figures = Some((models, cells.len().max(held)));
+        }
         if let Some(feed) = self.feed_world.as_mut()
             && let Err(e) = feed.stage(lists)
         {
@@ -1597,7 +1645,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 eprintln!("cubarium voxel: restoring the sky after founding: {e:#}");
             }
         }
-        if let Some(track) = self.figure_track.as_mut() {
+        // RF-SWITCH 4a: with lists, the figures are the encoder's ([`Self::stage_lists`]).
+        if p.lists.is_none()
+            && let Some(track) = self.figure_track.as_mut()
+        {
             if let Some((first, cells)) = p.figure_put.take()
                 && !self.renderer.put_figure_models(first, &cells)
             {
@@ -1706,7 +1757,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let light_pending = feed.light_pending;
         self.packer.put_feed(feed);
         self.packer.core_terrain.merge(std::mem::take(&mut p.core_terrain));
-        let core_meshes = self.core_has_meshes();
+        let core_meshes = self.pack_meshes();
         let split = self.split.get_or_insert_with(Split::default);
         split.light_pending = light_pending;
         split.adopted = p.seq;
@@ -1746,6 +1797,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Whether the free camera's core has meshes the pack's meshes bring up.
     pub(super) fn core_has_meshes(&self) -> bool {
         self.core.as_ref().is_some_and(|(c, _)| c.has_meshes())
+    }
+
+    /// RF-SWITCH 4a: whether the pack's meshes wait for the core: it has meshes, or (the
+    /// render feed) it exists and takes its first meshes whole from the pack.
+    pub(super) fn pack_meshes(&self) -> bool {
+        self.core_has_meshes() || (self.feeds() && self.core.is_some())
     }
 
     /// This frame's share of the meshes waiting ([`PendingMeshes::batch`]); `staging`: the
@@ -1817,7 +1874,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// RB-UNTANGLE-3 (Astra P1.2): whole meshes the pack made with no packet, as of the packet
     /// last adopted ([`Handover::take_whole`]).
     pub(super) fn put_whole(&mut self, w: Box<WholeMeshes>) {
-        let core_meshes = self.core_has_meshes();
+        let core_meshes = self.pack_meshes();
         if let Some(s) = self.split.as_mut() {
             s.meshes.merge(&CoreShape::Nothing, Some(w), Vec::new(), core_meshes);
             s.ask_owed();

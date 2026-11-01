@@ -1015,3 +1015,64 @@ fn a_dev_glyph_draws_the_stamps_cells() {
         }
     }
 }
+
+/// **A growing plant remeshes no terrain chunk** (RF-SWITCH 4a, plan §2.4): plants are in no
+/// mesh class (the classes come from material and mark words), so a version whose only
+/// changes are instances (stands growing) makes no chunk mesh; one with mark or
+/// material records meshes only chunks touching a reclassed cell. Every mesh carries its
+/// chunk's classes exactly as the encoder's classes hold them (what the presenter takes in
+/// with it).
+#[test]
+fn a_growing_plant_remeshes_no_terrain_chunk() {
+    use cubarium_gpu::wgpu_backend::mesh_core::mesher::CHUNK;
+    let c = config(Topology::Ring);
+    let mut r = Rig::new(&c);
+    for &(x, z, sp) in &[(5i64, 1u32, Species::Umbrellafrond), (14, 2, Species::Bloomcrown), (24, 4, Species::Springturf)] {
+        seed(&mut r.flora, &r.world, x, z, sp, 0.05);
+    }
+    r.fauna = Fauna::new(FaunaConfig::default());
+    let _ = r.next();
+    let view = r.world.view();
+    let mut prep = r.enc.mesh_prep(&view, false);
+    let (mut plant_only, mut grown) = (0, 0);
+    for t in 0..30u32 {
+        let before = prep.solid().clone();
+        r.step(4, 1.0);
+        let p = r.next();
+        let view = r.world.view();
+        let meshes = r.enc.update_mesh(&mut prep, &view, &p);
+        for (ch, m) in &meshes {
+            assert_eq!(m.classes.as_deref(), Some(&prep.solid().chunk_classes(*ch)[..]), "version {t}: chunk {ch:?} carries its classes");
+        }
+        if p.material.is_empty() && p.marks.cells.is_empty() {
+            assert!(meshes.is_empty(), "version {t}: instances alone ({} upserts) meshed {} chunks", p.upserts.len(), meshes.len());
+            plant_only += 1;
+            grown += usize::from(!p.upserts.is_empty());
+        }
+        // Every chunk meshed touches a cell whose class moved.
+        let moved: Vec<[u32; 3]> = {
+            let (w, h, d) = (c.width, c.height, c.depth);
+            let mut v = Vec::new();
+            for z in 0..d {
+                for y in 0..h {
+                    for x in 0..w {
+                        if before.class(x as i32, y as i32, z as i32) != prep.solid().class(x as i32, y as i32, z as i32) {
+                            v.push([x, y, z]);
+                        }
+                    }
+                }
+            }
+            v
+        };
+        for (ch, _) in &meshes {
+            let (lo, hi) = (ch.map(|v| (v * CHUNK) as i64 - 1), ch.map(|v| ((v + 1) * CHUNK) as i64));
+            let near = moved.iter().any(|m| (0..3).all(|k| {
+                let v = i64::from(m[k]);
+                // x round the ring.
+                if k == 0 { (lo[0]..=hi[0]).any(|x| x.rem_euclid(i64::from(c.width)) == v) } else { (lo[k]..=hi[k]).contains(&v) }
+            }));
+            assert!(near, "version {t}: chunk {ch:?} meshed with no reclassed cell near it");
+        }
+    }
+    assert!(plant_only > 0 && grown > 0, "fixture: versions whose only change was plants ({plant_only}, {grown} with upserts)");
+}

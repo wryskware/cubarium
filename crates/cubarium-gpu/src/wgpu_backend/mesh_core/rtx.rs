@@ -218,7 +218,8 @@ impl RtxPipelines {
             let plants = s.spawn(|| {
                 crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
             });
-            let sun = out.compile(gpu, &[MeshSun::Hardware]);
+            // RF-SWITCH 4a: the app's terrain-then-plant-march sun beside the full query.
+            let sun = out.compile(gpu, &[MeshSun::Hardware, MeshSun::HardwarePlantMarch]);
             (
                 sun,
                 water.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked"))),

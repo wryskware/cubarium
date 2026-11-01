@@ -196,6 +196,30 @@ pub enum SunPath {
     /// handed in ([`RenderCore::set_hardware_sun`], compiled ahead off the frame path); the
     /// march until then and everywhere else.
     Hardware,
+    /// RF-SWITCH 4a (render-feed plan §2.4): the terrain traced in hardware, then the march
+    /// over the bricks holding sun-stopping parts (`MeshSun::HardwarePlantMarch`): plants
+    /// leave the chunk meshes under the render feed, so their shadows come from the volume's
+    /// parts, not stop geometry. The app's ([`CoreLook::app`]); the march where
+    /// [`Self::Hardware`] would march.
+    HardwarePlantMarch,
+}
+
+impl SunPath {
+    /// Whether the sun is traced in hardware where the device can.
+    pub fn hardware(self) -> bool {
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch)
+    }
+
+    /// The mesh path's shade passes this sun draws with.
+    #[cfg(feature = "rtx")]
+    fn mesh_sun(self) -> super::mesh_core::rtx::MeshSun {
+        use super::mesh_core::rtx::MeshSun;
+        match self {
+            Self::March => MeshSun::March,
+            Self::Hardware => MeshSun::Hardware,
+            Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
+        }
+    }
 }
 
 /// RC-STREAM (2026-10-20): softer falling-water candidates, each keeping today's water
@@ -239,7 +263,7 @@ impl CoreLook {
     pub fn app() -> Self {
         Self {
             primary: MESH_4X,
-            sun: SunPath::Hardware,
+            sun: SunPath::HardwarePlantMarch,
             ..Self::default()
         }
     }
@@ -1591,6 +1615,25 @@ impl RenderCore {
 
     /// The meshes built (the first mesh frame: the volume read back and meshed), or brought
     /// up to what the volume holds since the bricks last changed.
+    /// RF-SWITCH 4a: **the first meshes from whole meshes made off the presenter** (the render
+    /// feed's pack; [`super::mesh_core::MeshCore::with_whole`]): nothing read back or meshed
+    /// here. A core that has meshes stages them instead ([`Self::install_meshes`]).
+    pub fn build_meshes_from(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, whole: super::mesh_core::WholeMeshes) -> Result<()> {
+        ensure!(self.mesh.is_none(), "the core has meshes: stage whole meshes instead");
+        let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
+        self.mesh = Some(super::mesh_core::MeshCore::with_whole(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), whole)?);
+        if self.counting {
+            self.mesh.as_mut().unwrap().set_counting(gpu, true);
+        }
+        self.set_sample_offer_mask(self.sample_offer);
+        #[cfg(feature = "rtx")]
+        {
+            self.hw.rtx = None;
+        }
+        self.mesh_stale = MeshStale::Fresh;
+        Ok(())
+    }
+
     fn bring_meshes_up(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) -> Result<()> {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
@@ -1811,9 +1854,9 @@ impl RenderCore {
     /// yet, the march (and the structures dropped).
     #[cfg(feature = "rtx")]
     fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
-        use super::mesh_core::rtx::{MeshRtx, MeshSun};
+        use super::mesh_core::rtx::MeshRtx;
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|_| sun == SunPath::Hardware && gpu.ray_queries());
+        let pipes = self.hw.pipes.as_ref().filter(|_| sun.hardware() && gpu.ray_queries());
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 MeshRtx::detach(mesh);
@@ -1831,7 +1874,7 @@ impl RenderCore {
         };
         self.hw.remember_build(built);
         if let Some(rtx) = &self.hw.rtx {
-            rtx.shade(mesh, MeshSun::Hardware);
+            rtx.shade(mesh, sun.mesh_sun());
         }
         self.hw.drawn = true;
         Ok(())
