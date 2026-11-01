@@ -113,8 +113,18 @@ fn emissive(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
         let slot = cells[i].y & 0x7FFFFu;
         on = emits(rowAt(view(), key)) || (prev != key && emits(startRow(view(), prev, fromOf(slot))));
     }
-    binCells[b].y = select(e.y & ~EMIT_BIT, e.y | EMIT_BIT, on);
+    // The texel's `a` (`life_feed::PLANT_ROLE_BASE` + the row's texture role): what a
+    // reader that never sees the colour rows (the sun march's and AO's `cordCell`, the
+    // mirror) takes the cell's role, and a plain colour, from.
+    let role = min(u32(max(rowAt(view(), keys[e.z]).wood.a, 0.0) + 0.5), PLANT_ROLES - 1u);
+    let y = select(e.y & ~EMIT_BIT, e.y | EMIT_BIT, on);
+    binCells[b].y = (y & ~0xFF0000u) | ((PLANT_ROLE_BASE + role) << 16u);
 }
+
+// `life_feed::PLANT_ROLE_BASE` and `PLANT_ROLES`: the mark style table's last slots, one per
+// texture role (`voxel::ROLE_*`).
+const PLANT_ROLES: u32 = 5u;
+const PLANT_ROLE_BASE: u32 = 251u;
 
 // `plants::cell_scale`: a cell's grow-in size at `t` (1 for a settled cell).
 fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {

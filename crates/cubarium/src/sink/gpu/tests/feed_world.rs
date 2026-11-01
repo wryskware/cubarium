@@ -68,10 +68,42 @@ pub(in super::super) fn assert_lanes(sink: &VoxelGpuSink<Offscreen>, image: &Fee
     assert_eq!(bad, 0, "{what}: {bad} mark words differ from the image");
 }
 
+/// **Picks name the stand of the slot under them** (RF-SWITCH 3): the GPU world's slot table
+/// holds each instance of the image with its stand and nothing for a slot the image does
+/// not hold.
+fn assert_slots(sink: &VoxelGpuSink<Offscreen>, image: &FeedImage, what: &str) {
+    let f = feed(sink);
+    for (&slot, r) in &image.instances {
+        assert_eq!(f.stand_of_slot(slot), Some(r.stand_id()), "{what}: slot {slot}");
+    }
+    let top = image.instances.keys().max().map_or(0, |m| m + 64);
+    for slot in (0..top).filter(|s| !image.instances.contains_key(s)) {
+        assert_eq!(f.stand_of_slot(slot), None, "{what}: slot {slot} holds no stand");
+    }
+}
+
+/// **The plant role slots carry their roles** (RF-SWITCH 3): what `cordCell` and the mirror
+/// read for a plant cell, whose `a` is `PLANT_ROLE_BASE` + its row's texture role.
+#[test]
+fn the_plant_role_slots_hold_their_roles() {
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 16, ..config(Topology::Ring) });
+    let Some(sink) = loaded(&mut r) else { return };
+    let (styles, curves, _) = feed(&sink).mark_styles();
+    use cubarium_gpu::wgpu_backend::life_feed::{PLANT_ROLE_BASE, PLANT_ROLES};
+    for role in 0..PLANT_ROLES {
+        let s = &styles[(PLANT_ROLE_BASE + role) as usize];
+        assert_eq!(s.wood[3], role as f32, "role {role}'s slot");
+        assert_eq!((s.crown[3], s.heart[3], s.emit), (0.0, 0.0, [0.0; 4]), "role {role}: no face slot, no emission");
+        assert_eq!(curves[(PLANT_ROLE_BASE + role) as usize], 0);
+    }
+    assert_slots(&sink, r.image(), "loaded");
+}
+
 /// **The composed volume holds the image's terrain, water and marks** (the compose's rule): a
 /// solid cell its material's texel with its water and (porous only) pore byte; every air cell
 /// its water in `g`; an air cell's mark over plants exactly its mark texel, any other mark its
-/// texel unless a plant (`a` 0) took the cell. Returns the cells with marks checked.
+/// texel (its plant byte the canopy's where the mark says so) unless a plant (`a` a role slot)
+/// took the cell. Returns the cells with marks checked.
 pub(in super::super) fn assert_volume(sink: &VoxelGpuSink<Offscreen>, image: &FeedImage, materials: &cubarium_voxel::material::Materials, what: &str) -> usize {
     let mats = super::feed_materials(materials);
     let got = feed(sink).world().read_volume(&sink.gpu, sink.renderer.volume_texture()).expect("read back");
@@ -86,11 +118,17 @@ pub(in super::super) fn assert_volume(sink: &VoxelGpuSink<Offscreen>, image: &Fe
         }
         assert_eq!(t.0[1], water, "{what}: air cell {i}'s water");
         if let Some(&w) = image.marks.get(&(i as u32)) {
-            let mark = VoxelTexel([air.r | ((w & 0x3F) as u8) << 2, water, (w >> 8) as u8, (w >> 16) as u8]);
+            let mut mark = VoxelTexel([air.r | ((w & 0x3F) as u8) << 2, water, (w >> 8) as u8, (w >> 16) as u8]);
+            // A part whose plant byte the canopy sets (bit 26) takes it from the canopy plane.
+            if w & (1 << 26) != 0 {
+                mark.0[2] = t.0[2];
+            }
             if w & (1 << 25) != 0 {
                 assert_eq!(*t, mark, "{what}: cell {i}'s mark over plants");
             } else {
-                assert!(*t == mark || t.0[3] == 0, "{what}: cell {i}'s mark {w:#x} is {:?}", t.0);
+                // Else a plant may take the cell: its `a` a role slot (RF-SWITCH 3).
+                let plant = u32::from(t.0[3]) >= cubarium_gpu::wgpu_backend::life_feed::PLANT_ROLE_BASE;
+                assert!(*t == mark || plant, "{what}: cell {i}'s mark {w:#x} is {:?}", t.0);
             }
             marked += 1;
         }
@@ -132,6 +170,7 @@ fn a_version_reaches_the_gpu_only_in_the_frame_that_carries_it() {
         assert_eq!(feed(&sink).applied - before, *together as u64, "version {t}: the flip applies every version it carried");
         assert!(!sink.feed_withholds());
         assert_lanes(&sink, r.image(), &format!("version {t}: flipped"));
+        assert_slots(&sink, r.image(), &format!("version {t}: flipped"));
         // The compose works off what the versions dirtied.
         while feed(&sink).owed_compose() {
             sink.feed_frame(false).expect("a frame");

@@ -1900,21 +1900,21 @@ impl Shared {
                 None => h,
             });
             // What you see is what you pick: the stand the packer stamped in the hit cell.
-            let plant = hit.filter(|h| h.kind == 2 && animal.is_none()).map(|h| h.cell);
+            let plant = hit.filter(|h| h.kind == 2 && animal.is_none());
             let mut ask = None;
-            let stand = match plant {
+            let stand = match plant.map(|h| (h.cell, h.plant_slot)) {
                 None => None,
-                // RB-UNTANGLE: the stands are the pack thread's; never waited for. Idle, it is
-                // asked here; busy, the question is left for it (RB-UNTANGLE-2: after the
-                // pick is published, so the answer always finds its pick).
-                Some(cell) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
+                // RF-SWITCH 3: a plant the GPU instances drew names its slot; the GPU world's
+                // slot table names its stand.
+                Some((_, Some(slot))) if st.sink.feeds() => st.sink.feed_stand(slot),
+                Some((cell, _)) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
                     Some(stand) => stand,
                     None => {
                         ask = Some(cell);
                         None
                     }
                 },
-                Some(cell) => st.sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
+                Some((cell, _)) => st.sink.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2]),
             };
             let serial = self.free_pick.lock().ok().map(|mut slot| {
                 *slot = Some(FreePick { at: p.at, hit, animal, stand, cam: p.cam, size: p.size, tag });

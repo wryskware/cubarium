@@ -819,7 +819,7 @@ impl Encoder {
             animals: Animals::empty(0, 0, 0),
             animal_dims: None,
             animal_cfg: cfg.clone(),
-            palette: Palette::new(),
+            palette: Palette::marks(),
             palette_sent: None,
             style_overflow: 0,
             marks: FxHashMap::default(),

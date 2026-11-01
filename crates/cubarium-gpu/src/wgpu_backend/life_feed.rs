@@ -49,6 +49,15 @@ pub const BIT_SETTLED: u32 = 1 << 4;
 pub const BIT_RETURN: u32 = 1 << 5;
 /// [`GpuInstance::bits`]: the species index (`Species::index`), bits 8–15.
 pub const SPECIES_SHIFT: u32 = 8;
+/// **A plant cell's `a` in the composed volume** (RF-SWITCH 3): `PLANT_ROLE_BASE` plus its
+/// colour row's texture role (`voxel::ROLE_*`, the wood alpha), one of the mark style
+/// table's last [`PLANT_ROLES`] slots, which the host fills with that role (and a plain
+/// colour). The plant pass and the walk never read it (colours come from the rows); readers
+/// that see only the volume (`cordCell` in the sun march, AO and the sky; the mirror) get the
+/// role right. The mark palette never hands these slots out.
+pub const PLANT_ROLES: u32 = 5;
+pub const PLANT_ROLE_BASE: u32 = crate::voxel::MAX_STYLES as u32 - PLANT_ROLES;
+const _: () = assert!(PLANT_ROLE_BASE == 251 && crate::voxel::ROLE_ACCENT as u32 == PLANT_ROLES - 1);
 
 /// **One stand, as the GPU draws it** (§2.2, §5.2): 128 bytes, `#[repr(C)]`, 16-byte aligned.
 /// RF-ENCODE fills it; the packing is this type's, through the helpers below.

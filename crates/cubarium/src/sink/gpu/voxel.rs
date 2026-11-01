@@ -685,7 +685,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             lut: &f.lut,
             wrap_z: world.wrap().wrap_z,
         });
-        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), cfg.plants.bend_exponent as f32, tables)?;
+        let e = Emission::of(cfg);
+        let glow = cubarium_gpu::wgpu_backend::life_feed::GlowParams { gain: if e.on { e.glow } else { 0.0 }, reach: e.reach };
+        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), glow, cfg.plants.bend_exponent as f32, tables)?;
         if feed.sky_resident() {
             self.packer.feed_sky();
         }
@@ -699,6 +701,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Some(f) = self.feed_world.as_mut() {
             f.set_styles(e);
         }
+    }
+
+    /// RF-SWITCH 3: the stand a plant pick's instance `slot` names (`None` without a GPU world
+    /// or a record in that slot).
+    pub(super) fn feed_stand(&self, slot: u32) -> Option<u64> {
+        self.feed_world.as_ref().and_then(|f| f.stand_of_slot(slot))
     }
 
     /// Whether this sink's volume is the GPU world's ([`Self::open_feed`]).
@@ -725,7 +733,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
         let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
         let core = self.core.as_mut().map(|(c, _)| c);
-        let f = feed.frame(&self.gpu, &self.renderer, core, carried, self.clock_s)?;
+        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s)?;
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
             self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));
@@ -757,11 +765,14 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             None => {
                 // Pipelines compiled ahead (`super::warm`, RCG-WARM) when there are some for
                 // this world; otherwise compiled here, on the calling thread.
-                let core = match warm::core_for(&self.renderer) {
+                let mut core = match warm::core_for(&self.renderer) {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
                 core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
+                if let Some(f) = self.feed_world.as_ref() {
+                    core.set_life_draw(f.life_draw());
+                }
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {

@@ -95,6 +95,8 @@ pub struct GlowParams {
 pub struct CanopyOut {
     pub buffer: wgpu::Buffer,
     pub words: u32,
+    /// This call rebuilt it (else it is the last build's, as it was).
+    pub rebuilt: bool,
 }
 
 /// [`LifeFeed::record_emit_table`]'s table: `cap` entries of `voxel::emit_table`'s four
@@ -176,6 +178,22 @@ struct Pipes {
     emit_plants: wgpu::ComputePipeline,
     emit_extras: wgpu::ComputePipeline,
     emit_finish: wgpu::ComputePipeline,
+    glow_terrain: wgpu::ComputePipeline,
+}
+
+/// `glow_terrain.wgsl`'s `Params`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct GlowTerrainParams {
+    w: u32,
+    h: u32,
+    d: u32,
+    gw: u32,
+    gh: u32,
+    gd: u32,
+    cell: u32,
+    _pad: u32,
+    solid: [u32; 8],
 }
 
 /// The planes' state, inside [`LifeFeed`].
@@ -228,6 +246,7 @@ impl Planes {
         let glow = module("glow build", include_str!("../../shaders/glow_build.wgsl"));
         let colour = module("life colour", super::COLOUR_WGSL);
         let expand = module("life expand", super::EXPAND_WGSL);
+        let terrain = module("glow terrain", include_str!("../../shaders/glow_terrain.wgsl"));
         let make = |module: &wgpu::ShaderModule, entry: &str| {
             crate::pipeline_cache::compute_pipeline(
                 &gpu.device,
@@ -288,6 +307,7 @@ impl Planes {
                 emit_plants: make(&expand, "emit_plants"),
                 emit_extras: make(&expand, "emit_extras"),
                 emit_finish: make(&expand, "emit_finish"),
+                glow_terrain: make(&terrain, "glow_terrain"),
             },
         }
     }
@@ -307,6 +327,7 @@ impl Planes {
         CanopyOut {
             buffer: self.canopy.clone(),
             words: 4 * self.dims.0 * self.dims.2,
+            rebuilt: false,
         }
     }
 }
@@ -334,6 +355,32 @@ impl LifeFeed {
     /// the terrain lane.
     pub fn set_glow_terrain(&mut self, counts: &[u32]) {
         self.planes.terrain_pending = Some(counts.to_vec());
+    }
+
+    /// The canopy and the plant bytes are made again at their next record (a new renderer
+    /// took the planes: its canopy plane holds nothing yet).
+    pub fn rebuild_planes(&mut self) {
+        self.planes.canopy_stale = true;
+        self.planes.bytes_stale = true;
+    }
+
+    /// **The glow's air from RF-WORLD's terrain lane** (RF-SWITCH 3; `set_glow_terrain`'s
+    /// counts, counted on the GPU): `terrain` the lane (`world_feed::terrain_word`s of this
+    /// feed's dims), `solid` one bit a `Material` code, set where the code is solid. Record
+    /// after the lane changed and before [`LifeFeed::record_glow`].
+    pub fn record_glow_terrain(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, terrain: &wgpu::Buffer, solid: [u32; 8]) -> Result<()> {
+        let (w, h, d) = self.dims;
+        let g = self.planes.glow_grid;
+        let params = GlowTerrainParams { w, h, d, gw: g.0, gh: g.1, gd: g.2, cell: GLOW_CELL, _pad: 0, solid };
+        let buf = filled(gpu, "glow terrain params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM)?;
+        self.planes.terrain_pending = None;
+        let pl = &self.planes;
+        let group = bind(gpu, &pl.pipes.glow_terrain, "glow terrain", &[(0, &buf), (1, terrain), (2, &pl.glow_terrain)]);
+        let mut cp = pass(encoder, "glow terrain");
+        cp.set_pipeline(&pl.pipes.glow_terrain);
+        cp.set_bind_group(0, &group, &[]);
+        per_item(&mut cp, g.0 * g.1 * g.2);
+        Ok(())
     }
 
     /// **The host's glow sources** (the plan's `mark_emitters`): every emitter the instances
@@ -478,7 +525,7 @@ impl LifeFeed {
         cp.set_bind_group(0, &resolve, &[]);
         per_item(&mut cp, cols);
         drop(cp);
-        Ok(pl.canopy_out())
+        Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() })
     }
 
     /// **The plant bytes** (`Canopy::plant_byte`, §2.4) and the **emissive bits**: every

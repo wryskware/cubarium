@@ -641,6 +641,45 @@ fn the_emissive_bit_follows_the_row_and_holds_while_fading_out() {
     assert!(crowns(&bits(&mut f), false), "and gone once it has");
 }
 
+/// RF-SWITCH 3: **every life cell's bin entry names its row's role slot** (`w1` bits 16–23 =
+/// `PLANT_ROLE_BASE` + the row's texture role, the wood alpha), which the compose writes as
+/// the cell's `a`: what `cordCell` (the sun march, AO, the sky) and the mirror read. Roles
+/// are given per key here, independently of the cell's part; a role past the last clamps.
+#[test]
+fn every_life_cell_names_its_rows_role_slot() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let mut f = feed(&gpu, &lib, timing());
+    f.upsert(&[record(a, [1.0, 1.0], 0)]);
+    let keys: BTreeSet<u32> = expand(&gpu, &mut f).keys.into_iter().collect();
+    assert!(keys.len() > 1, "fixture: several keys");
+    let role_of = |k: u32| k % 7;
+    let rows: Vec<(u32, VoxelStyle)> = keys
+        .iter()
+        .map(|&k| {
+            let mut r = row(k);
+            r.wood[3] = role_of(k) as f32;
+            (k, r)
+        })
+        .collect();
+    f.colour_rows(&rows);
+    let mut encoder = gpu.encoder("role slot test");
+    f.record_expand(&gpu, &mut encoder, None).unwrap();
+    f.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
+    f.record_plant_bytes(&gpu, &mut encoder).unwrap();
+    gpu.queue.submit([encoder.finish()]);
+    let out = f.read(&gpu).unwrap();
+    assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+    assert!(!out.bin_cells.is_empty());
+    for e in &out.bin_cells {
+        let key = out.keys[e[2] as usize];
+        let want = super::PLANT_ROLE_BASE + role_of(key).min(super::PLANT_ROLES - 1);
+        assert_eq!((e[1] >> 16) & 0xFF, want, "cell of key {key}");
+        assert!(want < 256);
+    }
+}
+
 /// Each cell's size on screen at `t` (`plants::cell_scale`), 0 for a cell not drawn.
 fn sizes_at(out: &LifeRead, slot: u32, t: f32, grow: f32) -> BTreeMap<(u32, u32, u32), f32> {
     cells(out, slot)

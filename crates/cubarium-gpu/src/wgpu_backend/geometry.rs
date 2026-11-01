@@ -943,6 +943,11 @@ impl Plants {
     pub fn drawn(&self) -> (&PlantList, f64) {
         (&self.drawn, self.seconds)
     }
+    /// The breeze its tips sway in, at the clock and rain of the last [`Self::set_clock`]
+    /// (RF-SWITCH 3: the GPU instances' wind, `life_draw::LifeWind`).
+    pub fn wind(&self) -> super::life_feed::LifeWind {
+        super::life_feed::LifeWind { breeze: self.motion.breeze, seconds: self.seconds, rain: self.rain }
+    }
     pub fn set_clock(&mut self, seconds: f64, rain: [f32; 3]) -> bool {
         self.take_tips(seconds, rain);
         self.tips != self.drawn_tips || seconds < self.drawn.settled_at

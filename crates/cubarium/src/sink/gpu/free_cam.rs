@@ -586,9 +586,14 @@ pub struct SurfaceHit {
     /// 1 terrain, 2 a stamped plant or animal cell, 3 an animal the figure pass drew
     /// (`cell` then holds its index in the frame's figures: [`Self::figure`]).
     pub kind: u32,
+    /// The terrain material (kind 1; 0 for kind 2, whose bits there hold the slot).
     pub material: u32,
     /// View depth, voxels.
     pub depth: f32,
+    /// RF-SWITCH 3: a plant cell the plant pass drew from the GPU instances (kind 2): its
+    /// instance slot (`life_feed::plant_pick_slot`), which the GPU world's slot table names
+    /// the stand of.
+    pub plant_slot: Option<u32>,
 }
 
 impl SurfaceHit {
@@ -603,8 +608,9 @@ impl SurfaceHit {
             cell: [t[0] & 0xFFF, (t[0] >> 12) & 0x1FF, t[0] >> 21],
             face,
             kind,
-            material: (t[1] >> 13) & 3,
+            material: if kind == 2 { 0 } else { (t[1] >> 13) & 3 },
             depth: f32::from_bits(t[2]),
+            plant_slot: cubarium_gpu::wgpu_backend::life_feed::plant_pick_slot(t),
         })
     }
 
@@ -1186,11 +1192,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 // Pipelines compiled ahead (`warm`, RCG-WARM) when there are some for this
                 // world; otherwise compiled here. Its bricks are built whole, after the
                 // uploads in queue order.
-                let core = match warm::core_for(&self.renderer) {
+                let mut core = match warm::core_for(&self.renderer) {
                     warm::CoreWarm::Ready(pipes) => RenderCore::with_pipelines(&self.gpu, &self.renderer, &pipes)?,
                     _ => RenderCore::new(&self.gpu, &self.renderer)?,
                 };
                 core.sky_cut().set_cell_steps(self.sky_cut_cell_steps);
+                // RF-SWITCH 3: the plants the GPU world last expanded, from its first frame.
+                if let Some(f) = self.feed_world.as_ref() {
+                    core.set_life_draw(f.life_draw());
+                }
                 self.core = Some((core, version));
                 flight.bricks_at = version;
                 // Its bricks are built whole: nothing owed from a frame withheld before it.
@@ -1774,7 +1784,7 @@ mod tests {
         let cell = 5 | 7 << 12 | 9 << 21;
         let info = 1 | 1 << 11 | 2 << 13;
         let hit = SurfaceHit::decode([cell, info, 12.5f32.to_bits(), 0]).unwrap();
-        assert_eq!(hit, SurfaceHit { cell: [5, 7, 9], face: 1, kind: 1, material: 2, depth: 12.5 });
+        assert_eq!(hit, SurfaceHit { cell: [5, 7, 9], face: 1, kind: 1, material: 2, depth: 12.5, plant_slot: None });
         assert_eq!(SurfaceHit::decode([0, 7, 0, 0]), None);
         assert_eq!(hit.figure(), None, "terrain names no figure");
     }

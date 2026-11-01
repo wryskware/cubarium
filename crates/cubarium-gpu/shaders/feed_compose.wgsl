@@ -234,7 +234,8 @@ fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
         }
     }
     if (key != NONE) {
-        return vec4(r | ((entry.y & 0x3Fu) << 2u), water, (entry.y >> 8u) & 0xFFu, 0u);
+        // `a`: the role slot the plant bytes pass gave it (`life_colour.wgsl`'s `emissive`).
+        return vec4(r | ((entry.y & 0x3Fu) << 2u), water, (entry.y >> 8u) & 0xFFu, (entry.y >> 16u) & 0xFFu);
     }
     return plain;
 }
