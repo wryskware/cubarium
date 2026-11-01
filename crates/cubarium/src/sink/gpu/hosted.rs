@@ -61,6 +61,11 @@ use super::snapshot::{PackSnapshot, SnapshotCopier};
 use super::warm::{self, CoreWarm};
 use super::{Offscreen, OffscreenOptions, Pipelines, SkyBake, VoxelGpuSink};
 use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
+
+// RF-SWITCH checks: a live world installed on this thread keeps today's CPU texel path (the
+// still beside main's).
+#[cfg(test)]
+thread_local!(static NO_FEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
@@ -1773,7 +1778,7 @@ impl Shared {
                 st.sink.renderer.set_highlight(h.filter(|h| !h.cells.is_empty()));
             }
             let version = st.sink.renderer.content_version();
-            if st.drawn_version != Some(version) {
+            if st.drawn_version != Some(version) || st.sink.feed_owed() {
                 let at = Instant::now();
                 let lit = !st.sink.light_pending() && !st.sink.light_fading();
                 if lit && self.unlit.load(Ordering::Relaxed) {
@@ -1783,6 +1788,10 @@ impl Shared {
                     sv.frame(st.sink.clock_s, st.sink.renderer.params().sun, &mut st.sink.renderer);
                 }
                 let tag = st.sink.frames;
+                // RENDER-FEED: the GPU world's frame first; the walk's frame carries the waiting
+                // pack (the fixed view never holds one), so its version flips here.
+                let carries = st.sink.renderer.waiting_carried().is_some();
+                st.sink.feed_frame(carries)?;
                 if st.ring.as_mut().unwrap().submit_source(&gpu, &mut st.sink.renderer, (), tag)? {
                     // APP-CACHE: what this frame compiled reaches the disk even on a kill.
                     warm::save_soon(&gpu, "a hosted frame");
@@ -1798,10 +1807,10 @@ impl Shared {
                     }));
                     // RB-UNTANGLE-3: a whole volume still going up in slices draws again next
                     // pass (its frames carry the slices; the last one flips it).
-                    st.drawn_version = (!st.sink.renderer.slicing()).then(|| st.sink.renderer.content_version());
+                    st.drawn_version = (!st.sink.renderer.slicing() && !st.sink.feed_owed()).then(|| st.sink.renderer.content_version());
                     // RB-UNTANGLE-4: shown only from the frame whose volume is complete; texels
                     // carried up with mesh work waiting leave the free camera's core behind.
-                    if st.sink.split().is_some() && !st.sink.renderer.front_complete() {
+                    if st.sink.split().is_some() && (!st.sink.renderer.front_complete() || st.sink.feed_withholds()) {
                         st.shown_from = u64::MAX;
                     } else if st.shown_from == u64::MAX {
                         st.shown_from = tag;
@@ -2069,7 +2078,7 @@ impl Shared {
         // RB-UNTANGLE-3 (Astra P1.1): meshes still waiting for the core, or a whole volume
         // still going up in slices, keep the frames coming (a still camera on a paused world
         // included) until they are in.
-        let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing();
+        let owed_work = st.sink.mesh_work_pending() || st.sink.renderer.slicing() || st.sink.feed_owed();
         if st.free_drawn != Some(key) || fine_fading || owed_work {
             let upload = st.free_uploaded != Some(version);
             let lit = !st.sink.light_pending() && !st.sink.light_fading();
@@ -3140,16 +3149,16 @@ impl LiveHook {
     /// frame-clock `now`, and the encoder that goes on from them. The producers start again
     /// here: the field producer from `world`'s lanes, the copier's material records from its
     /// terrain.
-    fn whole_lists(&mut self, world: &World, flora: &Flora, fauna: &Fauna, side: &super::prepared::PackSide, now: f64) -> Result<(super::encode::Encoder, Box<super::encode::Encoded>)> {
+    fn whole_lists(&mut self, world: &World, flora: &Flora, fauna: &Fauna, packer: &super::Packer, now: f64) -> Result<(super::encode::Encoder, Box<super::encode::Encoded>)> {
         let view = world.view();
         let mut fields = super::feed::FieldDelta::default();
         self.feed.reset_from(&view, &mut fields);
         self.copier.sent_material(&view);
-        let models = side.packer.models.clone().unwrap_or_default();
+        let models = packer.models.clone().unwrap_or_default();
         let mut encoder = super::encode::Encoder::new(&self.shared.cfg, models)?;
         encoder.set_pool(Some(self.feed.pool().clone()));
-        encoder.set_vine_tiles(side.packer.vine_tiles);
-        encoder.set_species_faces(side.packer.species.clone());
+        encoder.set_vine_tiles(packer.vine_tiles);
+        encoder.set_species_faces(packer.species.clone());
         let whole = encoder.whole(&view, flora.view(), fauna.view(), fields, now);
         Ok((encoder, Box::new(whole)))
     }
@@ -3169,6 +3178,31 @@ impl LoopHook for LiveHook {
         match self.shared.open(world.config(), None, ticket) {
             Ok((mut sink, proj)) => {
                 sink.set_clock(world.tick(), 0.0);
+                // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
+                // the encoder's lists; its sky baked resident (the pack bakes none). Before the
+                // world is staged, so the pack never waits for a sky plane.
+                #[cfg(test)]
+                let feed = !NO_FEED.with(|c| c.get());
+                #[cfg(not(test))]
+                let feed = true;
+                if feed && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
+                    eprintln!("cubarium: the GPU world could not start; the volume goes up from the CPU: {e:#}");
+                }
+                // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's
+                // renderer starts from them, the pack thread's encoder goes on from them. Made
+                // before the world is staged, so the first pack's style plane is the encoder's
+                // table (the GPU world composes marks with its slots).
+                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
+                let lists = match self.whole_lists(world, flora, fauna, &sink.packer, now) {
+                    Ok((encoder, whole)) => {
+                        sink.feed_styles(&whole);
+                        Some((encoder, whole))
+                    }
+                    Err(e) => {
+                        eprintln!("cubarium: the render feed's encoder could not start: {e:#}");
+                        None
+                    }
+                };
                 let staged = sink.stage_world(world, flora, fauna);
                 let pending = sink.light_pending();
                 let ready = staged;
@@ -3177,15 +3211,9 @@ impl LoopHook for LiveHook {
                 self.shared.publish_pick(&sink, &proj, solid);
                 // RB-UNTANGLE: from here on the pack thread owns the pack's state.
                 let mut side = sink.split_pack_side(0);
-                // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's
-                // renderer starts from them, the pack thread's encoder goes on from them.
-                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
-                match self.whole_lists(world, flora, fauna, &side, now) {
-                    Ok((encoder, whole)) => {
-                        sink.stage_lists(whole);
-                        side.set_encoder(encoder, now);
-                    }
-                    Err(e) => eprintln!("cubarium: the render feed's encoder could not start: {e:#}"),
+                if let Some((encoder, whole)) = lists {
+                    sink.stage_lists(whole);
+                    side.set_encoder(encoder, now);
                 }
                 let p = side.params();
                 if let Ok(mut pp) = self.shared.pick_proj.lock() {

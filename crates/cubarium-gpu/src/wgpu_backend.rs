@@ -28,7 +28,9 @@ pub mod timing;
 pub(crate) mod work_count;
 mod texel_probe;
 pub use texel_probe::TexelProbe;
-pub(crate) mod upload;
+/// The frame upload ring; public for the GPU world's callers (RENDER-FEED: `world_feed` records through an
+/// [`upload::Upload`]).
+pub mod upload;
 pub mod voxel;
 mod walk_diag;
 pub use walk_diag::WalkDiagSample;

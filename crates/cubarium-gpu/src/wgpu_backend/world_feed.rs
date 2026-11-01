@@ -40,7 +40,7 @@ mod sky;
 
 pub use compose::{COMPOSE_BUDGET, ComposeStats, FeedCounters, SCRUB, VOLUME_USAGE};
 pub use derive::{Columns, FeedColumns, ROOF_USAGE, SkyBox, SkyBoxes, roof_storage_ok};
-pub use sky::{SKY_USAGE, SkyResident, SkyStep};
+pub use sky::{SKY_FRAME_STEPS, SKY_USAGE, SkyResident, SkyStep};
 pub use life_bins::{LifeBins, LifeCell};
 
 use std::time::Duration;
@@ -561,6 +561,21 @@ impl WorldFeed {
             self.mark_cells(encoder, upload, first, count as u32, material)?;
         }
         Ok(())
+    }
+
+    /// **Every brick dirty**, the roof's set too (RF-SWITCH: a new volume over the same lanes
+    /// is composed whole), recorded into `encoder`.
+    pub fn dirty_all(&mut self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>) -> Result<()> {
+        self.columns.all(true, true);
+        self.mark_cells(encoder, upload, 0, self.cells(), true)
+    }
+
+    /// **Every mark gone** (RF-SWITCH: a whole mark list, a load or a resync, clears the lane
+    /// before its records scatter): the mark lane zeroed and every brick marked dirty, recorded
+    /// into `encoder` before the staged batches it precedes ([`Self::record_apply`]).
+    pub fn clear_marks(&mut self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>) -> Result<()> {
+        encoder.clear_buffer(&self.marks, 0, None);
+        self.mark_cells(encoder, upload, 0, self.cells(), false)
     }
 
     fn read_u32(&self, gpu: &Gpu, b: &wgpu::Buffer, words: u64) -> Result<Vec<u32>> {

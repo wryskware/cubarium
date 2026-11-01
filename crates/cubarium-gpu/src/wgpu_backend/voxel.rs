@@ -191,6 +191,19 @@ pub struct VoxelRenderer {
     world_groups: Vec<[wgpu::BindGroup; 6]>,
     figure_frame: crate::figures::FigureFrame,
     figures_dropped: u64,
+    /// RENDER-FEED: the planes the GPU world writes ([`Self::take_feed_planes`]); frames never
+    /// upload them from the staging store.
+    feed: FeedPlanes,
+}
+
+/// RENDER-FEED (RF-SWITCH): which world planes the GPU-resident world
+/// (`super::world_feed`) owns: the volume (composed), the roof (its kernel) and the sky plane
+/// (the resident bake). A frame carries the rest of a pack as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeedPlanes {
+    pub volume: bool,
+    pub roof: bool,
+    pub sky: bool,
 }
 impl VoxelRenderer {
     /// Preview refinement: lift unbaked sky visibility toward fully open sky.
@@ -496,8 +509,10 @@ impl VoxelRenderer {
 
     /// RB-UNTANGLE-3: carry whole volumes up in slices across frames into a back image,
     /// flipped onto the volume in one GPU copy once complete ([`Self::slicing`]), instead of
-    /// in one frame. Costs a second volume image on the GPU. Off by default.
+    /// in one frame. Costs a second volume image on the GPU. Off by default, and always off
+    /// once the GPU world owns the volume ([`Self::take_feed_planes`]): nothing goes up.
     pub fn set_sliced_whole(&mut self, on: bool) {
+        let on = on && !self.feed.volume;
         self.sliced_whole = on;
         if !on {
             self.back = None;
@@ -1323,6 +1338,7 @@ impl VoxelRenderer {
             last_done: None,
             figure_frame: Default::default(),
             figures_dropped: 0,
+            feed: FeedPlanes::default(),
         };
         renderer.world_groups = (0..STAGING_RING)
             .map(|slot| renderer.make_world_groups(gpu, slot))
@@ -1493,6 +1509,53 @@ impl VoxelRenderer {
     /// core's brick hierarchy is built from.
     pub fn volume_view(&self) -> &wgpu::TextureView {
         &self.world[0].view
+    }
+    /// **RENDER-FEED: hand the volume, and the roof and sky planes where `roof` and `sky`, to
+    /// the GPU world** (`super::world_feed`): they are made again with the usages its kernels
+    /// write them by (`VOLUME_USAGE`, `ROOF_USAGE`, `SKY_USAGE`; the sky plane only on the lit
+    /// tier), every bind group over them with them, and from now on no frame uploads them.
+    /// The walk's skip map, which follows uploads, is turned off. Call it before any frame and
+    /// before a render core is made over this renderer.
+    pub fn take_feed_planes(&mut self, gpu: &Gpu, roof: bool, sky: bool) -> Result<()> {
+        use super::world_feed::{ROOF_USAGE, SKY_USAGE, VOLUME_USAGE};
+        ensure!(!self.feed.volume, "the feed planes are taken once");
+        let p = &self.params;
+        let volume = (p.width, p.height, p.depth);
+        let copies = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
+        let make = |name: &str, format, usage| {
+            let texture = gpu.texture(name, extent(volume), wgpu::TextureDimension::D3, format, usage | copies);
+            let view = texture.create_view(&Default::default());
+            Plane { texture, view }
+        };
+        self.world[0] = make("voxel cells", wgpu::TextureFormat::Rgba8Uint, VOLUME_USAGE);
+        if roof {
+            self.world[1] = make("roof", wgpu::TextureFormat::R8Uint, ROOF_USAGE);
+        }
+        let sky = sky && p.lit;
+        if sky {
+            self.world[6] = make("sky visibility", wgpu::TextureFormat::R8Uint, SKY_USAGE);
+        }
+        self.walk_skip = super::walk_skip::WalkSkip::new(gpu, &self.world[0].view, volume);
+        self.walk_skip_on = false;
+        self.world_groups = (0..STAGING_RING).map(|slot| self.make_world_groups(gpu, slot)).collect();
+        self.feed = FeedPlanes { volume: true, roof, sky };
+        gpu.check_alive()
+    }
+    /// The planes the GPU world owns ([`Self::take_feed_planes`]).
+    pub fn feed_planes(&self) -> FeedPlanes {
+        self.feed
+    }
+    /// The volume texture (the GPU world composes it).
+    pub fn volume_texture(&self) -> &wgpu::Texture {
+        &self.world[0].texture
+    }
+    /// The roof texture (`R8Uint`, the world's dims).
+    pub fn roof_texture(&self) -> &wgpu::Texture {
+        &self.world[1].texture
+    }
+    /// The sky plane (`R8Uint`, the world's dims on the lit tier; one texel otherwise).
+    pub fn sky_texture(&self) -> &wgpu::Texture {
+        &self.world[6].texture
     }
     /// RC-LIFE: what the render core's animal and plant passes draw from: the figures this
     /// frame draws, the figure pass (its model cells), and the plant pass, if any.
@@ -1874,6 +1937,7 @@ impl VoxelRenderer {
         self.dirty = if held { self.dirty } else { slice.is_some_and(|s| !s.2) };
         if let Some((z0, z1, last)) = slice
             && !last
+            && !self.feed.volume
         {
             write_slice(gpu, &mut self.back, &self.world[0].texture, &self.staging.voxels, (w, h, dd), &mut writer, encoder, z0, z1)?;
             self.back_z = z1;
@@ -1995,6 +2059,14 @@ impl VoxelRenderer {
             let i = frame.staging.unwrap();
             let b = &self.staging;
             let carried = &self.carried[i];
+            if self.feed.volume {
+                // RENDER-FEED: the GPU world composes the volume; what the pack carried counts
+                // as up.
+                if carried.full && !self.front_complete {
+                    self.front_complete = true;
+                    self.front_first = Some(frame.slot);
+                }
+            } else {
             ensure!(
                 b.voxels.len() >= if carried.full { self.params.voxel_count() } else { carried.bricks.len() * BRICK_TEXELS },
                 "the staging store does not hold what its frame carries"
@@ -2058,6 +2130,7 @@ impl VoxelRenderer {
                     bytemuck::cast_slice(&b.voxels[..carried.bricks.len() * BRICK_TEXELS]),
                 )?;
             }
+            }
             let (cw, ch) = self.params.canopy_extent();
             let planes: [(bool, usize, (u32, u32, u32), u32, &[u8]); 6] = [
                 (slow[PLANE_ROOF], 1, (w, h, dd), 1, &b.roof),
@@ -2098,6 +2171,8 @@ impl VoxelRenderer {
             for (k, (on, i, size, bytes, data)) in planes.into_iter().enumerate() {
                 // SKY-PLANES: the roof and the sky only where they changed, when known.
                 let plane = [PLANE_ROOF, PLANE_STYLES, PLANE_GLYPHS, PLANE_SKY, PLANE_CANOPY, PLANE_GLOW][k];
+                // RENDER-FEED: the GPU world's own planes never go up from the store.
+                let on = on && !(plane == PLANE_ROOF && self.feed.roof) && !(plane == PLANE_SKY && self.feed.sky);
                 if on && let Some(list) = &boxes[plane] {
                     for bx in list {
                         let at = ((bx.z0 * h + bx.y0) * w + bx.x0) as usize;

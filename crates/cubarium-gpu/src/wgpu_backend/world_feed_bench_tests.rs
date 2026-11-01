@@ -6,7 +6,7 @@
 //! - the list hierarchy and the roof after it (the roof walks the 16 × 16 brick columns
 //!   under the box top to bottom);
 //! - a whole sky bake at World 5's size, frame by frame at `FEED_BENCH_SKY_STEPS` (default
-//!   `sky_bake::CELL_STEPS_DEFAULT`) fan steps a frame, and a dig's region re-bake.
+//!   `SKY_FRAME_STEPS`, the app's) fan steps a frame, and a dig's region re-bake.
 //!
 //! Synthetic lanes, no save. `FEED_BENCH_DIMS=WxHxD` (default World 5: 512x256x512) and
 //! `FEED_BENCH_REPS` (default 7; the median is reported). Run on the timing GPU alone:
@@ -18,7 +18,6 @@ use std::time::Instant;
 
 use super::sky_tests::fan;
 use super::*;
-use crate::wgpu_backend::sky_bake::CELL_STEPS_DEFAULT;
 use crate::wgpu_backend::upload::UploadRing;
 
 fn env_u64(key: &str, default: u64) -> u64 {
@@ -146,7 +145,8 @@ fn feed_timestamps() {
     let dims = dims();
     let (w, h, d) = dims;
     let reps = env_u64("FEED_BENCH_REPS", 7).max(1) as usize;
-    let sky_steps = env_u64("FEED_BENCH_SKY_STEPS", CELL_STEPS_DEFAULT);
+    // RF-SWITCH: the app's frame budget (2^27 put the worst frame at 14 ms on the 5090).
+    let sky_steps = env_u64("FEED_BENCH_SKY_STEPS", SKY_FRAME_STEPS);
     let info = gpu.adapter.get_info();
     println!("feed-bench: adapter={} driver={} dims={w}x{h}x{d}", info.name, info.driver_info);
     let materials: Vec<FeedMaterial> = (0..=8u8).map(|c| FeedMaterial::of_code(c, matches!(c, 2 | 3))).collect();

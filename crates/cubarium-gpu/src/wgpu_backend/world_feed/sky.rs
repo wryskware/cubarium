@@ -9,9 +9,11 @@
 //! - **A region re-bake** ([`SkyResident::bake_region`]) re-bakes the cone of a box of material
 //!   records into the live plane: every plane row at or under the box's top row, widened on each
 //!   side by the farthest any fan step reaches over that rise (taken from the fan's own steps),
-//!   x round the ring and z clipped (wrapped on a torus). A superset of the cells the records
-//!   can change; a cell re-baked that did not change gets its own byte again. Regions go first
-//!   each frame, then the whole bake takes what is left of the budget.
+//!   x round the ring and z clipped (wrapped on a torus). Of the cone's cells only those whose
+//!   byte can change cast their fan again (RF-SWITCH, `LocalSky::plan`'s touch filter ported:
+//!   `sky_resident.wgsl`'s `touched`): a cell in the box itself, or an air cell under the
+//!   open-sky row one of whose rays has a sample in the box. Every other cell keeps its byte.
+//!   Regions go first each frame, then the whole bake takes what is left of the budget.
 //! - **Digs during a whole bake.** While one runs, region rows are written into both planes: a
 //!   back-plane word baked before a dig is then fixed by the dig's region, so the plane copied
 //!   over at the end is the plane of the lanes at that frame. A cell is only ever baked from
@@ -43,7 +45,20 @@ pub const SKY_USAGE: wgpu::TextureUsages =
 const GROUP: u32 = 64;
 /// Bytes of the kernel's `Params` and of one region `Row`.
 const PARAMS: u64 = 32;
-const ROW: u64 = 32;
+const ROW: u64 = 64;
+
+/// **The app's budget of fan loop steps a frame** ([`SkyResident::bake_step`]). RF-WORLD's
+/// 5090 timing ran 2^27 steps a frame at 14 ms for the worst frame of a World 5 whole bake;
+/// 2^24 puts it near 1.75 ms (the plan's ≤ 2 ms). A whole bake takes longer in wall time.
+pub const SKY_FRAME_STEPS: u64 = 1 << 24;
+
+/// What one cone cell's touch test costs in the budget's measure: two row-table reads, two
+/// step reads and the box tests for each of the 17 rays.
+const TOUCH_STEPS: u64 = 4 * 17;
+/// The share of a cone row's march cost charged per cell on top of the touch test: the cells
+/// that pass the test cast their fan, and they are few beside the cone (a pit's are those whose
+/// rays cross it).
+const TOUCHED_SHARE: u64 = 16;
 
 /// One plane row of a region's cone, queued: `xlen` cells from `x0` round the ring by `zlen` from
 /// `z0`, `groups` of [`GROUP`] cells, of which `done` are baked.
@@ -56,6 +71,8 @@ struct RegionRow {
     zlen: u32,
     groups: u32,
     done: u32,
+    /// The source box (`bx0`, `bxlen`, `bz0`, `bzlen`, `lo`, `top`): the touch filter's.
+    source: [u32; 6],
 }
 
 /// What one [`SkyResident::bake_step`] recorded.
@@ -130,6 +147,20 @@ impl SkyResident {
         for &[first, len, _, _] in tables.rays {
             ensure!(u64::from(first) + u64::from(len) <= tables.steps.len() as u64, "a ray past the steps");
         }
+        // RF-SWITCH: each ray's row table (the touch filter's `rowFirst`), after the steps:
+        // entry n is the first of the ray's steps whose dy is at least n, n in 0..=h + 1.
+        let mut rays = *tables.rays;
+        let mut words: Vec<i32> = tables.steps.iter().flatten().copied().collect();
+        for (r, ray) in rays.iter_mut().enumerate() {
+            let [first, len, _, _] = tables.rays[r];
+            let own = &tables.steps[first as usize..(first + len) as usize];
+            ensure!(own.windows(2).all(|p| p[0][1] <= p[1][1]), "ray {r}'s steps do not climb");
+            ray[2] = words.len() as u32;
+            for n in 0..=h as i32 + 1 {
+                words.push(own.partition_point(|s| s[1] < n) as i32);
+            }
+        }
+        words.resize(words.len().next_multiple_of(4), 0);
         let mut reach = vec![(0u32, 0u32); h as usize];
         for s in tables.steps {
             let k = s[1].max(0) as usize;
@@ -192,8 +223,8 @@ impl SkyResident {
                 steps: tables.steps.to_vec(),
                 rays: *tables.rays,
                 reach,
-                steps_buf: storage(gpu, "resident sky steps", bytemuck::cast_slice(tables.steps)),
-                rays_buf: storage(gpu, "resident sky rays", bytemuck::cast_slice(tables.rays.as_slice())),
+                steps_buf: storage(gpu, "resident sky steps", bytemuck::cast_slice(&words)),
+                rays_buf: storage(gpu, "resident sky rays", bytemuck::cast_slice(rays.as_slice())),
                 lut_buf: storage(gpu, "resident sky lut", bytemuck::cast_slice(tables.lut)),
                 words: pipeline("bake_words"),
                 rows: pipeline("bake_rows"),
@@ -242,6 +273,7 @@ impl SkyResident {
         let top = b.top.min(h - 1);
         let xspan = b.x.end.saturating_sub(b.x.start).clamp(1, w);
         let zspan = b.z.end.saturating_sub(b.z.start).max(1);
+        let source = [b.x.start % w, xspan, b.z.start % d, zspan.min(d), b.lo.min(top), top];
         (0..=top)
             .map(|y| {
                 let foot = y.max(1) - 1;
@@ -258,7 +290,7 @@ impl SkyResident {
                     (z0, z1.saturating_sub(z0))
                 };
                 let cells = u64::from(xlen) * u64::from(zlen);
-                RegionRow { y, x0, xlen, z0, zlen, groups: cells.div_ceil(u64::from(GROUP)) as u32, done: 0 }
+                RegionRow { y, x0, xlen, z0, zlen, groups: cells.div_ceil(u64::from(GROUP)) as u32, done: 0, source }
             })
             .filter(|r| r.groups > 0)
             .collect()
@@ -290,6 +322,7 @@ impl SkyResident {
                     x: last.x.start.min(b.x.start)..last.x.end.max(b.x.end),
                     z: last.z.start.min(b.z.start)..last.z.end.max(b.z.end),
                     top: last.top.max(b.top),
+                    lo: last.lo.min(b.lo),
                 };
                 if self.cone_cells(&union) <= self.cone_cells(last) + self.cone_cells(b) {
                     *last = union;
@@ -406,17 +439,18 @@ impl SkyResident {
         // Region rows first, within the budget.
         if !self.regions.is_empty() {
             let row_max = self.costs(top).2.clone();
-            let mut rows: Vec<[u32; 8]> = Vec::new();
+            let mut rows: Vec<[u32; 16]> = Vec::new();
             let mut groups = 0u64;
             for r in self.regions.iter_mut() {
-                let per = u64::from(GROUP) * row_max[r.y as usize];
+                let per = u64::from(GROUP) * (TOUCH_STEPS + row_max[r.y as usize] / TOUCHED_SHARE);
                 let left = u64::from(r.groups - r.done);
                 let fit = if per == 0 { left } else { budget.saturating_sub(step.steps) / per };
                 let take = if groups == 0 { fit.clamp(1, left) } else { fit.min(left) };
                 if take == 0 {
                     break;
                 }
-                rows.push([groups as u32, r.y, r.x0, r.xlen, r.z0, r.zlen, r.done, 0]);
+                let [bx0, bxlen, bz0, bzlen, blo, btop] = r.source;
+                rows.push([groups as u32, r.y, r.x0, r.xlen, r.z0, r.zlen, r.done, 0, bx0, bxlen, bz0, bzlen, blo, btop, 0, 0]);
                 groups += take;
                 r.done += take as u32;
                 step.steps += take * per;

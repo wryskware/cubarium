@@ -104,6 +104,10 @@ pub mod feed;
 #[path = "encode.rs"]
 pub mod encode;
 
+/// RENDER-FEED: the presenter's GPU world, composed from the encoder's lists (RF-SWITCH).
+#[path = "feed_world.rs"]
+mod feed_world;
+
 /// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
 #[path = "prepared.rs"]
 mod prepared;
@@ -330,6 +334,10 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// RB-UNTANGLE: the pack runs on a thread of its own and this sink adopts its packets
     /// ([`Self::split_pack_side`]); `None` while this sink packs for itself.
     split: Option<prepared::Split>,
+    /// RENDER-FEED (RF-SWITCH): a hosted live world's GPU world ([`Self::open_feed`]): it
+    /// composes the volume and owns the roof and sky planes; `None` for every other sink
+    /// (the fixed renderer, the tools), which keep today's texel path.
+    feed_world: Option<feed_world::FeedWorld>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -527,6 +535,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             behind: None,
             tufts: Default::default(),
             split: None,
+            feed_world: None,
         })
     }
 
@@ -643,6 +652,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub(super) fn replace_renderer(&mut self, mut next: VoxelRenderer) {
         // RB-UNTANGLE-3: a split sink's renderers take whole volumes in slices.
         next.set_sliced_whole(self.split.is_some());
+        // RENDER-FEED: the GPU world draws into the new renderer's planes, composed again.
+        if let Some(f) = self.feed_world.as_mut()
+            && let Err(e) = f.rebind(&self.gpu, &mut next)
+        {
+            eprintln!("cubarium voxel: the GPU world could not take the new renderer: {e:#}");
+        }
         // RB-UNTANGLE-4 (pre-split, Astra): the free camera's core reads the new renderer's
         // volume from now on (never the destroyed one's), its bricks rebuilt whole at its next
         // upload.
@@ -653,6 +668,69 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let mut old = std::mem::replace(&mut self.renderer, next);
         old.destroy(&self.gpu);
         self.figure_tick = None;
+    }
+
+    /// **RENDER-FEED: this hosted live world's volume is composed on the GPU** (RF-SWITCH
+    /// checkpoint 2): the GPU world is made over this renderer (its volume, and where the
+    /// device can, its roof and sky planes), and when the sky is resident the packer bakes
+    /// none (no `SkyWorker`, no read-back, never waiting for light). Call it before the world
+    /// is staged and before the pack side splits off. `cfg` is the presentation's config,
+    /// `world` the world's own (a hosted config's `sim.world` is not it). Where the GPU world cannot be made
+    /// (a device without the limits), today's texel path stays and this says why.
+    pub(super) fn open_feed(&mut self, cfg: &VoxelConfig, world: &cubarium_voxel::Config) -> Result<()> {
+        let fan = super::light::fan_steps(world);
+        let tables = fan.as_ref().map(|f| cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables {
+            steps: &f.steps,
+            rays: &f.rays,
+            lut: &f.lut,
+            wrap_z: world.wrap().wrap_z,
+        });
+        let feed = feed_world::FeedWorld::new(&self.gpu, &mut self.renderer, world, encode::life_timing(cfg), cfg.plants.bend_exponent as f32, tables)?;
+        if feed.sky_resident() {
+            self.packer.feed_sky();
+        }
+        self.feed_world = Some(feed);
+        Ok(())
+    }
+
+    /// RENDER-FEED: the GPU world takes `e`'s mark style table now (an install, before its
+    /// world is staged: the first pack's style plane is then the encoder's).
+    pub(super) fn feed_styles(&mut self, e: &encode::Encoded) {
+        if let Some(f) = self.feed_world.as_mut() {
+            f.set_styles(e);
+        }
+    }
+
+    /// Whether this sink's volume is the GPU world's ([`Self::open_feed`]).
+    pub(super) fn feeds(&self) -> bool {
+        self.feed_world.is_some()
+    }
+
+    /// RENDER-FEED: no frame is shown yet: the GPU world is loading, or holds a carried
+    /// version it has not applied.
+    pub(super) fn feed_withholds(&self) -> bool {
+        self.feed_world.as_ref().is_some_and(|f| f.withholds())
+    }
+
+    /// RENDER-FEED: the GPU world wants frames whether or not anything moved (the load, the
+    /// compose's leftover, the sky bake).
+    pub fn feed_owed(&self) -> bool {
+        self.feed_world.as_ref().is_some_and(|f| f.owed())
+    }
+
+    /// **RENDER-FEED: one frame of the GPU world** (`feed_world`'s header), recorded and
+    /// submitted before the frame's own draw: `carried` when this frame's upload carried the
+    /// renderer's waiting pack (the flip). A whole sky bake landing eases in as a fresh sky
+    /// plane did.
+    pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
+        let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
+        let core = self.core.as_mut().map(|(c, _)| c);
+        let f = feed.frame(&self.gpu, &self.renderer, core, carried, self.clock_s)?;
+        if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
+            self.renderer.set_sky_lift(1.0);
+            self.sky_fade = Some(self.presenter_now.unwrap_or_else(Instant::now));
+        }
+        Ok(())
     }
 
     /// Resident compiled-pipeline reuse counters for this sink's device.
@@ -1029,6 +1107,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 clock_s: self.clock_s,
                 weather_preview: self.weather_preview.is_some(),
                 force_rain: self.force_rain,
+                marks: self.feed_world.as_ref().map(|f| f.mark_styles()),
             },
             &mut self.mirror,
         )
@@ -1809,6 +1888,9 @@ struct Stager<'a> {
     clock_s: f64,
     weather_preview: bool,
     force_rain: bool,
+    /// RENDER-FEED: the GPU world's mark style table, which the style plane holds instead of
+    /// the packer's palette (the GPU world composes with the encoder's slots).
+    marks: Option<(&'a [VoxelStyle], &'a [u8; cubarium_gpu::voxel::MAX_STYLES], u64)>,
 }
 
 impl Stager<'_> {
@@ -1875,8 +1957,27 @@ impl Stager<'_> {
         for (plane, from, to, boxes) in packer.plane_notes.drain(..) {
             self.renderer.note_plane_change(plane, from, to, boxes);
         }
+        let marks = self.marks;
         self.renderer.stage(slow, |out| {
-            packer.fill_with(view, p.width, p.height, p.depth, out, hint)
+            let Some((feed_styles, feed_curves, feed_key)) = marks else {
+                return packer.fill_with(view, p.width, p.height, p.depth, out, hint);
+            };
+            // RF-SWITCH: the GPU world composes marks with the encoder's style slots, so the
+            // style plane and emit curves are its table, never the packer's palette.
+            let VoxelStaging { plants, voxels, roof, styles, glyphs, sky, canopy, glow, poses, emit_curves, write, regions, owed, carried, styles_key } = out;
+            packer.fill_with(
+                view,
+                p.width,
+                p.height,
+                p.depth,
+                VoxelStaging { plants, voxels, roof, styles: &mut *styles, glyphs, sky, canopy, glow, poses, emit_curves: &mut *emit_curves, write, regions, owed, carried, styles_key: &mut *styles_key },
+                hint,
+            );
+            let n = feed_styles.len().min(styles.len());
+            styles[..n].copy_from_slice(&feed_styles[..n]);
+            styles[n..].fill(VoxelStyle::default());
+            *emit_curves = *feed_curves;
+            *styles_key = feed_key;
         });
         lap!("stage");
         let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 {
@@ -2748,6 +2849,17 @@ impl Packer {
     /// packed. Always false in the flat tier.
     fn light_pending(&self) -> bool {
         self.light.as_ref().is_some_and(|l| !l.current)
+    }
+
+    /// **RENDER-FEED: the sky is the GPU world's** (RF-SWITCH): no plane is baked or read back
+    /// here (the hosted `SkyWorker` goes), and the light is never waited for. The sky plane in
+    /// packets stays the open sky, which the renderer no longer uploads.
+    pub(super) fn feed_sky(&mut self) {
+        if let Some(l) = self.light.as_mut() {
+            l.bake = false;
+            l.current = true;
+            l.worker = SkyWorker::none();
+        }
     }
 
     /// P-32: wait up to `timeout` for the sky plane being computed, without packing ([`VoxelGpuSink::wait_sky`]

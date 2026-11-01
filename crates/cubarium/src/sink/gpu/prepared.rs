@@ -1513,15 +1513,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     }
 
     /// **RENDER-FEED: the encoder's lists of one adopted version** (or an install's whole
-    /// ones), in adoption order. RF-SWITCH checkpoint 1 only produces them: checkpoint 2
-    /// stages them here into the GPU world (`WorldFeed`, `LifeFeed`). Tests keep the image
-    /// they build ([`Split::feed_image`]).
+    /// ones), in adoption order, staged into the GPU world ([`super::feed_world::FeedWorld`]):
+    /// they reach the GPU in the frame that shows their version. A sink with no GPU world
+    /// drops them. Tests keep the image they build ([`Split::feed_image`]).
     pub(super) fn stage_lists(&mut self, lists: Box<super::encode::Encoded>) {
         let split = self.split.get_or_insert_with(Split::default);
         split.lists_staged += 1;
         #[cfg(test)]
         split.feed_image.apply(&lists);
-        drop(lists);
+        if let Some(feed) = self.feed_world.as_mut()
+            && let Err(e) = feed.stage(lists)
+        {
+            eprintln!("cubarium voxel: the GPU world refused a version's lists: {e:#}");
+        }
     }
 
     /// RB-UNTANGLE-4: quads the free camera's core writes a frame ([`Split::install_budget`]).
@@ -1556,13 +1560,18 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // store that holds it (a moved upload); bricks that would push what the images still
         // lack past a quarter wait instead (the pack absorbs them and sends a whole volume it
         // made): the presenter never copies the volume out of its texels.
-        let patch_whole = !p.carried.full && self.renderer.store_holds_waiting_whole();
-        if !p.carried.full && !patch_whole && self.renderer.bricks_would_go_whole(p.carried.bricks.len()) {
+        // RENDER-FEED: with a GPU world the volume (and where it owns them, the roof and the
+        // sky) never go up from the store: no brick waits on the store, and those planes are
+        // never missing.
+        let fed = self.renderer.feed_planes();
+        let patch_whole = !fed.volume && !p.carried.full && self.renderer.store_holds_waiting_whole();
+        if !fed.volume && !p.carried.full && !patch_whole && self.renderer.bricks_would_go_whole(p.carried.bricks.len()) {
             self.packs_skipped += 1;
             return Err(Refused::NoBuffer(p));
         }
         let lacks = self.renderer.store_lacks(p.keys);
-        if lacks.iter().enumerate().any(|(i, &l)| l && i != PLANE_STYLES && i != PLANE_GLYPHS && p.planes[i].is_none()) {
+        let owned = |i: usize| (i == PLANE_ROOF && fed.roof) || (i == PLANE_SKY && fed.sky);
+        if lacks.iter().enumerate().any(|(i, &l)| l && i != PLANE_STYLES && i != PLANE_GLYPHS && !owned(i) && p.planes[i].is_none()) {
             return Err(Refused::PlanesMissing(p));
         }
         let rp = self.renderer.params();
@@ -1602,13 +1611,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         for (plane, from, to, boxes) in p.notes.drain(..) {
             self.renderer.note_plane_change(plane, from, to, boxes);
         }
+        // RENDER-FEED: the version's lists, staged with its pack (both go up in the frame that
+        // carries it); the mark style table is the GPU world's.
+        if let Some(lists) = p.lists.take() {
+            self.stage_lists(lists);
+        }
+        let marks = self.feed_world.as_ref().map(|f| f.mark_styles());
         let front = &self.packer.delta.master;
         let glyphs = &self.packer.glyphs;
         let packet = &mut *p;
         let volume = w as usize * h as usize * d as usize;
         let mut swapped = false;
         self.renderer.stage(packet.keys, |out| {
-            if packet.carried.full {
+            if fed.volume {
+                // The GPU world composes the volume: nothing of it goes into the store.
+            } else if packet.carried.full {
                 out.owed.mark_full();
                 // RB-UNTANGLE-3 (Astra P1.3): the pack's second copy of the volume becomes the
                 // store (a swap); the store it replaces goes back with the packet.
@@ -1635,12 +1652,21 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 std::mem::swap(dst, list);
             }
             *out.poses = packet.poses;
-            out.styles.copy_from_slice(&packet.styles[..out.styles.len()]);
-            *out.emit_curves = packet.emit_curves;
-            *out.styles_key = packet.styles_key;
+            match marks {
+                Some((styles, curves, key)) => {
+                    out.styles.copy_from_slice(&styles[..out.styles.len()]);
+                    *out.emit_curves = *curves;
+                    *out.styles_key = key;
+                }
+                None => {
+                    out.styles.copy_from_slice(&packet.styles[..out.styles.len()]);
+                    *out.emit_curves = packet.emit_curves;
+                    *out.styles_key = packet.styles_key;
+                }
+            }
             let regions = &out.regions;
             for (i, dst) in [(PLANE_ROOF, &mut *out.roof), (PLANE_GLYPHS, &mut *out.glyphs), (PLANE_SKY, &mut *out.sky), (PLANE_CANOPY, &mut *out.canopy), (PLANE_GLOW, &mut *out.glow)] {
-                if !out.write[i] {
+                if !out.write[i] || (i == PLANE_ROOF && fed.roof) || (i == PLANE_SKY && fed.sky) {
                     continue;
                 }
                 // The glyphs: the presenter's own, of its projection.
@@ -1657,7 +1683,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     _ => dst.copy_from_slice(src),
                 }
             }
-            if !swapped {
+            if !swapped && !fed.volume {
                 cubarium_gpu::voxel::write_upload(front, w, h, d, out.owed, out.voxels, out.carried);
             }
         });
@@ -1680,9 +1706,6 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let light_pending = feed.light_pending;
         self.packer.put_feed(feed);
         self.packer.core_terrain.merge(std::mem::take(&mut p.core_terrain));
-        if let Some(lists) = p.lists.take() {
-            self.stage_lists(lists);
-        }
         let core_meshes = self.core_has_meshes();
         let split = self.split.get_or_insert_with(Split::default);
         split.light_pending = light_pending;

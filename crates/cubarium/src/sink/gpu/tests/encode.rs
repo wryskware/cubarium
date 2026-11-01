@@ -157,6 +157,32 @@ impl Rig {
         self.last = p;
     }
 
+    /// RF-SWITCH: the next version's packet (encoded, checked and applied to the image).
+    pub(crate) fn next_checked(&mut self, what: &str) -> Encoded {
+        self.post(what);
+        self.last.clone()
+    }
+
+    /// RF-SWITCH: the world's whole packet at the rig's clock, as an install makes it (the
+    /// producer started again from the world's lanes); the image starts again from it.
+    pub(crate) fn whole(&mut self) -> Encoded {
+        let view = self.world.view();
+        let mut fields = FieldDelta::default();
+        self.feed.reset_from(&view, &mut fields);
+        let p = self.enc.whole(&view, self.flora.view(), self.fauna.view(), fields, self.now);
+        self.image.apply(&p);
+        p
+    }
+
+    /// RF-SWITCH: the image of every packet taken, and the config the rig encodes with.
+    pub(crate) fn image(&self) -> &FeedImage {
+        &self.image
+    }
+
+    pub(crate) fn cfg(&self) -> &VoxelConfig {
+        &self.cfg
+    }
+
     fn check(&self, what: &str) {
         assert_live(&self.image, &self.cfg, &self.lib, &self.world, &self.flora, &self.fauna, self.now, what);
     }

@@ -867,6 +867,31 @@ impl LifeFeed {
         }
     }
 
+    /// **The shape library grown** (RF-SWITCH: the encoder makes dressed and under shapes on
+    /// first use, and sends them on): `lib` holds every shape this feed had, in the same ids,
+    /// and the new ones after them. It goes up whole; the next expansion re-expands every
+    /// instance against it.
+    pub fn set_shapes(&mut self, gpu: &Gpu, lib: &ShapeLib) -> Result<()> {
+        if lib.heads.len() as u32 == self.shapes {
+            return Ok(());
+        }
+        if lib.heads.len() < self.shape_cells.len() || lib.keys != self.keys {
+            bail!("a shape library must grow from the one the feed has");
+        }
+        let mut words = lib.words();
+        if words.is_empty() {
+            words.push([0; 4]);
+        }
+        self.lib = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE)?;
+        self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
+        self.extents = lib.extents.clone();
+        self.shapes = lib.heads.len() as u32;
+        self.groups = None;
+        self.dirty_group = None;
+        self.stale = true;
+        Ok(())
+    }
+
     /// `PlantConfig::bend_exponent`: how a cell's share of its plant's sway grows with its
     /// height. 1 until set.
     pub fn set_bend_exponent(&mut self, bend: f32) {

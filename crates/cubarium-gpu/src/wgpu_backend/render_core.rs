@@ -2925,6 +2925,24 @@ impl RenderCore {
         }
     }
 
+    /// **RENDER-FEED: what the GPU world's columns tell the core** (RF-SWITCH, the plan's §4.4):
+    /// the water surfaces over `water` are rebuilt (`None`: all of them, `mark_stale`), and the
+    /// slicer's sky fan follows `terrain` as a patch's would. The bricks are not touched: the
+    /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
+    /// [`Self::bricks`]), and the meshes are the pack thread's.
+    pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        match water {
+            None => self.water_layer.mark_stale(),
+            Some([]) => {}
+            Some(tiles) => self.water_layer.mark_tiles(tiles),
+        }
+        match terrain {
+            TerrainChange::Unknown => self.sky_cut.invalidate(),
+            TerrainChange::None => {}
+            TerrainChange::Cells(boxes) => self.sky_cut.invalidate_cells(boxes),
+        }
+    }
+
     /// RB-UNTANGLE-4: **one frame's share of the meshes made off the presenter**
     /// ([`super::mesh_core::MeshPrep`]) from `cells`, **staged, never shown here**: a whole
     /// world's install begun (it supersedes what was staged), the classes `cells` give `boxes`

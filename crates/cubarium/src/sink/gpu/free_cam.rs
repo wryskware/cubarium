@@ -1076,6 +1076,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             && self.core.as_ref().is_none_or(|(c, _)| !c.mesh_staging() || c.meshes_ready());
         let hold = core_meshes && !owed && !ready;
         let had_pack = self.renderer.waiting_carried().is_some();
+        // RENDER-FEED: this frame's upload carried the waiting pack (the flip of its version).
+        let mut took_pack = false;
         let mut tiles: Option<Vec<TileBox>> = Some(Vec::new());
         if want && !first && !flight.upload_free() {
             out.upload_owed = true;
@@ -1100,6 +1102,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.renderer.set_hold(false);
             self.renderer.set_upload_only(false);
             recorded?;
+            took_pack = had_pack && self.renderer.waiting_carried().is_none();
             self.gpu.queue.submit([encoder.finish()]);
             let done = Arc::new(AtomicBool::new(false));
             let flag = done.clone();
@@ -1119,6 +1122,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             } else {
                 out.uploaded = true;
             }
+        }
+        // RENDER-FEED (the plan's §4.5): the GPU world's frame, submitted after the uploads and
+        // before the core's: the flip applies the version the upload carried, in queue order
+        // ahead of every pass that reads the volume.
+        if self.feeds() {
+            self.feed_frame(took_pack)?;
         }
         out.cpu.uploads_ms = uploads_at.elapsed().as_secs_f64() * 1e3;
         // RB-UNTANGLE-4: the flip: everything staged, once written, shown in the frame whose
@@ -1140,7 +1149,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             s.texels_ahead = true;
         }
         let behind = core_meshes && self.split.as_ref().is_some_and(|s| s.texels_ahead);
-        let fresh = split && !self.renderer.front_complete();
+        let fresh = split && if self.feeds() { self.feed_withholds() } else { !self.renderer.front_complete() };
         // RB-UNTANGLE-5 (Astra P1): the core's first meshes are made from the pack's CPU cells
         // (`packer.delta.master`), which hold the version last adopted; while that version's
         // texels still wait (a whole volume going up in slices, or a pack not yet carried) the
@@ -1186,6 +1195,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 flight.bricks_at = version;
                 // Its bricks are built whole: nothing owed from a frame withheld before it.
                 flight.bricks_owed = false;
+            }
+            // RENDER-FEED: the GPU world keeps the core's bricks (its hierarchy pass) and its
+            // water and sky-cut (`RenderCore::feed_columns`): no patch here.
+            Some(_) if self.feed_world.is_some() => {
+                let _ = std::mem::take(&mut flight.bricks_owed);
             }
             Some((_, built)) if out.uploaded || flight.bricks_owed => {
                 // Patched under the carried bricks when the bricks were at this flight's last

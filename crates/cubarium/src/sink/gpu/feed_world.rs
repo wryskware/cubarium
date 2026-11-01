@@ -1,0 +1,550 @@
+//! **RENDER-FEED: the presenter's GPU world** (RF-SWITCH checkpoint 2; the plan's §4.5, §4.6,
+//! `design/render-feed-plan-2026-11-01.md`).
+//!
+//! A hosted live world's volume is composed on the GPU from the encoder's lists. Adoption
+//! stages each version's lists here ([`FeedWorld::stage`]); nothing reaches the GPU until the
+//! frame that shows that version (the **flip**: the frame whose upload carries the renderer's
+//! waiting pack, so its meshes, classes and texels are of one version). That frame's
+//! [`FeedWorld::frame`] records, into one encoder submitted at once:
+//! 1. the versions carried, in order: the scatter of their lane and mark records into
+//!    [`WorldFeed`] (`record_apply`; a whole lane or mark list first flushes what precedes it),
+//!    their instances, shapes and colour rows into [`LifeFeed`];
+//! 2. `LifeFeed::record_expand`, whose bins the compose reads;
+//! 3. the rolling scrub, then the compose of at most `COMPOSE_BUDGET` dirty bricks (terrain,
+//!    water and mark bricks first);
+//! 4. the brick hierarchy of the bricks composed (`record_hierarchy`, over the core's
+//!    `bricks()`), the roof of the columns material records touched (`record_roof`);
+//! 5. the columns: water to the core's water surfaces, the material records' boxes to the
+//!    slicer's sky-cut, the sky boxes to the resident sky's re-bakes;
+//! 6. one bounded frame of the resident sky bake ([`SKY_FRAME_STEPS`]).
+//!
+//! Every other frame records 2–6 (expiry, the scrub, the compose's leftover, the sky bake),
+//! never a new version. Withheld frames are still submitted: nothing staged is lost and
+//! nothing rebuilds whole. `record_apply` and `bake_step` advance when recorded, so the
+//! encoder is always submitted.
+//!
+//! **The load** (§4.6): an install's whole lists go up in slices of [`LOAD_SLICE`] bytes a
+//! frame (the three byte lanes), the live sky plane is cleared to open sky (255), then every
+//! brick is composed over about four frames; then the hierarchy and roof go whole and the
+//! sky bakes whole in the background. Frames are withheld until the compose is done.
+//!
+//! Canopy, plant bytes, glow, the emitter table and the plant pass are checkpoint 3's: plant
+//! cells compose without their `b`, and today's plant pass and planes still draw.
+#![forbid(unsafe_code)]
+
+use std::collections::VecDeque;
+
+use anyhow::{Context, Result};
+use cubarium_gpu::Gpu;
+use cubarium_gpu::voxel::{MAX_STYLES, VoxelStyle};
+use cubarium_gpu::wgpu_backend::life_feed::{GpuInstance, KeyLayout as GpuKeys, LifeFeed, ShapeCell as GpuCell, ShapeLib as GpuShapes};
+use cubarium_gpu::wgpu_backend::render_core::{RenderCore, TerrainChange};
+use cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables;
+use cubarium_gpu::wgpu_backend::upload::{Upload, UploadRing};
+use cubarium_gpu::wgpu_backend::voxel::VoxelRenderer;
+use cubarium_gpu::wgpu_backend::world_feed::{
+    COMPOSE_BUDGET, Columns, FeedMaterial, LIST_CAP, Lane, LaneList, LaneLists, LifeBins, MarkList, SCRUB, SKY_FRAME_STEPS, SkyResident, WholeSlice,
+    WorldFeed, roof_storage_ok,
+};
+use rustc_hash::FxHashSet;
+
+use super::CoreTerrain;
+use super::encode::Encoded;
+use super::palette::{curve_of, voxel_style};
+
+/// Bytes of whole lanes a load frame uploads (§4.6: 32 MiB slices).
+pub(super) const LOAD_SLICE: usize = 32 << 20;
+/// The feed's own upload ring: slots and their size (a version's lists; more spills).
+const RING_SLOTS: usize = 6;
+const RING_SLOT: u64 = 4 << 20;
+
+/// One adopted version's lists, as staged and not yet applied.
+struct Version {
+    /// The renderer's upload has carried this version's pack: the next frame applies it.
+    carried: bool,
+    lanes: LaneLists,
+    /// Whole byte lanes (a list past `LIST_CAP`), each with its lane.
+    whole: Vec<(Lane, Vec<u8>)>,
+    marks: MarkList,
+    marks_whole: bool,
+    upserts: Vec<GpuInstance>,
+    removes: Vec<u32>,
+    instances_whole: bool,
+    rows: Vec<(u32, VoxelStyle)>,
+    boxes: CoreTerrain,
+    epoch: f64,
+}
+
+/// An install's whole lanes going up.
+struct Load {
+    lanes: Vec<(Lane, Vec<u8>)>,
+    /// The lane being sent, and its next byte.
+    lane: usize,
+    at: usize,
+    /// The next z slab of the live sky plane to clear.
+    sky_z: u32,
+    /// Compose frames left once the lanes are up.
+    compose: u32,
+    /// Every brick is to be marked dirty first (a new renderer over the same lanes).
+    dirty_all: bool,
+}
+
+/// What one [`FeedWorld::frame`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FeedFrame {
+    /// Versions applied (scattered) this frame.
+    pub applied: usize,
+    /// The load finished this frame.
+    pub loaded: bool,
+    /// A whole sky bake landed this frame.
+    pub sky_swapped: bool,
+    /// The frame was skipped: the feed's upload ring had no slot free.
+    pub skipped: bool,
+}
+
+/// **The presenter's GPU world.** See the module header.
+pub(super) struct FeedWorld {
+    world: WorldFeed,
+    life: LifeFeed,
+    sky: Option<SkyResident>,
+    /// The shape library as the GPU has it (it only grows).
+    shapes: GpuShapes,
+    shapes_sent: usize,
+    /// Taken while a frame records.
+    ring: Option<UploadRing>,
+    pending: VecDeque<Version>,
+    load: Option<Load>,
+    /// Slots holding a record (a whole instance list clears them).
+    live: FxHashSet<u32>,
+    /// The epoch of the records applied: the life clock is the frame clock less it.
+    epoch: f64,
+    /// The mark style table (the encoder's palette), its candle curves, and its key.
+    styles: Vec<VoxelStyle>,
+    curves: [u8; MAX_STYLES],
+    styles_key: u64,
+    /// The sky-cut boxes of the versions applied since the core last took them.
+    terrain: CoreTerrain,
+    /// Frames the compose may still be working off what the last applied versions dirtied.
+    compose_tail: u32,
+    /// Versions staged and applied, ever (tests).
+    pub(super) staged: u64,
+    pub(super) applied: u64,
+}
+
+/// The `Material` code table the compose packs terrain by: each code's `VoxelTexel` bytes and
+/// whether it holds pore water (`texel_of`'s rule).
+fn feed_materials(materials: &cubarium_voxel::material::Materials) -> Vec<FeedMaterial> {
+    let mut out = vec![FeedMaterial::default(); 256];
+    for m in cubarium_voxel::Material::ALL {
+        out[m as usize] = FeedMaterial::of_code(m as u8, materials.pore_capacity(m) > 0.0);
+    }
+    out
+}
+
+impl FeedWorld {
+    /// The GPU world of a `dims` world (a torus when `wrap_z`), drawing into `renderer`'s
+    /// volume, roof and sky planes, which it takes ([`VoxelRenderer::take_feed_planes`]); the
+    /// roof and the sky only where the device writes `R8Uint` storage, else they stay on the
+    /// CPU path. `sky_fan` is the world's fan tables (`None`: no resident sky).
+    pub(super) fn new(
+        gpu: &Gpu,
+        renderer: &mut VoxelRenderer,
+        world: &cubarium_voxel::Config,
+        timing: cubarium_gpu::wgpu_backend::life_feed::LifeTiming,
+        bend: f32,
+        sky_fan: Option<SkyBakeTables<'_>>,
+    ) -> Result<FeedWorld> {
+        let p = renderer.params();
+        let dims = (p.width, p.height, p.depth);
+        anyhow::ensure!(dims == (world.width, world.height, world.depth), "the renderer is not the world's shape");
+        let wrap_z = p.wrap_z;
+        let feed = WorldFeed::new(gpu, dims, wrap_z, &feed_materials(&world.materials)).context("the GPU world's lanes")?;
+        let k = super::encode::KeyLayout::current();
+        let keys = GpuKeys { materials: k.materials, bands: k.bands, wilt_levels: k.wilt_levels, warm: k.warm, lip_material: k.lip_material };
+        let shapes = GpuShapes::new(keys);
+        let mut life = LifeFeed::new(gpu, dims, wrap_z, &shapes).context("the GPU world's instances")?;
+        life.set_timing(timing);
+        life.set_bend_exponent(bend);
+        let storage = roof_storage_ok(gpu);
+        let sky = match sky_fan.filter(|_| storage && p.lit) {
+            Some(tables) => Some(SkyResident::new(gpu, &feed, &tables).context("the resident sky")?),
+            None => None,
+        };
+        renderer.take_feed_planes(gpu, storage, sky.is_some())?;
+        // No whole volume goes up in slices: the lanes do.
+        renderer.set_sliced_whole(false);
+        Ok(FeedWorld {
+            world: feed,
+            life,
+            sky,
+            shapes,
+            shapes_sent: 0,
+            ring: Some(UploadRing::new(gpu, RING_SLOT, RING_SLOTS)),
+            pending: VecDeque::new(),
+            load: None,
+            live: FxHashSet::default(),
+            epoch: 0.0,
+            styles: vec![VoxelStyle::default(); MAX_STYLES],
+            curves: [0; MAX_STYLES],
+            styles_key: 1 << 63,
+            terrain: CoreTerrain::Nothing,
+            compose_tail: 0,
+            staged: 0,
+            applied: 0,
+        })
+    }
+
+    /// **A new renderer over the same world** (the fixed view's detail projection): it takes
+    /// the feed's planes, and the volume, roof and sky are made again from the lanes as a load
+    /// makes them (no lanes to send). Versions not applied stay staged.
+    pub(super) fn rebind(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer) -> Result<()> {
+        renderer.take_feed_planes(gpu, roof_storage_ok(gpu), self.sky.is_some())?;
+        renderer.set_sliced_whole(false);
+        let d = self.world.dims().2;
+        self.load = Some(Load {
+            lanes: Vec::new(),
+            lane: 0,
+            at: 0,
+            sky_z: if self.sky.is_some() { 0 } else { d },
+            compose: self.world.bricks().div_ceil(COMPOSE_BUDGET) + 1,
+            dirty_all: true,
+        });
+        Ok(())
+    }
+
+    /// Whether the sky is the resident bake's (the pack bakes none).
+    pub(super) fn sky_resident(&self) -> bool {
+        self.sky.is_some()
+    }
+
+    /// The GPU world (tests).
+    #[cfg(test)]
+    pub(super) fn world(&self) -> &WorldFeed {
+        &self.world
+    }
+
+    /// The mark style table, its curves and the key it goes up under: what the renderer's
+    /// style plane holds while the GPU world composes (the encoder's palette slots).
+    pub(super) fn mark_styles(&self) -> (&[VoxelStyle], &[u8; MAX_STYLES], u64) {
+        (&self.styles, &self.curves, self.styles_key)
+    }
+
+    /// **Frames are withheld**: the load is not done, or a version the renderer carried is not
+    /// applied yet.
+    pub(super) fn withholds(&self) -> bool {
+        self.load.is_some() || self.pending.iter().any(|v| v.carried)
+    }
+
+    /// Frames are owed whether or not anything moves: the load, a version to apply, the
+    /// compose's leftover, the sky bake.
+    pub(super) fn owed(&self) -> bool {
+        self.withholds() || self.compose_tail > 0 || self.sky.as_ref().is_some_and(|s| !s.idle())
+    }
+
+    /// The mark style table of version `e`, if it carries one: the slots the encoder gave its
+    /// styles, which the renderer's style plane must hold for the composed marks.
+    pub(super) fn set_styles(&mut self, e: &Encoded) {
+        if let Some(styles) = &e.styles {
+            for (slot, key) in styles.iter().enumerate().take(MAX_STYLES) {
+                (self.styles[slot], self.curves[slot]) = key.as_ref().map_or((VoxelStyle::default(), 0), |k| (voxel_style(k), curve_of(k)));
+            }
+            self.styles_key += 1;
+        }
+    }
+
+    /// **Stage one version's lists** (adoption, or an install's whole lists), applied by the
+    /// frame that carries its pack. The mark style table and the shape library move now (the
+    /// renderer's store takes the styles with the pack; shapes only add).
+    pub(super) fn stage(&mut self, e: Box<Encoded>) -> Result<()> {
+        let e = *e;
+        self.staged += 1;
+        self.set_styles(&e);
+        if e.whole {
+            self.shapes = GpuShapes::new(self.shapes.keys);
+            self.shapes_sent = 0;
+        }
+        anyhow::ensure!(e.shapes_from as usize == self.shapes.len(), "shapes arrive in id order ({} after {})", e.shapes_from, self.shapes.len());
+        for s in &e.shapes {
+            let cells: Vec<GpuCell> = s.cells.iter().map(|c| GpuCell { offset: c.offset, tag: c.tag, material: c.material, rank: c.rank }).collect();
+            self.shapes.push(&cells, s.top, s.fruit)?;
+        }
+        let mut whole = Vec::new();
+        let mut lanes = LaneLists::default();
+        for (lane, list, dst) in [
+            (Lane::Material, e.material, &mut lanes.material),
+            (Lane::Water, e.fields.water, &mut lanes.water),
+            (Lane::Pore, e.fields.pore, &mut lanes.pore),
+        ] {
+            if list.whole {
+                whole.push((lane, list.vals));
+            } else {
+                *dst = LaneList { cells: list.cells, vals: list.vals };
+            }
+        }
+        let v = Version {
+            carried: false,
+            lanes,
+            whole: Vec::new(),
+            marks: MarkList { cells: e.marks.cells, words: e.marks.words },
+            marks_whole: e.marks.whole,
+            upserts: e.upserts.iter().map(|r| bytemuck::cast(*r)).collect(),
+            removes: e.removes,
+            instances_whole: e.instances_whole,
+            rows: e.rows.iter().map(|(k, row)| (*k, voxel_style(row))).collect(),
+            boxes: e.boxes,
+            epoch: e.epoch,
+        };
+        if e.whole {
+            // A load: the lanes go up in slices, then everything else of it applies.
+            self.pending.clear();
+            let d = self.world.dims().2;
+            self.load = Some(Load { lanes: whole, lane: 0, at: 0, sky_z: if self.sky.is_some() { 0 } else { d }, compose: 0, dirty_all: false });
+            self.pending.push_back(Version { carried: true, ..v });
+        } else {
+            self.pending.push_back(Version { whole, ..v });
+        }
+        Ok(())
+    }
+
+    /// The lanes' next slices of a load, at most [`LOAD_SLICE`] bytes; whether they are all up.
+    fn load_lanes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, up: &mut Upload<'_>, sky: Option<&wgpu::Texture>) -> Result<bool> {
+        let (w, h, d) = self.world.dims();
+        let Some(load) = self.load.as_mut() else { return Ok(true) };
+        if std::mem::take(&mut load.dirty_all) {
+            self.world.dirty_all(encoder, up)?;
+        }
+        let mut budget = LOAD_SLICE;
+        while budget > 0 && load.lane < load.lanes.len() {
+            let (lane, bytes) = &load.lanes[load.lane];
+            let n = (bytes.len() - load.at).min(budget);
+            let slice = WholeSlice::Byte { lane: *lane, first: load.at as u32, bytes: &bytes[load.at..load.at + n] };
+            self.world.upload_whole(gpu, encoder, up, &[slice])?;
+            budget -= n;
+            load.at += n;
+            if load.at >= bytes.len() {
+                load.lane += 1;
+                load.at = 0;
+            }
+        }
+        // The live sky plane reads as open sky until the whole bake lands.
+        if let Some(plane) = sky {
+            let slab = (w * h) as usize;
+            let per = (LOAD_SLICE / slab.max(1)).max(1) as u32;
+            if load.sky_z < d {
+                let z1 = (load.sky_z + per).min(d);
+                let open = vec![255u8; slab * (z1 - load.sky_z) as usize];
+                up.texture(
+                    encoder,
+                    plane,
+                    wgpu::Origin3d { x: 0, y: 0, z: load.sky_z },
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: z1 - load.sky_z },
+                    1,
+                    &open,
+                )?;
+                load.sky_z = z1;
+            }
+        }
+        let done = load.lane >= load.lanes.len() && load.sky_z >= d;
+        if done && load.compose == 0 && !load.lanes.is_empty() {
+            load.lanes = Vec::new();
+            // Every brick, at the budget, and one frame over for what the life bins dirty.
+            load.compose = self.world.bricks().div_ceil(COMPOSE_BUDGET) + 1;
+        }
+        Ok(done)
+    }
+
+    /// The versions carried, applied in order.
+    fn apply(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, up: &mut Upload<'_>) -> Result<usize> {
+        let mut n = 0;
+        while self.pending.front().is_some_and(|v| v.carried) {
+            let v = self.pending.pop_front().expect("a version");
+            if !v.whole.is_empty() || v.marks_whole {
+                // What came before goes first: a whole list replaces it.
+                self.world.record_apply(gpu, encoder, up)?;
+            }
+            for (lane, bytes) in &v.whole {
+                self.world.upload_whole(gpu, encoder, up, &[WholeSlice::Byte { lane: *lane, first: 0, bytes }])?;
+            }
+            if v.marks_whole {
+                self.world.clear_marks(encoder, up)?;
+            }
+            self.world.stage(&v.lanes, &MarkList::default())?;
+            for (cells, words) in v.marks.cells.chunks(LIST_CAP).zip(v.marks.words.chunks(LIST_CAP)) {
+                self.world.stage(&LaneLists::default(), &MarkList { cells: cells.to_vec(), words: words.to_vec() })?;
+            }
+            if self.shapes.len() > self.shapes_sent {
+                self.life.set_shapes(gpu, &self.shapes)?;
+                self.shapes_sent = self.shapes.len();
+            }
+            if v.instances_whole {
+                let mut all: Vec<u32> = self.live.drain().collect();
+                all.sort_unstable();
+                self.life.remove(&all);
+            }
+            self.life.colour_rows(&v.rows);
+            self.life.upsert(&v.upserts);
+            self.live.extend(v.upserts.iter().map(|r| r.slot));
+            self.life.remove(&v.removes);
+            for s in &v.removes {
+                self.live.remove(s);
+            }
+            self.terrain.merge(v.boxes);
+            self.epoch = v.epoch;
+            n += 1;
+        }
+        self.world.record_apply(gpu, encoder, up)?;
+        Ok(n)
+    }
+
+    /// **One frame of the GPU world**, submitted at once (module header). `carried`: this
+    /// frame's upload carried the renderer's waiting pack (the flip). `core`: the free camera's
+    /// render core, when there is one. `now`: the frame clock, seconds.
+    pub(super) fn frame(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, core: Option<&mut RenderCore>, carried: bool, now: f64) -> Result<FeedFrame> {
+        let mut out = FeedFrame::default();
+        if carried {
+            for v in self.pending.iter_mut() {
+                v.carried = true;
+            }
+        }
+        let mut ring = self.ring.take().context("the feed's upload ring is in use")?;
+        // The slots' map callbacks run on a device poll (never waits).
+        if let Err(e) = gpu.poll_now() {
+            self.ring = Some(ring);
+            return Err(e);
+        }
+        ring.reclaim_completed();
+        if ring.available().is_none() {
+            // Every slot's frame still running (the GPU frames behind): this frame's work may
+            // be a flip and must not be skipped, so wait for them (bounded).
+            let waited = gpu.wait_off_frame(None, std::time::Duration::from_secs(5));
+            ring.reclaim_completed();
+            if let Err(e) = waited {
+                self.ring = Some(ring);
+                return Err(e);
+            }
+        }
+        let Some(slot) = ring.available() else {
+            self.ring = Some(ring);
+            out.skipped = true;
+            return Ok(out);
+        };
+        let planes = renderer.feed_planes();
+        let volume = renderer.volume_texture();
+        let sky_plane = self.sky.is_some().then(|| renderer.sky_texture());
+        let mut encoder = gpu.encoder("render feed");
+        let mut up = match ring.begin(gpu, slot) {
+            Ok(up) => up,
+            Err(e) => {
+                // A slot that would not map: a ring afresh for the next frame.
+                self.ring = Some(UploadRing::new(gpu, RING_SLOT, RING_SLOTS));
+                return Err(e);
+            }
+        };
+        let recorded = (|| -> Result<()> {
+            let lanes_up = match self.load.is_some() {
+                true => self.load_lanes(gpu, &mut encoder, &mut up, sky_plane)?,
+                false => true,
+            };
+            if lanes_up {
+                out.applied = self.apply(gpu, &mut encoder, &mut up)?;
+            }
+            self.life.expire((now - self.epoch) as f32);
+            let life = self.life.record_expand(gpu, &mut encoder, Some(self.world.dirty()))?;
+            let bins = LifeBins { offsets: life.bins.offsets.clone(), cells: life.bins.cells.clone(), bricks: life.bins.bricks };
+            if !lanes_up {
+                return Ok(());
+            }
+            self.world.record_scrub(gpu, &mut encoder, &mut up, volume, &bins, None, SCRUB)?;
+            self.world.record_compose(gpu, &mut encoder, &mut up, volume, &bins, None, COMPOSE_BUDGET)?;
+            if out.applied > 0 {
+                self.compose_tail = self.world.bricks().div_ceil(COMPOSE_BUDGET);
+            } else {
+                self.compose_tail = self.compose_tail.saturating_sub(1);
+            }
+            let loading = match self.load.as_mut() {
+                Some(l) => {
+                    l.compose = l.compose.saturating_sub(1);
+                    l.compose > 0
+                }
+                None => false,
+            };
+            let whole = !loading && self.load.take().is_some();
+            out.loaded = whole;
+            if let Some(core) = core {
+                self.world.record_hierarchy(gpu, &mut encoder, &mut up, volume, core.bricks(), whole)?;
+                if !loading {
+                    let cols = self.world.take_columns();
+                    let terrain = std::mem::take(&mut self.terrain);
+                    let change = match (&cols.material, &terrain) {
+                        (Columns::All, _) | (_, CoreTerrain::Whole) => TerrainChange::Unknown,
+                        (_, CoreTerrain::Nothing) => TerrainChange::None,
+                        (_, CoreTerrain::Boxes(b)) => TerrainChange::Cells(b),
+                    };
+                    let water = match &cols.water {
+                        Columns::All => None,
+                        Columns::Listed(t) => Some(t.as_slice()),
+                    };
+                    core.feed_columns(water, change);
+                    if !whole && let Some(sky) = self.sky.as_mut() {
+                        sky.bake_columns(&cols.sky);
+                    }
+                }
+            } else if !loading {
+                // No core: it builds its bricks and water whole when it is made.
+                let cols = self.world.take_columns();
+                self.terrain = CoreTerrain::Nothing;
+                if !whole && let Some(sky) = self.sky.as_mut() {
+                    sky.bake_columns(&cols.sky);
+                }
+            }
+            if planes.roof && !loading {
+                self.world.record_roof(gpu, &mut encoder, &mut up, renderer.roof_texture(), whole)?;
+            }
+            if let Some(sky) = self.sky.as_mut() {
+                if whole {
+                    sky.bake_whole();
+                }
+                if !loading {
+                    out.sky_swapped = sky.bake_step(gpu, &mut encoder, &mut up, &self.world, renderer.sky_texture(), SKY_FRAME_STEPS)?.swapped;
+                }
+            }
+            Ok(())
+        })();
+        up.finish(&mut encoder);
+        // Submitted whatever happened: what was recorded has advanced (the scatter's batches,
+        // the sky's cursor) and must run.
+        gpu.queue.submit([encoder.finish()]);
+        self.ring = Some(ring);
+        recorded?;
+        self.applied += out.applied as u64;
+        Ok(out)
+    }
+
+    /// The compose may still be working off the last versions (tests).
+    #[cfg(test)]
+    pub(super) fn owed_compose(&self) -> bool {
+        self.compose_tail > 0 || self.load.is_some()
+    }
+
+    /// Shapes the library holds: the next `shapes_from` (tests).
+    #[cfg(test)]
+    pub(super) fn shapes_held(&self) -> u32 {
+        self.shapes.len() as u32
+    }
+
+    /// Every version staged has been applied and composed (tests).
+    #[cfg(test)]
+    pub(super) fn settled(&self) -> bool {
+        self.applied == self.staged && !self.withholds() && !self.owed_compose()
+    }
+
+    /// The GPU lanes read back (tests; waits on the device).
+    #[cfg(test)]
+    pub(super) fn read_lanes(&self, gpu: &Gpu) -> Result<(Vec<u32>, Vec<u32>)> {
+        Ok((self.world.read_terrain(gpu)?, self.world.read_marks(gpu)?))
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/feed_world.rs"]
+pub(super) mod tests;

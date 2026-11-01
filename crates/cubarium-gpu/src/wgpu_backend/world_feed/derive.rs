@@ -59,14 +59,16 @@ impl Default for Columns {
 }
 
 /// Columns `x` (round the ring: `x.end` may pass the width) by `z` (`z.end` may pass the depth
-/// on a torus) in which material records landed, and the highest row any of them landed on:
-/// the plane cells whose sky they can change lie at or under `top`, in the fan's cone over the
-/// box ([`super::SkyResident::bake_region`]).
+/// on a torus) in which material records landed, and the highest and lowest rows any of them
+/// landed on: the plane cells whose sky they can change lie at or under `top`, in the fan's
+/// cone over the box, and only those in the box or with a ray through its rows `lo..=top`
+/// ([`super::SkyResident::bake_region`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkyBox {
     pub x: std::ops::Range<u32>,
     pub z: std::ops::Range<u32>,
     pub top: u32,
+    pub lo: u32,
 }
 
 /// The sky's boxes of one take: listed (one a run of columns along x in one z row, ascending
@@ -100,7 +102,7 @@ pub struct FeedColumns {
 pub(super) struct ColumnLog {
     water: Vec<u32>,
     material: Vec<u32>,
-    /// The material records' `(z·w + x) << 32 | y`.
+    /// The material records' `(z·w + x) << 32 | y`; squashed, each column's lowest and highest.
     sky: Vec<u64>,
     water_all: bool,
     material_all: bool,
@@ -114,16 +116,18 @@ fn squash(cols: &mut Vec<u32>) {
     cols.dedup();
 }
 
-/// Sorted, each column's highest row alone.
+/// Sorted, each column's lowest and highest rows alone (one entry when they are one).
 fn squash_sky(cols: &mut Vec<u64>) {
     cols.sort_unstable();
+    cols.dedup();
     let mut out = 0;
     for i in 0..cols.len() {
-        if i + 1 < cols.len() && cols[i + 1] >> 32 == cols[i] >> 32 {
-            continue;
+        let first = i == 0 || cols[i - 1] >> 32 != cols[i] >> 32;
+        let last = i + 1 == cols.len() || cols[i + 1] >> 32 != cols[i] >> 32;
+        if first || last {
+            cols[out] = cols[i];
+            out += 1;
         }
-        cols[out] = cols[i];
-        out += 1;
     }
     cols.truncate(out);
 }
@@ -189,11 +193,17 @@ impl ColumnLog {
                 let (c, y) = ((e >> 32) as u32, e as u32);
                 let (x, z) = (c % w, c / w);
                 match boxes.last_mut() {
+                    // The same column again (its highest row), or the next one along x.
+                    Some(b) if b.z.start == z && b.x.end == x + 1 => {
+                        b.top = b.top.max(y);
+                        b.lo = b.lo.min(y);
+                    }
                     Some(b) if b.z.start == z && b.x.end == x => {
                         b.x.end = x + 1;
                         b.top = b.top.max(y);
+                        b.lo = b.lo.min(y);
                     }
-                    _ => boxes.push(SkyBox { x: x..x + 1, z: z..z + 1, top: y }),
+                    _ => boxes.push(SkyBox { x: x..x + 1, z: z..z + 1, top: y, lo: y }),
                 }
             }
             self.sky.clear();

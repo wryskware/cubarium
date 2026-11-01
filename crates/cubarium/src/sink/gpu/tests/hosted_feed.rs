@@ -46,6 +46,35 @@ fn adopted(host: &Hosted, generation: u64, tick: u64, what: &str) {
     }
 }
 
+/// RF-SWITCH checkpoint 2: **the presenter's GPU world holds what it adopted.** Once (bounded)
+/// every version staged has been flipped and composed, the GPU lanes are the presenter's
+/// image of world `generation` and the composed volume holds its terrain, water and marks
+/// (`feed_world`'s oracles).
+fn assert_gpu(host: &Hosted, generation: u64, materials: &cubarium_voxel::material::Materials, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if let Some(e) = host.error() {
+            panic!("{what}: the renderer failed: {e}");
+        }
+        while host.take_frame().is_some() {}
+        {
+            let g = host.shared.sink.lock().unwrap();
+            let st = g.as_ref().expect("a world installed");
+            assert_eq!(st.generation, generation, "{what}: the world installed");
+            let feed = st.sink.feed_world.as_ref().expect("a hosted live world composes on the GPU");
+            if feed.settled() {
+                let image = &st.sink.split().expect("split").feed_image;
+                super::super::feed_world::tests::assert_lanes(&st.sink, image, what);
+                let marked = super::super::feed_world::tests::assert_volume(&st.sink, image, materials, what);
+                assert!(marked > 0, "{what}: fixture: marks drawn");
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "{what}: the GPU world did not settle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// The installed world's generation.
 fn generation(host: &Hosted) -> u64 {
     host.shared.sink.lock().unwrap().as_ref().map(|st| st.generation).expect("a world installed")
@@ -96,6 +125,7 @@ fn the_adopted_lists_build_the_live_world_and_a_new_world_resyncs() {
     assert!(staged > 8, "packets carried lists ({staged} staged)");
     assert!(img.instances.values().any(|r| r.alive() && !r.leaving()) && img.instances.values().any(|r| r.leaving()), "fixture: stands drawn as instances, cleared ones leaving");
     assert_live(&img, &host.shared.cfg, &lib, &first.world, &first.flora, &first.fauna, now, "after the first world's adoptions");
+    assert_gpu(&host, g1, &first.world.config().materials, "the first world on the GPU");
 
     // A version posted, and a new world installed before it is adopted.
     script(&mut first, 16);
@@ -115,4 +145,71 @@ fn the_adopted_lists_build_the_live_world_and_a_new_world_resyncs() {
     }
     let (img, _, lib, now) = image(&host);
     assert_live(&img, &host.shared.cfg, &lib, &second.world, &second.flora, &second.fauna, now, "after the new world's adoptions");
+    assert_gpu(&host, g2, &second.world.config().materials, "the new world on the GPU");
+}
+
+/// RF-SWITCH checkpoint 2's look: **a still of the hosted app's free camera on a small world,
+/// today's CPU texels beside the GPU world**, the same world, tick and camera (the free
+/// camera's own framing at 960 x 540). RF-ENCODE's scripted ring world, widened, after its
+/// births, a carcass, digs and showers. PNGs into `RF_SWITCH_STILL_DIR` (default the main
+/// tree's `runs/render-feed/switch-2/`). A look, not a gate: run by name.
+#[test]
+#[ignore = "a capture: run by name"]
+fn rf_switch_2_still() {
+    let _queues = super::super::super::light::preview_queues();
+    if let Err(e) = crate::sink::gpu::open_device() {
+        eprintln!("skipped: no GPU device: {e:#}");
+        return;
+    }
+    let dir = std::env::var_os("RF_SWITCH_STILL_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/home/wrysk/wryskware/cubarium/runs/render-feed/switch-2"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut world = Rig::new(&cubarium_voxel::Config { width: 48, depth: 16, ..config(Topology::Ring) });
+    for t in 0..16 {
+        script(&mut world, t);
+    }
+    for (name, feed) in [("main-cpu-texels", false), ("feed-gpu-world", true)] {
+        NO_FEED.with(|c| c.set(!feed));
+        let host = host(name);
+        host.set_core_only(true);
+        let mut hook = host.hook();
+        hook.installed(&world.world, &world.flora, &world.fauna, clock(&world, 0));
+        let g = generation(&host);
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut last: Option<HostedFrame> = None;
+        let mut quiet = Instant::now();
+        loop {
+            host.free_set_size((960, 540));
+            // The session's period: an install still owed (its sky plane coming) posts again.
+            hook.period(&world.world, &world.flora, &world.fauna, false, clock(&world, 0));
+            while let Some(f) = host.take_frame() {
+                seen.push((f.free, f.generation, f.width, f.settled));
+                if f.free && f.generation == g && f.width == 960 && f.settled {
+                    last = Some(f);
+                    quiet = Instant::now();
+                }
+            }
+            if let Some(e) = host.error() {
+                panic!("{name}: the renderer failed: {e}");
+            }
+            let settled = host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| !st.sink.feed_owed());
+            if last.is_some() && settled && quiet.elapsed() > Duration::from_millis(1500) {
+                break;
+            }
+            seen.dedup();
+            assert!(Instant::now() < deadline, "{name}: no settled free frame (free, generation, width, settled): {seen:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let f = last.expect("a frame");
+        let path = dir.join(format!("{name}.png"));
+        let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        let mut enc = png::Encoder::new(file, f.width, f.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&f.rgba).unwrap();
+        println!("rf-switch-2 still: {}", path.display());
+    }
+    NO_FEED.with(|c| c.set(false));
 }

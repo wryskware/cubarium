@@ -1,0 +1,221 @@
+//! RF-SWITCH checkpoint 2: **the presenter's GPU world** ([`FeedWorld`]) driven by hand on a
+//! lit offscreen sink. The lists are RF-ENCODE's own ([`Rig`]: the encoder over a scripted
+//! world), the oracle its image ([`FeedImage`]); the volume's oracle is the compose's texel
+//! rule (`world_feed/compose.rs`'s header) applied to the image. Frames are the sink's own
+//! [`VoxelGpuSink::feed_frame`], `carried` saying whether the frame's upload took the waiting
+//! pack (the flip). Read-backs wait on the device; no sleeps.
+#![forbid(unsafe_code)]
+
+use super::FeedWorld;
+use super::super::encode::FeedImage;
+use super::super::encode::tests::{Rig, config, script};
+use super::super::*;
+use cubarium_gpu::voxel::VoxelTexel;
+use cubarium_gpu::wgpu_backend::world_feed::FeedMaterial;
+use cubarium_voxel::config::Topology;
+
+/// A lit offscreen sink for the rig's world with a GPU world over it, its whole lists staged
+/// and loaded; `None` without a device.
+fn loaded(r: &mut Rig) -> Option<VoxelGpuSink<Offscreen>> {
+    let mut cfg = r.cfg().clone();
+    cfg.px_per_voxel = 4;
+    cfg.textures = false;
+    cfg.vine_tiles = false;
+    cfg.light.volumetric = false;
+    let c = cfg.sim.world.clone();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &c).unwrap();
+    let mut sink = match VoxelGpuSink::offscreen_with(&cfg, proj, None, OffscreenOptions::default()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("skipped: no GPU device: {e:#}");
+            return None;
+        }
+    };
+    sink.open_feed(&cfg, &c).expect("the GPU world");
+    sink.stage_lists(Box::new(r.whole()));
+    assert!(sink.feed_withholds(), "a load withholds frames");
+    let mut frames = 0;
+    while sink.feed_withholds() {
+        sink.feed_frame(false).expect("a load frame");
+        frames += 1;
+        assert!(frames < 64, "the load does not end");
+    }
+    Some(sink)
+}
+
+fn feed(sink: &VoxelGpuSink<Offscreen>) -> &FeedWorld {
+    sink.feed_world.as_ref().expect("a GPU world")
+}
+
+/// The image's lanes as the GPU holds them: terrain words and mark words, texture order.
+fn lanes_of(image: &FeedImage) -> (Vec<u32>, Vec<u32>) {
+    let terrain = (0..image.material.len())
+        .map(|i| u32::from(image.material[i]) | u32::from(image.water[i]) << 8 | u32::from(image.pore[i]) << 16)
+        .collect();
+    let mut marks = vec![0u32; image.material.len()];
+    for (&c, &w) in &image.marks {
+        marks[c as usize] = w;
+    }
+    (terrain, marks)
+}
+
+pub(in super::super) fn assert_lanes(sink: &VoxelGpuSink<Offscreen>, image: &FeedImage, what: &str) {
+    let (terrain, marks) = feed(sink).read_lanes(&sink.gpu).expect("read back");
+    let (want_t, want_m) = lanes_of(image);
+    let bad = terrain.iter().zip(&want_t).filter(|(a, b)| a != b).count();
+    assert_eq!(bad, 0, "{what}: {bad} terrain words differ from the image");
+    let bad = marks.iter().zip(&want_m).filter(|(a, b)| a != b).count();
+    assert_eq!(bad, 0, "{what}: {bad} mark words differ from the image");
+}
+
+/// **The composed volume holds the image's terrain, water and marks** (the compose's rule): a
+/// solid cell its material's texel with its water and (porous only) pore byte; every air cell
+/// its water in `g`; an air cell's mark over plants exactly its mark texel, any other mark its
+/// texel unless a plant (`a` 0) took the cell. Returns the cells with marks checked.
+pub(in super::super) fn assert_volume(sink: &VoxelGpuSink<Offscreen>, image: &FeedImage, materials: &cubarium_voxel::material::Materials, what: &str) -> usize {
+    let mats = super::feed_materials(materials);
+    let got = feed(sink).world().read_volume(&sink.gpu, sink.renderer.volume_texture()).expect("read back");
+    let air = mats[0];
+    let mut marked = 0;
+    for (i, t) in got.iter().enumerate() {
+        let (code, water, pore) = (image.material[i], image.water[i], image.pore[i]);
+        if code != 0 {
+            let m: FeedMaterial = mats[code as usize];
+            assert_eq!(*t, VoxelTexel([m.r, water, if m.porous { pore } else { 0 }, m.a]), "{what}: solid cell {i}");
+            continue;
+        }
+        assert_eq!(t.0[1], water, "{what}: air cell {i}'s water");
+        if let Some(&w) = image.marks.get(&(i as u32)) {
+            let mark = VoxelTexel([air.r | ((w & 0x3F) as u8) << 2, water, (w >> 8) as u8, (w >> 16) as u8]);
+            if w & (1 << 25) != 0 {
+                assert_eq!(*t, mark, "{what}: cell {i}'s mark over plants");
+            } else {
+                assert!(*t == mark || t.0[3] == 0, "{what}: cell {i}'s mark {w:#x} is {:?}", t.0);
+            }
+            marked += 1;
+        }
+    }
+    marked
+}
+
+/// **One version a frame, nothing lost while withheld.** A loaded world's lanes and volume are
+/// the image's. Then versions are staged as adoption stages them: frames whose upload carried
+/// no pack (withheld, or between versions) apply none of them and the lanes keep the version
+/// last shown; the frame that carries the pack applies every version staged, in order, and
+/// the lanes and the volume are the newest image. Two versions staged before one flip land
+/// together, never one without the other. Rejects lists applied at adoption (a frame shows
+/// terrain ahead of its meshes), a withheld frame dropping a staged list, and versions
+/// applied out of order.
+#[test]
+fn a_version_reaches_the_gpu_only_in_the_frame_that_carries_it() {
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 16, ..config(Topology::Ring) });
+    let Some(mut sink) = loaded(&mut r) else { return };
+    assert_lanes(&sink, r.image(), "loaded");
+    assert_volume(&sink, r.image(), &r.world.config().materials, "loaded");
+    let mut marked = 0;
+    // RF-ENCODE's script step by step (births, a carcass, digs, showers, deaths), one to three
+    // versions a flip.
+    let mut step = 0;
+    for (t, together) in (0..10).zip([1, 1, 2, 1, 3, 1, 1, 2, 1, 1].iter()) {
+        let shown = r.image().clone();
+        for k in 0..*together {
+            script(&mut r, step);
+            step += 1;
+            sink.stage_lists(Box::new(r.next_checked(&format!("version {t}.{k}"))));
+        }
+        for f in 0..3 {
+            sink.feed_frame(false).expect("a frame");
+            assert_lanes(&sink, &shown, &format!("version {t}: withheld frame {f} shows the version before"));
+        }
+        let before = feed(&sink).applied;
+        sink.feed_frame(true).expect("the flip");
+        assert_eq!(feed(&sink).applied - before, *together as u64, "version {t}: the flip applies every version it carried");
+        assert!(!sink.feed_withholds());
+        assert_lanes(&sink, r.image(), &format!("version {t}: flipped"));
+        // The compose works off what the versions dirtied.
+        while feed(&sink).owed_compose() {
+            sink.feed_frame(false).expect("a frame");
+        }
+        marked = marked.max(assert_volume(&sink, r.image(), &r.world.config().materials, &format!("version {t}: composed")));
+    }
+    assert!(marked > 0, "fixture: marks were drawn");
+}
+
+/// **A capped list and a whole mark list resync on the GPU.** A version whose material lane
+/// comes whole (a list past `LIST_CAP`, sent as the encoder's image) replaces the lane, other
+/// lanes kept; a whole mark list clears the marks it does not hold. Then ordinary records
+/// after them land on the resynced lanes. Rejects a whole lane applied after the records of a
+/// later version, a whole mark list that leaves stale marks, and records lost under a resync.
+#[test]
+fn a_capped_list_and_a_whole_mark_list_resync() {
+    let mut r = Rig::new(&config(Topology::Ring));
+    for t in 0..6 {
+        script(&mut r, t);
+    }
+    let Some(mut sink) = loaded(&mut r) else { return };
+    let n = r.image().material.len();
+    // A version with every lane record a resync would send: the material lane whole with a
+    // pit dug, the marks whole with half of them gone, then a pore record after it.
+    let mut want = r.image().clone();
+    let (w, h, _) = (r.world.config().width, r.world.config().height, r.world.config().depth);
+    let mut material = want.material.clone();
+    for x in 3..7u32 {
+        for y in 1..3u32 {
+            material[((h + y) * w + x) as usize] = 0;
+        }
+    }
+    let kept: Vec<(u32, u32)> = {
+        let mut m: Vec<(u32, u32)> = want.marks.iter().map(|(&c, &w)| (c, w)).collect();
+        m.sort_unstable();
+        m.into_iter().step_by(2).collect()
+    };
+    assert!(!kept.is_empty() && kept.len() < want.marks.len(), "fixture: marks to keep and to drop");
+    let mut e = super::super::encode::Encoded { tick: 1, epoch: 0.0, ..Default::default() };
+    e.material = super::super::feed::Lane { cells: Vec::new(), vals: material.clone(), whole: true };
+    e.marks = super::super::encode::MarkList { cells: kept.iter().map(|k| k.0).collect(), words: kept.iter().map(|k| k.1).collect(), whole: true };
+    e.shapes_from = feed(&sink).shapes_held();
+    want.material = material;
+    want.marks = kept.into_iter().collect();
+    let pore_cell = (n / 2) as u32;
+    let mut later = super::super::encode::Encoded { tick: 2, shapes_from: e.shapes_from, ..Default::default() };
+    later.fields.pore = super::super::feed::Lane { cells: vec![pore_cell], vals: vec![77], whole: false };
+    want.pore[pore_cell as usize] = 77;
+    sink.stage_lists(Box::new(e));
+    sink.stage_lists(Box::new(later));
+    sink.feed_frame(true).expect("the flip");
+    assert_lanes(&sink, &want, "after the resync and a record after it");
+    while feed(&sink).owed_compose() {
+        sink.feed_frame(false).expect("a frame");
+    }
+    assert_volume(&sink, &want, &r.world.config().materials, "after the resync");
+}
+
+/// **A withheld frame rebuilds nothing whole.** A version of a few water records is staged and
+/// held over withheld frames; the frame that flips it composes only the bricks its records
+/// touched (with the life bins unchanged and the scrub finding nothing stale), never the
+/// world. Rejects a flip that re-sends or recomposes the world (P-23's whole rebuilds).
+#[test]
+fn a_withheld_frame_rebuilds_nothing_whole() {
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 64, depth: 32, ..config(Topology::Ring) });
+    let Some(mut sink) = loaded(&mut r) else { return };
+    // Settle: the load's compose and the scrub's first laps.
+    for _ in 0..64 {
+        sink.feed_frame(false).expect("a frame");
+    }
+    let (w, h, _) = (r.world.config().width, r.world.config().height, r.world.config().depth);
+    let cells: Vec<u32> = [(3u32, 9u32, 2u32), (4, 9, 2), (40, 10, 20)].iter().map(|&(x, y, z)| (z * h + y) * w + x).collect();
+    let mut e = super::super::encode::Encoded { tick: 1, shapes_from: feed(&sink).shapes_held(), ..Default::default() };
+    e.fields.water = super::super::feed::Lane { cells: cells.clone(), vals: vec![200; cells.len()], whole: false };
+    let mut want = r.image().clone();
+    for &c in &cells {
+        want.water[c as usize] = 200;
+    }
+    sink.stage_lists(Box::new(e));
+    for _ in 0..5 {
+        sink.feed_frame(false).expect("a withheld frame");
+    }
+    sink.feed_frame(true).expect("the flip");
+    let c = feed(&sink).world().read_counters(&sink.gpu).expect("counters");
+    assert_eq!(c.composed, 2, "the flip composes the two bricks its records touched ({c:?})");
+    assert_lanes(&sink, &want, "flipped");
+}

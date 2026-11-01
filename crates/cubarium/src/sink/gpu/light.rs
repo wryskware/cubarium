@@ -222,7 +222,7 @@ fn gpu_plane(
 
 /// [`FanSteps::of`] for this shape, kept for the next plane of it (the tables are a function of
 /// the shape alone; a few tens of milliseconds to build at 512²).
-fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
+pub(crate) fn fan_steps(config: &Config) -> Option<Arc<FanSteps>> {
     static KEPT: Mutex<Vec<(PlaneShape, Option<Arc<FanSteps>>)>> = Mutex::new(Vec::new());
     let dims = dims_of(config);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -680,6 +680,22 @@ impl SkyWorker {
             .saturating_sub(1)
             .max(1);
         SkyWorker::with_threads(threads, true)
+    }
+
+    /// **RENDER-FEED: no worker** (RF-SWITCH): a hosted world whose sky the GPU world bakes
+    /// resident (`world_feed::SkyResident`) reads no plane back. No thread, nothing ever lands.
+    pub(crate) fn none() -> SkyWorker {
+        let (_, done) = mpsc::channel();
+        let (_, recycled) = mpsc::channel();
+        SkyWorker {
+            jobs: None,
+            done,
+            recycled,
+            landed: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            threads: 0,
+        }
     }
 
     fn with_threads(threads: usize, queued: bool) -> SkyWorker {
