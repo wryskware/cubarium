@@ -27,6 +27,11 @@ def summary(out):
         total = lambda key: sum(r.get(key, 0) for r in data)
         ev = [e for e in events if w['wall_start'] <= e['wall_s'] < w['wall_end']]
         packs = [e['ms'] for e in ev if e['event'] == 'pack' and e['ms'] > 0]
+        # RB-PACK: each phase's median over the window's packs (a pack without a phase
+        # counts 0 for it); `#` phases are counts.
+        laps = [e.get('phases') or {} for e in ev if e['event'] == 'pack' and e['ms'] > 0]
+        names = sorted({k for l in laps for k in l})
+        pack_phases_p50 = {k: statistics.median(l.get(k, 0.0) for l in laps) for k in names}
         waits = [e['ms'] for e in ev if e['event'] == 'present']
         pictures = [w['wall_start']] + [e['wall_s'] for e in ev if e['event'] == 'upload'] + [w['wall_end']]
         pass_n = total('pass_free_n')
@@ -37,6 +42,8 @@ def summary(out):
         result['windows'].append(dict(name=w['name'], seconds=seconds,
             command=w['command'], weather_start=w['weather_start'], weather_end=w['weather_end'],
             world_pictures_s=total('free_uploads') / seconds, camera_pictures_s=total('free_frames') / seconds,
+            world_versions_s=total('adoptions') / seconds, installed_chunks=total('installed_chunks'),
+            pack_phases_ms_p50=pack_phases_p50,
             sim_ticks_s=(data[-1]['tick'] - before[-1]['tick']) / seconds, target_ticks_s=20,
             pack_ms_p50=statistics.median(packs) if packs else None, pack_ms_max=max(packs, default=None),
             presenter_wait_ms_mean=statistics.mean(waits) if waits else None, presenter_wait_ms_max=max(waits, default=None),

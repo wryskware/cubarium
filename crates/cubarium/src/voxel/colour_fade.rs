@@ -228,6 +228,12 @@ impl StyleFades {
         self.waits.remove(&cell);
     }
 
+    /// RB-PACK-3-STYLES: end the swap (running or waiting) of every cell `keep` refuses.
+    pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        self.ramps.retain(|&c, _| keep(c));
+        self.waits.retain(|&c, _| keep(c));
+    }
+
     /// Whether `cell` is waiting for room to start a swap.
     pub fn waiting(&self, cell: u32) -> bool {
         self.waits.contains_key(&cell)

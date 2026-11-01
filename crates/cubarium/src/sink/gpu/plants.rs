@@ -41,6 +41,10 @@ const SETTLE_GAP: u64 = 100;
 struct Cell {
     /// Texture index, `(z · height + y) · width + x`.
     index: u32,
+    /// RB-PACK: its index in the stand grid (`Stands::xyz`), the order `cur` keeps, and its
+    /// plant's slot ([`PSlot`]; 0, none), which outlives the plant's number this tick.
+    g: u32,
+    slot: u32,
     xyz: [u32; 3],
     plant: u32,
     stand: Option<u64>,
@@ -81,6 +85,17 @@ struct Change {
     edges: [u32; 2],
 }
 
+/// RB-PACK: one plant between ticks, under a slot that keeps it while others come and go:
+/// its record as the gather made it and its cells' stand-grid indices (any order).
+#[derive(Clone, Debug)]
+struct PSlot {
+    plant: Plant,
+    cells: Vec<u32>,
+    live: bool,
+    /// Its stand's index in this tick's `FloraView::stands`, when the tick read it.
+    k: Option<usize>,
+}
+
 /// The cells between ticks: see the module.
 pub(super) struct PlantTracker {
     cfg: PlantConfig,
@@ -112,6 +127,18 @@ pub(super) struct PlantTracker {
     /// FINE-VOXEL trial: a species whose cells the list leaves out (the trial draws its own
     /// models of it); its texels stay in the volume, so it still shades and casts.
     hide: Option<cubarium_voxel_flora::Species>,
+    /// RB-PACK: the change-only gather's state ([`PlantTracker::gather_delta`]): each plant's
+    /// slot and cells, the slot of each stand id, the free slots, each slot's number this tick
+    /// (0: none), and whether these hold for `cur` (set by a whole gather).
+    pslots: Vec<PSlot>,
+    pslot_of: FxHashMap<u64, u32>,
+    pfree: Vec<u32>,
+    num: Vec<u32>,
+    /// Each plant number's slot this tick (number 0: none).
+    plant_slots: Vec<u32>,
+    slots_ready: bool,
+    /// Every move gathers every plant cell (the full pack's tracker).
+    whole: bool,
 }
 
 /// FINE-VOXEL trial: one plant of the plant pass's list this tick ([`PlantTracker::slots`]).
@@ -170,6 +197,13 @@ impl PlantTracker {
             scratch: Vec::new(),
             held: Vec::new(),
             hide: self.hide,
+            pslots: Vec::new(),
+            pslot_of: FxHashMap::default(),
+            pfree: Vec::new(),
+            num: Vec::new(),
+            plant_slots: Vec::new(),
+            slots_ready: false,
+            whole: false,
         }
     }
 
@@ -196,6 +230,13 @@ impl PlantTracker {
             scratch: Vec::new(),
             held: Vec::new(),
             hide: None,
+            pslots: Vec::new(),
+            pslot_of: FxHashMap::default(),
+            pfree: Vec::new(),
+            num: Vec::new(),
+            plant_slots: Vec::new(),
+            slots_ready: false,
+            whole: false,
         }
     }
 
@@ -348,18 +389,34 @@ impl PlantTracker {
                 || bit(now_bits, VoxelStaging::index(w, h, x, y, z) as u32)
         };
         // Only a dirty cell that is, or was, a plant cell moves a plant (not a mark).
-        let moved = settle || !stands.incremental() || stands.dirty().iter().any(|&g| plant_cell(g));
+        let moved = settle || self.whole || !stands.incremental() || stands.dirty().iter().any(|&g| plant_cell(g));
         self.cache_valid &= !moved;
-        if moved {
+        // RB-PACK: a change-only rebuild's moves are gathered where they are (the stands'
+        // dirty cells and the plants they belong to), not over every plant cell: the cells
+        // that arrive and leave are then exactly those dirty cells that became or stopped
+        // being plant cells.
+        let delta = moved && !settle && !self.whole && stands.incremental() && self.slots_ready;
+        let (mut arrived, mut departed) = (Vec::new(), Vec::new());
+        if delta {
+            lap!("plants");
+            self.gather_delta(view, flora, stands, &mut arrived, &mut departed);
+            lap!("plant gather");
+        } else if moved {
             // The last tick's cells become `prev`; `now_bits` is cleared for this tick's.
-            for c in &self.prev {
-                set_bit(&mut self.was_bits, c.index, false);
+            if self.slots_ready {
+                // The change-only gather kept `now_bits` alone: clear the whole of `was_bits`.
+                self.was_bits.fill(0);
+            } else {
+                for c in &self.prev {
+                    set_bit(&mut self.was_bits, c.index, false);
+                }
             }
             std::mem::swap(&mut self.prev, &mut self.cur);
             std::mem::swap(&mut self.was_bits, &mut self.now_bits);
             self.cur.clear();
             lap!("plants");
             self.gather(view, flora, stands);
+            self.index_slots();
             lap!("plant gather");
         }
         if settle {
@@ -376,9 +433,10 @@ impl PlantTracker {
             let grow = self.grow_s();
             let as_f32 = |s: f64| s as f32;
             // Arrivals.
-            for k in 0..if moved { self.cur.len() } else { 0 } {
-                let c = self.cur[k];
-                if bit(&self.was_bits, c.index) {
+            let arrivals = if delta { arrived.len() } else if moved { self.cur.len() } else { 0 };
+            for k in 0..arrivals {
+                let c = if delta { arrived[k] } else { self.cur[k] };
+                if !delta && bit(&self.was_bits, c.index) {
                     continue;
                 }
                 let start = match self.changes.get(&c.index) {
@@ -409,9 +467,10 @@ impl PlantTracker {
                 );
             }
             // Departures.
-            for k in 0..if moved { self.prev.len() } else { 0 } {
-                let c = self.prev[k];
-                if bit(&self.now_bits, c.index) {
+            let departures = if delta { departed.len() } else if moved { self.prev.len() } else { 0 };
+            for k in 0..departures {
+                let c = if delta { departed[k] } else { self.prev[k] };
+                if !delta && bit(&self.now_bits, c.index) {
                     continue;
                 }
                 let start = match self.changes.get(&c.index) {
@@ -480,11 +539,307 @@ impl PlantTracker {
                 }
             }
         }
-        if moved {
+        if moved && !delta {
             self.prev_plants.clear();
             self.prev_plants.extend(self.plants[1..].iter().map(|p| (p.stand, *p)));
         }
     }
+
+    /// Gather every plant cell at every move (`true`: the full pack's tracker), or only where
+    /// the stands moved.
+    pub(super) fn set_whole(&mut self, whole: bool) {
+        self.whole = whole;
+    }
+
+    /// RB-PACK: the change-only gather's slots from a whole gather's plants and cells: each
+    /// plant's slot is its number.
+    fn index_slots(&mut self) {
+        self.pslots.clear();
+        self.pslot_of.clear();
+        self.pfree.clear();
+        self.pslots.extend(self.plants.iter().map(|&plant| PSlot { plant, cells: Vec::new(), live: true, k: None }));
+        if let Some(p) = self.pslots.first_mut() {
+            p.live = false;
+        }
+        for (k, p) in self.plants.iter().enumerate().skip(1) {
+            self.pslot_of.insert(p.stand, k as u32);
+        }
+        for c in &mut self.cur {
+            c.slot = c.plant;
+            if c.plant != 0 {
+                self.pslots[c.plant as usize].cells.push(c.g);
+            }
+        }
+        self.num.clear();
+        self.num.extend(0..self.pslots.len() as u32);
+        self.plant_slots.clear();
+        self.plant_slots.extend(0..self.pslots.len() as u32);
+        self.slots_ready = true;
+    }
+
+    /// RB-PACK: **the change-only gather.** What [`PlantTracker::gather`] would make of this
+    /// tick's stands, from last tick's and the stands' dirty cells (`Stands::dirty`, every
+    /// cell whose claims moved: a cell can stop or start being a plant cell, or change its
+    /// plant, only there). The plants owning a dirty cell, before or after, are made again
+    /// from their cells (root, height, reach, sway, every cell's weights and place in the
+    /// order); every other plant and its cells are as they were, its number aside: the
+    /// plants are numbered again in their first cell's grid order, as the whole gather
+    /// numbers them, so `cur`, `plants` and the list come out the same. `arrived` and
+    /// `departed` are the dirty cells that became, and stopped being, plant cells (the
+    /// departed as they were); `prev_plants` holds the plants they leave from as they were.
+    fn gather_delta(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: FloraView<'_>,
+        stands: &Stands,
+        arrived: &mut Vec<Cell>,
+        departed: &mut Vec<Cell>,
+    ) {
+        let (w, h) = (self.width, self.height);
+        let mut dirty: Vec<u32> = stands.dirty().to_vec();
+        dirty.sort_unstable();
+        dirty.dedup();
+        self.prev_plants.clear();
+        let mut affected: Vec<u32> = Vec::new();
+        let mut aff = vec![false; self.pslots.len()];
+        // RB-PACK-2 (Astra P2): the plants whose record before this gather is kept, apart
+        // from `aff`: an earlier dirty cell newly a plant's sets `aff` for it, and its own
+        // leaving cells later still need the record they leave with.
+        let mut kept = vec![false; self.pslots.len()];
+        // Each dirty cell: what it was and what it is.
+        let mut news: Vec<(u32, Option<u32>, Option<u32>)> = Vec::with_capacity(dirty.len());
+        for &g in &dirty {
+            let old = self.cur.binary_search_by_key(&g, |c| c.g).ok().map(|p| self.cur[p]);
+            if let Some(c) = old
+                && c.slot != 0
+            {
+                let si = c.slot as usize;
+                if !aff[si] {
+                    aff[si] = true;
+                    affected.push(c.slot);
+                }
+                if !kept[si] {
+                    kept[si] = true;
+                    let p = &self.pslots[si];
+                    self.prev_plants.insert(p.plant.stand, p.plant);
+                }
+            }
+            let new = if matches!(stands.at_index(g), Part::Trunk(_) | Part::Crown { .. }) {
+                let (x, y, z) = stands.xyz(g);
+                Some(match stands.owner(i64::from(x), y, z).filter(|&o| o < flora.stands.len()) {
+                    Some(o) => {
+                        let s = &flora.stands[o];
+                        let slot = match self.pslot_of.get(&s.id) {
+                            Some(&slot) => slot,
+                            None => {
+                                let plant = Plant {
+                                    stand: s.id,
+                                    species: s.species,
+                                    rec: PlantRec::default(),
+                                    root: [0; 3],
+                                    top: 0,
+                                    radius: 0.0,
+                                };
+                                let slot = match self.pfree.pop() {
+                                    Some(slot) => {
+                                        self.pslots[slot as usize] = PSlot { plant, cells: Vec::new(), live: true, k: None };
+                                        slot
+                                    }
+                                    None => {
+                                        self.pslots.push(PSlot { plant, cells: Vec::new(), live: true, k: None });
+                                        self.num.push(0);
+                                        (self.pslots.len() - 1) as u32
+                                    }
+                                };
+                                self.pslot_of.insert(s.id, slot);
+                                slot
+                            }
+                        };
+                        if aff.len() <= slot as usize {
+                            aff.resize(slot as usize + 1, false);
+                        }
+                        if !aff[slot as usize] {
+                            aff[slot as usize] = true;
+                            affected.push(slot);
+                        }
+                        self.pslots[slot as usize].k = Some(o);
+                        slot
+                    }
+                    None => 0,
+                })
+            } else {
+                None
+            };
+            if let Some(c) = old
+                && new.is_none()
+            {
+                departed.push(c);
+            }
+            news.push((g, old.map(|c| c.slot), new));
+        }
+        // Each plant's cells.
+        for &(g, old, new) in &news {
+            if let Some(slot) = old.filter(|&s| s != 0) {
+                let cells = &mut self.pslots[slot as usize].cells;
+                if let Some(at) = cells.iter().position(|&c| c == g) {
+                    cells.swap_remove(at);
+                }
+            }
+            if let Some(slot) = new.filter(|&s| s != 0) {
+                self.pslots[slot as usize].cells.push(g);
+            }
+        }
+        // The plants made again: those left with no cell go; the rest from their cells.
+        let ring = i64::from(w.max(1));
+        let wrap = |dx: i64| (dx + ring / 2).rem_euclid(ring) - ring / 2;
+        let mut fresh: Vec<Cell> = Vec::new();
+        for &slot in &affected {
+            let si = slot as usize;
+            if self.pslots[si].cells.is_empty() {
+                let stand = self.pslots[si].plant.stand;
+                self.pslots[si].live = false;
+                self.pslots[si].k = None;
+                self.pslot_of.remove(&stand);
+                self.pfree.push(slot);
+                continue;
+            }
+            let k = self.pslots[si].k.take().or_else(|| {
+                let (x, y, z) = stands.xyz(self.pslots[si].cells[0]);
+                stands.owner(i64::from(x), y, z).filter(|&o| o < flora.stands.len())
+            });
+            // Its root where its stand is drawn now (a cell's owner is always found; else
+            // the root it had).
+            let was = self.pslots[si].plant;
+            let mut p = Plant { top: 0, radius: 0.0, rec: PlantRec { x: was.rec.x, amp: 0.0, lag: 0.0 }, ..was };
+            if let Some(k) = k {
+                let st = &flora.stands[k];
+                let site = drawn_site(view, flora, st);
+                p.rec.x = site.x as f32;
+                p.root = [i64::from(site.x), i64::from(site.y) + 1, i64::from(site.z)];
+            }
+            for &g in &self.pslots[si].cells {
+                let (x, y, z) = stands.xyz(g);
+                p.top = p.top.max(i64::from(y) - p.root[1]);
+                let (dx, dz) = (wrap(i64::from(x) - p.root[0]), i64::from(z) - p.root[2]);
+                p.radius = p.radius.max(((dx * dx + dz * dz) as f64).sqrt());
+            }
+            let height = (p.top + 1) as f64;
+            p.rec.amp = self.cfg.tip_amplitude(height, p.species) as f32;
+            p.rec.lag = (self.cfg.lag_s_per_voxel * height) as f32;
+            self.pslots[si].plant = p;
+            for &g in &self.pslots[si].cells {
+                fresh.push(self.cell_of(stands, g, slot, Some(&p)));
+            }
+        }
+        // The dirty plant cells no stand owns: plant 0.
+        for &(g, _, new) in &news {
+            if new == Some(0) {
+                fresh.push(self.cell_of(stands, g, 0, None));
+            }
+        }
+        fresh.sort_unstable_by_key(|c| c.g);
+        for &(g, old, new) in &news {
+            if old.is_none()
+                && new.is_some()
+                && let Ok(at) = fresh.binary_search_by_key(&g, |c| c.g)
+            {
+                arrived.push(fresh[at]);
+            }
+            let index = {
+                let (x, y, z) = stands.xyz(g);
+                VoxelStaging::index(w, h, x, y, z) as u32
+            };
+            set_bit(&mut self.now_bits, index, new.is_some());
+        }
+        // `cur` again, in grid order: the kept cells and the made ones merged.
+        let old = std::mem::take(&mut self.cur);
+        let mut cur = std::mem::take(&mut self.prev);
+        cur.clear();
+        cur.reserve(old.len() + fresh.len());
+        let (mut di, mut fi) = (0, 0);
+        for c in &old {
+            while di < dirty.len() && dirty[di] < c.g {
+                di += 1;
+            }
+            if (di < dirty.len() && dirty[di] == c.g) || (c.slot != 0 && aff[c.slot as usize]) {
+                continue;
+            }
+            while fi < fresh.len() && fresh[fi].g < c.g {
+                cur.push(fresh[fi]);
+                fi += 1;
+            }
+            cur.push(*c);
+        }
+        cur.extend_from_slice(&fresh[fi..]);
+        // Numbered again by their first cell's grid order, as the whole gather numbers them.
+        for &slot in self.plant_slots.iter().chain(&affected) {
+            self.num[slot as usize] = 0;
+        }
+        self.plants.truncate(1);
+        self.plant_slots.truncate(1);
+        for c in &mut cur {
+            if c.slot == 0 {
+                c.plant = 0;
+                continue;
+            }
+            let n = &mut self.num[c.slot as usize];
+            if *n == 0 {
+                *n = self.plants.len() as u32;
+                self.plants.push(self.pslots[c.slot as usize].plant);
+                self.plant_slots.push(c.slot);
+            }
+            c.plant = *n;
+        }
+        self.by_stand.clear();
+        self.cur = cur;
+        self.prev = old;
+        super::super::pack_timer::count!("#plants made", affected.len());
+    }
+
+    /// One plant cell at stand-grid index `g` of plant slot `slot` (`plant` its record; none
+    /// for plant 0), as [`PlantTracker::gather`] makes it.
+    fn cell_of(&self, stands: &Stands, g: u32, slot: u32, plant: Option<&Plant>) -> Cell {
+        let (w, h) = (self.width, self.height);
+        let ring = i64::from(w.max(1));
+        let wrap = |dx: i64| (dx + ring / 2).rem_euclid(ring) - ring / 2;
+        let (x, y, z) = stands.xyz(g);
+        let index = VoxelStaging::index(w, h, x, y, z) as u32;
+        let drape = matches!(stands.model_tag(stands.at_index(g)), Some(Tag::Drape(_)));
+        let mut c = Cell {
+            index,
+            g,
+            slot,
+            xyz: [x, y, z],
+            plant: 0,
+            stand: plant.map(|p| p.stand),
+            weight: 0.0,
+            faces: pack_faces(0.0, 0.0, drape),
+            drape,
+            rank: 0.0,
+        };
+        if let Some(p) = plant {
+            let hgt = i64::from(y) - p.root[1];
+            c.weight = self.cfg.weight(hgt, p.top);
+            c.faces = pack_faces(
+                self.cfg.face_weight(hgt as f64 + 0.5, p.top),
+                self.cfg.face_weight(hgt as f64 - 0.5, p.top),
+                c.drape,
+            );
+            c.rank = match self.cfg.order {
+                GrowOrder::RootUp => {
+                    if p.top > 0 { (hgt.clamp(0, p.top) as f64 / p.top as f64) as f32 } else { 0.0 }
+                }
+                GrowOrder::CentreOut => {
+                    let (dx, dz) = (wrap(i64::from(x) - p.root[0]), i64::from(z) - p.root[2]);
+                    let r = ((dx * dx + dz * dz) as f64).sqrt();
+                    if p.radius > 0.0 { (r / p.radius) as f32 } else { 0.0 }
+                }
+            };
+        }
+        c
+    }
+
+
 
     /// The stamped plant cells, their plants and their weights and ranks.
     fn gather(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, stands: &Stands) {
@@ -507,6 +862,7 @@ impl PlantTracker {
         self.scratch.clear();
         self.scratch.extend(stands.stamped());
         self.scratch.sort_unstable();
+        lap!("gather sort");
         for k in 0..self.scratch.len() {
             let g = self.scratch[k];
             if !matches!(stands.at_index(g), Part::Trunk(_) | Part::Crown { .. }) {
@@ -543,8 +899,11 @@ impl PlantTracker {
             }
             set_bit(&mut self.now_bits, index, true);
             let drape = matches!(stands.model_tag(stands.at_index(g)), Some(Tag::Drape(_)));
-            self.cur.push(Cell { index, xyz: [x, y, z], plant, stand, weight: 0.0, faces: pack_faces(0.0, 0.0, drape), drape, rank: 0.0 });
+            self.cur.push(Cell { index, g, slot: plant, xyz: [x, y, z], plant, stand, weight: 0.0, faces: pack_faces(0.0, 0.0, drape), drape, rank: 0.0 });
         }
+        lap!("gather cells");
+        super::super::pack_timer::count!("#plant cells", self.cur.len());
+        super::super::pack_timer::count!("#stamped", self.scratch.len());
         // Each plant's sway, each cell's share and place in the order.
         for p in self.plants.iter_mut().skip(1) {
             let height = (p.top + 1) as f64;
@@ -607,6 +966,14 @@ impl PlantTracker {
             list.cells.push(pack_cell(c.xyz, c.plant, c.weight, false, time, c.faces));
         }
         let mut ghosts: FxHashMap<u64, u32> = FxHashMap::default();
+        let (ready, pslot_of, num, by_stand) = (self.slots_ready, &self.pslot_of, &self.num, &self.by_stand);
+        let plant_of = |id: u64| -> Option<u32> {
+            if ready {
+                pslot_of.get(&id).map(|&slot| num[slot as usize]).filter(|&n| n != 0)
+            } else {
+                by_stand.get(&id).copied()
+            }
+        };
         for ch in self.changes.values_mut().filter(|ch| ch.dying) {
             if full && let Some(key) = &ch.key {
                 // The palette started again: hold the style anew, at whatever slot it has.
@@ -614,8 +981,8 @@ impl PlantTracker {
             }
             let plant = match ch.stand {
                 None => 0,
-                Some(s) => match self.by_stand.get(&s) {
-                    Some(&k) => k,
+                Some(s) => match plant_of(s) {
+                    Some(k) => k,
                     None => *ghosts.entry(s).or_insert_with(|| {
                         list.plants.push(ch.rec);
                         (list.plants.len() - 1) as u32
@@ -984,6 +1351,66 @@ mod tests {
         assert!(leaving.iter().all(|&(at, dying)| dying && at >= t1), "every cell leaves, from the tick on");
         assert!(leaving.iter().all(|&(at, _)| scale(t1, at, true) == 1.0), "all of it still shown at the tick");
         assert!(leaving.iter().all(|&(at, _)| scale(t1 + FADE + 1e-3, at, true) == 0.0), "gone after the fade");
+    }
+
+    /// RB-PACK-2 (Astra P2): the change-only gather keeps the record of every plant a cell
+    /// leaves, even when an earlier dirty cell (in grid order) has just become that same
+    /// plant's. A stand that grows gains crown cells in columns before those where its old
+    /// crown leaves, then goes while those leave: at each tick the change-only tracker's list,
+    /// each cell's place, plant record and leaving flag, is the whole gather's.
+    #[test]
+    fn a_plant_that_gains_a_cell_before_it_loses_others_keeps_their_record_through_its_removal() {
+        use cubarium_voxel_flora::Stand;
+        let mut r = Rig::new(still_order());
+        r.stands.set_incremental(true);
+        let c = r.world.view().config.clone();
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let mut whole = PlantTracker::new(still_order(), FADE, w, h, d);
+        whole.set_whole(true);
+        let (mut wpal, mut wlist) = (Palette::new(), PlantList::default());
+        type Row = ([u32; 3], [u32; 3], bool);
+        let rows = |list: &PlantList| -> Vec<Row> {
+            let mut v: Vec<Row> = list
+                .cells
+                .iter()
+                .map(|&c| {
+                    let (xyz, plant, _, dying, _) = unpack_cell(c);
+                    let p = list.plants.get(plant as usize).copied().unwrap_or_default();
+                    (xyz, [p.x.to_bits(), p.amp.to_bits(), p.lag.to_bits()], dying)
+                })
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let mut step = |r: &mut Rig, tick: u64, now: f64, stands: &[Stand], what: &str| -> Vec<Row> {
+            let view = r.world.view();
+            let fv = FloraView { stands, ..r.flora.view() };
+            r.stands.rebuild(&view, fv);
+            r.tracker.detect(&view, fv, &r.stands, &r.master, |_| false, &mut r.palette, tick, now);
+            whole.detect(&view, fv, &r.stands, &r.master, |_| false, &mut wpal, tick, now);
+            r.tracker.build(&mut r.palette, false, &mut r.list);
+            whole.build(&mut wpal, false, &mut wlist);
+            let (a, b) = (rows(&r.list), rows(&wlist));
+            assert_eq!(a, b, "{what}: the change-only gather's list, the whole gather's");
+            a
+        };
+        let mut stand = r.flora.view().stands[0];
+        let wood = stand.wood;
+        stand.wood = 0.4 * wood;
+        let small = step(&mut r, 1, 0.0, &[stand], "planted small");
+        stand.wood = wood;
+        let grown = step(&mut r, 2, 0.05, &[stand], "grown");
+        // The fixture is the case: in grid order (column by column, `z` then `x`, then up) a
+        // cell arrives before one that leaves.
+        let g = |c: [u32; 3]| (c[2], c[0], c[1]);
+        let left: Vec<[u32; 3]> = grown.iter().filter(|c| c.2).map(|c| c.0).collect();
+        assert!(!left.is_empty(), "fixture: the growth leaves cells");
+        assert!(
+            grown.iter().any(|c| !c.2 && !small.iter().any(|t| t.0 == c.0) && left.iter().any(|&l| g(l) > g(c.0))),
+            "fixture: a cell arrives before one that leaves"
+        );
+        let leaving = step(&mut r, 3, 0.1, &[], "removed while the growth's cells still leave");
+        assert!(leaving.iter().all(|c| c.2 && c.1 != [0; 3]), "every cell leaving with its plant's record");
     }
 }
 

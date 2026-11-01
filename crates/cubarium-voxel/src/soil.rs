@@ -662,6 +662,66 @@ impl Soil {
         (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
     }
 
+    /// RB-PACK: [`Soil::fill`] of every row of terrain column `col` at once, as `f(lo, hi,
+    /// fill)` over disjoint row ranges in ascending order; a row no range covers fills 0.
+    /// For a reader that wants a whole column without locating each row (the renderer's pore
+    /// diff): a run's saturated rows are one range and each layer's unsaturated rows another.
+    pub fn column_fills(&self, m: &Materials, col: usize, mut f: impl FnMut(u32, u32, f64)) {
+        let col = self.soil_col(col);
+        if col >= self.col_len.len() {
+            return;
+        }
+        for r in self.col_range(col) {
+            let run = self.slots[r].run;
+            let (lo, hi) = (u32::from(run.lo), u32::from(run.hi));
+            let floor = self.floor(m, run);
+            if floor > lo {
+                f(lo, (floor - 1).min(hi), 1.0);
+            }
+            let unit = m.pore_capacity(run.material) * self.voxel;
+            // Layer 0 is the top: the last layer is the lowest.
+            for k in self.layer_range(r).rev() {
+                let (n, low, high) = self.unsat(m, r, k);
+                if n == 0 {
+                    continue;
+                }
+                let fill = if unit <= 0.0 {
+                    0.0
+                } else {
+                    (self.slots[r].water[k] / (f64::from(n) * unit)).clamp(0.0, 1.0)
+                };
+                f(low, high, fill);
+            }
+        }
+    }
+
+    /// RB-PACK-2: bring this store's buckets to `src`'s in soil columns `cols` only (each
+    /// column's whole slot range and its run count) and take `src`'s saturated rows: for a
+    /// reader whose journal says no other column moved. False, and nothing written, unless
+    /// both stores have the same layout (grid, layering, every column's slot range): copy the
+    /// whole store then ([`Clone::clone_from`]). A column past the grid is skipped.
+    pub fn copy_columns_from(&mut self, src: &Soil, cols: impl IntoIterator<Item = usize>) -> bool {
+        if (self.width, self.depth, self.height, self.voxel.to_bits()) != (src.width, src.depth, src.height, src.voxel.to_bits())
+            || self.layering != src.layering
+            || self.bounds != src.bounds
+            || self.slots.len() != src.slots.len()
+            || self.col_len.len() != src.col_len.len()
+            || self.col_start != src.col_start
+        {
+            return false;
+        }
+        self.sat_rows = src.sat_rows;
+        for col in cols {
+            if col >= self.col_len.len() {
+                continue;
+            }
+            let r = self.col_start[col] as usize..self.col_start[col + 1] as usize;
+            self.slots[r.clone()].copy_from_slice(&src.slots[r]);
+            self.col_len[col] = src.col_len[col];
+        }
+        true
+    }
+
     /// Run `r`'s row `y`: whether it is in the saturated zone, or its layer and the layer's
     /// unsaturated row count.
     #[inline]
@@ -1087,6 +1147,72 @@ mod tests {
         assert!((s.fill(m, 0, 11) - 0.4).abs() < 1e-12, "and so is the second");
         assert!((s.fill(m, 0, 5) - 0.5).abs() < 1e-12);
         assert_eq!(s.fill(m, 0, 13), 0.0, "air holds no pore water");
+    }
+
+    /// RB-PACK: a whole column's fills read at once are the rows' fills read one by one,
+    /// across runs, layers and a saturated zone cutting a run.
+    #[test]
+    fn a_column_read_whole_gives_every_row_its_own_fill() {
+        let c = cfg();
+        let m = &c.materials;
+        let mat = column(
+            &c,
+            &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil), (28, 37, Material::Soil)],
+        );
+        let mut s = Soil::build(&c, &mat);
+        let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
+        let rows: Vec<f64> = (0..c.height).map(|y| f64::from(y % 7) / 7.0 * unit).collect();
+        s.pour_column(m, 0, &rows);
+        for sat in [0, 14] {
+            s.sat_rows = sat;
+            let mut got = vec![0.0; c.height as usize];
+            let mut last = None;
+            s.column_fills(m, 0, |lo, hi, fill| {
+                assert!(lo <= hi && last.is_none_or(|l| lo > l), "ascending and disjoint: {lo}..={hi} after {last:?}");
+                last = Some(hi);
+                for y in lo..=hi {
+                    got[y as usize] = fill;
+                }
+            });
+            for y in 0..c.height {
+                assert_eq!(got[y as usize], s.fill(m, 0, y), "row {y}, saturated rows {sat}");
+            }
+        }
+    }
+
+    /// RB-PACK-2: copying the columns that moved brings a store of the same layout to the
+    /// source's (equal, saturated rows too) and leaves the other columns alone; a store of
+    /// another layout is refused untouched.
+    #[test]
+    fn copying_the_moved_columns_makes_a_same_layout_store_equal() {
+        let c = Config { width: 3, ..cfg() };
+        let m = &c.materials;
+        let mat = column(&c, &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil)]);
+        let src = |w: f64| {
+            let mut s = Soil::build(&c, &mat);
+            let unit = m.pore_capacity(Material::Soil) * c.voxel_volume();
+            for col in 0..3 {
+                s.pour_column(m, col, &vec![w * (col + 1) as f64 * unit / 4.0; c.height as usize]);
+            }
+            s
+        };
+        let (old, mut new) = (src(0.2), src(0.2));
+        new.pour_column(m, 1, &vec![0.9 * m.pore_capacity(Material::Soil) * c.voxel_volume(); c.height as usize]);
+        new.sat_rows = 3;
+        let mut copy = old.clone();
+        assert!(copy.copy_columns_from(&new, [1, 99]));
+        assert_eq!(copy, new, "column 1 and the saturated rows were all that moved");
+        let mut part = old.clone();
+        assert!(part.copy_columns_from(&new, [0]));
+        assert_ne!(part, new, "column 1 not copied");
+        assert_eq!(part.col_runs(1), old.col_runs(1));
+        assert_eq!(part.fill(m, 1, 15), old.fill(m, 1, 15), "column 1 as it was");
+        // Another grid: two columns, not three.
+        let c2 = cfg();
+        let other = Soil::build(&c2, &column(&c2, &[(0, 0, Material::Bedrock), (1, 10, Material::Rock), (11, 24, Material::Soil)]));
+        let mut refused = other.clone();
+        assert!(!refused.copy_columns_from(&new, [1]), "another layout");
+        assert_eq!(refused, other, "untouched");
     }
 
     #[test]

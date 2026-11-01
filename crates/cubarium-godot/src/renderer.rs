@@ -805,6 +805,14 @@ impl WorldRenderer {
             d.set("remeshed_chunks", s.remeshed_chunks as i64);
             d.set("mesh_all_reclasses", s.mesh_all_reclasses as i64);
             d.set("full_uploads", s.full_uploads as i64);
+            // RB-PACK: world packets the presenter adopted (world versions shown) and the
+            // chunks it installed from them (`remeshed_chunks` counts its own remeshes only).
+            d.set("adoptions", s.adoptions as i64);
+            d.set("installed_chunks", s.installed_chunks as i64);
+            // RB-PACK: each pack phase's cumulative ms (`CUBARIUM_PACK_LAPS=1`).
+            for (name, ms) in s.pack_laps.iter() {
+                d.set(format!("lap_{name}").as_str(), ms);
+            }
 
             d.set("upload_bytes", &(s.upload_bytes as i64).to_variant());
             d.set("uploads", &(s.uploads as i64).to_variant());

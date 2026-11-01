@@ -249,6 +249,62 @@ pub(crate) struct Inc {
     pub(crate) touch: Option<Touch>,
     /// Each species' model reach ([`Reach`]), of the library it was read off.
     reach: Option<(usize, Vec<Option<Reach>>)>,
+    /// RB-PACK: what the stands were at the last rebuild, by index ([`note_stands`]), and per
+    /// index whether this rebuild's stand there is the same value; `same_ok` when the rest of
+    /// what a stand's drawing reads did not move either (the flora config, the library, the
+    /// turn): only then does `same` let a stand skip its inputs ([`stands`]).
+    prev: Vec<Stand>,
+    pub(crate) same: Vec<bool>,
+    pub(crate) same_ok: bool,
+    config: Option<cubarium_voxel_flora::FloraConfig>,
+    lib_key: usize,
+    turn: Option<bool>,
+    /// RB-PACK: per index, the claimant slot of the stand there at the last rebuild when it
+    /// was drawn by its model ([`NO_FAST`] otherwise), and per slot the plant over a plant
+    /// beneath (`species`, wood bits, id) its drawing read ([`over_cells`]).
+    fast_slot: Vec<u32>,
+    top_of_slot: Vec<Option<(Species, u64, u64)>>,
+}
+
+impl Inc {
+    /// The rebuild's sequence number (one more each rebuild; it starts again with the state).
+    pub(crate) fn seq(&self) -> u64 {
+        self.seen
+    }
+}
+
+/// No claimant slot a stand may keep by [`Inc::same`] ([`Inc::fast_slot`]).
+const NO_FAST: u32 = u32::MAX;
+
+/// RB-PACK: note which of `flora`'s stands are the same values, at the same index, as at the
+/// last rebuild ([`Inc::same`]), and whether the rest of what their drawing reads held.
+/// Exact by construction: a stand's model, inputs and foliage discs are functions of its own
+/// value, the flora config, the library and the turn (and, for the plant beneath, the plant
+/// over it; for a fungus, its neighbours and the terrain; for a glowcap, the ground: those
+/// [`stands`] never skips).
+fn note_stands(inc: &mut Inc, flora: FloraView<'_>, lib: Option<&ModelLibrary>, turn: bool) {
+    let lib_key = lib.map_or(0, |l| l as *const ModelLibrary as usize);
+    let config_same = inc.config.as_ref() == Some(flora.config);
+    if !config_same {
+        inc.config = Some(flora.config.clone());
+    }
+    inc.same_ok = config_same && inc.lib_key == lib_key && inc.turn == Some(turn);
+    inc.lib_key = lib_key;
+    inc.turn = Some(turn);
+    let n = flora.stands.len();
+    inc.same.clear();
+    inc.same.reserve(n);
+    let have = inc.prev.len().min(n);
+    for (p, s) in inc.prev[..have].iter_mut().zip(&flora.stands[..have]) {
+        let eq = p == s;
+        if !eq {
+            *p = *s;
+        }
+        inc.same.push(eq);
+    }
+    inc.prev.truncate(n);
+    inc.prev.extend_from_slice(&flora.stands[have..]);
+    inc.same.resize(n, false);
 }
 
 /// **What a terrain edit can move of the stands** (DIG-512). A claimant reads the terrain
@@ -392,7 +448,10 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
         // it: it restamps (and keeps its claims where nothing moved).
         inc.vine_key = None;
     }
+    let turn = s.turn;
+    note_stands(&mut inc, flora, lib, turn);
     s.inc = Some(inc);
+    lap!("stand same");
 
     stands(s, view, flora, lib, touch.as_ref());
     lap!("stand keys");
@@ -487,8 +546,41 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         }
         _ => None,
     };
+    // RB-PACK: a stand the same value at the same index as at the last rebuild, drawn then by
+    // its model, keeps its claims without reading its inputs again (they are functions of
+    // its value, `note_stands`) — unless a terrain edit reaches the stands this rebuild.
+    let fast = touch.is_none() && lib.is_some() && inc(s).same_ok;
+    let mut fast_slot = std::mem::take(&mut inc(s).fast_slot);
+    let prev_fast = std::mem::take(&mut fast_slot);
+    fast_slot.resize(flora.stands.len(), NO_FAST);
+    let this_gen = s.foliage_gen;
+    let mut fast_n = 0usize;
+    // Stand claimants seen this rebuild: when every one kept is, none is gone.
+    let mut visited = 0usize;
     for (k, stand) in flora.stands.iter().enumerate() {
         let site = stand.site;
+        if fast
+            && inc(s).same[k]
+            && let Some(&slot) = prev_fast.get(k).filter(|&&slot| slot != NO_FAST)
+            && stand.place != cubarium_voxel_flora::FaceLayer::Fungus
+            && stand.species != Species::Glowcap
+            && (stand.place != cubarium_voxel_flora::FaceLayer::Under
+                || inc(s).top_of_slot.get(slot as usize).copied().flatten()
+                    == flora.stand_at(site).map(|t| (t.species, t.wood.to_bits(), t.id)))
+            && s.foliage_settled(stand.id, this_gen)
+        {
+            let i = inc(s);
+            debug_assert_eq!(i.by_stand.get(&stand.id), Some(&slot));
+            if i.k_of_slot.len() <= slot as usize {
+                i.k_of_slot.resize(slot as usize + 1, 0);
+            }
+            i.k_of_slot[slot as usize] = k as u32;
+            i.claimants[slot as usize].seen = seen;
+            fast_slot[k] = slot;
+            fast_n += 1;
+            visited += 1;
+            continue;
+        }
         // In `FloraView::stands`' own order, which the full rebuild places in: by site, then
         // by the stand's place on its face (`Stand::place`: the top plant, its fungus, the
         // plant beneath). Two plants share a face's species layer, so the place and not the
@@ -517,6 +609,7 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         i.k_of_slot[slot as usize] = k as u32;
         let c = &mut i.claimants[slot as usize];
         c.seen = seen;
+        visited += 1;
         if c.order != order {
             // The face's two plants swapped places: what it claims resolves again in its
             // new order, even if its cells hold.
@@ -553,6 +646,18 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
                         // A fungus's drawn face: the support faces one column round its site.
                         || t.hits(width, (sx - 1, sx + 1), (sy, sy + 1), (sz - 1, sz + 1))
                 });
+                // RB-PACK: what the next rebuild may keep this stand by.
+                let top = (stand.place == cubarium_voxel_flora::FaceLayer::Under)
+                    .then(|| flora.stand_at(site).map(|t| (t.species, t.wood.to_bits(), t.id)))
+                    .flatten();
+                {
+                    let i = inc(s);
+                    if i.top_of_slot.len() <= slot as usize {
+                        i.top_of_slot.resize(slot as usize + 1, None);
+                    }
+                    i.top_of_slot[slot as usize] = top;
+                }
+                fast_slot[k] = slot;
                 if held && !touched {
                     continue;
                 }
@@ -582,13 +687,21 @@ fn stands(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Optio
         }
     }
     s.placing = 0;
+    crate::sink::gpu::pack_timer::count!("#stands kept", fast_n);
+    crate::sink::gpu::pack_timer::count!("#stands read", flora.stands.len() - fast_n);
+    lap!("stand loop");
     let i = inc(s);
-    let gone: Vec<(u64, u32)> = i
-        .by_stand
-        .iter()
-        .filter(|(_, slot)| i.claimants[**slot as usize].seen != seen)
-        .map(|(&id, &slot)| (id, slot))
-        .collect();
+    i.fast_slot = fast_slot;
+    // RB-PACK: the scan over every claimant only when some were not seen.
+    let gone: Vec<(u64, u32)> = if visited == i.by_stand.len() {
+        Vec::new()
+    } else {
+        i.by_stand
+            .iter()
+            .filter(|(_, slot)| i.claimants[**slot as usize].seen != seen)
+            .map(|(&id, &slot)| (id, slot))
+            .collect()
+    };
     for (id, slot) in gone {
         i.by_stand.remove(&id);
         drop_claimant(i, slot);

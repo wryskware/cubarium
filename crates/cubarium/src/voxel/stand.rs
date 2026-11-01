@@ -432,7 +432,7 @@ pub struct Stands {
     /// **Foliage states**: each stand of a species with states, by id, its drawn state and
     /// cross-fade ([`model::FoliageTrack`]) and the rebuild that last advanced it. A stand
     /// not seen for a rebuild is forgotten, and starts settled if it comes back.
-    foliage: rustc_hash::FxHashMap<u64, (model::FoliageTrack, u64)>,
+    foliage: rustc_hash::FxHashMap<u64, (model::FoliageTrack, u64, u8)>,
     /// This rebuild's number, for `foliage`.
     foliage_gen: u64,
     /// When the last rebuild advanced the fades (the film's clock), and the seconds since.
@@ -801,6 +801,11 @@ impl Stands {
     /// A new style for `id` (the full rebuild: a fresh index every time), or in the
     /// change-only rebuild the index `id` already has, its colours updated. `None` when
     /// the indices are spent.
+    /// RB-PACK-2: the styles held (a new one past `u16::MAX - 1` is refused).
+    pub(crate) fn style_count(&self) -> usize {
+        self.styles.len()
+    }
+
     fn new_style(&mut self, id: StyleId, style: Style) -> Option<u16> {
         if let Some(inc) = &mut self.inc {
             if let Some(&s) = inc.style_ids.get(&id) {
@@ -1187,7 +1192,7 @@ impl Stands {
             Some(then) => now.saturating_duration_since(then).as_secs_f64(),
         };
         let last = self.foliage_gen;
-        self.foliage.retain(|_, (_, seen)| *seen == last);
+        self.foliage.retain(|_, (_, seen, _)| *seen == last);
         self.foliage_gen += 1;
     }
 
@@ -1199,6 +1204,32 @@ impl Stands {
     /// on the frame clock ([`model::FoliageTrack::advance`]). Advanced once per rebuild, so
     /// asking twice in one rebuild gives the same answer. A stand seen for the first time
     /// starts settled in the state its fraction picks.
+    /// RB-PACK: per index of the last rebuild's `FloraView::stands`, whether the stand there
+    /// is the same value as at the rebuild before (with the flora config, library and turn
+    /// unchanged), and that rebuild's sequence number; `None` when the rebuild is not the
+    /// change-only one or something besides the stands moved.
+    pub(crate) fn unchanged(&self) -> Option<(u64, &[bool])> {
+        self.inc.as_ref().filter(|i| i.same_ok).map(|i| (i.seq(), i.same.as_slice()))
+    }
+
+    /// RB-PACK: for a stand whose value has not moved since the last rebuild (the change-only
+    /// rebuild's fast path): whether its foliage track, if it has one, is settled **at the
+    /// state it was last aimed at** — then this rebuild's [`Stands::foliage_state`] would aim
+    /// it where it is ([`model::next_state`] is idempotent at one fraction) and leave it —
+    /// and if so, mark it seen in rebuild `gen` as that call would. A stand with no track (no
+    /// states) is settled; one fading is not, nor (RB-PACK-2, Astra P2) one that finished a
+    /// fade short of a later aim (A → B asked on to C mid-fade ends settled in B, C owed).
+    pub(crate) fn foliage_settled(&mut self, stand_id: u64, generation: u64) -> bool {
+        match self.foliage.get_mut(&stand_id) {
+            None => true,
+            Some(e) if e.0.is_fading() || e.0.state() != e.2 => false,
+            Some(e) => {
+                e.1 = generation;
+                true
+            }
+        }
+    }
+
     fn foliage_state(&mut self, lib: &ModelLibrary, flora: FloraView<'_>, stand: &Stand) -> Option<StateDraw> {
         let model = lib.plant(stand.species)?;
         let sc = flora.config.species(stand.species);
@@ -1215,7 +1246,10 @@ impl Stands {
         let f = total_foliage_fraction(stand, sc);
         let this = self.foliage_gen;
         let (dt, fade_s) = (self.fade_dt, self.fade_s);
-        let fresh = || (model::FoliageTrack::settled(model::state_at(f, below) as u8), this);
+        let fresh = || {
+            let at = model::state_at(f, below) as u8;
+            (model::FoliageTrack::settled(at), this, at)
+        };
         let entry = self.foliage.entry(stand.id).or_insert_with(fresh);
         if usize::from(entry.0.from.max(entry.0.to)) >= n {
             *entry = fresh();
@@ -1224,6 +1258,7 @@ impl Stands {
             let aim = model::next_state(usize::from(entry.0.state()), f, below, sc.foliage_state_hysteresis);
             entry.0.advance(aim as u8, dt, fade_s);
             entry.1 = this;
+            entry.2 = aim as u8;
         }
         Some(StateDraw {
             step,

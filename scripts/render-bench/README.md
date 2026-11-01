@@ -31,4 +31,8 @@ windows.json carries exact phase boundaries. DONE means success; FAILED describe
 Maxima exposed in frame logs are lifetime maxima. Per-window maxima use individual
 RENDER_METER events. whole_paths counts FreeSubmit.tiles == None; mesh_all_reclasses
 also catches the region-cap fallback when it consumes MeshStale::All.
-Pack laps are opt-in with CUBARIUM_PACK_LAPS=1, logging the latest pack every ten packs.
+Pack laps are opt-in with CUBARIUM_PACK_LAPS=1 (the driver sets it): every pack's RENDER_METER
+event carries its phases, and summary.json has each window's `pack_phases_ms_p50`. RB-PACK also
+added `world_versions_s` (packets the presenter adopted a second: world states shown) and
+`installed_chunks` (chunks installed from packets; `remeshed_chunks` counts presenter remeshes,
+always 0 since the split).

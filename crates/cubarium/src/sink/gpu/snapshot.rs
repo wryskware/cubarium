@@ -7,19 +7,26 @@
 //! - **[`PackSnapshot`]**: one tick's copy. It owns everything the packer reads, except
 //!   the dense free-water grid, which is far too large to copy every tick (a wide world's
 //!   is 63 MB):
-//!   - **free water** travels as the world's wet set and the values there. Free water is
-//!     zero outside the wet set (it is the set of void cells holding free water), so the
-//!     list is the whole grid. A world whose set is not trusted yet (loaded, not stepped)
-//!     sends its whole grid once.
+//!   - **free water** (RB-PACK) travels as the 8³ bricks the world's free-water journal
+//!     ([`cubarium_voxel::water_journal`]) says changed since the last fill and their cells,
+//!     while those are fewer than the wet set's; else as the world's wet set and the values
+//!     there. Free water is zero outside the wet set (it is the set of void cells holding
+//!     free water), so the list is the whole grid. A world whose set is not trusted yet
+//!     (loaded, not stepped) sends its whole grid once.
 //!   - **pore water** is the world's soil buckets (`cubarium_voxel::soil`, WATER-TABLE
-//!     (b)), a few numbers per soil run, copied whole on one fill in [`SOIL_EVERY`] (and on
-//!     every new world or terrain edit), each copy numbered so a mirror never takes an older
-//!     one over a newer. The pack still compares only one
-//!     window of the grid per snapshot against what it drew: a sweep that covers the grid
-//!     once every [`crate::voxel::PackConfig::pore_sweep`] snapshots, as the Godot feed's
-//!     `pore_sweep` does, so soil wetness on screen catches up over that many ticks. A new
-//!     world owes the whole grid; a listed terrain edit with the saturated zone unchanged
-//!     adds only its brick columns to the sweep when `pore_local` is on (the default).
+//!     (b)), a few numbers per soil run. RB-PACK-2: every fill leaves the snapshot holding
+//!     the buckets as they are at its tick, whatever came before: the copy it holds (a
+//!     mirror takes copies by a swap and hands back its older one, saying what it is of) is
+//!     brought forward by the columns the soil's journal says moved since, or copied whole
+//!     (a new world, a terrain edit, another layout, a journal that cannot say, dense
+//!     changes), and left alone when nothing moved. Each copy is numbered so a mirror never
+//!     takes an older one over a newer. RB-PACK: the snapshot names the
+//!     bricks the soil's journal says changed (and every brick of a soil column a listed
+//!     edit re-laid), and the pack reads the pore bytes of those bricks' columns again; a
+//!     new world, an unlisted edit, a moved saturated zone, a journal that cannot say or
+//!     dense changes owe the whole grid. The old sweep
+//!     ([`crate::voxel::PackConfig::pore_sweep`]) is no longer read: soil wetness on screen
+//!     is the tick's.
 //!   - the terrain (material) is shared, not copied, while it stands still: one `Arc` per
 //!     terrain version. A terrain edit (TERRAIN-EDITS) copies only the edited cells, from the
 //!     world's terrain change record ([`cubarium_voxel::edit_log`]), into a buffer no snapshot
@@ -43,7 +50,7 @@
 //! A reader that last took terrain version `from` in patches those bricks; any other reader
 //! takes the terrain whole.
 //! - **[`SnapshotCopier`]**: fills snapshots from the live world, on the simulation's
-//!   thread. It keeps the sweep's cursor and the terrain's `Arc`.
+//!   thread. It keeps the journals' keys and the terrain's `Arc`.
 //! - **[`Mirror`]**: the pack's side. It keeps the dense free-water grid the snapshots update
 //!   and the latest soil buckets, and makes the views the packer reads: the same
 //!   [`VoxelView`], [`FloraView`] and [`FaunaView`] the live world would give, over the
@@ -54,20 +61,15 @@
 
 use std::sync::Arc;
 
+use cubarium_gpu::voxel::BRICK;
 use cubarium_voxel::weather::WeatherView;
 use cubarium_voxel::{Config, Ledger, Material, VoxelView};
 use cubarium_voxel_fauna::{Animal, Clutch, FaunaConfig, FaunaLedger, FaunaView};
 use cubarium_voxel_flora::{Burr, Cover, CrownCache, FloraConfig, FloraLedger, FloraView, Ground, Stand};
 
-/// The default sweep ([`crate::voxel::PackConfig::pore_sweep`]): the pack's pore water covers
-/// the grid once every this many snapshots.
+/// The default sweep ([`crate::voxel::PackConfig::pore_sweep`]). RB-PACK: no longer read
+/// (the pack's pore water follows the soil's journal); kept for the config's field.
 pub const PORE_SWEEP: u32 = 16;
-
-/// The copier copies the soil buckets on one fill in this many, or in every `sweep` fills
-/// when its pore sweep is shorter: a wide world's are about 12 MB, and the pack's own sweep
-/// already lets soil wetness on screen trail the world by that many ticks, so a sweep of 1
-/// still draws exactly what the world draws. Presentation only.
-pub const SOIL_EVERY: u64 = 4;
 
 /// The most dirty bricks a snapshot lists before it marks the terrain whole instead (a cost
 /// threshold: past it a whole upload is about as cheap).
@@ -87,12 +89,26 @@ pub struct PackSnapshot {
     wet_free: Vec<f64>,
     wet_trusted: bool,
     free_all: Vec<f64>,
-    /// Pore water: the soil buckets, and the `(start, len)` ranges of world indices this
-    /// snapshot's sweep owes the pack.
-    pore_ranges: Vec<(usize, usize)>,
+    /// RB-PACK: free water as the bricks the world's journal says changed since the last
+    /// fill (`Some`, [`brick_of`]'s numbering, sorted), each brick's cells in `free_vals`
+    /// ([`BRICK`]³ a brick, rows `y` then `z` then `x`, cells past the world's edge 0);
+    /// `None`, the wet set or the whole grid above.
+    free_bricks: Option<Vec<u32>>,
+    free_vals: Vec<f64>,
+    /// Pore water: the soil buckets, and the bricks the soil's journal says changed since
+    /// the last fill (`pore_all`: every brick).
+    pore_bricks: Vec<u32>,
+    pore_all: bool,
     soil: cubarium_voxel::soil::Soil,
     /// Which copy of the buckets `soil` is (the copier counts its copies from 1).
     soil_copy: u64,
+    /// RB-PACK-2: what `soil` is a copy of (`None`: nothing known, copy it whole). A mirror
+    /// takes the buckets by a swap, so a snapshot comes back holding an older copy and says
+    /// which: the next fill brings that copy forward by the columns the journal names.
+    soil_at: Option<SoilAt>,
+    /// RB-PACK-2: the last fill's parts, ms, when the pack's phases are measured
+    /// ([`crate::sink::gpu::pack_timer::enabled`]).
+    pub(crate) copy_parts: Vec<(&'static str, f64)>,
     /// A mirror has taken this snapshot in. One that was never taken in and is filled again
     /// keeps its pore windows (and takes the new one too), so no window is lost.
     applied: bool,
@@ -126,7 +142,6 @@ struct FloraPart {
     ground: Vec<Ground>,
     ledger: FloraLedger,
     cover: Cover,
-    crowns: CrownCache,
     burrs: Vec<Burr>,
 }
 
@@ -164,7 +179,6 @@ impl Default for PackSnapshot {
                 ground: Vec::new(),
                 ledger: FloraLedger::default(),
                 cover: Cover::default(),
-                crowns: CrownCache::default(),
                 burrs: Vec::new(),
             },
             fauna: FaunaPart {
@@ -180,9 +194,14 @@ impl Default for PackSnapshot {
             wet_free: Vec::new(),
             wet_trusted: false,
             free_all: Vec::new(),
-            pore_ranges: Vec::new(),
+            free_bricks: None,
+            free_vals: Vec::new(),
+            pore_bricks: Vec::new(),
+            pore_all: true,
             soil: cubarium_voxel::soil::Soil::default(),
             soil_copy: 0,
+            soil_at: None,
+            copy_parts: Vec::new(),
             applied: true,
             copy_ms: 0.0,
             dirty: None,
@@ -217,6 +236,23 @@ impl PackSnapshot {
         self.copy_ms
     }
 
+    /// Which copy of the soil buckets it holds (0: none yet), for tests.
+    #[cfg(test)]
+    pub(crate) fn soil_copy(&self) -> u64 {
+        self.soil_copy
+    }
+
+    /// The soil buckets it holds, for tests.
+    #[cfg(test)]
+    pub(crate) fn soil_buckets(&self) -> &cubarium_voxel::soil::Soil {
+        &self.soil
+    }
+
+    /// RB-PACK-2: the last fill's parts (name, ms), when the pack's phases are measured.
+    pub fn copy_parts(&self) -> &[(&'static str, f64)] {
+        &self.copy_parts
+    }
+
     /// **The dirty bricks** (module docs, "The dirty-brick list"): `(from, bricks)` — this
     /// snapshot's terrain differs from terrain version `from` only in `bricks` — or `None`,
     /// take the terrain whole.
@@ -230,6 +266,15 @@ impl PackSnapshot {
     }
 }
 
+/// RB-PACK-2: what a copy of the soil buckets is of: the soil journal's key at its fill, and
+/// the world and terrain version it was of. Journal identities are unique in the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SoilAt {
+    key: (u64, u64),
+    world: Option<u64>,
+    terrain: u64,
+}
+
 /// The brick of cell `cell` (`Config::index`) in the dirty-brick numbering.
 fn brick_of(c: &Config, cell: usize) -> u32 {
     use cubarium_gpu::voxel::BRICK;
@@ -240,8 +285,6 @@ fn brick_of(c: &Config, cell: usize) -> u32 {
 
 /// Fills [`PackSnapshot`]s from the live world, on the simulation's thread ([`self`]).
 pub struct SnapshotCopier {
-    sweep: u32,
-    cursor: usize,
     /// The terrain the shared material is of: its version and the grid's size.
     terrain: Option<(u64, usize)>,
     material: Arc<Vec<Material>>,
@@ -257,10 +300,6 @@ pub struct SnapshotCopier {
     last_tick: Option<u64>,
     /// The next fill carries the whole pore grid.
     whole: bool,
-    /// Fills so far ([`SOIL_EVERY`]).
-    fills: u64,
-    /// The soil buckets are copied on one fill in this many: [`SOIL_EVERY`], at most `sweep`.
-    soil_every: u64,
     /// The ground-cover field as tufts (GROUNDCOVER-4, [`crate::voxel::tufts`]), kept
     /// between fills and changed only where the field did; a snapshot carries them among
     /// its stands.
@@ -271,6 +310,15 @@ pub struct SnapshotCopier {
     /// pack's pore water only the soil columns it re-laid ([`SnapshotCopier::set_pore_local`]);
     /// off, the whole grid (DIG-PATH's path).
     pore_local: bool,
+    /// RB-PACK: the water journals' keys at the last fill
+    /// ([`cubarium_voxel::water_journal`]): the next fill sends what changed since.
+    free_key: Option<(u64, u64)>,
+    /// The wet set's size at the last fill that read it: the free-water bricks are read
+    /// instead only while their cells are fewer.
+    wet_len: usize,
+    soil_key: Option<(u64, u64)>,
+    /// RB-PACK-2: how the last fill brought the soil forward ([`SnapshotCopier::soil_into`]).
+    soil_how: f64,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -278,11 +326,10 @@ pub struct SnapshotCopier {
 static SOIL_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl SnapshotCopier {
-    /// A copier whose pore sweep covers the grid once every `sweep` fills (at least one).
-    pub fn new(sweep: u32) -> SnapshotCopier {
+    /// A copier. RB-PACK: `_sweep` ([`crate::voxel::PackConfig::pore_sweep`]) is no longer
+    /// read: the pore water follows the soil's change journal, every fill.
+    pub fn new(_sweep: u32) -> SnapshotCopier {
         SnapshotCopier {
-            sweep: sweep.max(1),
-            cursor: 0,
             terrain: None,
             material: Arc::new(Vec::new()),
             spare: None,
@@ -291,11 +338,13 @@ impl SnapshotCopier {
             terrain_local: false,
             last_tick: None,
             whole: true,
-            fills: 0,
-            soil_every: SOIL_EVERY.min(u64::from(sweep.max(1))),
             tufts: Default::default(),
             sat_rows: None,
             pore_local: true,
+            free_key: None,
+            wet_len: 0,
+            soil_key: None,
+            soil_how: 0.0,
         }
     }
 
@@ -313,14 +362,27 @@ impl SnapshotCopier {
         self.spare = None;
         self.world_id = None;
         self.last_tick = None;
-        self.cursor = 0;
         self.whole = true;
         self.tufts.reset();
+        self.free_key = None;
+        self.soil_key = None;
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
     pub fn fill(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, snap: &mut PackSnapshot) {
         let at = std::time::Instant::now();
+        // RB-PACK-2: the fill's parts, when the pack's phases are measured.
+        let timed = crate::sink::gpu::pack_timer::enabled();
+        let mut parts = std::mem::take(&mut snap.copy_parts);
+        parts.clear();
+        let mut lap_at = at;
+        let mut lap = |name: &'static str| {
+            if timed {
+                let now = std::time::Instant::now();
+                parts.push((name, (now - lap_at).as_secs_f64() * 1e3));
+                lap_at = now;
+            }
+        };
         let n = view.material.len();
         if self.last_tick.is_some_and(|t| view.tick < t) {
             self.reset();
@@ -388,70 +450,90 @@ impl SnapshotCopier {
         w.outlet = view.outlet;
         w.spring = view.spring;
         w.weather = view.weather;
+        lap("copy terrain");
 
-        // Free water: the wet set and its values, or the whole grid.
-        snap.wet_trusted = view.wet_cells(&mut snap.wet);
+        // Free water (RB-PACK): the bricks the journal says changed since the last fill and
+        // their cells, when it can say and they are not dense; else the wet set and its
+        // values, or the whole grid. A snapshot refilled before a mirror took it in sends
+        // the wet set, which owes nothing of the fill it replaces.
         snap.wet_free.clear();
         snap.free_all.clear();
-        if snap.wet_trusted {
-            snap.wet_free.extend(snap.wet.iter().map(|&i| view.free[i]));
-        } else {
-            snap.free_all.extend_from_slice(view.free);
-        }
-
-        // Pore water: this snapshot's window of the sweep (and any window a snapshot that
-        // was never taken in still carries), or the whole grid.
-        if !snap.applied && !self.whole {
-            // Refilled before a mirror took it: its windows stand, refreshed below.
-        } else {
-            snap.pore_ranges.clear();
-        }
-        let copy_soil = self.whole || !relaid.is_empty() || self.fills.is_multiple_of(self.soil_every) || snap.soil_copy == 0;
-        self.fills += 1;
-        if self.whole || n == 0 {
-            snap.pore_ranges.clear();
-            snap.pore_ranges.push((0, n));
-            self.cursor = 0;
-            self.whole = false;
-        } else {
-            // `share <= n`, so a window that wraps ends before it began.
-            let share = n.div_ceil(self.sweep as usize).clamp(1, n);
-            let start = self.cursor % n;
-            let first = share.min(n - start);
-            snap.pore_ranges.push((start, first));
-            if first < share {
-                snap.pore_ranges.push((0, share - first));
-            }
-            self.cursor = (start + share) % n;
-            // The re-laid soil columns, every row: one range per row of each run of brick
-            // columns side by side along x.
-            let c = view.config;
-            let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
-            let b = cubarium_gpu::voxel::BRICK as usize;
-            let mut k = 0;
-            while k < relaid.len() {
-                let (bx0, bz) = (relaid[k].0 as usize, relaid[k].1 as usize);
-                let mut bx1 = bx0;
-                while k + 1 < relaid.len() && relaid[k + 1] == (bx1 as u32 + 1, bz as u32) {
-                    k += 1;
-                    bx1 += 1;
-                }
-                k += 1;
-                let (x0, x1) = (bx0 * b, ((bx1 + 1) * b).min(w));
-                for y in 0..h {
-                    for z in bz * b..((bz + 1) * b).min(d) {
-                        snap.pore_ranges.push(((y * d + z) * w + x0, x1 - x0));
+        snap.free_vals.clear();
+        snap.free_bricks = None;
+        // The bricks' cells are read only while fewer than the wet set's (rain rewrites
+        // every wet brick each tick: the set is then the cheaper read).
+        let free_changes = self.free_key.filter(|_| snap.applied).and_then(|k| view.free_water_changes_since(k));
+        match free_changes {
+            Some(ch) if !ch.is_dense() && ch.len() * (BRICK as usize).pow(3) <= self.wet_len => {
+                let c = view.config;
+                let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+                let (bw, bh) = (c.width.div_ceil(BRICK), c.height.div_ceil(BRICK));
+                let b = BRICK as usize;
+                let mut bricks: Vec<u32> = ch.iter().map(|(bx, by, bz)| bx + bw * (by + bh * bz)).collect();
+                bricks.sort_unstable();
+                for &brick in &bricks {
+                    let (bx, by, bz) = ((brick % bw) as usize, ((brick / bw) % bh) as usize, (brick / (bw * bh)) as usize);
+                    for y in by * b..by * b + b {
+                        for z in bz * b..bz * b + b {
+                            for x in bx * b..bx * b + b {
+                                snap.free_vals.push(if x < w && y < h && z < d { view.free[(y * d + z) * w + x] } else { 0.0 });
+                            }
+                        }
                     }
                 }
+                snap.free_bricks = Some(bricks);
+                snap.wet_trusted = false;
+                self.free_key = Some(ch.key());
+            }
+            _ => {
+                self.free_key = view.free_water_key();
+                snap.wet_trusted = view.wet_cells(&mut snap.wet);
+                self.wet_len = snap.wet.len();
+                if snap.wet_trusted {
+                    snap.wet_free.extend(snap.wet.iter().map(|&i| view.free[i]));
+                } else {
+                    snap.free_all.extend_from_slice(view.free);
+                }
             }
         }
-        if copy_soil {
-            match view.soil() {
-                Some(soil) => snap.soil.clone_from(soil),
-                None => snap.soil = cubarium_voxel::soil::Soil::default(),
-            }
-            snap.soil_copy = SOIL_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        lap("copy free water");
+
+        // Pore water (RB-PACK): the bricks the soil's journal says changed since the last
+        // fill, and every brick of the soil columns a listed edit re-laid; or every brick (a
+        // new world, an unlisted edit, the saturated zone moved, a journal that cannot
+        // say, dense changes). A snapshot refilled before a mirror took it in keeps what it
+        // owed.
+        if snap.applied {
+            snap.pore_bricks.clear();
+            snap.pore_all = false;
         }
+        let soil_changes = self.soil_key.and_then(|k| view.soil_water_changes_since(k));
+        self.soil_key = match &soil_changes {
+            Some(ch) => Some(ch.key()),
+            None => view.soil_water_key(),
+        };
+        let whole = self.whole;
+        let pore_whole = whole || n == 0 || soil_changes.as_ref().is_none_or(|ch| ch.is_dense());
+        if pore_whole {
+            snap.pore_all = true;
+            snap.pore_bricks.clear();
+            self.whole = false;
+        } else if !snap.pore_all {
+            let c = view.config;
+            let (bw, bh) = (c.width.div_ceil(BRICK), c.height.div_ceil(BRICK));
+            if let Some(ch) = &soil_changes {
+                snap.pore_bricks.extend(ch.iter().map(|(bx, by, bz)| bx + bw * (by + bh * bz)));
+            }
+            // The re-laid soil columns, every brick up them.
+            for &(bx, bz) in &relaid {
+                snap.pore_bricks.extend((0..bh).map(|by| bx + bw * (by + bh * bz)));
+            }
+            snap.pore_bricks.sort_unstable();
+            snap.pore_bricks.dedup();
+        }
+        // The buckets (RB-PACK-2): the world's at this fill, whatever fills came before.
+        self.soil_into(view, world_id, whole, snap);
+        lap("copy soil");
 
         let f = &mut snap.flora;
         f.config.clone_from(flora.config);
@@ -464,12 +546,21 @@ impl SnapshotCopier {
             self.tufts.update(flora, view.config.width, view.config.depth);
             crate::voxel::tufts::merge_into(flora.stands, self.tufts.drawn(), &mut f.stands);
         }
-        f.ground.clone_from_slice_or_extend(flora.ground);
+        lap("copy stands");
+        // RB-PACK-2: field by field into the grounds already held, each seed bank's vector
+        // reused (a derived clone made a new one per site every fill).
+        f.ground.truncate(flora.ground.len());
+        let have = f.ground.len();
+        for (d, s) in f.ground.iter_mut().zip(flora.ground) {
+            copy_ground(d, s);
+        }
+        f.ground.extend_from_slice(&flora.ground[have..]);
+        lap("copy ground");
         f.ledger.clone_from(flora.ledger);
         f.cover.clone_from(flora.cover);
-        f.crowns.clone_from(flora.crowns);
         f.burrs.clear();
         f.burrs.extend_from_slice(flora.burrs);
+        lap("copy cover");
 
         let a = &mut snap.fauna;
         a.config.clone_from(fauna.config);
@@ -482,9 +573,86 @@ impl SnapshotCopier {
         a.larvae.clone_from(fauna.larvae);
         a.colony_events.clear();
         a.colony_events.extend_from_slice(fauna.colony_events);
+        lap("copy animals");
+        if timed {
+            // How the soil came forward: brick columns copied (0: none, it was current), or
+            // why whole ([`SnapshotCopier::soil_into`]).
+            parts.push(("#copy soil cols", self.soil_how));
+        }
 
+        snap.copy_parts = parts;
         snap.applied = false;
         snap.copy_ms = at.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// RB-PACK-2: bring `snap`'s soil buckets to `view`'s, whatever the snapshot held: left
+    /// alone when they are of this fill's journal key already and the journal answers that
+    /// nothing changed since it (RB-PACK-3); else the columns the soil's
+    /// journal says moved since the copy the snapshot holds, when it can say and the world,
+    /// terrain and layout are the same; else whole (`whole`: a new world). Numbered whenever
+    /// they move, so a mirror takes only a newer copy. A view without soil gives empty
+    /// buckets.
+    fn soil_into(&mut self, view: &VoxelView<'_>, world: Option<u64>, whole: bool, snap: &mut PackSnapshot) {
+        let number = || SOIL_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let Some(live) = view.soil() else {
+            snap.soil = cubarium_voxel::soil::Soil::default();
+            snap.soil_at = None;
+            snap.soil_copy = number();
+            return;
+        };
+        let at = self.soil_key.map(|key| SoilAt { key, world, terrain: view.terrain_version });
+        // RB-PACK-3: an equal key says nothing unless the journal can say: an unfitted one
+        // (a clone before its first water phase) marks no write and keeps its key. Left
+        // alone only on the journal's own empty answer since that key; `None` copies.
+        let unmoved = || at.is_some_and(|a| view.soil_water_changes_since(a.key).is_some_and(|ch| ch.is_empty()));
+        if !whole && at.is_some() && snap.soil_at == at && unmoved() {
+            self.soil_how = 0.0;
+            return;
+        }
+        // How it comes forward, for the measured phases: the brick columns copied, or why
+        // whole (-1 a new world or nothing known, -2 the journal cannot say, -3 dense, -4
+        // past half the columns, -5 another layout).
+        let how: f64 = if whole {
+            -1.0
+        } else {
+            match (snap.soil_at, at) {
+                (Some(have), Some(now)) if have.world == now.world && have.terrain == now.terrain && have.key.0 == now.key.0 => {
+                    let c = view.config;
+                    let (w, d, b) = (c.width as usize, c.depth as usize, BRICK as usize);
+                    match view.soil_water_changes_since(have.key) {
+                        None => -2.0,
+                        Some(ch) if ch.is_dense() => -3.0,
+                        Some(ch) => {
+                            let mut cols: Vec<(u32, u32)> = ch.iter().map(|(bx, _, bz)| (bz, bx)).collect();
+                            cols.sort_unstable();
+                            cols.dedup();
+                            // Past half the brick columns a whole copy is the cheaper read.
+                            if cols.len() * 2 > w.div_ceil(b) * d.div_ceil(b) {
+                                -4.0
+                            } else if snap.soil.copy_columns_from(
+                                live,
+                                cols.iter().flat_map(move |&(bz, bx)| {
+                                    let (bx, bz) = (bx as usize * b, bz as usize * b);
+                                    (bz..(bz + b).min(d)).flat_map(move |z| (bx..(bx + b).min(w)).map(move |x| z * w + x))
+                                }),
+                            ) {
+                                cols.len() as f64
+                            } else {
+                                -5.0
+                            }
+                        }
+                    }
+                }
+                _ => -1.0,
+            }
+        };
+        let patched = how >= 0.0;
+        if !patched {
+            snap.soil.clone_from(live);
+        }
+        snap.soil_at = at;
+        snap.soil_copy = number();
+        self.soil_how = how;
     }
 }
 
@@ -542,44 +710,99 @@ impl SnapshotCopier {
     }
 }
 
-/// `Vec::clone_from` for a slice source: reuse what is there, element by element.
-trait CloneFromSlice<T> {
-    fn clone_from_slice_or_extend(&mut self, src: &[T]);
-}
-
-impl<T: Clone> CloneFromSlice<T> for Vec<T> {
-    fn clone_from_slice_or_extend(&mut self, src: &[T]) {
-        self.truncate(src.len());
-        let have = self.len();
-        for (d, s) in self.iter_mut().zip(src) {
-            d.clone_from(s);
-        }
-        self.extend_from_slice(&src[have..]);
-    }
+/// RB-PACK-2: `*d = s.clone()` without a new seed-bank vector: every field (the pattern is
+/// exhaustive, so a field added to `Ground` must be added here), the seeds into `d`'s own.
+fn copy_ground(d: &mut Ground, s: &Ground) {
+    let Ground {
+        site,
+        mineral,
+        litter,
+        litter_energy,
+        litter_mineral,
+        fragmented_s,
+        seeds,
+        dead_wood,
+        dead_wood_mineral,
+        dead_wood_energy,
+        carrion,
+        carrion_mineral,
+        carrion_energy,
+        carcass,
+        last_landing,
+        sprouting,
+        sprouting_fungus,
+        film,
+        film_mineral,
+        film_energy,
+        vine_seeds,
+    } = s;
+    d.site = *site;
+    d.mineral = *mineral;
+    d.litter = *litter;
+    d.litter_energy = *litter_energy;
+    d.litter_mineral = *litter_mineral;
+    d.fragmented_s = *fragmented_s;
+    d.seeds.clear();
+    d.seeds.extend_from_slice(seeds);
+    d.dead_wood = *dead_wood;
+    d.dead_wood_mineral = *dead_wood_mineral;
+    d.dead_wood_energy = *dead_wood_energy;
+    d.carrion = *carrion;
+    d.carrion_mineral = *carrion_mineral;
+    d.carrion_energy = *carrion_energy;
+    d.carcass = *carcass;
+    d.last_landing = *last_landing;
+    d.sprouting = *sprouting;
+    d.sprouting_fungus = *sprouting_fungus;
+    d.film = *film;
+    d.film_mineral = *film_mineral;
+    d.film_energy = *film_energy;
+    d.vine_seeds = *vine_seeds;
 }
 
 /// The pack's side of the snapshots ([`self`]): the dense water grids they update, and the
 /// views over a snapshot that the packer reads.
 #[derive(Default)]
 pub struct Mirror {
-    /// Free water, dense, and the cells the last snapshot set (to clear before the next).
+    /// Free water, dense, and every cell a snapshot may have left wet since the last whole
+    /// one (to clear before the next whole one; `in_set` one bit per cell, so each is listed
+    /// once).
     free: Vec<f64>,
     set: Vec<usize>,
+    in_set: Vec<u64>,
     /// The newest soil buckets a snapshot has brought, and which copy they are.
     soil: cubarium_voxel::soil::Soil,
     soil_copy: u64,
-    /// Pore ranges taken in since the last pack that landed; `None`, everything (a new
-    /// grid). The packer compares only these against what it holds.
-    owed: Option<Vec<(usize, usize)>>,
+    soil_at: Option<SoilAt>,
+    /// RB-PACK: the bricks whose free water, and whose pore water, snapshots taken in since
+    /// the last pack that landed changed (sorted, unique); `None`, any (a whole snapshot or
+    /// a new grid). The packer compares only those against what it holds.
+    owed_free: Option<Vec<u32>>,
+    owed_pore: Option<Vec<u32>>,
+}
+
+/// RB-PACK: which cells of a water channel a pack must compare against what it drew.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum WaterHint<'a> {
+    /// Ask the view's own change journal ([`cubarium_voxel::water_journal`]); a view with
+    /// none, or one that cannot say, compares everything.
+    #[default]
+    Ask,
+    /// Everything (the free water: the wet set, now and before).
+    Whole,
+    /// Only the cells of these bricks ([`brick_of`]'s numbering).
+    Bricks(&'a [u32]),
 }
 
 /// What a pack of a snapshot may skip, from the [`Mirror`]: the wet set it would otherwise
-/// rebuild from the free-water grid, and the only pore ranges that can have moved.
+/// rebuild from the free-water grid, and the only free-water and pore-water bricks that can
+/// have moved.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Hint<'a> {
     pub terrain: Option<&'a Arc<Vec<Material>>>,
     pub wet: Option<&'a [usize]>,
-    pub pore: Option<&'a [(usize, usize)]>,
+    pub free: WaterHint<'a>,
+    pub pore: WaterHint<'a>,
     /// DIG-PATH: the snapshot's dirty bricks ([`PackSnapshot::dirty_bricks`]) and the world
     /// they are of; `None` (with `terrain` given), take the terrain whole.
     pub dirty: Option<(u64, &'a [u32])>,
@@ -594,41 +817,93 @@ impl Mirror {
         if self.free.len() != n {
             self.free = vec![0.0; n];
             self.set.clear();
-            self.owed = None;
+            self.in_set = vec![0; n.div_ceil(64)];
+            self.owed_free = None;
+            self.owed_pore = None;
         }
-        if snap.wet_trusted {
-            for &i in &self.set {
-                self.free[i] = 0.0;
+        let bit = |bits: &[u64], i: usize| bits[i / 64] >> (i % 64) & 1 != 0;
+        match &snap.free_bricks {
+            Some(bricks) => {
+                // RB-PACK: the changed bricks' cells, over the grid's.
+                let c = &snap.world.config;
+                let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+                let (bw, bh) = (c.width.div_ceil(BRICK), c.height.div_ceil(BRICK));
+                let b = BRICK as usize;
+                let mut vals = snap.free_vals.iter();
+                for &brick in bricks {
+                    let (bx, by, bz) = ((brick % bw) as usize, ((brick / bw) % bh) as usize, (brick / (bw * bh)) as usize);
+                    for y in by * b..by * b + b {
+                        for z in bz * b..bz * b + b {
+                            for x in bx * b..bx * b + b {
+                                let v = vals.next().copied().unwrap_or(0.0);
+                                if x < w && y < h && z < d {
+                                    let i = (y * d + z) * w + x;
+                                    self.free[i] = v;
+                                    if v != 0.0 && !bit(&self.in_set, i) {
+                                        self.in_set[i / 64] |= 1 << (i % 64);
+                                        self.set.push(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(owed) = &mut self.owed_free {
+                    owed.extend_from_slice(bricks);
+                    owed.sort_unstable();
+                    owed.dedup();
+                }
             }
-            for (&i, &v) in snap.wet.iter().zip(&snap.wet_free) {
-                self.free[i] = v;
+            None => {
+                if snap.wet_trusted {
+                    for &i in &self.set {
+                        self.free[i] = 0.0;
+                        self.in_set[i / 64] = 0;
+                    }
+                    for (&i, &v) in snap.wet.iter().zip(&snap.wet_free) {
+                        self.free[i] = v;
+                    }
+                    self.set.clear();
+                    self.set.extend_from_slice(&snap.wet);
+                } else if snap.free_all.len() == n {
+                    self.free.copy_from_slice(&snap.free_all);
+                    self.in_set.fill(0);
+                    self.set.clear();
+                    self.set.extend((0..n).filter(|&i| self.free[i] != 0.0));
+                }
+                for &i in &self.set {
+                    self.in_set[i / 64] |= 1 << (i % 64);
+                }
+                self.owed_free = None;
             }
-            self.set.clear();
-            self.set.extend_from_slice(&snap.wet);
-        } else if snap.free_all.len() == n {
-            self.free.copy_from_slice(&snap.free_all);
-            self.set.clear();
-            self.set.extend((0..n).filter(|&i| self.free[i] != 0.0));
         }
         if snap.soil_copy > self.soil_copy {
-            self.soil.clone_from(&snap.soil);
-            self.soil_copy = snap.soil_copy;
+            // RB-PACK: taken by a swap, not a clone. RB-PACK-2: the snapshot takes the older
+            // copy with its number and what it is of, so its next fill brings it forward by
+            // what moved since.
+            std::mem::swap(&mut self.soil, &mut snap.soil);
+            std::mem::swap(&mut self.soil_copy, &mut snap.soil_copy);
+            std::mem::swap(&mut self.soil_at, &mut snap.soil_at);
         }
-        for &(start, len) in &snap.pore_ranges {
-            if start == 0 && len == n {
-                self.owed = None;
-            } else if let Some(owed) = &mut self.owed {
-                owed.push((start, len));
-            }
+        crate::sink::gpu::pack_timer::count!("#snap free bricks", snap.free_bricks.as_ref().map_or(-1.0, |b| b.len() as f64));
+        crate::sink::gpu::pack_timer::count!("#snap pore bricks", if snap.pore_all { -1.0 } else { snap.pore_bricks.len() as f64 });
+        if snap.pore_all {
+            self.owed_pore = None;
+        } else if let Some(owed) = &mut self.owed_pore {
+            owed.extend_from_slice(&snap.pore_bricks);
+            owed.sort_unstable();
+            owed.dedup();
         }
         snap.applied = true;
     }
 
     /// A pack of what was taken in landed: nothing more is owed.
     pub fn packed(&mut self) {
-        match &mut self.owed {
-            Some(o) => o.clear(),
-            None => self.owed = Some(Vec::new()),
+        for owed in [&mut self.owed_free, &mut self.owed_pore] {
+            match owed {
+                Some(o) => o.clear(),
+                None => *owed = Some(Vec::new()),
+            }
         }
     }
 
@@ -653,7 +928,12 @@ impl Mirror {
             ground: &f.ground,
             ledger: &f.ledger,
             cover: &f.cover,
-            crowns: &f.crowns,
+            // RB-PACK-2: no crown cache. It is a memo of each stand's crown (a reader without
+            // one computes the same crown), the pack reads it only through
+            // `FloraView::layers` / `crown_voxels` for the stands it rebuilds, and with the
+            // ground cover's tufts merged in its entries no longer line up with the stands
+            // anyway. Copying it cost a few ms of the session thread every fill.
+            crowns: CrownCache::none(),
             burrs: &f.burrs,
             // The ground-cover field travels as tufts among the stands (GROUNDCOVER-4,
             // `SnapshotCopier::fill`), so the copy omits it.
@@ -673,12 +953,45 @@ impl Mirror {
         (view, flora, fauna)
     }
 
+    /// RB-PACK-2: the copy held to the world it was copied from, for the oracle: `None` when
+    /// this mirror's free water (cell by cell, to the bit) and soil buckets are `view`'s own
+    /// (the live world's at the snapshot's tick), else what differs.
+    #[doc(hidden)]
+    pub fn differs_from(&self, view: &VoxelView<'_>) -> Option<String> {
+        let live: &[f64] = view.free;
+        if self.free.len() != live.len() {
+            return Some(format!("the mirror's free water has {} cells, the world's {}", self.free.len(), live.len()));
+        }
+        if let Some(i) = self.free.iter().zip(live).position(|(a, b)| a.to_bits() != b.to_bits()) {
+            let (x, y, z) = view.config.coords(i);
+            return Some(format!("free water at ({x}, {y}, {z}) is {}, the world's {}", self.free[i], live[i]));
+        }
+        let empty = cubarium_voxel::soil::Soil::default();
+        let soil = view.soil().unwrap_or(&empty);
+        if *soil != self.soil {
+            let m = &view.config.materials;
+            return Some(format!(
+                "the soil buckets differ: {} m³ in {} saturated rows, the world's {} m³ in {}",
+                self.soil.total_m3(m),
+                self.soil.sat_rows(),
+                soil.total_m3(m),
+                soil.sat_rows()
+            ));
+        }
+        None
+    }
+
     /// What the pack of the snapshot last taken in may skip.
     pub(crate) fn hint<'a>(&'a self, snap: &'a PackSnapshot) -> Hint<'a> {
+        let water = |owed: &'a Option<Vec<u32>>| match owed {
+            Some(b) => WaterHint::Bricks(b),
+            None => WaterHint::Whole,
+        };
         Hint {
             terrain: Some(&snap.world.material),
-            wet: snap.wet_trusted.then_some(snap.wet.as_slice()),
-            pore: self.owed.as_deref(),
+            wet: (snap.wet_trusted && snap.free_bricks.is_none()).then_some(snap.wet.as_slice()),
+            free: water(&self.owed_free),
+            pore: water(&self.owed_pore),
             dirty: snap.dirty_bricks(),
             world: snap.world_id(),
         }
@@ -695,7 +1008,9 @@ impl cubarium_voxel::memory::HeapBytes for PackSnapshot {
         self.wet.heap_bytes(r, &child(path, "wet"));
         self.wet_free.heap_bytes(r, &child(path, "wet_free"));
         self.free_all.heap_bytes(r, &child(path, "free_all"));
-        self.pore_ranges.heap_bytes(r, &child(path, "pore_ranges"));
+        self.free_bricks.heap_bytes(r, &child(path, "free_bricks"));
+        self.free_vals.heap_bytes(r, &child(path, "free_vals"));
+        self.pore_bricks.heap_bytes(r, &child(path, "pore_bricks"));
         self.soil.heap_bytes(r, &child(path, "soil"));
         self.dirty.heap_bytes(r, &child(path, "dirty"));
     }
@@ -716,7 +1031,6 @@ impl cubarium_voxel::memory::HeapBytes for FloraPart {
         self.stands.heap_bytes(r, &child(path, "stands"));
         self.ground.heap_bytes(r, &child(path, "ground"));
         self.cover.heap_bytes(r, &child(path, "cover"));
-        self.crowns.heap_bytes(r, &child(path, "crowns"));
         self.burrs.heap_bytes(r, &child(path, "burrs"));
     }
 }
@@ -747,7 +1061,9 @@ impl cubarium_voxel::memory::HeapBytes for Mirror {
         use cubarium_voxel::memory::child;
         self.free.heap_bytes(r, &child(path, "free"));
         self.set.heap_bytes(r, &child(path, "set"));
+        self.in_set.heap_bytes(r, &child(path, "in_set"));
         self.soil.heap_bytes(r, &child(path, "soil"));
-        self.owed.heap_bytes(r, &child(path, "owed"));
+        self.owed_free.heap_bytes(r, &child(path, "owed_free"));
+        self.owed_pore.heap_bytes(r, &child(path, "owed_pore"));
     }
 }
