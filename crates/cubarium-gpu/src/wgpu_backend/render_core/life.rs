@@ -324,14 +324,31 @@ fn compute_pipeline(
 
 /// FAR-512: the split plant shade's buffers (`rcore_plant.wgsl` `plantJobs`): the head and the
 /// jobs, each pixel's first job, and the head copied out as the job pass's indirect arguments.
-/// Room for a job a pixel (a pixel whose jobs find none lights them in the shade, as before).
+/// Room for [`plant_job_room`] jobs a pixel (a pixel whose jobs find none lights them in the
+/// shade, as before).
 struct PlantJobBuffers {
     jobs: wgpu::Buffer,
     base: wgpu::Buffer,
     args: wgpu::Buffer,
 }
 
-fn plant_jobs(gpu: &Gpu, size: (u32, u32)) -> PlantJobBuffers {
+/// RF-PLANT-COST: the most jobs a pixel has room for. A pixel lights at most one texel a
+/// sample: at 2 x 2 samples, up to 4. A forest filling the screen lights about 1.9 a pixel
+/// near (World 5's bench view: 15.4 M at 3840 x 2160) and close to 4 far, where a texel is
+/// under a pixel. With room for one, every pixel past it lit its texels in the full-screen
+/// shade itself, its warp waiting on its slowest pixel (11 of the plant pass's 16 ms near).
+pub(super) const PLANT_JOB_ROOM_MAX: u64 = 4;
+/// A job's bytes (`rcore_plant.wgsl`'s `PlantJob`).
+const PLANT_JOB_BYTES: u64 = 16;
+
+/// RF-PLANT-COST: the jobs a pixel has room for at `aa` x `aa` plant samples: one a sample,
+/// up to [`PLANT_JOB_ROOM_MAX`] (past it, the full-screen shade lights the rest).
+pub(super) fn plant_job_room(aa: u32) -> u64 {
+    (u64::from(aa) * u64::from(aa)).clamp(1, PLANT_JOB_ROOM_MAX)
+}
+
+/// The split shade's buffers for a picture of `size` with room for `room` jobs a pixel.
+fn plant_jobs(gpu: &Gpu, size: (u32, u32), room: u64) -> PlantJobBuffers {
     let px = (u64::from(size.0) * u64::from(size.1)).max(64);
     let buffer = |label: &str, bytes: u64, usage: wgpu::BufferUsages| {
         gpu.buffer(&wgpu::BufferDescriptor {
@@ -343,7 +360,7 @@ fn plant_jobs(gpu: &Gpu, size: (u32, u32)) -> PlantJobBuffers {
     };
     use wgpu::BufferUsages as U;
     PlantJobBuffers {
-        jobs: buffer("core plant jobs", 16 + 32 * px, U::STORAGE | U::COPY_SRC | U::COPY_DST),
+        jobs: buffer("core plant jobs", 16 + PLANT_JOB_BYTES * room.max(1) * px, U::STORAGE | U::COPY_SRC | U::COPY_DST),
         base: buffer("core plant job bases", 4 * px, U::STORAGE | U::COPY_DST),
         args: buffer("core plant job arguments", 16, U::INDIRECT | U::COPY_DST),
     }
@@ -615,6 +632,9 @@ pub(super) struct Life {
     /// FREE-CAM-OOM: the plants' supersample as configured (`plant_aa` is at most this, lower
     /// only while [`Life::cap_plant_aa`] holds it down).
     plant_aa_full: u32,
+    /// RF-PLANT-COST: the split shade's room in jobs a pixel, where a bench or test pins it
+    /// (`None`: [`plant_job_room`]).
+    pub(super) job_room: Option<u64>,
     cord_reach: f32,
     life_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
@@ -1034,6 +1054,7 @@ impl Life {
             base: p.base,
             plant_aa,
             plant_aa_full: plant_aa,
+            job_room: None,
             cord_reach: p.drape_cords.reach(p.s),
             life_buffer,
             cam_group,
@@ -1191,7 +1212,8 @@ impl Life {
         let fig_images = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(&occluder.view))]);
         let fig_images_core = group(gpu, "core animal images", &self.fig_images_layout, &[(16, tv(core.depth))]);
         let comp_images = self.comp_group(gpu, &a, &b, core.surface);
-        let plant_jobs = plant_jobs(gpu, if self.plant.is_some() { size } else { (1, 1) });
+        let room = self.job_room.unwrap_or_else(|| plant_job_room(aa));
+        let plant_jobs = plant_jobs(gpu, if self.plant.is_some() { size } else { (1, 1) }, room);
         let plant_images = self.plant.as_ref().map(|pl| {
             group(gpu, "core plant images", &pl.images_layout, &[
                 (16, tv(&plant_ids.view)),
@@ -1382,10 +1404,14 @@ impl Life {
         self.plant_lod = under_px;
     }
 
-    /// Record the plants, then the animals, over the core's colour; `mark(encoder, 2)` after
-    /// the plants' visibility (FAR-512), `mark(encoder, 0)` after the plants and
-    /// `mark(encoder, 1)` after the animals.
-    #[allow(clippy::too_many_arguments)]
+    /// RF-PLANT-COST: the plant cells the last frame's GPU cull listed on all its laps, or
+    /// `None` where it did not run (waits on the GPU). For benches and tests.
+    #[cfg(test)]
+    pub(super) fn culled_cells(&self, gpu: &Gpu) -> Option<u64> {
+        let laps = self.last_draws.plant_laps as usize;
+        self.life_cull.as_ref().filter(|_| self.cull_life && laps > 0).and_then(|c| c.listed(gpu, laps).ok())
+    }
+
     /// The plant shade (FAR-512's plan, arguments and jobs when `compute` is given, then the
     /// full-screen shade) over the visibility layer, with group 1 `data` (`compute` the same
     /// for the compute passes).
@@ -1402,6 +1428,7 @@ impl Life {
         data: &wgpu::BindGroup,
         compute_data: Option<&wgpu::BindGroup>,
         push: &PlantPush,
+        mark: &mut dyn FnMut(&mut wgpu::CommandEncoder, u32),
     ) {
         let t = self.targets.as_ref().unwrap();
         // FAR-512: the shade's texels lit a texel a thread first (or, split off, in it).
@@ -1438,6 +1465,7 @@ impl Life {
                 pass.set_bind_group(3, images, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
             }
+            mark(encoder, 4);
             encoder.copy_buffer_to_buffer(&jobs.jobs, 0, &jobs.args, 0, 16);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1452,8 +1480,11 @@ impl Life {
                 pass.set_bind_group(3, images, &[]);
                 pass.dispatch_workgroups_indirect(&jobs.args, 0);
             }
+            mark(encoder, 5);
         } else {
+            mark(encoder, 4);
             encoder.clear_buffer(&jobs.base, 0, None);
+            mark(encoder, 5);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("core plant shade"),
@@ -1480,6 +1511,10 @@ impl Life {
         pass.draw(0..3, 0..1);
     }
 
+    /// Record the plants, then the animals, over the core's colour; `mark(encoder, i)` after:
+    /// 3 the plant cull, 2 the plants' visibility (FAR-512), 4 the shade's plan, 5 its jobs,
+    /// 0 the plants, 1 the animals. Every mark is written once a frame, in that order.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record(
         &mut self,
         gpu: &Gpu,
@@ -1537,6 +1572,8 @@ impl Life {
             }
             None => None,
         };
+        mark(encoder, 3);
+        let mut shade_marked = false;
         let fine = self.fine.take().filter(|f| f.draws_any());
         let packed = figures::pack_core(frame, self.s);
         let fine_b = fine.as_ref().is_some_and(|f| f.has_b());
@@ -1599,7 +1636,8 @@ impl Life {
             }
             mark(encoder, 2);
             let compute = self.split_shade.then_some(compute);
-            self.shade_plants(gpu, encoder, pl, hw.as_ref(), world, &core, size, data, compute, &push((0, 0)));
+            self.shade_plants(gpu, encoder, pl, hw.as_ref(), world, &core, size, data, compute, &push((0, 0)), &mut mark);
+            shade_marked = true;
             occluded = true;
         } else if let (Some(pl), Some(plants_in), false) = (&self.plant, plant_pass, self.feeds_life()) {
             let override_cells = fine.as_ref().and_then(|f| f.plant_cells.as_ref());
@@ -1705,11 +1743,16 @@ impl Life {
                     });
                     slot.map(|i| &self.plant_data_compute_groups[i].1)
                 };
-                self.shade_plants(gpu, encoder, pl, hw.as_ref(), world, &core, size, data, compute_data, &push((0, 0)));
+                self.shade_plants(gpu, encoder, pl, hw.as_ref(), world, &core, size, data, compute_data, &push((0, 0)), &mut mark);
+                shade_marked = true;
                 occluded = true;
             }
         } else {
             mark(encoder, 2);
+        }
+        if !shade_marked {
+            mark(encoder, 4);
+            mark(encoder, 5);
         }
         mark(encoder, 0);
 
@@ -1850,6 +1893,20 @@ mod tests {
         validate(&plant_source().unwrap());
         shader::assert_wrap_specialises(&figure_source().unwrap());
         shader::assert_wrap_specialises(&plant_source().unwrap());
+    }
+
+    /// RF-PLANT-COST: the split shade has room for a job for every sample a pixel has (a
+    /// pixel lights at most one texel a sample), up to the cap, and never less than one.
+    #[test]
+    fn a_pixel_has_room_for_a_job_a_sample_up_to_the_cap() {
+        for aa in 0..=6u32 {
+            let samples = u64::from(aa * aa);
+            let room = plant_job_room(aa);
+            assert!(room >= 1, "aa {aa}: room for at least one job");
+            assert!(room <= PLANT_JOB_ROOM_MAX, "aa {aa}: room {room} past the cap");
+            assert!(room >= samples.min(PLANT_JOB_ROOM_MAX), "aa {aa}: room {room} for {samples} samples");
+            assert!(room <= samples.max(1), "aa {aa}: room {room} past the {samples} samples a pixel has");
+        }
     }
 
     const SIZE: (u32, u32) = (1920, 1080);

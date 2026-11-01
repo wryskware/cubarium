@@ -527,7 +527,7 @@ fn life_timestamps() {
     let (lib, stands) = bench_stands();
     let gains: Vec<f32> = (0..20).map(|i| 0.5 + 0.03 * i as f32).collect();
     let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 12.0, rain: [0.0; 3] };
-    let mut times: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    let mut times: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
     let mut core = rig.core();
     let view = bench_view();
     let look = CoreLook { life: true, water: false, ..Default::default() };
@@ -536,7 +536,7 @@ fn life_timestamps() {
         feed.set_glow(GlowParams { gain: 1.0, reach: 6 });
         feed.upsert(&stands);
         let (ms, _) = timed(gpu, |e| feed.record_expand(gpu, e, None).unwrap());
-        times.entry("expand (whole, 149,387 records)").or_default().push(ms);
+        times.entry("expand (whole, 149,387 records)".into()).or_default().push(ms);
         if rep == 0 {
             let out = feed.read(gpu).unwrap();
             let cells_drawn = out.cells.len();
@@ -558,17 +558,17 @@ fn life_timestamps() {
         feed.upsert(&changed);
         let clock = 10.5;
         let (ms, _) = timed(gpu, |e| feed.record_expand(gpu, e, None).unwrap());
-        times.entry("expand after 1 % change").or_default().push(ms);
+        times.entry("expand after 1 % change".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_canopy(gpu, e, clock, None).unwrap());
-        times.entry("canopy").or_default().push(ms);
+        times.entry("canopy".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_plant_bytes(gpu, e).unwrap());
-        times.entry("plant bytes").or_default().push(ms);
+        times.entry("plant bytes".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_glow(gpu, e, clock, &gains).unwrap());
-        times.entry("glow").or_default().push(ms);
+        times.entry("glow".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_emit_table(gpu, e, clock).unwrap());
-        times.entry("emitter table").or_default().push(ms);
+        times.entry("emitter table".into()).or_default().push(ms);
         let (ms, draw) = timed(gpu, |e| feed.record_draw(gpu, e, clock, &wind, &gains).unwrap());
-        times.entry("slot planes and draw count").or_default().push(ms);
+        times.entry("slot planes and draw count".into()).or_default().push(ms);
         core.set_life_draw(Some(draw));
         // RF-SWITCH: the GPU cull on (the app's), then off (every cell on every lap).
         for (cull, key, frame) in [
@@ -579,13 +579,29 @@ fn life_timestamps() {
             for _ in 0..3 {
                 let (_, t) = core.render(gpu, &rig.r, &view, look, SIZE).expect("core frame");
                 if let Some(t) = t {
-                    times.entry(key).or_default().push(t.plants);
-                    times.entry(if cull { "plant visibility pass (of the plant pass)" } else { "plant visibility pass without the cull" }).or_default().push(t.plant_vis);
-                    times.entry(frame).or_default().push(t.frame());
+                    times.entry(key.into()).or_default().push(t.plants);
+                    if cull {
+                        plant_split(&mut times, "plant pass 3840x2160", &t);
+                    }
+                    times.entry(if cull { "plant visibility pass (of the plant pass)" } else { "plant visibility pass without the cull" }.into()).or_default().push(t.plant_vis);
+                    times.entry(frame.into()).or_default().push(t.frame());
                 }
             }
         }
         core.set_cull_life(true);
+        // RF-PLANT-COST: the split shade's room before it (one job a pixel).
+        core.set_plant_job_room(Some(1));
+        for _ in 0..3 {
+            let (_, t) = core.render(gpu, &rig.r, &view, look, SIZE).expect("core frame");
+            if let Some(t) = t {
+                times.entry("plant pass 3840x2160, room 1 (before RF-PLANT-COST)".into()).or_default().push(t.plants);
+                times.entry("core frame 3840x2160, room 1 (before RF-PLANT-COST)".into()).or_default().push(t.frame());
+            }
+        }
+        core.set_plant_job_room(None);
+        if rep == 0 {
+            plant_work(gpu, &mut core, &rig.r, &view, look, "life-bench plain look");
+        }
         rig.no_errors();
     }
     for (k, v) in times {
@@ -617,6 +633,21 @@ fn bench_params(feed_life: bool) -> VoxelParams {
 /// The benches' view: in the forest, at 3840 x 2160.
 fn bench_view() -> CoreView {
     CoreCamera::perspective([256.0, GROUND as f32 + 4.0, 256.0], 20.0, 30.0, 35.0, 160.0).view(SIZE)
+}
+
+/// RF-PLANT-COST: the sun bench's views: the bench's own (no name), then the app's usual
+/// ones over the same forest: the locked orthographic view's pitch (33.7 degrees, `free_cam`)
+/// near (80 voxels tall) and far (400, the app's framing of a world this size), and a low
+/// free angle into the crowns.
+#[cfg(feature = "rtx")]
+fn bench_views() -> Vec<(Option<&'static str>, CoreView)> {
+    let focus = [256.0, GROUND as f32 + 4.0, 256.0];
+    vec![
+        (None, bench_view()),
+        (Some("near ortho over the forest"), CoreCamera::orthographic(focus, 0.0, 33.7, 80.0).view(SIZE)),
+        (Some("far ortho"), CoreCamera::orthographic([256.0, GROUND as f32, 256.0], 0.0, 33.7, 400.0).view(SIZE)),
+        (Some("low free angle"), CoreCamera::perspective([256.0, GROUND as f32 + 6.0, 256.0], 20.0, 8.0, 50.0, 40.0).view(SIZE)),
+    ]
 }
 
 /// The benches' ground (solid below `GROUND`), with `more` writing other texels (cells, sky)
@@ -954,6 +985,38 @@ fn rf_life_disabled_feed_preserves_stamped_pass() {
     rig.no_errors();
 }
 
+/// RF-PLANT-COST: the plant pass's parts (`CoreTimes::plant_*`) into `times` under `name`.
+fn plant_split(times: &mut std::collections::BTreeMap<String, Vec<f64>>, name: &str, t: &crate::wgpu_backend::render_core::CoreTimes) {
+    for (part, ms) in [
+        ("cull", t.plant_cull),
+        ("visibility (no cull)", t.plant_vis - t.plant_cull),
+        ("shade plan", t.plant_plan),
+        ("shade jobs (texels lit: sun, AO, sky)", t.plant_jobs),
+        ("full-screen shade", t.plant_shade),
+    ] {
+        times.entry(format!("{name}: plant pass / {part}")).or_default().push(ms);
+    }
+}
+
+/// RF-PLANT-COST: one counted frame of `look`: the plant cells drawn (the GPU cull's list, or
+/// the stamped pass's instances), the visibility fragments, the shade's pixels, distinct
+/// texels and sun queries. Lines start `sun-bench:`. `LIFE_BENCH_COUNTS=0` skips it (a
+/// counted 4K forest frame takes tens of seconds: every visibility fragment counts atomically).
+fn plant_work(gpu: &Gpu, core: &mut RenderCore, r: &VoxelRenderer, view: &CoreView, look: CoreLook, name: &str) {
+    if std::env::var("LIFE_BENCH_COUNTS").is_ok_and(|v| v == "0") {
+        return;
+    }
+    core.set_counting(gpu, true);
+    let _ = core.render(gpu, r, view, look, SIZE).expect("counted frame");
+    let w = core.work_counts(gpu).expect("work counts");
+    let drawn = core.life.culled_cells(gpu).unwrap_or(core.life.last_draws.plant_instances);
+    core.set_counting(gpu, false);
+    println!(
+        "sun-bench: {name}: counts: {drawn} cells drawn ({} laps), {} vis fragments ({} written), {} plant pixels, {} samples ({} hidden), {} texels lit, {} sun queries, {} pixels shown",
+        w.life.plant_laps, w.plant_frags, w.plant_written, w.plant_pixels, w.plant_samples, w.plant_hidden, w.plant_texels, w.plant_suns, w.plant_shown
+    );
+}
+
 /// RF-SWITCH 4a: **the app's frame under the render feed's sun against today's**, at World 5's
 /// scale on [`life_timestamps`]' scene and view, 3840 x 2160, the app's primary (the mesh at
 /// 4x): (1) the feed: `FEED_LIFE`, every expanded cell's part in the volume (as the compose
@@ -973,7 +1036,6 @@ fn mesh_sun_timestamps() {
     use crate::wgpu_backend::render_core::{MESH_4X, SunPath};
     let reps: usize = std::env::var("LIFE_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
     let (lib, stands) = bench_stands();
-    let view = bench_view();
     let mut times: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
     for feed_life in [true, false] {
         crate::wgpu_backend::allow_ray_queries(true);
@@ -1041,31 +1103,78 @@ fn mesh_sun_timestamps() {
         drop(cells_for_meshes);
         let pipes = RtxPipelines::build(&rig.gpu, core.mesh_pipelines()).expect("hardware sun pipelines");
         core.set_hardware_sun(&rig.gpu, pipes).expect("hand in the hardware sun");
-        let arms: &[(SunPath, &str)] = if feed_life {
-            &[(SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch (the switch)"), (SunPath::Hardware, "feed, Hardware (no plant shadows: the floor)")]
+        // RF-PLANT-COST: room 1 is the split shade's job room before it (one job a pixel).
+        let arms: &[(SunPath, &str, Option<u64>)] = if feed_life {
+            &[
+                (SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch, room 1 (before RF-PLANT-COST)", Some(1)),
+                (SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch (the switch)", None),
+                (SunPath::Hardware, "feed, Hardware (no plant shadows: the floor)", None),
+            ]
         } else {
-            &[(SunPath::Hardware, "today, stamped list, Hardware")]
+            &[(SunPath::Hardware, "today, stamped list, Hardware, room 1 (main)", Some(1)), (SunPath::Hardware, "today, stamped list, Hardware", None)]
         };
         println!("sun-bench: {} of {} cells drawn, device {gpu_name}", take, out.cells.len());
-        for &(sun, name) in arms {
-            let look = CoreLook { primary: MESH_4X, sun, life: true, water: false, ..Default::default() };
-            // Warm: the structures built, the pipelines bound.
-            for _ in 0..3 {
-                let _ = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
-            }
-            assert!(core.hardware_sun_drawn(), "{name}: the frame traced its sun");
-            for _ in 0..reps {
-                for _ in 0..3 {
-                    let (_, t) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
-                    if let Some(t) = t {
-                        times.entry(format!("{name}: core frame 3840x2160")).or_default().push(t.frame());
-                        times.entry(format!("{name}: mesh shade (CoreTimes::shade)")).or_default().push(t.shade);
-                        times.entry(format!("{name}: extra pass")).or_default().push(t.extra);
-                        times.entry(format!("{name}: plant pass")).or_default().push(t.plants);
+        // RF-PLANT-COST: `SUN_BENCH_STILLS=<dir>`: the switch's picture before and after, in the
+        // bench's view and near over the forest, and how many pixels differ.
+        let stills = std::env::var("SUN_BENCH_STILLS").ok().map(std::path::PathBuf::from).filter(|_| feed_life);
+        for (view_name, view) in bench_views() {
+            let mut before: Option<Vec<u8>> = None;
+            for &(sun, arm, room) in arms {
+                core.set_plant_job_room(room);
+                let name = &match view_name {
+                    None => arm.to_owned(),
+                    Some(v) => format!("{arm} @ {v}"),
+                };
+                let look = CoreLook { primary: MESH_4X, sun, life: true, water: false, ..Default::default() };
+                if let Some(dir) = stills.as_ref().filter(|_| sun == SunPath::HardwarePlantMarch && view_name.is_none_or(|v| v.starts_with("near"))) {
+                    std::fs::create_dir_all(dir).unwrap();
+                    for _ in 0..3 {
+                        let _ = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+                    }
+                    let (rgba, _) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+                    let file = format!("{}-{}.png", if room.is_some() { "before" } else { "after" }, view_name.map_or("bench-view", |_| "near-forest"));
+                    crate::target::write_png(&dir.join(&file), SIZE.0, SIZE.1, &rgba).unwrap();
+                    println!("sun-bench: still {}", dir.join(&file).display());
+                    match &before {
+                        None => before = Some(rgba),
+                        Some(b) => {
+                            let px = |v: &[u8]| v.chunks(4).map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>();
+                            let (pb, pa) = (px(b), px(&rgba));
+                            let diff = pb.iter().zip(&pa).map(|(x, y)| (0..3).map(|k| x[k].abs_diff(y[k])).max().unwrap()).collect::<Vec<u8>>();
+                            let n = |t: u8| diff.iter().filter(|&&d| d > t).count();
+                            println!(
+                                "sun-bench: stills {}: {} pixels differ, {} by more than 2 levels, max {} levels",
+                                view_name.unwrap_or("bench view"),
+                                n(0),
+                                n(2),
+                                diff.iter().max().unwrap()
+                            );
+                        }
                     }
                 }
+                // Warm: the structures built, the pipelines bound.
+                for _ in 0..3 {
+                    let _ = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+                }
+                assert!(core.hardware_sun_drawn(), "{name}: the frame traced its sun");
+                for _ in 0..reps {
+                    for _ in 0..3 {
+                        let (_, t) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+                        if let Some(t) = t {
+                            times.entry(format!("{name}: core frame 3840x2160")).or_default().push(t.frame());
+                            times.entry(format!("{name}: mesh shade (CoreTimes::shade)")).or_default().push(t.shade);
+                            times.entry(format!("{name}: extra pass")).or_default().push(t.extra);
+                            times.entry(format!("{name}: plant pass")).or_default().push(t.plants);
+                            plant_split(&mut times, name, &t);
+                        }
+                    }
+                }
+                let culled = core.life.culled_cells(&rig.gpu);
+                println!("sun-bench: {name}: {} cells drawn", culled.unwrap_or(core.life.last_draws.plant_instances));
+                plant_work(&rig.gpu, &mut core, &rig.r, &view, look, name);
             }
         }
+        core.set_plant_job_room(None);
         rig.no_errors();
     }
     for (k, v) in times {
