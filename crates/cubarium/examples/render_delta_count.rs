@@ -123,18 +123,21 @@ fn main() -> Result<()> {
     };
     eprintln!("render_delta_count: {w} x {h} x {d} = {n} cells, {nb} bricks; tick {}", sim.world().tick());
 
-    // Pack until the sky plane is in, so the baseline is whole.
+    // Pack until the sky plane is in, so the baseline is whole. World 5's CPU sky bake takes
+    // minutes on every core: poll with a pack every 10 s, not every 5 ms, or the packs starve it
+    // (P-32, pack_oracle's same wait).
     let started = Instant::now();
     loop {
         let wv = sim.world();
         tap.pack(&wv.view(), sim.flora().view(), sim.fauna().view(), candle(wv.tick()));
         if !tap.light_pending() {
+            eprintln!("render_delta_count: sky plane in {:.0} s", started.elapsed().as_secs_f64());
             break;
         }
-        if started.elapsed().as_secs() > 300 {
-            bail!("the sky plane never arrived");
+        if started.elapsed().as_secs() > 1800 {
+            bail!("the sky plane never arrived in {:.0} s", started.elapsed().as_secs_f64());
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(std::time::Duration::from_secs(10));
     }
     assert_eq!(tap.texels().len(), n, "the texel image is not the world's size");
 
