@@ -53,7 +53,11 @@ use crate::voxel::stand::{self, ModelKey, Part, Stands};
 use crate::voxel::textures::SpeciesFaces;
 use crate::voxel::{Lighting, VoxelConfig, appearance, colours, vine};
 
-use super::feed::{FieldDelta, Lane, MaterialFeed};
+use cubarium_gpu::wgpu_backend::mesh_core::MeshPrep;
+use cubarium_gpu::wgpu_backend::mesh_core::mesher::{ChunkMesh, class_of};
+
+use super::feed::{FieldDelta, Lane, MaterialFeed, merge_by_cell, src_of};
+use super::snapshot::PackSnapshot;
 use super::super::palette::{Palette, StyleKey, key_bits};
 use super::{emit_key, role_of};
 
@@ -371,6 +375,49 @@ impl MarkList {
     pub fn is_empty(&self) -> bool {
         !self.whole && self.cells.is_empty()
     }
+
+    /// **Take in `newer`**, the next version's marks (§5.4): what applying `self` then
+    /// `newer` gives. A whole `newer` replaces; else the records merge by cell, the newer
+    /// winning, and a whole list drops its deletions (it clears every mark first).
+    pub fn merge(&mut self, newer: MarkList) {
+        if newer.whole || self.cells.is_empty() && !self.whole {
+            *self = newer;
+            return;
+        }
+        if !newer.cells.is_empty() {
+            let (cells, words) = merge_by_cell(&self.cells, &self.words, &newer.cells, &newer.words);
+            self.cells = cells;
+            self.words = words;
+        }
+        if self.whole {
+            let mut k = 0;
+            for i in 0..self.cells.len() {
+                if self.words[i] != 0 {
+                    self.cells[k] = self.cells[i];
+                    self.words[k] = self.words[i];
+                    k += 1;
+                }
+            }
+            self.cells.truncate(k);
+            self.words.truncate(k);
+        }
+    }
+}
+
+/// **Records one list may carry** (§4.5): a lane, the marks or the instance changes past
+/// this go whole from the encoder's image ([`Encoded::cap`]).
+pub const LIST_CAP: usize = 1 << 22;
+
+/// **The encoder's image of each kind**, at its newest version: what a list past the cap
+/// is replaced with ([`Encoded::cap`]). `None`: no image (the list stays a list).
+pub trait WholeImages {
+    fn material(&self) -> Option<Lane>;
+    fn water(&self) -> Option<Lane>;
+    fn pore(&self) -> Option<Lane>;
+    /// Every mark, whole.
+    fn marks(&self) -> Option<MarkList>;
+    /// Every instance (slot ascending) and the whole slot → stand map.
+    fn instances(&self) -> Option<(Vec<Instance>, Vec<(u32, u64)>)>;
 }
 
 // --- the packet ----------------------------------------------------------------------------
@@ -390,8 +437,11 @@ pub struct Encoded {
     /// The mark style table, all 256 slots, when it moved (a slot's [`StyleKey`]).
     pub styles: Option<Vec<Option<StyleKey>>>,
     /// Instance upserts, by slot ascending; removals (§5.2), whose slots are free after.
+    /// `instances_whole`: the receiver clears every instance and the slot map first (a
+    /// whole packet, or a list past [`LIST_CAP`]).
     pub upserts: Vec<Instance>,
     pub removes: Vec<u32>,
+    pub instances_whole: bool,
     /// The slot → stand id additions (picks map a slot back to its stand).
     pub slots: Vec<(u32, u64)>,
     /// New shapes: [`ShapeLib::shapes`] from id `shapes_from` on, in order.
@@ -406,6 +456,8 @@ pub struct Encoded {
     pub unmodelled: usize,
     /// Marks drawn with style slot 0 because the mark palette was full.
     pub style_overflow: u64,
+    /// Milliseconds of this version's encode: marks, instances, then shapes and figures.
+    pub laps: [f64; 3],
 }
 
 impl Encoded {
@@ -418,8 +470,105 @@ impl Encoded {
             && self.styles.is_none()
             && self.upserts.is_empty()
             && self.removes.is_empty()
+            && !self.instances_whole
             && self.shapes.is_empty()
             && self.rows.is_empty()
+    }
+
+    /// **Take in `older`**, a packet encoded before this one and never applied (the plan's
+    /// §5.4, [`super::prepared::Prepared::absorb`]): afterwards this packet applied alone
+    /// gives what `older` then this one gave. Lanes and marks merge by cell, instances by
+    /// slot (a newer removal beats an older upsert, a newer upsert an older removal), slot
+    /// additions by slot, colour rows by key; shapes append. A whole packet (or list) takes
+    /// nothing from an older one; an older whole one keeps its wholeness under the newer
+    /// records.
+    pub fn absorb(&mut self, older: Encoded) {
+        if self.whole {
+            return;
+        }
+        let newer = std::mem::take(self);
+        let mut m = older;
+        m.tick = newer.tick;
+        m.material.merge(newer.material);
+        m.fields.merge(newer.fields);
+        m.marks.merge(newer.marks);
+        if newer.styles.is_some() {
+            m.styles = newer.styles;
+        }
+        if newer.instances_whole {
+            m.upserts = newer.upserts;
+            m.removes = newer.removes;
+            m.slots = newer.slots;
+            m.instances_whole = true;
+        } else {
+            let mut ops: std::collections::BTreeMap<u32, Option<Instance>> = std::collections::BTreeMap::new();
+            ops.extend(m.upserts.drain(..).map(|r| (r.slot, Some(r))));
+            ops.extend(m.removes.drain(..).map(|s| (s, None)));
+            ops.extend(newer.upserts.into_iter().map(|r| (r.slot, Some(r))));
+            ops.extend(newer.removes.iter().map(|&s| (s, None)));
+            let mut slots: std::collections::BTreeMap<u32, u64> = m.slots.drain(..).collect();
+            slots.extend(newer.slots);
+            for s in &newer.removes {
+                slots.remove(s);
+            }
+            for (slot, op) in ops {
+                match op {
+                    Some(r) => m.upserts.push(r),
+                    // A whole list has nothing to remove.
+                    None if !m.instances_whole => m.removes.push(slot),
+                    None => {}
+                }
+            }
+            m.slots = slots.into_iter().collect();
+        }
+        debug_assert_eq!(m.shapes_from as usize + m.shapes.len(), newer.shapes_from as usize, "shapes arrive in id order");
+        m.shapes.extend(newer.shapes);
+        let mut rows: std::collections::BTreeMap<u32, StyleKey> = m.rows.drain(..).collect();
+        rows.extend(newer.rows);
+        m.rows = rows.into_iter().collect();
+        m.figures = newer.figures;
+        if newer.figure_models.is_some() {
+            m.figure_models = newer.figure_models;
+        }
+        m.unmodelled = newer.unmodelled;
+        m.style_overflow = newer.style_overflow;
+        *self = m;
+    }
+
+    /// **A list past `cap` goes whole** (§4.5, §4.6): each lane, the marks and the
+    /// instance changes holding more than `cap` records are replaced by `images`' whole
+    /// image, which must be of this packet's (the newest) version. Returns how many kinds
+    /// went whole.
+    pub fn cap(&mut self, cap: usize, images: &dyn WholeImages) -> u32 {
+        let mut n = 0;
+        let mut lane = |l: &mut Lane, img: Option<Lane>| {
+            if !l.whole && l.cells.len() > cap && let Some(w) = img {
+                debug_assert!(w.whole);
+                *l = w;
+                n += 1;
+            }
+        };
+        if !self.material.whole && self.material.cells.len() > cap {
+            lane(&mut self.material, images.material());
+        }
+        if !self.fields.water.whole && self.fields.water.cells.len() > cap {
+            lane(&mut self.fields.water, images.water());
+        }
+        if !self.fields.pore.whole && self.fields.pore.cells.len() > cap {
+            lane(&mut self.fields.pore, images.pore());
+        }
+        if !self.marks.whole && self.marks.cells.len() > cap && let Some(w) = images.marks() {
+            self.marks = w;
+            n += 1;
+        }
+        if !self.instances_whole && self.upserts.len() + self.removes.len() > cap && let Some((all, slots)) = images.instances() {
+            self.upserts = all;
+            self.removes.clear();
+            self.slots = slots;
+            self.instances_whole = true;
+            n += 1;
+        }
+        n
     }
 }
 
@@ -620,6 +769,9 @@ pub struct Encoder {
     epoch: Instant,
     /// Set by [`Encoder::whole`] until the next version: every change is drawn as it stands.
     settle_all: bool,
+    /// The water and pore lanes as the receiver holds them (whole lanes; not whole until a
+    /// whole field delta passed): the image a field list past the cap goes whole from.
+    field_img: FieldDelta,
 }
 
 impl Encoder {
@@ -642,7 +794,8 @@ impl Encoder {
             tiles: false,
             figures_on: cfg.figures.animals == AnimalDraw::Models,
             plants: cfg.plants.clone(),
-            fade_s: cfg.foliage_fade_s.max(0.0),
+            // RF-LIFE's `LifeTiming::window`: a change has landed once both fades are over.
+            fade_s: cfg.foliage_fade_s.max(f64::from(cfg.light.colour_fade_s)).max(0.0),
             candle: (emission && candle.on()).then_some(candle),
             faces: SpeciesFaces::default(),
             material: MaterialFeed::new(),
@@ -670,6 +823,7 @@ impl Encoder {
             last_tick: None,
             epoch: Instant::now(),
             settle_all: true,
+            field_img: FieldDelta::default(),
         };
         enc.fresh_stands();
         Ok(enc)
@@ -713,6 +867,16 @@ impl Encoder {
     /// `fields` are the session's whole lanes ([`super::feed::FieldFeed::reset_from`]); `now`
     /// the frame clock in seconds.
     pub fn whole(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, fields: FieldDelta, now: f64) -> Encoded {
+        self.forget();
+        let mut out = self.encode(view, flora, fauna, fields, now);
+        out.whole = true;
+        out.marks.whole = true;
+        out.instances_whole = true;
+        out
+    }
+
+    /// Forget everything the receiver holds: the next version is drawn whole.
+    fn forget(&mut self) {
         self.material.reset();
         self.fresh_stands();
         self.palette.reset();
@@ -729,10 +893,7 @@ impl Encoder {
         self.rows_done.clear();
         self.sent_shapes = 0;
         self.settle_all = true;
-        let mut out = self.encode(view, flora, fauna, fields, now);
-        out.whole = true;
-        out.marks.whole = true;
-        out
+        self.field_img = FieldDelta::default();
     }
 
     /// **One version's changes** (§1.2). `view` needs the terrain only (material and config;
@@ -740,20 +901,64 @@ impl Encoder {
     /// version ([`super::feed::FieldFeed::fill`]); `now` the frame clock in seconds, on which
     /// fades and the film ease.
     pub fn encode(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, fields: FieldDelta, now: f64) -> Encoded {
+        let mut material = Lane::default();
+        self.material.fill(view, &mut material);
+        self.encode_lists(view, flora, fauna, material, fields, now)
+    }
+
+    /// **One version from a snapshot** (§1.2): the material and field records the session
+    /// posted with it ([`PackSnapshot::take_feed`], filled by
+    /// [`super::snapshot::SnapshotCopier::fill_scene`]) and its scene parts. Taken, so a
+    /// refill before the next encode starts the snapshot's lists afresh.
+    pub fn encode_snapshot(&mut self, snap: &mut PackSnapshot, now: f64) -> Encoded {
+        let (material, fields) = snap.take_feed();
+        let (view, flora, fauna) = snap.scene_views();
+        self.encode_lists(&view, flora, fauna, material, fields, now)
+    }
+
+    /// [`Encoder::whole`] from a snapshot: material whole from its terrain; its field
+    /// records, which must be whole (the session's [`super::feed::FieldFeed::reset_from`]).
+    pub fn whole_snapshot(&mut self, snap: &mut PackSnapshot, now: f64) -> Encoded {
+        let (_, fields) = snap.take_feed();
+        debug_assert!(fields.water.whole && fields.pore.whole, "a whole packet's fields are whole");
+        let (view, flora, fauna) = snap.scene_views();
+        self.whole(&view, flora, fauna, fields, now)
+    }
+
+    /// **The images a list past the cap goes whole from** ([`Encoded::cap`]), at the last
+    /// version encoded, whose terrain `view` is.
+    pub fn images<'a>(&'a self, view: &'a VoxelView<'a>) -> EncoderImages<'a> {
+        EncoderImages { enc: self, view }
+    }
+
+    fn encode_lists(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: Lane, fields: FieldDelta, now: f64) -> Encoded {
         self.version += 1;
         let tick = view.tick;
         let jump = self.last_tick.is_some_and(|t| tick.abs_diff(t) > SETTLE_GAP);
         self.last_tick = Some(tick);
         let settle = std::mem::take(&mut self.settle_all) || jump;
-        let mut out = Encoded { tick, fields, ..Encoded::default() };
-        self.material.fill(view, &mut out.material);
+        for (img, lane) in [(&mut self.field_img.water, &fields.water), (&mut self.field_img.pore, &fields.pore)] {
+            if lane.whole || img.whole {
+                img.merge(lane.clone());
+            }
+        }
+        let mut out = Encoded { tick, material, fields, ..Encoded::default() };
+        let mut lap = Instant::now();
+        let mut laps = [0.0; 3];
+        let mut next = |i: usize| {
+            let t = Instant::now();
+            laps[i] = (t - lap).as_secs_f64() * 1e3;
+            lap = t;
+        };
         self.encode_marks(view, flora, fauna, &out.material, now, &mut out.marks);
+        next(0);
         if self.palette_sent != Some(self.palette.version()) {
             self.palette_sent = Some(self.palette.version());
             out.styles = Some((0..cubarium_gpu::voxel::MAX_STYLES).map(|s| self.palette.key(s as u8).copied()).collect());
         }
         out.style_overflow = self.style_overflow;
         self.encode_instances(view, flora, now, settle, &mut out);
+        next(1);
         out.shapes_from = self.sent_shapes as u32;
         out.shapes.extend_from_slice(&self.shapes.shapes[self.sent_shapes..]);
         self.sent_shapes = self.shapes.shapes.len();
@@ -762,6 +967,8 @@ impl Encoder {
             out.figures.clone_from(&self.figure_specs);
             out.figure_models = Some(self.figure_models.clone());
         }
+        next(2);
+        out.laps = laps;
         out
     }
 
@@ -1360,11 +1567,103 @@ fn discs_of(flora: FloraView<'_>, stand: &Stand) -> [[u32; 2]; LAYERS] {
     out
 }
 
+// --- whole images --------------------------------------------------------------------------
+
+/// The encoder's [`WholeImages`] ([`Encoder::images`]).
+pub struct EncoderImages<'a> {
+    enc: &'a Encoder,
+    view: &'a VoxelView<'a>,
+}
+
+impl WholeImages for EncoderImages<'_> {
+    fn material(&self) -> Option<Lane> {
+        Some(material_whole(self.view))
+    }
+
+    fn water(&self) -> Option<Lane> {
+        self.enc.field_img.water.whole.then(|| self.enc.field_img.water.clone())
+    }
+
+    fn pore(&self) -> Option<Lane> {
+        self.enc.field_img.pore.whole.then(|| self.enc.field_img.pore.clone())
+    }
+
+    fn marks(&self) -> Option<MarkList> {
+        let mut all: Vec<(u32, u32)> = self.enc.marks.iter().map(|(&c, &(w, _))| (c, w)).collect();
+        all.sort_unstable_by_key(|e| e.0);
+        let (cells, words) = all.into_iter().unzip();
+        Some(MarkList { cells, words, whole: true })
+    }
+
+    fn instances(&self) -> Option<(Vec<Instance>, Vec<(u32, u64)>)> {
+        let mut all: Vec<Instance> = self.enc.live.values().map(|l| l.rec).collect();
+        all.sort_unstable_by_key(|r| r.slot);
+        let slots = all.iter().map(|r| (r.slot, r.stand_id())).collect();
+        Some((all, slots))
+    }
+}
+
+/// Every cell's material code, texture order: a whole material lane.
+fn material_whole(view: &VoxelView<'_>) -> Lane {
+    let c = view.config;
+    let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+    let vals = (0..w * h * d).map(|t| view.material[src_of(t, w, h, d)] as u8).collect();
+    Lane { cells: Vec::new(), vals, whole: true }
+}
+
+// --- mesh classes ----------------------------------------------------------------------------
+
+/// **A cell's mesh class from its material code and mark word** (§2.4, the `class_of`
+/// rules at mesher.rs:58-68): terrain by the material's texel bits; else a mark's part
+/// (logs, sprouts, carcass boxes: `GLYPH`/`STOP`). Plants are never classed: a growing
+/// plant never remeshes terrain.
+pub fn feed_class(material: u8, mark: u32) -> u8 {
+    let terrain = cubarium_gpu::voxel::VoxelTexel::pack_built(material, PART_NONE, 0, 0.0, true, 0.0, 0).0[0] & 3;
+    let part = if mark & MARK_PRESENT != 0 { ((mark & 0x3F) as u8) << 2 } else { 0 };
+    class_of([terrain | part, 0, 0, 0])
+}
+
+impl Encoder {
+    /// The class of texture cell `t` at the last version encoded, whose terrain `view` is.
+    fn class_at(&self, view: &VoxelView<'_>, t: u32) -> u8 {
+        let c = view.config;
+        let (w, h, d) = (c.width as usize, c.height as usize, c.depth as usize);
+        let m = view.material[src_of(t as usize, w, h, d)] as u8;
+        feed_class(m, self.marks.get(&t).map_or(0, |e| e.0))
+    }
+
+    /// **The terrain-only mesh classes, whole** (§1.2, §2.4): every cell's class from
+    /// material and the mark shadow, at the last version encoded (whose terrain `view` is).
+    pub fn mesh_prep(&self, view: &VoxelView<'_>, wrap_z: bool) -> MeshPrep {
+        let c = view.config;
+        let n = c.width * c.height * c.depth;
+        let classes = (0..n).map(|t| self.class_at(view, t)).collect();
+        MeshPrep::from_classes([c.width, c.height, c.depth], wrap_z, classes)
+    }
+
+    /// **`prep` brought to packet `p`** (the last version encoded, whose terrain `view`
+    /// is): the cells of its material and mark records reclassed, and the meshes of the
+    /// chunks that can change. A whole material lane or mark list reclasses every cell.
+    pub fn update_mesh(&self, prep: &mut MeshPrep, view: &VoxelView<'_>, p: &Encoded) -> Vec<([u32; 3], ChunkMesh)> {
+        let c = view.config;
+        if p.material.whole || p.marks.whole || prep.dims() != [c.width, c.height, c.depth] {
+            let n = c.width * c.height * c.depth;
+            let classes: Vec<u8> = (0..n).map(|t| self.class_at(view, t)).collect();
+            return prep.set_all_classes(classes);
+        }
+        let mut cells = p.material.cells.clone();
+        cells.extend_from_slice(&p.marks.cells);
+        cells.sort_unstable();
+        cells.dedup();
+        prep.update_cells(&cells, |t| self.class_at(view, t))
+    }
+}
+
 // --- the applier ---------------------------------------------------------------------------
 
 /// **A CPU receiver of [`Encoded`]**: the lanes, marks, mark styles, instances, slot map,
 /// shapes and colour rows a GPU world holds after every packet it was sent.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FeedImage {
     pub material: Vec<u8>,
     pub water: Vec<u8>,
@@ -1403,6 +1702,10 @@ impl FeedImage {
         self.shapes.extend_from_slice(&p.shapes);
         for &(k, row) in &p.rows {
             self.rows.insert(k, row);
+        }
+        if p.instances_whole {
+            self.instances.clear();
+            self.slots.clear();
         }
         for &(slot, id) in &p.slots {
             self.slots.insert(slot, id);

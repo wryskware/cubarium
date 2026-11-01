@@ -215,6 +215,53 @@ impl Solid {
         out
     }
 
+    /// RENDER-FEED: every cell's class given (texture order, as [`Solid::from_cells`]
+    /// lays them), and the chunks whose meshes that can change, as [`Solid::reload`].
+    pub fn set_all(&mut self, classes: Vec<u8>) -> Vec<[u32; 3]> {
+        assert_eq!(classes.len(), self.cells.len(), "one class a cell");
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        let [w, h, _] = dims;
+        for (i, (m, &v)) in self.cells.iter_mut().zip(&classes).enumerate() {
+            if *m != v {
+                *m = v;
+                let i = i as u32;
+                touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+            }
+        }
+        Self::hit_chunks(&hit, c)
+    }
+
+    /// RENDER-FEED: the classes of `cells` (texture-order indices) set to `class` of each,
+    /// and the chunks whose meshes that can change, as [`Solid::reload`].
+    pub fn set_cells(&mut self, cells: &[u32], class: impl Fn(u32) -> u8) -> Vec<[u32; 3]> {
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let [w, h, _] = dims;
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        for &i in cells {
+            let v = class(i);
+            let m = &mut self.cells[i as usize];
+            if *m != v {
+                *m = v;
+                touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+            }
+        }
+        Self::hit_chunks(&hit, c)
+    }
+
+    fn hit_chunks(hit: &[bool], c: [u32; 3]) -> Vec<[u32; 3]> {
+        hit.iter()
+            .enumerate()
+            .filter(|(_, h)| **h)
+            .map(|(i, _)| {
+                let i = i as u32;
+                [i % c[0], (i / c[0]) % c[1], i / (c[0] * c[1])]
+            })
+            .collect()
+    }
+
     pub fn dims(&self) -> [u32; 3] {
         self.dims
     }

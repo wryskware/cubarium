@@ -70,6 +70,50 @@ impl Lane {
             image[c as usize] = v;
         }
     }
+
+    /// **Take in `newer`**, the next records of the same lane (the plan's §5.4): the result
+    /// is what applying `self` then `newer` gives. A whole `newer` replaces; a whole `self`
+    /// takes `newer`'s records into its bytes; else the two lists merge by cell, the newer
+    /// record winning.
+    pub fn merge(&mut self, newer: Lane) {
+        if newer.whole {
+            *self = newer;
+        } else if self.whole {
+            for (&c, &v) in newer.cells.iter().zip(&newer.vals) {
+                self.vals[c as usize] = v;
+            }
+        } else if self.cells.is_empty() {
+            *self = newer;
+        } else if !newer.cells.is_empty() {
+            let (cells, vals) = merge_by_cell(&self.cells, &self.vals, &newer.cells, &newer.vals);
+            self.cells = cells;
+            self.vals = vals;
+        }
+    }
+}
+
+/// Two lists of unique ascending cells and their values merged into one, `newer`'s value
+/// winning on a cell both hold.
+pub fn merge_by_cell<T: Copy>(oc: &[u32], ov: &[T], nc: &[u32], nv: &[T]) -> (Vec<u32>, Vec<T>) {
+    let mut cells = Vec::with_capacity(oc.len() + nc.len());
+    let mut vals = Vec::with_capacity(oc.len() + nc.len());
+    let (mut i, mut j) = (0, 0);
+    while i < oc.len() || j < nc.len() {
+        let take_new = j < nc.len() && (i >= oc.len() || nc[j] <= oc[i]);
+        if take_new {
+            if i < oc.len() && oc[i] == nc[j] {
+                i += 1;
+            }
+            cells.push(nc[j]);
+            vals.push(nv[j]);
+            j += 1;
+        } else {
+            cells.push(oc[i]);
+            vals.push(ov[i]);
+            i += 1;
+        }
+    }
+    (cells, vals)
 }
 
 /// **What one post sends of the fields**: the water and pore lanes' records.
@@ -87,6 +131,12 @@ impl FieldDelta {
 
     pub fn is_empty(&self) -> bool {
         self.water.is_empty() && self.pore.is_empty()
+    }
+
+    /// Take in the next post's records ([`Lane::merge`]).
+    pub fn merge(&mut self, newer: FieldDelta) {
+        self.water.merge(newer.water);
+        self.pore.merge(newer.pore);
     }
 }
 
@@ -133,6 +183,12 @@ impl FieldFeed {
         pool.install(|| {
             rayon::join(|| water.fill(view, &mut out.water), || pore.fill(view, &mut out.pore));
         });
+    }
+
+    /// The pool it fans out on (the scene parts of a post share it:
+    /// [`super::snapshot::SnapshotCopier::fill_scene`]).
+    pub fn pool(&self) -> &Arc<rayon::ThreadPool> {
+        &self.pool
     }
 
     /// The water bytes last sent, texture order (empty before the first fill).
@@ -321,7 +377,7 @@ fn world_of(view: &VoxelView<'_>) -> Option<u64> {
 
 /// The world index (`Config::index`, `y`-major) of texture cell `t`.
 #[inline]
-fn src_of(t: usize, w: usize, h: usize, d: usize) -> usize {
+pub(crate) fn src_of(t: usize, w: usize, h: usize, d: usize) -> usize {
     let (x, rest) = (t % w, t / w);
     let (y, z) = (rest % h, rest / h);
     (y * d + z) * w + x

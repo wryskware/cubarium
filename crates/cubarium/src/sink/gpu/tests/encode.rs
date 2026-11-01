@@ -305,7 +305,7 @@ fn the_image_fed_every_packet_is_the_live_world() {
 fn a_slot_lives_with_its_stand_and_frees_after_the_fade() {
     let c = config(Topology::Ring);
     let mut r = Rig::new(&c);
-    let fade = r.cfg.foliage_fade_s;
+    let fade = r.cfg.foliage_fade_s.max(f64::from(r.cfg.light.colour_fade_s));
     assert!(fade > 0.0, "fixture: a fade window");
     seed(&mut r.flora, &r.world, 5, 1, Species::Umbrellafrond, 1.0);
     seed(&mut r.flora, &r.world, 20, 3, Species::Springturf, 1.0);
@@ -459,4 +459,296 @@ fn under_and_dressed_shapes_are_made_once_by_their_rules() {
     let def = &enc.shapes.shapes[d as usize];
     assert!(def.fruit.is_some() && def.top == enc.shapes.shapes[base as usize].top, "a fruit ramp, banded by the base's top");
     assert!(def.cells.iter().any(|c| c.tag == Tag::Fruit.to_byte()), "the plates are dressed on");
+}
+
+// --- checkpoint 3: the packet, the merge, fill_scene, mesh classes ---------------------------
+
+use super::super::prepared::{Handover, Prepared};
+use super::super::snapshot::{PackSnapshot, SnapshotCopier};
+use cubarium_gpu::voxel::Carried;
+
+impl Rig {
+    /// One version encoded and applied to the image (the image every packet reaches), no
+    /// check.
+    fn next(&mut self) -> Encoded {
+        let view = self.world.view();
+        let mut fields = FieldDelta::default();
+        self.feed.fill(&view, &mut fields);
+        let p = self.enc.encode(&view, self.flora.view(), self.fauna.view(), fields, self.now);
+        self.image.apply(&p);
+        p
+    }
+}
+
+/// The world moves one scripted version `t`: births, deaths, a carcass, digs, a build and
+/// showers, as the first test's script; then `step`.
+fn script(r: &mut Rig, t: u32) {
+    let c = r.world.config().clone();
+    let w = i64::from(c.width);
+    match t {
+        0 => {
+            for &(x, z, sp, of) in &[(5i64, 1u32, Species::Umbrellafrond, 1.0), (14, 2, Species::Bloomcrown, 0.6), (24, c.depth - 1, Species::Lanternberry, 0.8)] {
+                seed(&mut r.flora, &r.world, x, z, sp, of);
+            }
+        }
+        3 => seed(&mut r.flora, &r.world, 28, 3, Species::Stonecushion, 0.7),
+        5 => {
+            let at = site(&r.world, 17, 4);
+            assert!(r.flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 }));
+            assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 40.0 }));
+        }
+        7 => {
+            set(&mut r.world, 0, 2, 0, Material::Air);
+            set(&mut r.world, w - 1, 2, c.depth - 1, Material::Air);
+            for x in 0..4 {
+                set(&mut r.world, x, 9, 2, Material::Rock);
+            }
+        }
+        9 => assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 14, z: 2 })),
+        12 => seed(&mut r.flora, &r.world, 14, 2, Species::Glowcap, 1.0),
+        14 => assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 5, z: 1 })),
+        _ => {}
+    }
+    if (2..14).contains(&t) {
+        for x in [2i64, 11, w - 1] {
+            r.world.apply(Command::AddWater { x, y: 10, z: t % c.depth, volume_m3: c.voxel_volume() * 0.3 });
+        }
+    }
+    let ticks = if t % 5 == 4 { 10 } else { 1 };
+    r.step(ticks, 0.25 * f64::from(ticks));
+}
+
+/// A deterministic choice in `0..n`.
+fn pick(state: &mut u64, n: u64) -> u64 {
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    (*state >> 33) % n
+}
+
+fn packet(generation: u64, lists: Encoded) -> Box<Prepared> {
+    let mut p = Prepared::bare(generation, Vec::new(), Carried::default());
+    p.lists = Some(Box::new(lists));
+    Box::new(p)
+}
+
+/// The presenter's side of the hand-over: what it adopted, as a receiver holds it.
+struct Presenter {
+    adopted: u64,
+    image: FeedImage,
+    held: Option<Box<Prepared>>,
+}
+
+impl Presenter {
+    fn new() -> Presenter {
+        Presenter { adopted: 0, image: FeedImage::default(), held: None }
+    }
+
+    /// Adopt `p`: its lists applied; the image must be the one the packet's own version
+    /// reached (`want[seq]`).
+    fn adopt(&mut self, h: &Handover, p: Box<Prepared>, want: &[FeedImage], what: &str) {
+        assert_eq!(p.base, self.adopted, "{what}: a packet is handed out on its base only");
+        let lists = p.lists.as_deref().expect("lists");
+        self.image.apply(lists);
+        assert!(self.image == want[p.seq as usize], "{what}: the adopted image is packet {}'s", p.seq);
+        self.adopted = p.seq;
+        h.recycle(p);
+    }
+
+    /// One frame: take and adopt, skip, take and hold, or give a held packet back.
+    fn frame(&mut self, h: &Handover, generation: u64, rng: &mut u64, want: &[FeedImage], what: &str) {
+        if let Some(p) = self.held.take() {
+            if pick(rng, 2) == 0 { h.give_back(p) } else { self.adopt(h, p, want, what) }
+            return;
+        }
+        match pick(rng, 4) {
+            0 => {}
+            1 => self.held = h.take(generation, self.adopted),
+            _ => {
+                if let Some(p) = h.take(generation, self.adopted) {
+                    self.adopt(h, p, want, what);
+                }
+            }
+        }
+    }
+
+    /// Adopt whatever waits, to the end.
+    fn drain(&mut self, h: &Handover, generation: u64, want: &[FeedImage], what: &str) {
+        if let Some(p) = self.held.take() {
+            h.give_back(p);
+        }
+        while let Some(p) = h.take(generation, self.adopted) {
+            self.adopt(h, p, want, what);
+        }
+    }
+}
+
+/// **The merge** (§5.4): for any order of publishes, takes, skips, holds and give-backs,
+/// each adopted packet leaves the presenter's image equal to the image its newest version
+/// reached by applying every packet in turn; at the end, the last one's.
+#[test]
+fn any_order_of_publishes_and_takes_adopts_the_newest_image() {
+    let c = config(Topology::Ring);
+    for run in 0..4u64 {
+        let mut r = Rig::new(&c);
+        let h = Handover::default();
+        h.reset(1, (c.width, c.height, c.depth));
+        let mut want = vec![FeedImage::default()];
+        let mut pres = Presenter::new();
+        let mut rng = run * 7919 + 1;
+        for t in 0..18 {
+            script(&mut r, t);
+            let p = r.next();
+            want.push(r.image.clone());
+            h.publish(packet(1, p));
+            for _ in 0..pick(&mut rng, 3) {
+                pres.frame(&h, 1, &mut rng, &want, &format!("run {run} version {t}"));
+            }
+        }
+        pres.drain(&h, 1, &want, &format!("run {run} drain"));
+        assert_eq!(pres.adopted, want.len() as u64 - 1, "run {run}: the last packet adopted");
+        assert!(h.absorbed() > 0, "fixture: run {run} merged packets");
+    }
+}
+
+/// **The cap** (§4.5, §4.6): a list past the cap, alone (a dig's material, a shower's
+/// water) or merged (versions 3 to 10 wait unadopted: their instance and mark records add
+/// up), arrives whole from the encoder's image, and the adopted image is still the newest
+/// packet's.
+#[test]
+fn a_list_past_the_cap_arrives_whole() {
+    let c = config(Topology::Ring);
+    let cap = 1;
+    let mut r = Rig::new(&c);
+    let h = Handover::default();
+    h.reset(1, (c.width, c.height, c.depth));
+    let mut want = vec![FeedImage::default()];
+    let mut pres = Presenter::new();
+    let mut capped = [0u32; 5];
+    for t in 0..18 {
+        script(&mut r, t);
+        let p = r.next();
+        want.push(r.image.clone());
+        let view = r.world.view();
+        h.publish_feed(packet(1, p), cap, &r.enc.images(&view));
+        if (3..=10).contains(&t) {
+            continue;
+        }
+        let p = h.take(1, pres.adopted).expect("a packet waits");
+        let l = p.lists.as_deref().unwrap();
+        for (i, lane) in [&l.material, &l.fields.water, &l.fields.pore].into_iter().enumerate() {
+            assert!(lane.whole || lane.cells.len() <= cap, "version {t}: lane {i} within the cap or whole");
+            capped[i] += u32::from(lane.whole && p.base > 0);
+        }
+        assert!(l.marks.whole || l.marks.cells.len() <= cap, "version {t}: marks within the cap or whole");
+        assert!(l.instances_whole || l.upserts.len() + l.removes.len() <= cap, "version {t}: instances within the cap or whole");
+        capped[3] += u32::from(l.marks.whole && p.base > 0);
+        capped[4] += u32::from(l.instances_whole && p.base > 0);
+        pres.adopt(&h, p, &want, &format!("version {t}"));
+    }
+    assert_eq!(pres.adopted, want.len() as u64 - 1);
+    assert!(capped.iter().all(|&n| n > 0), "fixture: every kind went past the cap after the first packet: {capped:?}");
+}
+
+/// **A generation reset drops the old lists**: packets of the old world waiting at the
+/// reset are never handed out, a late one is dropped, and the new world's whole packet
+/// alone makes the image.
+#[test]
+fn a_generation_reset_drops_old_lists() {
+    let c = config(Topology::Ring);
+    let mut r = Rig::new(&c);
+    let h = Handover::default();
+    h.reset(1, (c.width, c.height, c.depth));
+    for t in 0..4 {
+        script(&mut r, t);
+        h.publish(packet(1, r.next()));
+    }
+    script(&mut r, 4);
+    let late = r.next();
+    h.reset(2, (c.width, c.height, c.depth));
+    assert!(!h.waiting() && h.take(2, 0).is_none(), "nothing of world 1 is handed out after the reset");
+    h.publish(packet(1, late));
+    assert!(!h.waiting(), "a packet of world 1 published late is dropped");
+    let view = r.world.view();
+    let mut fields = FieldDelta::default();
+    r.feed.reset_from(&view, &mut fields);
+    let whole = r.enc.whole(&view, r.flora.view(), r.fauna.view(), fields, r.now);
+    let mut want = FeedImage::default();
+    want.apply(&whole);
+    h.publish(packet(2, whole));
+    let p = h.take(2, 0).expect("world 2's packet");
+    let mut got = FeedImage::default();
+    got.apply(p.lists.as_deref().unwrap());
+    assert!(got == want, "the new world's image is its whole packet's alone");
+}
+
+/// **`encode_snapshot` through `fill_scene`** gives the image the direct encode gives,
+/// version by version, on a ring and a torus; a snapshot refilled before it is encoded
+/// keeps its records, so the lanes still match.
+#[test]
+fn encoding_through_fill_scene_gives_the_direct_image() {
+    for topology in [Topology::Ring, Topology::Torus] {
+        let c = config(topology);
+        let mut r = Rig::new(&c);
+        let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+        let mut feed = FieldFeed::new(pool);
+        let mut copier = SnapshotCopier::new(0);
+        let mut snap = PackSnapshot::default();
+        let mut enc = Encoder::new(&r.cfg, r.lib.clone()).unwrap();
+        let mut image = FeedImage::default();
+        for t in 0..18 {
+            script(&mut r, t);
+            r.next();
+            copier.fill_scene(&r.world.view(), r.flora.view(), r.fauna.view(), &mut feed, &mut snap);
+            if t >= 16 {
+                // A refill before the encoder took the snapshot: the next encode is one
+                // version late (fades start later), so only the lanes are compared.
+                continue;
+            }
+            image.apply(&enc.encode_snapshot(&mut snap, r.now));
+            assert!(image == r.image, "{topology:?} version {t}: the snapshot's image is the direct one");
+        }
+        image.apply(&enc.encode_snapshot(&mut snap, r.now));
+        let lanes = |i: &FeedImage| (i.material.clone(), i.water.clone(), i.pore.clone());
+        assert!(lanes(&image) == lanes(&r.image), "{topology:?}: a refilled snapshot's lanes are the direct ones");
+    }
+}
+
+/// **Mesh classes from material and marks** (§2.4): kept up by each packet's records,
+/// they equal [`feed_class`] of the image's material and marks at every cell, which is
+/// terrain for solid material, the mark's class for a mark, and nothing for plants.
+#[test]
+fn mesh_classes_follow_material_and_marks() {
+    use cubarium_gpu::wgpu_backend::mesh_core::mesher::{GLYPH, STOP, TERRAIN};
+    let c = config(Topology::Torus);
+    let mut r = Rig::new(&c);
+    let mut prep: Option<cubarium_gpu::wgpu_backend::mesh_core::MeshPrep> = None;
+    let (w, h, d) = (c.width, c.height, c.depth);
+    for t in 0..18 {
+        script(&mut r, t);
+        let p = r.next();
+        let view = r.world.view();
+        match prep.as_mut() {
+            None => prep = Some(r.enc.mesh_prep(&view, true)),
+            Some(m) => {
+                r.enc.update_mesh(m, &view, &p);
+            }
+        }
+        let solid = prep.as_ref().unwrap().solid();
+        for z in 0..d {
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((z * h + y) * w + x) as usize;
+                    let m = r.image.material[i];
+                    let mark = r.image.marks.get(&(i as u32)).copied().unwrap_or(0);
+                    let want = feed_class(m, mark);
+                    assert_eq!(solid.class(x as i32, y as i32, z as i32), want, "version {t}: cell ({x}, {y}, {z})");
+                }
+            }
+        }
+    }
+    // The rule itself: terrain by material, a log mark stops the sun, air is nothing.
+    assert_eq!(feed_class(Material::Rock as u8, 0), TERRAIN);
+    assert_eq!(feed_class(Material::StoneWall as u8, 0), TERRAIN);
+    assert_eq!(feed_class(Material::Air as u8, 0), 0);
+    assert_eq!(feed_class(Material::Air as u8, mark_word(6 << 2, 0, 0, 0)), GLYPH | STOP);
+    assert_eq!(feed_class(Material::Air as u8, mark_word(4 << 2, 0, 0, 0)), GLYPH);
 }
