@@ -377,8 +377,14 @@ impl Driver {
 }
 
 fn cpu_stamps(d: &Driver, live: &Live) -> Stands {
+    cpu_stamps_with(d, live, false)
+}
+
+/// [`cpu_stamps`], with the dossiers' emissive colours when `emission`.
+fn cpu_stamps_with(d: &Driver, live: &Live, emission: bool) -> Stands {
     let c = live.world.config();
     let mut stamps = Stands::empty(c.width, c.height, c.depth);
+    stamps.set_emission(emission);
     stamps.track_owners();
     stamps.set_plant_turn(d.host.shared.cfg.plants.turn);
     stamps.set_foliage_fade_s(0.0);
@@ -961,7 +967,7 @@ fn rf_switch_independent_real_plant_pixel_picks_live_stand() {
 /// RF-W5-PLANTS at World 5's scale (149k stands whose shapes overlap: 2.6M expanded cells
 /// in 0.69M voxels), through the real hosted path from a saved world: after the install and
 /// after each of a few flora steps, the cells shown are exactly the CPU stamp's voxels, one
-/// cell a voxel; a voxel's cell from the stand the CPU stamp gave it has that stamp's colour;
+/// cell a voxel, each of the stand the CPU stamp gave it (RF-CLAIM-ORDER) in that stamp's colour;
 /// and the slots hold every living modelled stand once. `CUBARIUM_W5_SAVE` names a copy of a
 /// large save (never the original: the session may write beside it); skipped without one.
 #[test]
@@ -993,7 +999,7 @@ fn rf_w5_plants_one_claim_a_voxel_at_scale() {
 }
 
 fn w5_check(d: &Driver, live: &Live, step: u32) {
-    let cpu = cpu_stamps(d, live);
+    let cpu = cpu_stamps_with(d, live, true);
     let guard = d.host.shared.sink.lock().unwrap();
     let sink = &guard.as_ref().unwrap().sink;
     let feed = sink.feed_world.as_ref().unwrap();
@@ -1022,10 +1028,37 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
     assert!(got == want, "step {step}: the voxels shown are the stamp's");
     let crowded: Vec<_> = shown.iter().filter(|(_, v)| v.len() > 1).take(3).collect();
     assert!(crowded.is_empty(), "step {step}: one cell shows a voxel: {crowded:?}");
-    let mut wrong = 0;
+    // RF-CLAIM-ORDER: the stand shown in a voxel is the stamp's owner there, and draws its
+    // stamp's colours. Where the owner's own expansion has no cell in the voxel at all, the
+    // claim had nothing to pick: counted apart (`absent`), as the shape's difference it is.
+    let mut claimants: BTreeMap<(u32, u32, u32), BTreeSet<u64>> = BTreeMap::new();
+    for w in cells.chunks_exact(4) {
+        let (xyz, slot, ..) = unpack_cell([w[0], w[1], w[2], w[3]]);
+        if let Some(stand) = feed.stand_of_slot(slot) {
+            claimants.entry((xyz[0], xyz[1], xyz[2])).or_default().insert(stand);
+        }
+    }
+    let of = |id: u64| live.flora.view().stands.iter().find(|s| s.id == id).map(|s| (s.id, s.site, s.place, s.species, s.foliage));
+    let (mut wrong, mut differ, mut absent) = (0, 0, 0);
+    let (mut lit_cpu, mut lit_gpu, mut emit_wrong) = (0, 0, 0);
     for (p, v) in &shown {
         let (stand, i) = v[0];
-        if Some(stand) != cpu.owner_id(p.0.into(), p.1, p.2) {
+        let owner = cpu.owner_id(p.0.into(), p.1, p.2);
+        if Some(stand) != owner {
+            let claimed = owner.is_some_and(|o| claimants.get(p).is_some_and(|c| c.contains(&o)));
+            if claimed {
+                differ += 1;
+            } else {
+                absent += 1;
+            }
+            if differ + absent <= 4 {
+                eprintln!(
+                    "step {step}: {p:?} shows {:?}, the stamp {:?} (part {:?}); the owner has a cell here: {claimed}",
+                    of(stand),
+                    owner.and_then(of),
+                    cpu.at(p.0.into(), p.1.into(), p.2)
+                );
+            }
             continue;
         }
         let part = cpu.at(p.0.into(), p.1.into(), p.2);
@@ -1037,11 +1070,201 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
             _ => (style.crown, row.crown),
         };
         wrong += usize::from((0..3).any(|k| (c[k] - g[k]).abs() > 0.03));
+        // The emissive colour, where the feed lights emission (`[light] emission`).
+        let e = cpu.emission(part).unwrap_or([0.0; 3]);
+        lit_cpu += usize::from(e != [0.0; 3]);
+        lit_gpu += usize::from(row.emit[..3] != [0.0; 3]);
+        emit_wrong += usize::from((0..3).any(|k| (e[k] - row.emit[k]).abs() > 0.03));
     }
+    eprintln!(
+        "step {step}: of {} voxels, {differ} show another stand than the stamp's owner though it has a cell there, \
+         {absent} lack a cell of the owner, {wrong} draw another colour than the stamp's; \
+         emissive: {lit_cpu} on the stamp, {lit_gpu} on the feed, {emit_wrong} differ",
+        shown.len()
+    );
+    assert_eq!(differ, 0, "step {step}: each voxel shows the stamp's owner");
     assert_eq!(wrong, 0, "step {step}: a stamp owner's cells draw its stamp's colours");
+    assert_eq!(emit_wrong, 0, "step {step}: a stamp owner's cells emit its stamp's emissive colour");
     let slots: Vec<u64> = (0..draw.out.slots).filter_map(|s| feed.stand_of_slot(s)).collect();
     let distinct: BTreeSet<u64> = slots.iter().copied().collect();
     let living: BTreeSet<u64> = live.flora.view().stands.iter().map(|s| s.id).collect();
     eprintln!("step {step}: {} slots held, {} living stands", slots.len(), living.len());
     assert_eq!(distinct.len(), slots.len(), "step {step}: a stand holds one slot");
+}
+
+/// RF-CLAIM-ORDER, a measurement rather than a check: in each of `hosted_capture`'s four
+/// World 5 shots (its `scenes` and `shots`, 1280 x 720, framed here the same way), the plant
+/// voxels the feed shows, split by whether today's app draws them (the first
+/// `MAX_PLANT_CELLS` trunk and crown voxels in grid order, `PlantTracker::gather`) or not
+/// (past that cap: drawn only by the feed). A ray a pixel (every second pixel each way) is
+/// marched through the stamp until it meets solid ground or a plant voxel (from its first air:
+/// the cave shot's eye is in rock). Prints; asserts only that the shots see plants.
+#[test]
+#[ignore = "needs CUBARIUM_W5_SAVE (a copy of a large save)"]
+fn rf_w5_plants_in_list_and_past_the_cap_by_view() {
+    use cubarium_gpu::wgpu_backend::render_core::camera::CoreCamera;
+    let Ok(dir) = std::env::var("CUBARIUM_W5_SAVE") else { return };
+    let s = cubarium_session::store::load_save(std::path::Path::new(&dir)).unwrap();
+    let live = Live { world: s.world, flora: s.flora, fauna: s.fauna };
+    let Some(mut d) = Driver::with_scale("w5-census", 1) else { return };
+    d.install(&live);
+    for _ in 0..400 {
+        d.frame();
+        if d.host.shared.sink.lock().unwrap().as_ref().unwrap().sink.feed_world.as_ref().unwrap().settled() {
+            break;
+        }
+    }
+    let cpu = cpu_stamps(&d, &live);
+    // Each voxel's claimants on the feed (stand, slot, part), for the claim 0b769665 drew
+    // (the lowest (crown, slot)): how many on-screen voxels it showed another stand in.
+    let mut claims: BTreeMap<(u32, u32, u32), Vec<(u64, u32, u32)>> = BTreeMap::new();
+    {
+        let guard = d.host.shared.sink.lock().unwrap();
+        let sink = &guard.as_ref().unwrap().sink;
+        let feed = sink.feed_world.as_ref().unwrap();
+        let draw = feed.life_draw().expect("life draw buffers");
+        let offsets = read_words(&sink.gpu, &draw.out.offsets, u64::from(draw.out.slots + 1) * 4).unwrap();
+        let count = *offsets.last().unwrap();
+        let cells = read_words(&sink.gpu, &draw.out.cells, u64::from(count) * 16).unwrap();
+        for w in cells.chunks_exact(4) {
+            let (xyz, slot, ..) = unpack_cell([w[0], w[1], w[2], w[3]]);
+            if let Some(stand) = feed.stand_of_slot(slot) {
+                claims.entry((xyz[0], xyz[1], xyz[2])).or_default().push((stand, slot, (w[3] >> 24) & 7));
+            }
+        }
+    }
+    let view = live.world.view();
+    let c = live.world.config();
+    let (w, h, dep) = (c.width, c.height, c.depth);
+    let index = |x: u32, y: u32, z: u32| (u64::from(z) * u64::from(w) + u64::from(x)) * u64::from(h) + u64::from(y);
+    // Today's list: trunk and crown voxels in grid order, cut at the cap.
+    let mut plants: Vec<u64> = cpu
+        .cells()
+        .filter(|&(x, y, z)| matches!(cpu.at(x.into(), y.into(), z), Part::Trunk(_) | Part::Crown { .. }))
+        .map(|(x, y, z)| index(x, y, z))
+        .collect();
+    plants.sort_unstable();
+    let cap = cubarium_gpu::plants::MAX_PLANT_CELLS;
+    let cut = plants.get(cap).copied().unwrap_or(u64::MAX);
+    eprintln!("{} trunk and crown voxels; today's list draws the first {cap} (grid index < {cut})", plants.len());
+    // hosted_capture's `scenes`: the 32 x 32 column cell with the most stands (not glowcaps),
+    // and the one with the most roofed glowcaps; the mean site of each.
+    let mut cells: BTreeMap<(u32, u32, bool), (u32, [f64; 3])> = BTreeMap::new();
+    for st in live.flora.view().stands {
+        let site = st.site;
+        let cave = st.species == Species::Glowcap;
+        if cave && view.surface_y(i64::from(site.x), site.z).is_none_or(|top| top < site.y + 3) {
+            continue;
+        }
+        let e = cells.entry((site.x / 32, site.z / 32, cave)).or_default();
+        e.0 += 1;
+        for (acc, v) in e.1.iter_mut().zip([site.x, site.y, site.z]) {
+            *acc += f64::from(v);
+        }
+    }
+    let best = |cave: bool| {
+        cells.iter().filter(|((.., c), _)| *c == cave).max_by_key(|(_, (n, _))| *n).map(|(_, (n, sum))| {
+            let m = sum.map(|v| v / f64::from(*n));
+            [(m[0] as f32 + 0.5).min(w as f32), m[1] as f32 + 2.0, (m[2] as f32 + 0.5).min(dep as f32)]
+        })
+    };
+    let (wf, hf, df) = (w as f32, h as f32, dep as f32);
+    let centre = [wf * 0.5, hf * 0.25, df * 0.5];
+    let forest = best(false).unwrap_or([centre[0], hf * 0.5, centre[2]]);
+    let cave = best(true).unwrap_or(forest);
+    let size = (1280u32, 720u32);
+    let shots = [
+        ("near", CoreCamera::orthographic(forest, 30.0, 35.0, wf.min(df).clamp(24.0, 96.0) * 720.0 / 1280.0)),
+        ("far", CoreCamera::orthographic(centre, 30.0, 35.0, wf.max(df) * 1.25 * 720.0 / 1280.0)),
+        ("low", CoreCamera::framing(forest, 30.0, 10.0, crate::sink::gpu::voxel::hosted::free_cam::FOV_Y_DEG, wf.min(df).clamp(24.0, 64.0), size)),
+        ("cave", CoreCamera::framing(cave, 30.0, 15.0, crate::sink::gpu::voxel::hosted::free_cam::FOV_Y_DEG, 32.0, size)),
+    ];
+    let plant: BTreeSet<u64> = plants.iter().copied().collect();
+    let wraps_z = c.topology.wraps_z();
+    for (name, cam) in shots {
+        let v = cam.view(size);
+        let (mut px_in, mut px_past, mut px) = (0u64, 0u64, 0u64);
+        let (mut vox_in, mut vox_past) = (BTreeSet::new(), BTreeSet::new());
+        let mut seen: BTreeSet<(u32, u32, u32)> = BTreeSet::new();
+        for qy in (0..size.1).step_by(2) {
+            for qx in (0..size.0).step_by(2) {
+                px += 1;
+                let (o, dirn) = v.rays.at([qx as f32 + 0.5, qy as f32 + 0.5]);
+                // Amanatides-Woo through the grid; x wraps, z wraps on a torus.
+                let o = o.map(f64::from);
+                let dv = dirn.map(f64::from);
+                let mut cell = o.map(|a| a.floor() as i64);
+                let step = dv.map(|a| if a > 0.0 { 1i64 } else { -1 });
+                let mut tmax = [0.0f64; 3];
+                let mut tdelta = [0.0f64; 3];
+                for k in 0..3 {
+                    tdelta[k] = if dv[k] == 0.0 { f64::INFINITY } else { (1.0 / dv[k]).abs() };
+                    let next = if dv[k] > 0.0 { cell[k] as f64 + 1.0 } else { cell[k] as f64 };
+                    tmax[k] = if dv[k] == 0.0 { f64::INFINITY } else { (next - o[k]) / dv[k] };
+                }
+                let reach = f64::from(v.rays.reach);
+                // An eye inside rock sees from the first air on (the cave shot's eye is).
+                let mut aired = false;
+                loop {
+                    let k = (0..3).min_by(|&a, &b| tmax[a].total_cmp(&tmax[b])).unwrap();
+                    if tmax[k] > reach {
+                        break;
+                    }
+                    cell[k] += step[k];
+                    tmax[k] += tdelta[k];
+                    let y = cell[1];
+                    if (y < 0 && step[1] < 0) || (y >= i64::from(h) && step[1] > 0) {
+                        break;
+                    }
+                    if y < 0 || y >= i64::from(h) {
+                        continue;
+                    }
+                    let x = cell[0].rem_euclid(i64::from(w)) as u32;
+                    let z = if wraps_z {
+                        cell[2].rem_euclid(i64::from(dep)) as u32
+                    } else if (0..i64::from(dep)).contains(&cell[2]) {
+                        cell[2] as u32
+                    } else {
+                        continue;
+                    };
+                    let y = y as u32;
+                    if view.material_at(x.into(), y, z).is_solid() {
+                        if aired {
+                            break;
+                        }
+                        continue;
+                    }
+                    aired = true;
+                    let i = index(x, y, z);
+                    if plant.contains(&i) {
+                        seen.insert((x, y, z));
+                        if i < cut {
+                            px_in += 1;
+                            vox_in.insert(i);
+                        } else {
+                            px_past += 1;
+                            vox_past.insert(i);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let shared = seen.iter().filter(|p| claims.get(p).is_some_and(|c| c.len() > 1)).count();
+        let old_rule = seen
+            .iter()
+            .filter(|p| {
+                let owner = cpu.owner_id(p.0.into(), p.1, p.2);
+                let old = claims.get(p).and_then(|c| c.iter().min_by_key(|c| (c.2 != 1, c.1))).map(|c| c.0);
+                old.is_some() && old != owner
+            })
+            .count();
+        eprintln!(
+            "{name}: plant voxels on screen {} in today's list, {} past its cap; pixels (1 in 4 sampled) {px_in} in, {px_past} past, of {px}; \
+             {shared} of them held by 2+ stands, {old_rule} shown by another stand than the stamp's under 0b769665's lower-slot claim",
+            vox_in.len(),
+            vox_past.len()
+        );
+        assert!(px_in + px_past > 0, "{name}: the shot sees plants");
+    }
 }

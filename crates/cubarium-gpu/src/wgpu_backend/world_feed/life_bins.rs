@@ -13,16 +13,18 @@
 //!     | `b` << 8 | leaving << 24;
 //!   - `w2` = the producer's own index of the cell (RF-LIFE: its index in `LifeOut::cells` and
 //!     `keys`); the compose does not read it;
-//!   - `w3` = 0.
+//!   - `w3` = the stand's place in the CPU stamp's order (RF-CLAIM-ORDER: `life_expand.wgsl`'s
+//!     `orderKey`, by site and face layer); of one rank the higher wins.
 //!
 //! This is RF-LIFE's `life_feed::LifeBins` (commit 520a5203) field for field; RF-SWITCH keeps
 //! one of the two.
 //!
 //! Priority: 0 over-plant mark, 1 plant, 2 leaving plant (taken only where the cell is dry and
-//! holds no vine), 3 mark. In a cell the lowest `(priority, slot, entry order in the brick)`
-//! wins (RF-LIFE's order within a brick is not fixed, so only entries of one slot and
-//! priority in one cell could tie that way); the mark lane's word ranks as 0 (over plants) or 3 and wins a tie. A plant cell
-//! writes `a` = 0. RF-LIFE ORs the bricks it changed into [`super::WorldFeed::dirty`].
+//! holds no vine), 3 mark. In a cell the lowest `(priority, a trunk before a crown)` wins, then
+//! the highest order (`w3`: the stand `Stands::place` stamps later), then the earliest entry in
+//! the brick (RF-LIFE's order within a brick is not fixed, so only entries of one stand could
+//! tie that way); the mark lane's word ranks as 0 (over plants) or 3 and wins a tie. A plant
+//! cell writes `a` = 0. RF-LIFE ORs the bricks it changed into [`super::WorldFeed::dirty`].
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, ensure};
@@ -54,6 +56,8 @@ pub struct LifeCell {
     /// The texel's `b` (the plant byte).
     pub b: u8,
     pub leaving: bool,
+    /// The stand's place in the stamp's order (`w3`): of one rank the higher wins.
+    pub order: u32,
 }
 
 impl LifeCell {
@@ -65,7 +69,7 @@ impl LifeCell {
             local | u32::from(self.priority) << 9 | self.slot << 12,
             u32::from(self.life) | u32::from(self.b) << 8 | u32::from(self.leaving) << 24,
             0,
-            0,
+            self.order,
         ]
     }
 }

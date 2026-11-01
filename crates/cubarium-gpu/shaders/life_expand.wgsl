@@ -639,6 +639,18 @@ struct Drawn {
     time: f32,
 }
 
+// A stand's place in the CPU stamp's order (`Stands::place` stamps stands by site `(x, y,
+// z)`, then face layer): `site`'s `x` and `z`, and `bits`' order field
+// (`life_feed::ORDER_SHIFT`: the site's `y`, then the layer). The host refuses a world whose
+// keys do not fit (`life_feed::check_order_dims`). A bin entry carries it in `w`.
+fn orderKey(inst: Instance) -> u32 {
+    let x = inst.site & 0xFFFFu;
+    let z = inst.site >> 16u;
+    let y = (inst.bits >> 16u) & 0xFFFu;
+    let layer = (inst.bits >> 28u) & 3u;
+    return ((x * p.height + y) * p.depth + z) * 4u + layer;
+}
+
 fn put(s: u32, at: u32, d: Drawn) {
     let h = f32(d.dy);
     if (at < arrayLength(&outCells)) {
@@ -661,7 +673,7 @@ fn put(s: u32, at: u32, d: Drawn) {
             local | (priority << 9u) | ((s & 0xFFFFFu) << 12u),
             d.keyed.part | (d.glyph << 3u) | (select(0u, 1u, d.leaving) << 24u),
             at,
-            0u,
+            orderKey(instances[s]),
         );
     }
 }
@@ -883,23 +895,29 @@ fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
 
 // --- one stand a voxel ---------------------------------------------------------------------
 
-// **Which stand holds a voxel** (RF-W5-PLANTS): stands' shapes overlap (a meadow's turf mats
-// lie over each other; World 5 expands 2.6M cells into 0.69M voxels), and the CPU stamp drew
-// one claim a voxel (`Stands::place`). Here the claim the compose writes into the volume
-// (`feed_compose.wgsl`'s `binKey`) also draws: the lowest (priority, crown, slot), so a live
-// cell beats a leaving one and a trunk a crown, and of two the lower slot (a stand keeps its
-// slot for life, so the winner never changes while neither changes). A losing cell leaves
-// once the winner is whole (a settled winner: already gone), so it covers the winner while
-// that grows and then shrinks inside it; a losing cell still to arrive never shows.
+// **Which stand holds a voxel** (RF-W5-PLANTS, RF-CLAIM-ORDER): stands' shapes overlap (a
+// meadow's turf mats lie over each other; World 5 expands 2.6M cells into 0.69M voxels), and
+// the CPU stamp keeps one claim a voxel (`Stands::place`). The same claim draws here and goes
+// into the volume (`feed_compose.wgsl`'s `binKey` and `binOrder`):
+// - the lowest `claimRank`: a live cell before a leaving one, then a trunk before a crown
+//   (the CPU's ranks among stands' parts: Trunk 5 > Crown 4; a heart is a crown);
+// - then the highest `orderKey`: of one rank, the stand placed later in the stamp's order
+//   (`rank(part) >= rank(held)`: the later claim wins a tie);
+// - then the earliest bin entry (one stand's cells in one voxel: never for a modelled shape).
+// A losing cell leaves once the winner is whole (a settled winner: already gone), so it covers
+// the winner while that grows and then shrinks inside it; a losing cell still to arrive never
+// shows. Its bin entry is marked leaving (bit 24), so the canopy's crown count
+// (`canopy_crowns`) counts a voxel once, as `Canopy::count_crowns` does over the stamp.
 var<workgroup> claimBest: array<atomic<u32>, 512>;
+var<workgroup> claimOrder: array<atomic<u32>, 512>;
 var<workgroup> claimPick: array<atomic<u32>, 512>;
 
 const CLAIM_NONE: u32 = 0xFFFFFFFFu;
 
-// A bin entry's claim: `feed_compose.wgsl`'s `binKey`.
-fn claimKey(e: vec4<u32>) -> u32 {
+// A bin entry's rank on its voxel, lowest wins: `feed_compose.wgsl`'s `binKey`.
+fn claimRank(e: vec4<u32>) -> u32 {
     let crown = select(1u, 0u, (e.y & 7u) == PART_TRUNK);
-    return (((e.x >> 9u) & 7u) << 21u) | (crown << 20u) | (e.x >> 12u);
+    return (((e.x >> 9u) & 7u) << 1u) | crown;
 }
 
 // When a cell drawn from `c` is whole: its arrival's end, long ago when settled.
@@ -918,6 +936,8 @@ fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_
     let brick = wg.y * ROW + wg.x;
     atomicStore(&claimBest[li], CLAIM_NONE);
     atomicStore(&claimBest[li + 256u], CLAIM_NONE);
+    atomicStore(&claimOrder[li], 0u);
+    atomicStore(&claimOrder[li + 256u], 0u);
     atomicStore(&claimPick[li], CLAIM_NONE);
     atomicStore(&claimPick[li + 256u], CLAIM_NONE);
     var o0 = 0u;
@@ -929,13 +949,21 @@ fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_
     workgroupBarrier();
     for (var i = o0 + li; i < o1; i += 256u) {
         let e = binCells[i];
-        atomicMin(&claimBest[e.x & 511u], claimKey(e));
+        atomicMin(&claimBest[e.x & 511u], claimRank(e));
     }
     workgroupBarrier();
     for (var i = o0 + li; i < o1; i += 256u) {
         let e = binCells[i];
-        if (claimKey(e) == atomicLoad(&claimBest[e.x & 511u])) {
-            atomicMin(&claimPick[e.x & 511u], i);
+        if (claimRank(e) == atomicLoad(&claimBest[e.x & 511u])) {
+            atomicMax(&claimOrder[e.x & 511u], e.w);
+        }
+    }
+    workgroupBarrier();
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        let c = e.x & 511u;
+        if (claimRank(e) == atomicLoad(&claimBest[c]) && e.w == atomicLoad(&claimOrder[c])) {
+            atomicMin(&claimPick[c], i);
         }
     }
     workgroupBarrier();
@@ -943,7 +971,11 @@ fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_
     for (var i = o0 + li; i < o1; i += 256u) {
         let e = binCells[i];
         let w = atomicLoad(&claimPick[e.x & 511u]);
-        if (w == i || w == CLAIM_NONE || e.z >= n) {
+        if (w == i || w == CLAIM_NONE) {
+            continue;
+        }
+        binCells[i].y = e.y | (1u << 24u);
+        if (e.z >= n) {
             continue;
         }
         let won = binCells[w];

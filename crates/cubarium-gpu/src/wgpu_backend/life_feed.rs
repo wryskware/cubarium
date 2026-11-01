@@ -49,6 +49,12 @@ pub const BIT_SETTLED: u32 = 1 << 4;
 pub const BIT_RETURN: u32 = 1 << 5;
 /// [`GpuInstance::bits`]: the species index (`Species::index`), bits 8–15.
 pub const SPECIES_SHIFT: u32 = 8;
+/// [`GpuInstance::bits`]: the stand's place in the CPU stamp's order, bits 16–29
+/// ([`pack_order`]): its site's `y` (12 bits), then its face layer (`FaceLayer::index`, 2
+/// bits). With `site`'s `x` and `z` it is the order `Stands::place` stamps stands in, by
+/// site `(x, y, z)` and then face layer: of two claims of one rank on a voxel the later
+/// stand's wins (RF-CLAIM-ORDER).
+pub const ORDER_SHIFT: u32 = 16;
 /// **A plant cell's `a` in the composed volume** (RF-SWITCH 3): `PLANT_ROLE_BASE` plus its
 /// colour row's texture role (`voxel::ROLE_*`, the wood alpha), one of the mark style
 /// table's last [`PLANT_ROLES`] slots, which the host fills with that role (and a plain
@@ -67,7 +73,7 @@ const _: () = assert!(PLANT_ROLE_BASE == 251 && crate::voxel::ROLE_ACCENT as u32
 /// - `anchor`: the anchor cell, `x | y << 12 | z << 22` ([`pack_anchor`]; `x` in `0..width`).
 /// - `shape`, `prev_shape`: shape ids in the [`ShapeLib`] (the previous for grow-in and ghosts).
 /// - `bits`: [`BIT_QUARTER`], [`BIT_ALIVE`], [`BIT_LEAVING`], [`BIT_SETTLED`], species at
-///   [`SPECIES_SHIFT`].
+///   [`SPECIES_SHIFT`], the stamp order's site `y` and face layer at [`ORDER_SHIFT`].
 /// - `look`: the colour state, current in bits 0–7 and previous in 8–15, each [`pack_look`]:
 ///   wilt level (4 bits), glowcap lip (`colours::Lip as u8`, 2 bits), cured, crop ripe.
 /// - `fill`, `prev_fill`: each foliage layer's fill as [`fill_q24`] (layers past the stand's
@@ -148,6 +154,27 @@ impl GpuInstance {
 /// The two id words of a stand id.
 pub fn split_id(id: u64) -> [u32; 2] {
     [id as u32, (id >> 32) as u32]
+}
+
+/// A stand's [`ORDER_SHIFT`] bits of [`GpuInstance::bits`]: its site's `y` and its face
+/// layer (`FaceLayer::index`, 0..3).
+pub fn pack_order(site_y: u32, layer: u32) -> u32 {
+    ((site_y & 4095) | (layer & 3) << 12) << ORDER_SHIFT
+}
+
+/// Whether a `dims` world's stamp order keys fit the expansion's 32-bit order word
+/// (`life_expand.wgsl`'s `orderKey`: `((x · height + y) · depth + z) · 4 + layer`).
+pub fn check_order_dims(dims: (u32, u32, u32)) -> Result<()> {
+    let n = u64::from(dims.0) * u64::from(dims.1) * u64::from(dims.2) * 4;
+    if n > 1 << 32 || dims.1 > 4096 {
+        bail!(
+            "the GPU world's plant claim orders stands by site in one 32-bit word: a {}x{}x{} world needs {n} keys",
+            dims.0,
+            dims.1,
+            dims.2
+        );
+    }
+    Ok(())
 }
 
 /// An anchor cell as [`GpuInstance::anchor`] holds it (`x` already on the ring).
@@ -809,6 +836,7 @@ impl LifeFeed {
         // RF-SWITCH 4b: the expansion's count and write passes bind this many storage buffers
         // in one stage; a device that allows fewer cannot run them (there is no CPU fallback).
         check_storage_limit(gpu.device.limits().max_storage_buffers_per_shader_stage)?;
+        check_order_dims(dims)?;
         let brick_grid = brick_dims(dims.0, dims.1, dims.2);
         let bricks = brick_grid.0 * brick_grid.1 * brick_grid.2;
         let mut words = lib.words();

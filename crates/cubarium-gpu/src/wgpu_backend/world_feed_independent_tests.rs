@@ -167,7 +167,9 @@ fn texels(d: Dims, t: &[u32], m: &[u32], life: &[LifeCell], canopy: bool) -> Vec
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| p.cell as usize == i && (p.priority != 2 || (water == 0 && !vine)))
-                .min_by_key(|(order, p)| (p.priority, p.slot, *order));
+                // RF-CLAIM-ORDER: a trunk (part 1) before a crown, then the stand the stamp
+                // placed later, then the earlier entry; never the slot.
+                .min_by_key(|(order, p)| (p.priority, p.life & 7 != 1, std::cmp::Reverse(p.order), *order));
             let mark_priority = if mark & OVER != 0 { 0 } else { 3 };
             if mark & PRESENT != 0 && plant.is_none_or(|(_, p)| mark_priority <= p.priority) {
                 out[0] |= (mark as u8 & 63) << 2;
@@ -325,6 +327,7 @@ fn pipeline(wrap: bool) {
             life: 1 + (k % 6) as u8,
             b: k as u8,
             leaving: k % 2 != 0,
+            order: k % 3,
         })
         .collect();
     let bins = LifeBins::build(&gpu, d, &life).unwrap();
@@ -727,7 +730,9 @@ fn rf_world_compose_priority_and_canopy() {
             if x == 8 {
                 m[i] = 0;
             }
-            for (priority, slot, value) in [(1, 9, 31), (1, 3, 47), (1, 3, 63)] {
+            // Stamp orders: slot 3's second entry is placed last, so it wins over the lower
+            // slot's first entry and the higher slot alike.
+            for (priority, slot, value, order) in [(1, 9, 31, 1), (1, 3, 47, 0), (1, 3, 63, 2)] {
                 life.push(LifeCell {
                     cell: i as u32,
                     priority: if x >= 5 {
@@ -741,6 +746,7 @@ fn rf_world_compose_priority_and_canopy() {
                     life: 2,
                     b: value,
                     leaving: x >= 5,
+                    order,
                 });
             }
         }

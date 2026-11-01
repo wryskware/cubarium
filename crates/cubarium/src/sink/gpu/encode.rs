@@ -81,6 +81,16 @@ pub const BIT_LEAVING: u32 = 1 << 3;
 pub const BIT_SETTLED: u32 = 1 << 4;
 /// [`Instance::bits`]: the species index, bits 8–15 (life_feed.rs:44).
 pub const SPECIES_SHIFT: u32 = 8;
+/// life_feed.rs `ORDER_SHIFT`: the stand's place in the CPU stamp's order (its site's `y`,
+/// then its face layer), beside `site`'s `x` and `z`.
+pub const ORDER_SHIFT: u32 = 16;
+
+/// life_feed.rs `pack_order`: a stand's order bits, `Stands::place`'s stand order (by site,
+/// then `Stand::place`), so the GPU's claim gives a tie between two stands' cells of one rank
+/// to the later stand, as the stamp does.
+pub fn pack_order(stand: &Stand) -> u32 {
+    ((stand.site.y & 4095) | (stand.place.index() as u32 & 3) << 12) << ORDER_SHIFT
+}
 /// [`Instance::prev_shape`] of a stand that had no previous shape: every cell arrives.
 pub const NO_SHAPE: u32 = u32::MAX;
 
@@ -786,6 +796,8 @@ struct Want {
     fruit: bool,
     curve: u8,
     site: u32,
+    /// [`pack_order`].
+    order: u32,
     wind: [f32; 3],
     discs: [[u32; 2]; LAYERS],
 }
@@ -1622,7 +1634,7 @@ impl Encoder {
             anchor: want.anchor,
             shape: want.shape,
             prev_shape: NO_SHAPE,
-            bits: u32::from(want.quarter & 3) | BIT_ALIVE | u32::from(want.species) << SPECIES_SHIFT,
+            bits: u32::from(want.quarter & 3) | BIT_ALIVE | u32::from(want.species) << SPECIES_SHIFT | want.order,
             look: want.look,
             fill: want.fill_q(),
             prev_fill: [0; LAYERS],
@@ -2085,6 +2097,7 @@ impl Judge<'_> {
                 fruit: inp.fruit,
                 curve,
                 site: stand.site.x | stand.site.z << 16,
+                order: pack_order(stand),
                 wind: [
                     x as f32,
                     self.plants.tip_amplitude(height, drawn.species) as f32,
@@ -2125,6 +2138,7 @@ impl Judge<'_> {
                 fruit: false,
                 curve: 0,
                 site: stand.site.x | stand.site.z << 16,
+                order: pack_order(stand),
                 wind: [x as f32, self.plants.tip_amplitude(height, drawn.species) as f32, (self.plants.lag_s_per_voxel * height) as f32],
                 discs,
             },
