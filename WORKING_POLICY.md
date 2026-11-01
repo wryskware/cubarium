@@ -120,6 +120,20 @@ keep working. labd's cache is `/build/labd`: reflinks only work within one files
   worktree automatically except the sweep's slow backstop below, and every worktree left
   behind keeps a 5 to 100+ GB target (Wrysk, 2026-10-24: /build filled with 26 merged trees).
   To protect a worktree from the sweep's merged-tree pass, touch `.keep-worktree` in it.
+- **Delete every worktree as soon as it's done, not only merged ones.** That covers parked
+  branches, probes once read, Codex trees and labd study slots.
+  - Wrysk, 2026-10-31: "we need to be deleting worktrees! theres absolutely no reason we ahve to
+    be using up 80% of the drive with build junk". 191 trees had piled up, /build had no
+    unallocated space left, and builds stalled.
+  - A branch keeps the work, so a worktree is only a cache. Never keep one "for later timing".
+  - Untracked files worth keeping (reports, tables, small logs, pictures Wrysk was given) go to
+    `/archive/keep/<project>/<YYYY-MM-DD>-<topic>/` before the tree is removed. Everything else
+    in the tree is trash. Wrysk: "make like a new folder ... for files that wont be tracked but
+    the agent wants to persist past worktree removal. anything else we should consider leftover
+    trash" / "put them on the /archive drive".
+  - More than about 20 worktrees means a sweep is overdue.
+  - Measure space with `btrfs filesystem usage /build`. Each target is a subvolume, so `du -x`
+    misses it.
 - **Never `cp -a target <worktree>/target`.** It copies the symlink, and two trees then share
   one target with stale rlibs. `rustc-gentle` refuses to compile into a target whose
   `.wrysk-tree` marker names another tree. A
