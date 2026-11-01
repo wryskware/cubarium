@@ -1376,12 +1376,13 @@ impl Shared {
                 let held = Instant::now();
                 // RB-UNTANGLE-3: with the pack's texels, so a merge past a quarter of the bricks
                 // goes whole from here, never copied out on the presenter.
+                // RF-SWITCH 4b: a fed packet carries lists alone (no texels to go whole from).
                 match side.encoder() {
                     Some(enc) => {
                         let (view, _, _) = snap.scene_views();
-                        self.handover.publish_with_feed(p, &side.packer.delta.master, super::encode::LIST_CAP, &enc.images(&view));
+                        self.handover.publish_feed(p, super::encode::LIST_CAP, &enc.images(&view));
                     }
-                    None => self.handover.publish_with(p, &side.packer.delta.master),
+                    None => self.handover.publish_with(p, side.master()),
                 }
                 let hold_ms = held.elapsed().as_secs_f64() * 1e3;
                 if let Ok(mut s) = self.stats.lock() {
@@ -2484,6 +2485,7 @@ impl Hosted {
             copier: SnapshotCopier::new(self.shared.cfg.pack.pore_sweep),
             feed: super::feed::FieldFeed::new(super::feed::shared_pool()),
             generation: 0,
+            fed: false,
         })
     }
 
@@ -3120,6 +3122,9 @@ struct LiveHook {
     feed: super::feed::FieldFeed,
     /// The installed renderer's generation, carried by every snapshot.
     generation: u64,
+    /// RF-SWITCH 4b: the installed world is fed (its pack side packs nothing): posts carry
+    /// the scene and the producer's records only ([`SnapshotCopier::fill_scene`]).
+    fed: bool,
 }
 
 impl LiveHook {
@@ -3140,13 +3145,19 @@ impl LiveHook {
         let Some(spare) = self.shared.lane.claim() else { return false };
         let mut snap = spare.unwrap_or_default();
         let view = world.view();
-        self.copier.fill(&view, flora.view(), fauna.view(), &mut snap);
         // RENDER-FEED: the version's records ride on the same snapshot; another world's
         // records it never handed to an encoder are dropped.
         if snap.generation != self.generation {
             snap.drop_feed();
         }
-        self.copier.fill_feed(&view, &mut self.feed, &mut snap);
+        if self.fed {
+            // RF-SWITCH 4b: the scene alone (terrain shared, flora and fauna copied) and the
+            // producer's records: no water, pore or soil copy.
+            self.copier.fill_scene(&view, flora.view(), fauna.view(), &mut self.feed, &mut snap);
+        } else {
+            self.copier.fill(&view, flora.view(), fauna.view(), &mut snap);
+            self.copier.fill_feed(&view, &mut self.feed, &mut snap);
+        }
         snap.generation = self.generation;
         let ms = snap.copy_ms();
         self.shared.lane.post(snap);
@@ -3185,6 +3196,7 @@ impl LoopHook for LiveHook {
         }
         let ticket = self.shared.warm_progress.begin();
         self.copier.reset();
+        self.fed = false;
         if let Ok(mut c) = self.shared.clock.lock() {
             *c = Clock::still(clock.tick);
         }
@@ -3224,11 +3236,23 @@ impl LoopHook for LiveHook {
                 let solid = Arc::new(PickMap::solid_bits(world));
                 self.shared.publish_pick(&sink, &proj, solid);
                 // RB-UNTANGLE: from here on the pack thread owns the pack's state.
-                let mut side = sink.split_pack_side(0);
-                if let Some((encoder, whole, mesh)) = lists {
-                    sink.stage_lists(whole);
-                    side.set_encoder(encoder, now, mesh);
-                }
+                // RF-SWITCH 4b: a fed world's pack packs nothing (the encoder makes its
+                // lists), the presenter keeps no texels, the session posts only the scene.
+                self.fed = lists.is_some() && sink.feeds_all();
+                let mut side = match lists {
+                    Some((encoder, whole, mesh)) if self.fed => {
+                        let side = sink.split_fed(0, encoder, now, mesh);
+                        sink.stage_lists(whole);
+                        side
+                    }
+                    Some((encoder, whole, mesh)) => {
+                        let mut side = sink.split_pack_side(0);
+                        sink.stage_lists(whole);
+                        side.set_encoder(encoder, now, mesh);
+                        side
+                    }
+                    None => sink.split_pack_side(0),
+                };
                 let p = side.params();
                 if let Ok(mut pp) = self.shared.pick_proj.lock() {
                     *pp = Some(proj);

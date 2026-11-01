@@ -150,6 +150,10 @@ pub(super) struct FeedWorld {
     pub(super) applied: u64,
 }
 
+/// RF-SWITCH 4b: the largest S (pixels a voxel) the plant pass's visibility key holds under
+/// `FEED_LIFE`.
+pub(super) const FEED_MAX_S: u32 = 16;
+
 /// The `Material` code table the compose packs terrain by: each code's `VoxelTexel` bytes and
 /// whether it holds pore water (`texel_of`'s rule).
 fn feed_materials(materials: &cubarium_voxel::material::Materials) -> Vec<FeedMaterial> {
@@ -177,6 +181,9 @@ impl FeedWorld {
         let p = renderer.params();
         let dims = (p.width, p.height, p.depth);
         anyhow::ensure!(dims == (world.width, world.height, world.depth), "the renderer is not the world's shape");
+        // RF-SWITCH 4b: the plant pass's visibility key under FEED_LIFE keeps 11 texel bits
+        // (`rcore_plant.wgsl` plantVisBits), which hold a texel word at S <= 16 only.
+        anyhow::ensure!(p.s <= FEED_MAX_S, "the GPU world's plant pass needs S <= {FEED_MAX_S} (its visibility key keeps 11 texel bits); this view has S = {}", p.s);
         let wrap_z = p.wrap_z;
         let feed = WorldFeed::new(gpu, dims, wrap_z, &feed_materials(&world.materials)).context("the GPU world's lanes")?;
         let k = super::encode::KeyLayout::current();

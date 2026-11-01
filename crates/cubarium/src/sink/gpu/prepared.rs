@@ -139,6 +139,8 @@ pub(super) struct Feed {
     figure_models: FigureModels,
     fine_animals: Vec<(u64, bool)>,
     fine_bloomcrowns: Vec<u64>,
+    /// RF-SWITCH 4b: a fed pack's fine bloomcrowns as instances ([`Packer::fed_plants`]).
+    fed_plants: Option<Vec<plants::PlantSlot>>,
     style_overflow: u64,
     wet: bool,
     /// The lit tier's sky plane for the terrain packed is still being baked.
@@ -735,15 +737,8 @@ impl Handover {
     /// RENDER-FEED: [`Self::publish`] of a packet carrying the encoder's lists; once merged,
     /// a list past `cap` ([`super::encode::LIST_CAP`]) goes whole from `images`, the
     /// encoder's images at `p`'s version ([`super::encode::Encoded::cap`]).
-    #[cfg(test)]
     pub(super) fn publish_feed(&self, p: Box<Prepared>, cap: usize, images: &dyn super::encode::WholeImages) {
         self.publish_as(p, None, Some((cap, images)));
-    }
-
-    /// RF-SWITCH, while the hosted pack still makes texels too: [`Self::publish_with`] and
-    /// [`Self::publish_feed`] at once.
-    pub(super) fn publish_with_feed(&self, p: Box<Prepared>, master: &[VoxelTexel], cap: usize, images: &dyn super::encode::WholeImages) {
-        self.publish_as(p, Some(master), Some((cap, images)));
     }
 
     fn publish_as(&self, p: Box<Prepared>, master: Option<&[VoxelTexel]>, lists: Option<(usize, &dyn super::encode::WholeImages)>) {
@@ -1075,7 +1070,15 @@ impl PackSide {
     /// `now` (the install's whole lists, [`super::encode::Encoder::whole`]).
     /// RF-SWITCH 4a: `mesh`, the classes of the version it encoded last (the install's), are
     /// the ones the pack's meshes go on from ([`Self::feed_meshes`]).
+    /// RF-SWITCH 4b: from here on the pack packs nothing ([`Self::prepare_fed`]): the
+    /// packer, the mirror and the owed bricks are let go.
     pub(super) fn set_encoder(&mut self, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) {
+        if self.encoder.is_none() {
+            self.packer = self.packer.fed_holder(&self.params);
+            self.mirror = Mirror::default();
+            self.owed = BrickOwed::new(1, 1, 1);
+            self.spare = Vec::new();
+        }
         self.encoder = Some(Box::new(encoder));
         self.mesh = Some(mesh);
         self.held_lists = None;
@@ -1101,9 +1104,19 @@ impl PackSide {
     /// world's when the presenter asked (`ctx`). The classes start at the first version the
     /// encoder encoded (no meshes then: the presenter asks for whole ones). Nothing without
     /// an encoder or lists.
+    /// RF-SWITCH 4b: on a fed side, also what reads this version's slots and grids: the
+    /// fine bloomcrowns as instances, and the light shafts' snapshot when they want one
+    /// (terrain, marks and carcasses: the plants are instances on the GPU).
     pub(super) fn feed_meshes(&mut self, snap: &mut PackSnapshot, p: &mut Prepared, ctx: &PrepCtx) {
         let (Some(enc), Some(lists)) = (self.encoder.as_deref(), p.lists.as_deref()) else { return };
         let (view, _, _) = snap.scene_views();
+        if self.fed() {
+            p.feed.fed_plants = Some(enc.fine_plants(&self.packer.fine_bloomcrowns));
+            if ctx.sunvis_wants_world {
+                let (stands, animals) = enc.grids();
+                p.sunvis = Some(Snapshot::of(&view, stands, animals, None, self.params.drape_cords.on()));
+            }
+        }
         match self.mesh.as_mut() {
             None => self.mesh = Some(enc.mesh_prep(&view, self.params.wrap_z)),
             Some(m) => p.meshes = enc.update_mesh(m, &view, lists),
@@ -1141,13 +1154,33 @@ impl PackSide {
     }
 
     /// The flora stand drawn in cell `(x, y, z)` as of the last preparation (PICK-STAND).
+    /// RF-SWITCH 4b: none on a fed side (its picks go by instance slot).
     pub(super) fn stand_at(&self, cell: [u32; 3]) -> Option<u64> {
+        if self.fed() {
+            return None;
+        }
         self.packer.stands.owner_id(i64::from(cell[0]), cell[1], cell[2])
     }
 
-    /// The animals' cells as of the last preparation, for the pick map.
+    /// The animals' cells as of the last preparation, for the pick map (RF-SWITCH 4b: on a
+    /// fed side, the encoder's: the carcasses; living animals are figures).
     pub(super) fn animal_cells(&self) -> Vec<((u32, u32, u32), u64)> {
-        self.packer.animals.owned_cells()
+        match self.encoder.as_deref() {
+            Some(enc) if self.fed() => enc.animal_cells(),
+            _ => self.packer.animals.owned_cells(),
+        }
+    }
+
+    /// RF-SWITCH 4b: the texels a merged packet goes whole from: the packer's (none on a fed
+    /// side: [`Handover::publish_feed`]).
+    pub(super) fn master(&self) -> &[VoxelTexel] {
+        &self.packer.delta.master
+    }
+
+    /// RF-SWITCH 4b: whether this side packs nothing (an encoder makes every list).
+    /// `packer` is then only its [`Packer::fed_holder`], the mirror empty.
+    pub(super) fn fed(&self) -> bool {
+        self.encoder.is_some()
     }
 
     /// RB-UNTANGLE-2: packets the presenter adopted, freed here (off the presenter); a small
@@ -1172,6 +1205,9 @@ impl PackSide {
     /// Prepare `snap` (its tick) into a packet: everything [`Stager::stage`] does but the
     /// renderer's part, which the packet carries.
     pub(super) fn prepare(&mut self, snap: &mut PackSnapshot, ctx: PrepCtx) -> Prep {
+        if self.fed() {
+            return self.prepare_fed(snap);
+        }
         let started = Instant::now();
         super::super::pack_timer::start();
         self.mirror.apply(snap);
@@ -1397,6 +1433,97 @@ impl PackSide {
             pack_ms: started.elapsed().as_secs_f64() * 1e3,
         }))
     }
+    /// **RF-SWITCH 4b: one fed preparation** (the plan's §1.2): no texels, planes, plant list
+    /// or style table (the encoder's lists carry the world; [`Self::encode`] and
+    /// [`Self::feed_meshes`] fill them in after), only what the presenter reads beside them:
+    /// the particles (`Effects::observe` over the snapshot's scene), the fine lists, the
+    /// candle, the weather and fog floor from the column tops (patched where the version's
+    /// material records moved them). Never waits for light: the sky is resident.
+    fn prepare_fed(&mut self, snap: &mut PackSnapshot) -> Prep {
+        let started = Instant::now();
+        super::super::pack_timer::start();
+        let p = self.params;
+        let world = snap.world_id();
+        let terrain_cols = snap.feed_material_columns();
+        let (view, flora, fauna) = snap.scene_views();
+        let packer = &mut self.packer;
+        packer.effects.observe(&view, flora, fauna, world);
+        lap!("effects");
+        super::fine_bloomcrowns(flora, &mut packer.fine_bloomcrowns);
+        if self.figures {
+            super::fine_animals(fauna, packer.models.as_deref(), &mut packer.fine_animals);
+        }
+        lap!("fine");
+        let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
+        let raining = view.is_raining() && !self.weather_preview;
+        let rain_tick = if p.sky_gradient && (raining || self.force_rain) { view.tick as f32 } else { 0.0 };
+        let mut fog_floor = None;
+        if self.tops.0 != Some(view.terrain_version) {
+            let n = (p.width * p.depth) as usize;
+            let floor = match terrain_cols {
+                Some(cols) if self.tops.0.is_some() && self.tops.1.len() == n => super::super::weather::patch_column_tops(&view, &mut self.tops.1, &cols),
+                _ => {
+                    let (tops, floor) = super::super::weather::column_tops(&view);
+                    self.tops.1 = tops;
+                    floor
+                }
+            };
+            self.tops.0 = Some(view.terrain_version);
+            fog_floor = Some(floor);
+        }
+        let set_weather = (!self.weather_preview).then(|| {
+            let mut wv = view.weather;
+            if self.force_rain && wv.mode == cubarium_voxel::weather::RainMode::Clear {
+                wv.mode = cubarium_voxel::weather::RainMode::Shower;
+                wv.rain_m_per_s = cubarium_gpu::weather::R0;
+            }
+            let tops = &self.tops.1;
+            super::super::weather::weather_of(&wv, |x, z| super::super::weather::top_of(tops, p.width, x, z))
+        });
+        lap!("weather");
+        let mut feed = packer.take_feed();
+        feed.candle = self.encoder.as_deref().and_then(|e| e.candle());
+        // The lit tier redraws on its clock while water may show: the GPU world holds the
+        // water, so a fed world always may.
+        feed.wet = true;
+        feed.light_pending = false;
+        self.prepared += 1;
+        Prep::Ready(Box::new(Prepared {
+            generation: self.generation,
+            seq: 0,
+            base: 0,
+            tick: view.tick,
+            absorbed: 0,
+            keys: self.sent,
+            voxels: Vec::new(),
+            stage: Vec::new(),
+            freed: Vec::new(),
+            carried: Carried::default(),
+            shape: CoreShape::Nothing,
+            after_whole: Vec::new(),
+            meshes: Vec::new(),
+            whole: None,
+            planes: Default::default(),
+            notes: Vec::new(),
+            styles: Vec::new(),
+            emit_curves: [0; cubarium_gpu::voxel::MAX_STYLES],
+            styles_key: 0,
+            poses: PoseTable::EMPTY,
+            plant_list: None,
+            figure_put: None,
+            figure_push: None,
+            fresh_sky: false,
+            restore_sky: false,
+            sunvis: None,
+            weather: (atmosphere, rain_tick),
+            fog_floor,
+            set_weather,
+            core_terrain: CoreTerrain::Nothing,
+            feed,
+            lists: None,
+            pack_ms: started.elapsed().as_secs_f64() * 1e3,
+        }))
+    }
 }
 
 impl Packer {
@@ -1411,6 +1538,7 @@ impl Packer {
             figure_models: self.figure_models.clone(),
             fine_animals: self.fine_animals.clone(),
             fine_bloomcrowns: self.fine_bloomcrowns.clone(),
+            fed_plants: self.fed_plants.clone(),
             style_overflow: self.style_overflow,
             wet: self.wet,
             light_pending: self.light_pending(),
@@ -1421,15 +1549,35 @@ impl Packer {
     /// light planes, stand or animal grids of its own (a one-cell world's), but this packer's
     /// texels (`front`: what the renderer stages from from now on) and what the presenter reads
     /// between packs, taken in from each packet adopted ([`Packer::put_feed`]).
-    fn twin(&self, p: &VoxelParams) -> Packer {
+    /// RF-SWITCH 4b: `fed` (the render feed: the GPU world holds the texels, the instances
+    /// the plants and their glow) keeps no texels, plant tracker, glow ramps or vine fades.
+    fn twin(&self, p: &VoxelParams, fed: bool) -> Packer {
         let tiny = VoxelParams { width: 1, height: 1, depth: 1, lit: false, ..*p };
         let mut t = Packer::new(&tiny, self.models.clone(), self.vine_tiles, self.species.clone(), Emission::OFF);
         t.light = None;
         t.figures = self.figures;
         t.incremental = self.incremental;
-        t.delta.master = self.delta.master.clone();
+        if !fed {
+            t.delta.master = self.delta.master.clone();
+        }
         t.delta.full = false;
         t.put_feed(self.take_feed());
+        if fed {
+            t.plants = None;
+            t.ease = None;
+            t.vine_fades = VineFades::default();
+        }
+        t
+    }
+
+    /// RF-SWITCH 4b: **what a fed pack side keeps of this packer** (the render feed: the
+    /// encoder makes every list, nothing is packed): a one-cell packer holding its particles
+    /// (moved), candle, figure and fine settings and models. No texels, grids, planes or plant
+    /// tracker; this packer is dropped after.
+    fn fed_holder(&mut self, p: &VoxelParams) -> Packer {
+        let mut t = self.twin(p, true);
+        t.effects = std::mem::take(&mut self.effects);
+        t.figure_cells = std::mem::take(&mut self.figure_cells);
         t
     }
 
@@ -1443,6 +1591,7 @@ impl Packer {
         self.figure_models = f.figure_models;
         self.fine_animals = f.fine_animals;
         self.fine_bloomcrowns = f.fine_bloomcrowns;
+        self.fed_plants = f.fed_plants;
         self.style_overflow = f.style_overflow;
         self.wet = f.wet;
     }
@@ -1505,8 +1654,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// packer holding the texels and what the presenter reads ([`Packer::twin`]), and from
     /// now on takes the world only by [`Self::adopt`].
     pub(super) fn split_pack_side(&mut self, generation: u64) -> PackSide {
+        self.split_with(generation, false)
+    }
+
+    /// **RF-SWITCH 4b: the split of a fed world** (the render feed): as
+    /// [`Self::split_pack_side`], but the twin keeps no texels and the pack side packs
+    /// nothing: `encoder` (which last encoded at frame-clock `now`, with mesh classes `mesh`)
+    /// makes every version's lists ([`PackSide::set_encoder`]).
+    pub(super) fn split_fed(&mut self, generation: u64, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) -> PackSide {
+        let mut side = self.split_with(generation, true);
+        side.set_encoder(encoder, now, mesh);
+        side
+    }
+
+    fn split_with(&mut self, generation: u64, fed: bool) -> PackSide {
         let p = self.renderer.params();
-        let twin = self.packer.twin(&p);
+        let twin = self.packer.twin(&p, fed);
         let packer = std::mem::replace(&mut self.packer, twin);
         let mirror = std::mem::take(&mut self.mirror);
         let tops = std::mem::take(&mut self.tops);
@@ -1516,8 +1679,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             s.meshes.set_grid((p.width, p.height, p.depth), p.wrap_z);
         }
         // RB-UNTANGLE-3 (Astra P1.3): whole volumes go up in slices, the last complete one
-        // drawing meanwhile.
-        self.renderer.set_sliced_whole(true);
+        // drawing meanwhile. RF-SWITCH 4b: none go up under the feed.
+        self.renderer.set_sliced_whole(!fed);
         let mut owed = BrickOwed::new(p.width, p.height, p.depth);
         // Nothing owed yet: the twin's texels are the packer's.
         owed.taken(&Carried { full: true, bricks: Vec::new() });
@@ -1618,15 +1781,17 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             return Err(Refused::NoBuffer(p));
         }
         let lacks = self.renderer.store_lacks(p.keys);
-        let owned = |i: usize| (i == PLANE_ROOF && fed.roof) || (i == PLANE_SKY && fed.sky);
+        let owned = |i: usize| (i == PLANE_ROOF && fed.roof) || (i == PLANE_SKY && fed.sky) || ((i == PLANE_CANOPY || i == PLANE_GLOW) && fed.life);
         if lacks.iter().enumerate().any(|(i, &l)| l && i != PLANE_STYLES && i != PLANE_GLYPHS && !owned(i) && p.planes[i].is_none()) {
             return Err(Refused::PlanesMissing(p));
         }
         let rp = self.renderer.params();
         let (w, h, d) = (rp.width, rp.height, rp.depth);
         // The texels: the packet's bricks over the front copy (a whole volume swaps in).
+        // RF-SWITCH 4b: none under the render feed (the GPU world composes the volume).
         let front = &mut self.packer.delta.master;
-        if p.carried.full {
+        if fed.volume {
+        } else if p.carried.full {
             std::mem::swap(front, &mut p.voxels);
         } else {
             cubarium_gpu::voxel::apply_upload(&p.voxels, &p.carried, w, h, d, front);
@@ -1786,6 +1951,7 @@ impl Packer {
             figure_models: FigureModels::default(),
             fine_animals: Vec::new(),
             fine_bloomcrowns: Vec::new(),
+            fed_plants: None,
             style_overflow: 0,
             wet: false,
             light_pending: false,

@@ -783,10 +783,30 @@ fn grid(n: u32, per: u32) -> (u32, u32) {
     (groups.min(ROW), groups.div_ceil(ROW))
 }
 
+/// RF-SWITCH 4b: storage buffers the expansion's count and write passes bind in their
+/// compute stage (`life_expand.wgsl`).
+pub const EXPAND_STORAGE_BUFFERS: u32 = 9;
+
+/// RF-SWITCH 4b: refuse loudly a device that binds fewer than
+/// [`EXPAND_STORAGE_BUFFERS`] storage buffers a stage (`limit`, its
+/// `max_storage_buffers_per_shader_stage`).
+pub fn check_storage_limit(limit: u32) -> Result<()> {
+    if limit < EXPAND_STORAGE_BUFFERS {
+        bail!(
+            "the GPU world's plant expansion (the life count and life write passes) binds {EXPAND_STORAGE_BUFFERS} storage buffers in one stage; \
+             this device allows {limit} (max_storage_buffers_per_shader_stage), and there is no CPU fallback"
+        );
+    }
+    Ok(())
+}
+
 impl LifeFeed {
     /// A feed for a `dims = (width, height, depth)` world (a torus when `wrap_z`) drawing the
     /// shapes of `lib`. No instance yet.
     pub fn new(gpu: &Gpu, dims: (u32, u32, u32), wrap_z: bool, lib: &ShapeLib) -> Result<LifeFeed> {
+        // RF-SWITCH 4b: the expansion's count and write passes bind this many storage buffers
+        // in one stage; a device that allows fewer cannot run them (there is no CPU fallback).
+        check_storage_limit(gpu.device.limits().max_storage_buffers_per_shader_stage)?;
         let brick_grid = brick_dims(dims.0, dims.1, dims.2);
         let bricks = brick_grid.0 * brick_grid.1 * brick_grid.2;
         let mut words = lib.words();

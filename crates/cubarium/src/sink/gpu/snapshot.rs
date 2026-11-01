@@ -281,6 +281,20 @@ impl PackSnapshot {
         (std::mem::take(&mut self.feed_material), std::mem::take(&mut self.fields))
     }
 
+    /// RF-SWITCH 4b: the columns (`x + z·width`) its material records moved, ascending,
+    /// before the encoder takes them (the weather's column tops patch these); `None` when
+    /// the records are whole.
+    pub(crate) fn feed_material_columns(&self) -> Option<Vec<u32>> {
+        if self.feed_material.whole {
+            return None;
+        }
+        let (w, h) = (self.world.config.width.max(1), self.world.config.height.max(1));
+        let mut cols: Vec<u32> = self.feed_material.cells.iter().map(|&t| t % w + (t / (w * h)) * w).collect();
+        cols.sort_unstable();
+        cols.dedup();
+        Some(cols)
+    }
+
     /// RENDER-FEED: drop the records it still holds (a snapshot of another world).
     pub fn drop_feed(&mut self) {
         self.feed_material.clear();

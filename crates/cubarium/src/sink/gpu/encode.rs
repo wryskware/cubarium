@@ -526,6 +526,9 @@ pub struct Encoded {
     pub style_overflow: u64,
     /// Milliseconds of this version's encode: marks, instances, then shapes and figures.
     pub laps: [f64; 3],
+    /// RF-SWITCH 4b: the mark walk's own laps, milliseconds: the stand and carcass rebuild,
+    /// gathering the candidate cells, judging them (on the pool), applying the moved ones.
+    pub mark_laps: [f64; MARK_LAPS],
 }
 
 impl Encoded {
@@ -847,6 +850,8 @@ pub struct Encoder {
     vine_fades: VineFades,
     ease_fill: FxHashMap<u32, f32>,
     figure_cells: FxHashMap<u64, Arc<Vec<ModelCell>>>,
+    /// RF-SWITCH 4b: the last mark walk's laps ([`Encoded::mark_laps`]).
+    mark_laps: [f64; MARK_LAPS],
     /// Versions encoded; the last tick; the clock's epoch for the film's `Instant`s.
     version: u64,
     last_tick: Option<u64>,
@@ -911,6 +916,7 @@ impl Encoder {
             vine_fades: VineFades::new(if lit { cfg.light.colour_fade_s } else { 0.0 }),
             ease_fill: FxHashMap::default(),
             figure_cells: FxHashMap::default(),
+            mark_laps: [0.0; MARK_LAPS],
             version: 0,
             last_tick: None,
             epoch: Instant::now(),
@@ -948,6 +954,47 @@ impl Encoder {
     /// The slot table.
     pub fn slots(&self) -> &Slots {
         &self.slots
+    }
+
+    /// RF-SWITCH 4b: the glowcaps' candle, when it runs (the presenter's emit gains).
+    pub fn candle(&self) -> Option<Candle> {
+        self.candle
+    }
+
+    /// RF-SWITCH 4b: the carcasses' cells and ids as of the last version (the pick map's
+    /// animals: living ones are figures).
+    pub fn animal_cells(&self) -> Vec<((u32, u32, u32), u64)> {
+        self.animals.owned_cells()
+    }
+
+    /// RF-SWITCH 4b: the mark pass's stands and the carcasses' grid, as of the last version
+    /// (what the light shafts' snapshot reads; the plants are not in them).
+    pub(crate) fn grids(&self) -> (&Stands, &Animals) {
+        (&self.stands, &self.animals)
+    }
+
+    /// RF-SWITCH 4b: **the fine pass's plants** among `stands` (ids), as instances: each live
+    /// one's slot as its plant index, its root (the anchor) and its shape's top over it. A
+    /// stand with no live instance is left out.
+    pub fn fine_plants(&self, stands: &[u64]) -> Vec<super::PlantSlot> {
+        stands
+            .iter()
+            .filter_map(|&id| {
+                let slot = self.slots.get(id)?;
+                let live = self.live.get(&slot)?;
+                let r = &live.rec;
+                let a = r.anchor;
+                let (x, y, z) = (a & 4095, (a >> 12) & 1023, (a >> 22) & 1023);
+                let top = self.shapes.shapes.get(r.shape as usize).map_or(0, |s| s.top);
+                Some(super::PlantSlot {
+                    stand: id,
+                    species: live.stand.species,
+                    plant: slot,
+                    root: [i64::from(x), i64::from(y), i64::from(z)],
+                    top: i64::from(top),
+                })
+            })
+            .collect()
     }
 
     fn fresh_stands(&mut self) {
@@ -1055,6 +1102,7 @@ impl Encoder {
         };
         self.encode_marks(view, flora, fauna, &out.material, now, &mut out.marks);
         next(0);
+        out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {
             self.palette_sent = Some(self.palette.version());
             out.styles = Some((0..cubarium_gpu::voxel::MAX_STYLES).map(|s| self.palette.key(s as u8).copied()).collect());
@@ -1090,6 +1138,14 @@ impl Encoder {
         } else if !material.cells.is_empty() {
             self.stands.terrain_flipped(material.cells.iter().map(|&t| (t % w, (t / w) % h, t / (w * h))));
         }
+        // RF-SWITCH 4b: the walk's laps (stands and carcasses, candidates, judging, applying).
+        let mut lap_at = Instant::now();
+        let mut laps = [0.0; MARK_LAPS];
+        let mut lap = |i: usize| {
+            let t = Instant::now();
+            laps[i] = (t - lap_at).as_secs_f64() * 1e3;
+            lap_at = t;
+        };
         if self.animal_dims != Some((w, h, d)) {
             let cfg = &self.animal_cfg;
             let mut a = Animals::empty(w, h, d);
@@ -1108,6 +1164,7 @@ impl Encoder {
         self.stands.rebuild_with(view, flora, &self.lib);
         self.animals.rebuild_without_living(view, fauna);
         self.animals.stamp_carcasses(view, &flora, fauna.config);
+        lap(0);
         let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
         // The cells to compose again: everything on a fresh shadow, else what moved.
         let mut cand: Vec<u32> = Vec::new();
@@ -1161,18 +1218,20 @@ impl Encoder {
                 }
             }
         }
-        cand.sort_unstable();
+        lap(1);
+        // RF-SWITCH 4b: the candidates sorted, then judged on the pool in chunks (a plant step
+        // dirties every stand: hundreds of thousands of cells). Judging reads only; the
+        // palette and the shadow move afterwards, in cell order, as the serial walk did.
+        match self.pool.as_ref() {
+            Some(pool) if cand.len() >= PAR_MARKS => pool.install(|| cand.par_sort_unstable()),
+            _ => cand.sort_unstable(),
+        }
         cand.dedup();
-        for &t in &cand {
+        let judge = |t: u32| -> Option<(u32, u32, Option<StyleKey>)> {
             let (x, y, z) = (t % w, (t / w) % h, t / (w * h));
-            let now = self.mark_at(x, y, z, t, d);
-            let held = self.marks.get(&t).copied();
-            let (word, key) = match now {
-                Some(n) => n,
-                None => (0, None),
-            };
+            let (word, key) = self.mark_at(x, y, z, t, d).unwrap_or((0, None));
             // Compare by content: the slot a key would take is the one it holds.
-            let same = match (held, &key) {
+            let same = match (self.marks.get(&t).copied(), &key) {
                 (None, _) => word == 0,
                 (Some((hw, Some(hs))), Some(k)) => {
                     hw & !(0xFF << 16) == word & !(0xFF << 16) && self.palette.key(hs).is_some_and(|hk| key_bits(hk) == key_bits(k))
@@ -1180,9 +1239,18 @@ impl Encoder {
                 (Some((hw, None)), None) => hw == word,
                 _ => false,
             };
-            if same {
-                continue;
-            }
+            (!same).then_some((t, word, key))
+        };
+        let moved: Vec<(u32, u32, Option<StyleKey>)> = match self.pool.as_ref() {
+            Some(pool) if cand.len() >= PAR_MARKS => pool.install(|| {
+                let parts: Vec<Vec<_>> = cand.par_chunks(PAR_MARKS / 4).map(|c| c.iter().filter_map(|&t| judge(t)).collect()).collect();
+                parts.concat()
+            }),
+            _ => cand.iter().filter_map(|&t| judge(t)).collect(),
+        };
+        lap(2);
+        for (t, word, key) in moved {
+            let held = self.marks.get(&t).copied();
             let slot = key.as_ref().map(|k| match self.palette.acquire(k) {
                 Some(s) => Some(s),
                 None => {
@@ -1207,6 +1275,8 @@ impl Encoder {
             out.cells.push(t);
             out.words.push(word);
         }
+        lap(3);
+        self.mark_laps = laps;
         if all {
             // A whole list: every mark the shadow holds, ascending.
             let mut every: Vec<(u32, u32)> = self.marks.iter().map(|(&t, &(w, _))| (t, w)).collect();
@@ -1816,6 +1886,13 @@ pub fn life_timing(cfg: &VoxelConfig) -> cubarium_gpu::wgpu_backend::life_feed::
 /// Stands a parallel task takes at least (the compare is about 0.3 µs a stand; tests split
 /// their few stands across tasks).
 const PAR_STANDS: usize = if cfg!(test) { 2 } else { 2048 };
+
+/// RF-SWITCH 4b: the mark walk judges its candidate cells on the pool from this many on (in
+/// chunks of a quarter of it); fewer go serially.
+const PAR_MARKS: usize = if cfg!(test) { 8 } else { 16_384 };
+
+/// The mark walk's laps ([`Encoded::mark_laps`]).
+pub const MARK_LAPS: usize = 4;
 
 /// Seconds from the epoch past which it moves ([`Encoder::rebase`]): an f32 there resolves
 /// 2^14 · 2^-23 s ≈ 2 ms, an eighth of a 60 fps frame, where ten days (the uptime the f32
