@@ -507,3 +507,102 @@ impl PackOracle {
         Ok(())
     }
 }
+
+/// RENDER-DELTA-COUNT: one change-only packer, as the app's sink packs, with its outputs
+/// open to read: the packed texels, the style table and the planes. A measurement tap
+/// (`examples/render_delta_count.rs`), not a check: it holds nothing to anything. Its
+/// packer draws plants and animals into the texels (no figures, no plant pass), as
+/// [`PackOracle`]'s do.
+#[doc(hidden)]
+pub struct PackTap {
+    params: VoxelParams,
+    packer: Packer,
+    planes: Planes,
+    owed: BrickOwed,
+    carried: Carried,
+    clock: Instant,
+    ticks: u64,
+}
+
+impl PackTap {
+    /// The tap a [`super::VoxelGpuSink`] for `cfg` would pack with (as [`PackOracle::for_config`]).
+    pub fn for_config(
+        cfg: &VoxelConfig,
+        proj: Projection,
+        models: Option<std::sync::Arc<ModelLibrary>>,
+        textures_under: Option<&std::path::Path>,
+    ) -> PackTap {
+        let params = params_of(cfg, proj, false);
+        let textures = super::load_textures(cfg, textures_under, &params);
+        let (w, h, d) = (params.width, params.height, params.depth);
+        PackTap {
+            packer: Packer::new(&params, models, textures.vine_on, SpeciesFaces::of(&textures), Emission::of(cfg)),
+            planes: Planes::junk(&params),
+            owed: BrickOwed::new(w, h, d),
+            carried: Carried::default(),
+            clock: Instant::now(),
+            ticks: 0,
+            params,
+        }
+    }
+
+    pub fn params(&self) -> VoxelParams {
+        self.params
+    }
+
+    /// Whether the sky plane is still being computed for the terrain last packed.
+    pub fn light_pending(&self) -> bool {
+        self.packer.light_pending()
+    }
+
+    /// Pack one tick (film marks on a clock of 50 ms a tick, as the oracle's); returns the
+    /// pack's CPU time, ms. The upload is taken at once.
+    pub fn pack(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, candle_s: f64) -> f64 {
+        let p = self.params;
+        self.ticks += 1;
+        self.packer.set_film_now(Some(self.clock + Duration::from_millis(50 * self.ticks)));
+        let started = Instant::now();
+        self.packer.prepare(view, flora, fauna, candle_s);
+        let mut styles_key = 0;
+        let staging = self.planes.staging([true; SLOW_PLANES], &mut self.owed, &mut self.carried, &mut styles_key);
+        self.packer.fill(view, p.width, p.height, p.depth, staging);
+        self.owed.taken(&self.carried);
+        started.elapsed().as_secs_f64() * 1e3
+    }
+
+    /// The packed texels, texture order (`(z * height + y) * width + x`): the voxel image.
+    pub fn texels(&self) -> &[VoxelTexel] {
+        self.packer.master()
+    }
+
+    /// Whether texel `i`'s fourth byte is a style slot (else a raw byte).
+    pub fn keyed(&self, i: usize) -> bool {
+        self.packer.delta.is_keyed(i)
+    }
+
+    /// The style table and its emission curves, as the GPU holds them.
+    pub fn styles(&self) -> (Vec<VoxelStyle>, [u8; MAX_STYLES]) {
+        let mut styles = vec![VoxelStyle::default(); MAX_STYLES];
+        let mut curves = [0u8; MAX_STYLES];
+        self.packer.style_table(&mut styles, &mut curves);
+        (styles, curves)
+    }
+
+    /// The planes, by name: roof (texture order, a byte a cell), glyphs, sky, canopy and
+    /// glow (the last three empty in the flat tier).
+    pub fn planes(&self) -> [(&'static str, &[u8]); 5] {
+        let (roof, glyphs, sky, canopy, glow) = self.packer.planes();
+        [("roof", roof), ("glyphs", glyphs), ("sky", sky), ("canopy", canopy), ("glow", glow)]
+    }
+
+    /// The free-water byte the pack gives a cell holding `free` (the texel's second byte).
+    pub fn water_byte(free: f64) -> u8 {
+        super::water_byte(free)
+    }
+
+    /// The pore-water byte the pack gives a porous cell holding `pore` (the third byte; a
+    /// material with no pore space packs 0).
+    pub fn pore_byte(pore: f64) -> u8 {
+        super::pore_byte(pore)
+    }
+}
