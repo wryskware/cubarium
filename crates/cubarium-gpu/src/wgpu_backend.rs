@@ -32,6 +32,7 @@ pub mod voxel;
 mod walk_diag;
 pub use walk_diag::WalkDiagSample;
 pub mod walk_skip;
+pub mod world_feed;
 pub mod window;
 
 /// Renderer-neutral target for the shared last pass. The target owns submission
