@@ -566,3 +566,34 @@ as well as for the sim.
 - Whether a `wgpu::Buffer` mapped range can be filled from the session thread while the presenter
   owns submission was not checked against wgpu 30's API. The simple path (encoder fills a reused
   `Vec`, presenter writes it) needs no such check.
+
+## 9. Measured change counts (added 2026-10-31 after the note)
+
+**Measured:** RENDER-DELTA-COUNT on World 5 (save at tick 67153), branch `render-delta-count` 85e6cd99,
+job `/home/wrysk/wryskware/cubarium/runs/lab/1031-214555-render-delta-count-w5-98f4/run/`
+(`render_delta_count.csv`, `summary.log`). 60 dry ticks, a forced shower, 60 raining ticks, no
+player edits. "On screen" means that the byte the pack writes for the GPU changed.
+
+| Per tick (median) | Raw value changed | On screen changed | Share of 67 M |
+|---|---|---|---|
+| Free water | 71,000 cells | 550–580 | 0.001 % |
+| Soil wetness (pore) | 318,000 dry / 472,000 rain | 1,100 / 1,800 | 0.002–0.003 % |
+| Whole texel image | — | 3,600–4,100 (about 30 KB as a change list) | 0.006 % |
+| Glow plane | — | about 10,000 bytes (it animates) | — |
+| Stand records | 6–58 | (plant texels 330–360) | — |
+| Animals | 6–10 moved | (animal texels about 1,500) | — |
+
+- **What it overturns.** Section 5 and fact 2 of the summary treat soil wetness as dense. Its raw
+  values are dense, but under 1 % of the raw changes move a display byte. The soil can travel as
+  per-cell display changes every tick: about 1,000–2,000 cells, or 10–20 KB. A compact form at a
+  lower rate isn't needed.
+  - The work moves to the sim side instead. Something has to compare about 300,000–470,000 changed
+    values a tick against the last sent display byte. That is a sub-millisecond pass on the pool, an
+    estimate.
+- **Spikes.** About every 40 ticks the whole image jumps to about 100,000 changed texels (0.16 %,
+  about 0.8 MB): the stands' periodic step. Over a 10-tick window the p95 is about 130,000 texels.
+- **Against the thresholds in §7.** Every channel sits far under "pages per dirty brick". The feed
+  is a per-cell change list of tens of KB a tick, and transport is not a concern anywhere.
+- **Limits.** The shower ran only 3 s, so rain had barely reached the ground. There were no digs or
+  builds. Water was the CPU sim's. The glow plane's animation would be computed on the GPU, so it
+  would not be sent.
