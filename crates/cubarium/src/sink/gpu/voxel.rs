@@ -96,6 +96,10 @@ mod plants;
 pub use plants::PlantSlot;
 use snapshot::{Hint, Mirror, PackSnapshot, WaterHint};
 
+/// RENDER-FEED: the field producer, water and pore changes as lane records (RF-ENCODE).
+#[path = "feed.rs"]
+pub mod feed;
+
 /// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
 #[path = "prepared.rs"]
 mod prepared;

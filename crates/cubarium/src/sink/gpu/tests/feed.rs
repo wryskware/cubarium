@@ -1,0 +1,304 @@
+//! RF-ENCODE checkpoint 1: the field producer's shadows and records against a fresh
+//! quantisation of the live world, on small hand-built worlds. No device is opened.
+#![forbid(unsafe_code)]
+
+use super::*;
+use cubarium_voxel::config::Topology;
+use cubarium_voxel::{CellEdit, Command, Config, World, water};
+
+fn config(topology: Topology, rain: f64) -> Config {
+    Config {
+        width: 24,
+        height: 20,
+        depth: 16,
+        voxel_m: 0.125,
+        seed: 0x4645,
+        initial_aquifer_head_m: 0.0,
+        rain_m_per_s: rain,
+        evaporation_m_per_s: 0.0,
+        closed_water_budget: false,
+        topology,
+        ..Config::default()
+    }
+}
+
+/// Bedrock, soil to row 9, air above.
+fn bed(c: &Config) -> World {
+    let mut mat = vec![Material::Air; c.cells()];
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            mat[c.index(i64::from(x), 0, z)] = Material::Bedrock;
+            for y in 1..=9 {
+                mat[c.index(i64::from(x), y, z)] = Material::Soil;
+            }
+        }
+    }
+    let mut w = World::from_terrain(c.clone(), mat).unwrap();
+    water::begin(&mut w);
+    w
+}
+
+fn put(w: &mut World, x: i64, y: u32, z: u32, material: Material) {
+    w.apply_batch(&[CellEdit { x, y, z, material }]);
+}
+
+fn pour(w: &mut World, x: i64, y: u32, z: u32, cells: f64) {
+    let volume_m3 = cells * w.config().voxel_volume();
+    w.apply(Command::AddWater { x, y, z, volume_m3 });
+}
+
+fn soak(w: &mut World, x: i64, z: u32) {
+    pour(w, x, 10, z, 0.4);
+    water::infiltrate(w, 1.0, 1);
+}
+
+/// The live world quantised afresh, texture order: water, pore and material bytes.
+fn fresh(w: &World) -> [Vec<u8>; 3] {
+    let v = w.view();
+    let c = v.config;
+    let mut out: [Vec<u8>; 3] = Default::default();
+    for z in 0..c.depth {
+        for y in 0..c.height {
+            for x in 0..c.width {
+                let src = c.index(i64::from(x), y, z);
+                out[0].push(super::super::water_byte(v.free[src]));
+                out[1].push(super::super::pore_byte(v.pore(src)));
+                out[2].push(v.material[src] as u8);
+            }
+        }
+    }
+    out
+}
+
+fn first_diff(a: &[u8], b: &[u8]) -> Option<(usize, u8, u8)> {
+    if a.len() != b.len() {
+        return Some((usize::MAX, 0, 0));
+    }
+    a.iter().zip(b).position(|(x, y)| x != y).map(|i| (i, a[i], b[i]))
+}
+
+/// The producers and a copy that takes only what they send.
+struct Tap {
+    feed: FieldFeed,
+    mats: MaterialFeed,
+    delta: FieldDelta,
+    mat: Lane,
+    /// The receiver's lanes: water, pore, material.
+    image: [Vec<u8>; 3],
+    posts: usize,
+}
+
+impl Tap {
+    fn new() -> Tap {
+        let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap());
+        Tap {
+            feed: FieldFeed::new(pool),
+            mats: MaterialFeed::new(),
+            delta: FieldDelta::default(),
+            mat: Lane::default(),
+            image: Default::default(),
+            posts: 0,
+        }
+    }
+
+    /// One post: fill, check each list's form, apply, and hold the copy and the shadows
+    /// to a fresh quantisation of `w`.
+    fn post(&mut self, w: &World, what: &str) {
+        let view = w.view();
+        self.feed.fill(&view, &mut self.delta);
+        self.mats.fill(&view, &mut self.mat);
+        let n = w.config().cells();
+        let lanes = [&self.delta.water, &self.delta.pore, &self.mat];
+        for (k, (lane, image)) in lanes.into_iter().zip(self.image.iter_mut()).enumerate() {
+            if lane.whole {
+                assert!(lane.cells.is_empty() && lane.vals.len() == n, "{what}: lane {k}: a whole lane holds every cell");
+            } else {
+                assert_eq!(lane.cells.len(), lane.vals.len(), "{what}: lane {k}");
+                assert!(lane.cells.windows(2).all(|p| p[0] < p[1]), "{what}: lane {k}: cells unique and ascending");
+                for (&c, &v) in lane.cells.iter().zip(&lane.vals) {
+                    assert!((c as usize) < n, "{what}: lane {k}: cell {c} past the world");
+                    assert_ne!(image[c as usize], v, "{what}: lane {k}: cell {c} sent a byte the receiver holds");
+                }
+            }
+            lane.apply(image);
+        }
+        let now = fresh(w);
+        for (k, name) in ["water", "pore", "material"].iter().enumerate() {
+            assert_eq!(first_diff(&self.image[k], &now[k]), None, "{what}: the {name} lane applied to a copy is the live world's");
+        }
+        assert_eq!(first_diff(self.feed.water_shadow(), &now[0]), None, "{what}: the water shadow");
+        let mut pore = Vec::new();
+        self.feed.pore_shadow(&mut pore);
+        assert_eq!(first_diff(&pore, &now[1]), None, "{what}: the pore shadow");
+        self.posts += 1;
+    }
+}
+
+/// SplitMix64, for a fixed event sequence.
+struct Mix(u64);
+
+impl Mix {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// One event of the sequence: a pour, a shower over every column, a soak, a withdrawal,
+/// a dig, a build, ticks of water, or an aquifer move that shifts the saturated zone.
+fn event(w: &mut World, r: &mut Mix) {
+    let c = w.config().clone();
+    let x = r.below(u64::from(c.width)) as i64;
+    let z = r.below(u64::from(c.depth)) as u32;
+    match r.below(8) {
+        0 => pour(w, x, 10 + r.below(5) as u32, z, 0.2 + 0.1 * r.below(6) as f64),
+        1 => {
+            for z in 0..c.depth {
+                for x in 0..c.width {
+                    pour(w, i64::from(x), 11, z, 0.05);
+                }
+            }
+        }
+        2 => soak(w, x, z),
+        3 => {
+            w.apply(Command::WithdrawPore { x, y: 9, z, volume_m3: 0.5 * c.voxel_volume() });
+        }
+        4 => put(w, x, 1 + r.below(10) as u32, z, Material::Air),
+        5 => put(w, x, 1 + r.below(12) as u32, z, if r.below(2) == 0 { Material::Rock } else { Material::Soil }),
+        6 => {
+            for _ in 0..1 + r.below(3) {
+                water::step(w, 1);
+            }
+        }
+        _ => {
+            let up = r.below(2) == 0;
+            w.apply(Command::ChargeAquifer { volume_m3: if up { 50.0 } else { -500.0 } });
+            water::water_table(w, 1);
+        }
+    }
+}
+
+/// **The shadows and the copy equal a fresh quantisation after any tick sequence**: a dry
+/// ring and a rainy torus, one event a post and several (a 10× period), with water and digs
+/// on both seams.
+#[test]
+fn shadows_and_records_follow_the_live_world_through_ticks_digs_builds_and_seams() {
+    for (topology, rain, seed) in [(Topology::Ring, 0.0, 1u64), (Topology::Torus, 0.02, 2)] {
+        let c = config(topology, rain);
+        let mut w = bed(&c);
+        let mut tap = Tap::new();
+        tap.post(&w, "first post");
+        assert!(tap.delta.water.whole && tap.delta.pore.whole && tap.mat.whole, "the first post sends whole");
+        // The seams: water and a dig at the corner where x and z wrap.
+        for &(x, z) in &[(0i64, 0u32), (23, 0), (0, 15), (23, 15)] {
+            pour(&mut w, x, 12, z, 0.6);
+            put(&mut w, x, 9, z, Material::Air);
+        }
+        water::step(&mut w, 1);
+        tap.post(&w, "seams");
+        assert!(!tap.delta.water.whole && !tap.delta.pore.whole && !tap.mat.whole, "a journalled change is a list");
+        assert!(!tap.mat.cells.is_empty(), "fixture: the seam digs are material records");
+        let mut r = Mix(seed);
+        for i in 0..40 {
+            let per_post = if i % 4 == 3 { 10 } else { 1 };
+            for _ in 0..per_post {
+                event(&mut w, &mut r);
+            }
+            tap.post(&w, &format!("{topology:?} post {i} ({per_post} events)"));
+        }
+        // Nothing moved: nothing is sent.
+        tap.post(&w, "still");
+        assert!(tap.delta.is_empty() && tap.mat.is_empty(), "an unmoved world sends nothing");
+    }
+}
+
+/// **A sparse pour in a wet world compares only its bricks**, a dense shower the wet set,
+/// and both give the same copy.
+#[test]
+fn sparse_and_dense_journals_both_reach_the_copy() {
+    let c = config(Topology::Ring, 0.0);
+    let mut w = bed(&c);
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            for y in 11..14 {
+                pour(&mut w, i64::from(x), y, z, 0.4);
+            }
+        }
+    }
+    let mut tap = Tap::new();
+    tap.post(&w, "wet");
+    let key = w.free_water_key();
+    pour(&mut w, 4, 12, 3, 0.3);
+    let ch = w.free_water_changes_since(key).unwrap();
+    assert!(!ch.is_dense() && ch.len() == 1, "fixture: one brick");
+    tap.post(&w, "sparse");
+    assert!(!tap.delta.water.whole && tap.delta.water.cells.len() <= 1, "a one-cell pour sends at most its cell");
+    for z in 0..c.depth {
+        for x in 0..c.width {
+            pour(&mut w, i64::from(x), 12, z, 0.1);
+        }
+    }
+    tap.post(&w, "dense shower");
+    assert!(!tap.delta.water.whole, "a dense journal is still a diff");
+}
+
+/// **An expired journal sends its channel whole**, as do another world and a reset; the
+/// copy still equals the live world.
+#[test]
+fn expired_journals_another_world_and_a_reset_send_whole_channels() {
+    let c = config(Topology::Ring, 0.0);
+    let mut w = bed(&c);
+    soak(&mut w, 3, 3);
+    let mut tap = Tap::new();
+    tap.post(&w, "first");
+    let (free, soil) = (w.free_water_key(), w.soil_water_key());
+    for i in 0..cubarium_voxel::water_journal::JOURNAL_VERSIONS as i64 + 3 {
+        pour(&mut w, i % 24, 15, 7, 0.01);
+        let _ = w.free_water_key();
+        soak(&mut w, 3, 3);
+        w.apply(Command::WithdrawPore { x: 3, y: 9, z: 3, volume_m3: 1e-7 });
+        let _ = w.soil_water_key();
+    }
+    assert!(w.free_water_changes_since(free).is_none(), "fixture: the free journal's history expired");
+    assert!(w.soil_water_changes_since(soil).is_none(), "fixture: the soil journal's history expired");
+    tap.post(&w, "expired");
+    assert!(tap.delta.water.whole && tap.delta.pore.whole, "an expired journal sends whole");
+    assert!(!tap.mat.whole, "the edit log still reaches back");
+
+    tap.post(&w, "after expiry");
+    assert!(tap.delta.is_empty(), "the whole send took the new keys");
+
+    let mut other = World::load(&w.save()).unwrap();
+    water::begin(&mut other);
+    pour(&mut other, 9, 12, 9, 0.5);
+    tap.post(&other, "a loaded world");
+    assert!(tap.delta.water.whole && tap.delta.pore.whole && tap.mat.whole, "another world sends whole");
+
+    tap.feed.reset();
+    tap.mats.reset();
+    tap.post(&other, "reset");
+    assert!(tap.delta.water.whole && tap.delta.pore.whole && tap.mat.whole, "a reset sends whole");
+}
+
+/// **A dig and its refill between posts send no material record**; a dig that stays sends
+/// one, as the sim's code.
+#[test]
+fn material_records_name_only_cells_whose_material_moved() {
+    let c = config(Topology::Torus, 0.0);
+    let mut w = bed(&c);
+    let mut tap = Tap::new();
+    tap.post(&w, "first");
+    put(&mut w, 5, 9, 5, Material::Air);
+    put(&mut w, 5, 9, 5, Material::Soil);
+    put(&mut w, 23, 4, 15, Material::Air);
+    tap.post(&w, "dig, refill, dig");
+    let t = ((15 * 20 + 4) * 24 + 23) as u32;
+    assert_eq!((tap.mat.cells.as_slice(), tap.mat.vals.as_slice()), (&[t][..], &[Material::Air as u8][..]));
+}
