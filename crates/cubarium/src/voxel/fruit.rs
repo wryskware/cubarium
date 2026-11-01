@@ -66,7 +66,7 @@ pub fn draws(species: Species) -> bool {
 /// whether a fruit hangs, its size (the cube root of `fill`, so its volume follows the fruit
 /// hanging), how far the crown has given way (`fold`), whether it is ripe, and the plant's
 /// scale (its crown radius over the adult's, at least [`SMALLEST`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FruitDraw {
     fruit: bool,
     size: u8,

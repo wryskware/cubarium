@@ -205,6 +205,33 @@ impl MeshPrep {
         MeshPrep { solid: Solid::from_cells(dims, cells).with_wrap_z(wrap_z) }
     }
 
+    /// RENDER-FEED: classes given directly (texture order, one a cell: the encoder's, from
+    /// material and marks), not classed from texels.
+    pub fn from_classes(dims: [u32; 3], wrap_z: bool, classes: Vec<u8>) -> MeshPrep {
+        let mut solid = Solid::new(dims).with_wrap_z(wrap_z);
+        solid.set_all(classes);
+        MeshPrep { solid }
+    }
+
+    /// RENDER-FEED: every class given afresh, and the chunks whose meshes that changes
+    /// meshed (as [`Self::reload_all`]).
+    pub fn set_all_classes(&mut self, classes: Vec<u8>) -> Vec<([u32; 3], ChunkMesh)> {
+        let chunks = self.solid.set_all(classes);
+        self.mesh_chunks(&chunks)
+    }
+
+    /// RENDER-FEED: the classes of `cells` (texture-order indices) set to `class` of each,
+    /// and the chunks whose meshes that changes meshed (as [`Self::update`]).
+    pub fn update_cells(&mut self, cells: &[u32], class: impl Fn(u32) -> u8) -> Vec<([u32; 3], ChunkMesh)> {
+        let chunks = self.solid.set_cells(cells, class);
+        self.mesh_chunks(&chunks)
+    }
+
+    /// The classes held.
+    pub fn solid(&self) -> &Solid {
+        &self.solid
+    }
+
     /// The world's size.
     pub fn dims(&self) -> [u32; 3] {
         self.solid.dims()

@@ -453,7 +453,9 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     s.inc = Some(inc);
     lap!("stand same");
 
-    stands(s, view, flora, lib, touch.as_ref());
+    if !s.marks_only {
+        stands(s, view, flora, lib, touch.as_ref());
+    }
     lap!("stand keys");
     marks(s, view, flora, touch.as_ref());
     lap!("marks");

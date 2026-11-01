@@ -61,6 +61,8 @@
 
 use std::sync::Arc;
 
+use super::feed::{FieldDelta, FieldFeed, Lane, MaterialFeed};
+
 use cubarium_gpu::voxel::BRICK;
 use cubarium_voxel::weather::WeatherView;
 use cubarium_voxel::{Config, Ledger, Material, VoxelView};
@@ -119,6 +121,11 @@ pub struct PackSnapshot {
     dirty: Option<(u64, Vec<u32>)>,
     /// The world's runtime identity ([`VoxelView::terrain_cache_key`]), if the view had one.
     world_id: Option<u64>,
+    /// RENDER-FEED ([`SnapshotCopier::fill_scene`]): the material records from the terrain
+    /// edit log and the session's water and pore records since the last snapshot the
+    /// encoder took ([`PackSnapshot::take_feed`]).
+    feed_material: Lane,
+    fields: FieldDelta,
 }
 
 struct WorldPart {
@@ -206,6 +213,8 @@ impl Default for PackSnapshot {
             copy_ms: 0.0,
             dirty: None,
             world_id: None,
+            feed_material: Lane::default(),
+            fields: FieldDelta::default(),
         }
     }
 }
@@ -264,6 +273,58 @@ impl PackSnapshot {
     pub fn world_id(&self) -> Option<u64> {
         self.world_id
     }
+
+    /// RENDER-FEED: the material and field records it carries, taken (the snapshot counts
+    /// as taken in: a refill starts its lists afresh).
+    pub fn take_feed(&mut self) -> (Lane, FieldDelta) {
+        self.applied = true;
+        (std::mem::take(&mut self.feed_material), std::mem::take(&mut self.fields))
+    }
+
+    /// RENDER-FEED: the views of its scene parts. The terrain view holds material only (no
+    /// water, no soil): the encoder reads water and pore as records.
+    pub fn scene_views(&self) -> (VoxelView<'_>, FloraView<'_>, FaunaView<'_>) {
+        let w = &self.world;
+        let mut view = VoxelView::of_terrain(&w.config, &w.material, &w.ledger);
+        view.tick = w.tick;
+        view.terrain_version = w.terrain_version;
+        view.aquifer_m3 = w.aquifer_m3;
+        view.atmosphere_m3 = w.atmosphere_m3;
+        view.outlet_open = w.outlet_open;
+        view.outlet = w.outlet;
+        view.spring = w.spring;
+        view.weather = w.weather;
+        (view, self.flora_view(), self.fauna_view())
+    }
+
+    fn flora_view(&self) -> FloraView<'_> {
+        let f = &self.flora;
+        FloraView {
+            config: &f.config,
+            tick: f.tick,
+            stands: &f.stands,
+            ground: &f.ground,
+            ledger: &f.ledger,
+            cover: &f.cover,
+            // No crown cache, no field: as `Mirror::views`.
+            crowns: CrownCache::none(),
+            burrs: &f.burrs,
+            field: cubarium_voxel_flora::GroundCover::none(),
+        }
+    }
+
+    fn fauna_view(&self) -> FaunaView<'_> {
+        let a = &self.fauna;
+        FaunaView {
+            config: &a.config,
+            tick: a.tick,
+            animals: &a.animals,
+            clutches: &a.clutches,
+            larvae: &a.larvae,
+            ledger: &a.ledger,
+            colony_events: &a.colony_events,
+        }
+    }
 }
 
 /// RB-PACK-2: what a copy of the soil buckets is of: the soil journal's key at its fill, and
@@ -319,6 +380,8 @@ pub struct SnapshotCopier {
     soil_key: Option<(u64, u64)>,
     /// RB-PACK-2: how the last fill brought the soil forward ([`SnapshotCopier::soil_into`]).
     soil_how: f64,
+    /// RENDER-FEED: the material records of [`SnapshotCopier::fill_scene`].
+    material_feed: MaterialFeed,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -345,6 +408,7 @@ impl SnapshotCopier {
             wet_len: 0,
             soil_key: None,
             soil_how: 0.0,
+            material_feed: MaterialFeed::new(),
         }
     }
 
@@ -366,6 +430,7 @@ impl SnapshotCopier {
         self.tufts.reset();
         self.free_key = None;
         self.soil_key = None;
+        self.material_feed.reset();
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
@@ -580,6 +645,146 @@ impl SnapshotCopier {
             parts.push(("#copy soil cols", self.soil_how));
         }
 
+        snap.copy_parts = parts;
+        snap.applied = false;
+        snap.copy_ms = at.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// **RENDER-FEED: one post's scene** (the plan's §1.2; stage 1 plan §2.2 item 3 and
+    /// §2.4). The terrain is shared (an `Arc`, patched by its edits, with the dirty bricks as
+    /// [`SnapshotCopier::fill`] gives them); the material records come from the edit log and
+    /// the water and pore records from `feed`, the session's producer; the flora and fauna
+    /// parts are copied. Everything after the terrain runs as parallel tasks on `feed`'s
+    /// pool. No free water, soil or pore copy: the producer's records replace them.
+    ///
+    /// **P-09:** the snapshot lets go of its old terrain before the refresh, so a dig
+    /// patches a buffer no snapshot holds instead of copying the terrain whole.
+    ///
+    /// A snapshot refilled before the encoder took its lists ([`PackSnapshot::take_feed`])
+    /// keeps them, the new records merged in, so nothing is lost.
+    pub fn fill_scene(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+        let at = std::time::Instant::now();
+        let timed = crate::sink::gpu::pack_timer::enabled();
+        let mut parts = std::mem::take(&mut snap.copy_parts);
+        parts.clear();
+        let n = view.material.len();
+        if self.last_tick.is_some_and(|t| view.tick < t) {
+            self.reset();
+        }
+        self.last_tick = Some(view.tick);
+        let world_id = view.terrain_cache_key().map(|k| k.0);
+        let kept = !snap.applied;
+        let mut dirty: Option<Vec<u32>> = Some(Vec::new());
+        let was = self.terrain.map(|t| t.0);
+        if self.terrain != Some((view.terrain_version, n)) || self.world_id != world_id {
+            let t = std::time::Instant::now();
+            // P-09: this snapshot's hold on its old buffer would force a whole copy.
+            snap.world.material = Arc::new(Vec::new());
+            dirty = self.refresh_terrain(view, world_id);
+            self.terrain = Some((view.terrain_version, n));
+            self.world_id = world_id;
+            self.terrain_local = dirty.is_some();
+            self.terrain_ms = t.elapsed().as_secs_f64() * 1e3;
+        }
+        snap.dirty = match (dirty, was) {
+            (Some(mut bricks), Some(from)) => {
+                let from = match snap.dirty.take() {
+                    Some((old_from, old)) if kept && snap.world_id == world_id => {
+                        bricks.extend(old);
+                        old_from
+                    }
+                    _ if kept => u64::MAX,
+                    _ => from,
+                };
+                bricks.sort_unstable();
+                bricks.dedup();
+                (from != u64::MAX && bricks.len() <= DIRTY_BRICKS_MAX).then_some((from, bricks))
+            }
+            _ => None,
+        };
+        snap.world_id = world_id;
+        let w = &mut snap.world;
+        w.config.clone_from(view.config);
+        w.material = self.material.clone();
+        w.tick = view.tick;
+        w.terrain_version = view.terrain_version;
+        w.ledger.clone_from(view.ledger);
+        w.aquifer_m3 = view.aquifer_m3;
+        w.atmosphere_m3 = view.atmosphere_m3;
+        w.outlet_open = view.outlet_open;
+        w.outlet = view.outlet;
+        w.spring = view.spring;
+        w.weather = view.weather;
+        let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
+
+        let SnapshotCopier { tufts, material_feed, .. } = self;
+        let PackSnapshot { flora: f, fauna: a, fields, feed_material, .. } = snap;
+        let pool = feed.pool().clone();
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms) = (0.0, 0.0, 0.0, 0.0);
+        pool.install(|| {
+            rayon::scope(|s| {
+                s.spawn(|_| {
+                    let t = std::time::Instant::now();
+                    if kept {
+                        let (mut m, mut d) = (Lane::default(), FieldDelta::default());
+                        material_feed.fill(view, &mut m);
+                        feed.fill(view, &mut d);
+                        feed_material.merge(m);
+                        fields.merge(d);
+                    } else {
+                        material_feed.fill(view, feed_material);
+                        feed.fill(view, fields);
+                    }
+                    fields_ms = ms(t);
+                });
+                let FloraPart { config, tick, stands, ground, ledger, cover, burrs } = f;
+                s.spawn(|_| {
+                    let t = std::time::Instant::now();
+                    config.clone_from(flora.config);
+                    *tick = flora.tick;
+                    if flora.field.is_empty() {
+                        stands.clear();
+                        stands.extend_from_slice(flora.stands);
+                    } else {
+                        tufts.update(flora, view.config.width, view.config.depth);
+                        crate::voxel::tufts::merge_into(flora.stands, tufts.drawn(), stands);
+                    }
+                    stands_ms = ms(t);
+                });
+                s.spawn(|_| {
+                    let t = std::time::Instant::now();
+                    ground.truncate(flora.ground.len());
+                    let have = ground.len();
+                    for (d, s) in ground.iter_mut().zip(flora.ground) {
+                        copy_ground(d, s);
+                    }
+                    ground.extend_from_slice(&flora.ground[have..]);
+                    ground_ms = ms(t);
+                });
+                s.spawn(|_| {
+                    let t = std::time::Instant::now();
+                    ledger.clone_from(flora.ledger);
+                    cover.clone_from(flora.cover);
+                    burrs.clear();
+                    burrs.extend_from_slice(flora.burrs);
+                    a.config.clone_from(fauna.config);
+                    a.tick = fauna.tick;
+                    a.animals.clear();
+                    a.animals.extend_from_slice(fauna.animals);
+                    a.clutches.clear();
+                    a.clutches.extend_from_slice(fauna.clutches);
+                    a.ledger = *fauna.ledger;
+                    a.larvae.clone_from(fauna.larvae);
+                    a.colony_events.clear();
+                    a.colony_events.extend_from_slice(fauna.colony_events);
+                    rest_ms = ms(t);
+                });
+            });
+        });
+        if timed {
+            parts.extend([("copy terrain", terrain_ms), ("feed fields", fields_ms), ("copy stands", stands_ms), ("copy ground", ground_ms), ("copy cover+animals", rest_ms)]);
+        }
         snap.copy_parts = parts;
         snap.applied = false;
         snap.copy_ms = at.elapsed().as_secs_f64() * 1e3;

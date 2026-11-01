@@ -527,6 +527,10 @@ pub(super) struct Prepared {
     set_weather: Option<cubarium_gpu::weather::Weather>,
     pub(super) core_terrain: CoreTerrain,
     pub(super) feed: Feed,
+    /// RENDER-FEED (the plan's §5.4, its `feed: FeedLists`; named `lists` beside the
+    /// existing [`Feed`]): the encoder's lists since `base`, merged by key when a newer
+    /// packet absorbs this one ([`super::encode::Encoded::absorb`]).
+    pub(super) lists: Option<Box<super::encode::Encoded>>,
     /// The pack's CPU milliseconds.
     pub(super) pack_ms: f64,
 }
@@ -617,6 +621,15 @@ impl Prepared {
         let mut terrain = older.core_terrain;
         terrain.merge(std::mem::take(&mut self.core_terrain));
         self.core_terrain = terrain;
+        // RENDER-FEED: the lists merge by key; an older packet's lists stand when this one
+        // has none.
+        self.lists = match (older.lists, self.lists.take()) {
+            (Some(o), Some(mut n)) => {
+                n.absorb(*o);
+                Some(n)
+            }
+            (o, n) => n.or(o),
+        };
         self.pack_ms += older.pack_ms;
     }
 }
@@ -726,6 +739,21 @@ impl Handover {
                 p.voxels.extend_from_slice(master);
                 p.carried = Carried { full: true, bricks: Vec::new() };
                 p.stage.clear();
+            }
+            p.make_stage_copy();
+            self.place(p);
+        }
+    }
+
+    /// RENDER-FEED: [`Self::publish`] of a packet carrying the encoder's lists; once merged,
+    /// a list past `cap` ([`super::encode::LIST_CAP`]) goes whole from `images`, the
+    /// encoder's images at `p`'s version ([`super::encode::Encoded::cap`]).
+    #[cfg_attr(not(test), allow(dead_code, reason = "RF-SWITCH wires the hosted pack to it"))]
+    pub(super) fn publish_feed(&self, p: Box<Prepared>, cap: usize, images: &dyn super::encode::WholeImages) {
+        if let Some(claim) = self.claim(p) {
+            let mut p = claim.merged();
+            if let Some(l) = p.lists.as_mut() {
+                l.cap(cap, images);
             }
             p.make_stage_copy();
             self.place(p);
@@ -1276,6 +1304,7 @@ impl PackSide {
             set_weather,
             core_terrain,
             feed,
+            lists: None,
             pack_ms: started.elapsed().as_secs_f64() * 1e3,
         }))
     }
@@ -1730,6 +1759,7 @@ impl Prepared {
             set_weather: None,
             core_terrain: CoreTerrain::Nothing,
             feed: Packer::new_feed_placeholder(),
+            lists: None,
             pack_ms: 0.0,
         }
     }
