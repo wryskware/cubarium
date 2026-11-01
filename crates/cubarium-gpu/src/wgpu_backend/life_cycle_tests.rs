@@ -801,3 +801,500 @@ fn a_pick_names_the_slot_only_on_a_life_plant_pixel() {
     assert_eq!(plant_pick_slot([0, info(1, None), 0, 0]), None, "terrain");
     assert_eq!(plant_pick_slot([0, info(3, None), 0, 0]), None, "an animal");
 }
+
+
+// Independent RF-LIFE tests: tiny authored shapes, explicit clocks and a seeded stream.
+fn rf_life_random(seed: &mut u64) -> f32 {
+    *seed = seed
+        .wrapping_mul(2862933555777941757)
+        .wrapping_add(3037000493);
+    ((*seed >> 40) as f32 + 0.5) / (1u32 << 24) as f32
+}
+
+fn rf_life_fixture() -> (ShapeLib, u32, u32) {
+    let mut lib = ShapeLib::new(keys());
+    let trunk = ShapeCell {
+        offset: [0, 0, 0],
+        tag: 0,
+        material: 1,
+        rank: 0,
+    };
+    let crown = ShapeCell {
+        offset: [0, 2, 0],
+        tag: 0x10,
+        material: 2,
+        rank: 0,
+    };
+    let a = lib
+        .push(
+            &[
+                trunk,
+                crown,
+                ShapeCell {
+                    offset: [1, 2, 0],
+                    tag: 0x10,
+                    material: 2,
+                    rank: 0,
+                },
+            ],
+            2,
+            None,
+        )
+        .unwrap();
+    let b = lib
+        .push(
+            &[
+                trunk,
+                crown,
+                ShapeCell {
+                    offset: [-1, 2, 0],
+                    tag: 0x10,
+                    material: 2,
+                    rank: 0,
+                },
+            ],
+            2,
+            None,
+        )
+        .unwrap();
+    (lib, a, b)
+}
+
+fn rf_life_style(wilt: u32) -> VoxelStyle {
+    let v = wilt as f32;
+    VoxelStyle {
+        wood: [0.1 + 0.17 * v, 0.8 - 0.13 * v, 0.05 + 0.11 * v, 0.0],
+        crown: [0.2 + 0.1 * v, 0.7 - 0.12 * v, 0.1 + 0.09 * v, 0.0],
+        heart: [0.05 + 0.2 * v, 0.6 - 0.1 * v, 0.3 + 0.05 * v, 0.0],
+        emit: [0.03 * v, 0.02 * v, 0.01 * v, 0.0],
+    }
+}
+
+fn rf_life_paint(f: &mut LifeFeed) {
+    let k = keys();
+    let mut rows = Vec::new();
+    // ModelKey's documented radices; species 4 is the authored record's species.
+    for class in 0..5 {
+        for material in 1..=2 {
+            for band in 0..k.bands {
+                for wilt in 0..k.wilt_levels {
+                    let key = (((4 * 5 + class) * k.materials + material) * k.bands + band)
+                        * k.wilt_levels
+                        + wilt;
+                    rows.push(((key * 4 + 1) * 3 * 2, rf_life_style(wilt)));
+                }
+            }
+        }
+    }
+    f.colour_rows(&rows);
+}
+
+#[test]
+fn rf_life_nested_colour_retargets() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing nested colour reference");
+    let (mut lib, _, _) = rf_life_fixture();
+    let a = lib
+        .push(
+            &[
+                ShapeCell {
+                    offset: [0, 1, 0],
+                    tag: 0x10,
+                    material: 2,
+                    rank: 0,
+                },
+                ShapeCell {
+                    offset: [1, 2, 0],
+                    tag: 0x10,
+                    material: 2,
+                    rank: 0,
+                },
+                ShapeCell {
+                    offset: [0, 2, 1],
+                    tag: 0x10,
+                    material: 2,
+                    rank: 0,
+                },
+            ],
+            2,
+            None,
+        )
+        .unwrap();
+    let t = LifeTiming {
+        fade_s: 3.0,
+        grow_s: 0.6,
+        jitter: 0.0,
+        colour_fade_s: 2.0,
+    };
+    let mut f = feed(&gpu, &lib, t);
+    rf_life_paint(&mut f);
+    let mut current = record(a, [1.0, 1.0], 0);
+    f.upsert(&[current]);
+    expand(&gpu, &mut f);
+    let mut start = rgb(&rf_life_style(0));
+    let mut target = start;
+    let mut t0 = 10.0;
+    let mut seed = 0x18fc_d743_2b90_6165;
+    for step in 0..14 {
+        let share = 0.1 + 0.8 * rf_life_random(&mut seed);
+        let now = t0 + t.colour_fade_s * share;
+        let expected =
+            std::array::from_fn::<_, 12, _>(|c| start[c] + (target[c] - start[c]) * share);
+        let before = f.resolve_colours(&gpu, now).unwrap();
+        assert_eq!(before.len(), 3);
+        for row in &before {
+            for c in 0..12 {
+                assert!(
+                    (rgb(row)[c] - expected[c]).abs() < 2e-5,
+                    "linear CPU fade at step {step}, channel {c}: actual {:?}, expected {expected:?}",
+                    rgb(row)
+                );
+            }
+        }
+        let wilt = ((current.look & 15) + 1 + (rf_life_random(&mut seed) * 3.0) as u32) % 5;
+        let next = record(a, [1.0, 1.0], wilt as u8);
+        f.upsert(&[changing(&current, &next, now)]);
+        expand(&gpu, &mut f);
+        let after = f.resolve_colours(&gpu, now).unwrap();
+        for (old, new) in before.iter().zip(&after) {
+            for c in 0..12 {
+                assert!(
+                    (rgb(old)[c] - rgb(new)[c]).abs() < 2e-5,
+                    "colour/emit pop at step {step}, channel {c}"
+                );
+            }
+        }
+        start = expected;
+        target = rgb(&rf_life_style(wilt));
+        t0 = now;
+        current = next;
+    }
+    for row in f
+        .resolve_colours(&gpu, t0 + t.colour_fade_s + 0.25)
+        .unwrap()
+    {
+        assert_eq!(rgb(&row), target, "ends exactly on the latest authored row");
+    }
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn rf_life_random_fill_reversals_keep_size_and_emit_entries() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing size reversals and emitter lookup");
+    let (lib, a, _b) = rf_life_fixture();
+    let t = LifeTiming {
+        fade_s: 0.75,
+        grow_s: 0.75,
+        jitter: 0.0,
+        colour_fade_s: 1.5,
+    };
+    let mut f = feed(&gpu, &lib, t);
+    let mut current = record(a, [1.0, 1.0], 0);
+    f.upsert(&[current]);
+    let mut out = expand(&gpu, &mut f);
+    let mut seed = 0xb803_d35e_a904_57ab;
+    let mut now = 30.0;
+    let mut previous_full = true;
+    let (mut changes, mut partial, mut arrivals, mut departures) = (0, 0, 0, 0);
+    for step in 0..16 {
+        now += 0.05 + 0.3 * rf_life_random(&mut seed);
+        let before = sizes_at(&out, SLOT, now, t.grow_s);
+        partial += before.values().filter(|&&s| s > 0.0 && s < 1.0).count();
+        // Reversible fill toggles exercise both arrival -> leave and leave -> arrival.
+        // Cells absent again on a retarget have their own ignored test below.
+        let full = !previous_full;
+        let shape = current.shape;
+        let next = record(shape, [if full { 1.0 } else { 0.0 }, 1.0], 0);
+        f.upsert(&[changing(&current, &next, now)]);
+        out = expand(&gpu, &mut f);
+        let after = sizes_at(&out, SLOT, now, t.grow_s);
+        for (&xyz, &size) in &before {
+            assert!(
+                (size - after.get(&xyz).copied().unwrap_or(0.0)).abs() <= 1.0 / 125.0,
+                "size pop at step {step}, {xyz:?}: {size} -> {:?}",
+                after.get(&xyz)
+            );
+        }
+        let mut enc = gpu.encoder("independent emitter reference");
+        let table = f.record_emit_table(&gpu, &mut enc, now).unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let entries = f.read_emit_table(&gpu, table.cap).unwrap();
+        for (&xyz, s) in &cells(&out, SLOT) {
+            if s.time == SETTLED {
+                continue;
+            }
+            changes += 1;
+            if s.leaving {
+                departures += 1;
+            } else {
+                arrivals += 1;
+            }
+            let packed = (xyz.2 * DIMS.1 + xyz.1) * DIMS.0 + xyz.0;
+            let entry = entry(&entries, table.cap, packed)
+                .unwrap_or_else(|| panic!("missing emitter at {xyz:?}"));
+            // emit_table's low seven bits: 0 means full, otherwise 1+round(125*s).
+            let decoded = crate::voxel::plant_size_of(entry[3]);
+            assert!(
+                (decoded - after[&xyz]).abs() <= 1.0 / 125.0,
+                "emitter size at {xyz:?}"
+            );
+        }
+        current = next;
+        previous_full = full;
+    }
+    assert!(
+        changes > 10 && partial > 10 && arrivals > 0 && departures > 0,
+        "non-vacuous partial-size reversals and table lookup"
+    );
+    let end = now + t.window() + 0.01;
+    f.expire(end);
+    out = expand(&gpu, &mut f);
+    let expected = if previous_full { 3 } else { 1 };
+    assert_eq!(out.cells.len(), expected);
+    assert!(
+        sizes_at(&out, SLOT, end, t.grow_s)
+            .values()
+            .all(|&s| s == 1.0)
+    );
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn rf_life_removed_slots_wait_for_fade() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing removal/re-add lifecycle");
+    let (lib, a, _) = rf_life_fixture();
+    let t = LifeTiming {
+        fade_s: 2.0,
+        grow_s: 0.7,
+        jitter: 0.0,
+        colour_fade_s: 3.5,
+    };
+    let mut f = feed(&gpu, &lib, t);
+    let mut seed = 0xa0e6_42f7_5c03_d8a1;
+    for episode in 0..6 {
+        let settled = record(a, [1.0, 1.0], 0);
+        let t0 = 10.0 + episode as f32 * 10.0;
+        f.upsert(&[settled]);
+        expand(&gpu, &mut f);
+        f.leave(&[SLOT], t0);
+        let out = expand(&gpu, &mut f);
+        assert_eq!(out.cells.len(), 3);
+        assert!(
+            cells(&out, SLOT)
+                .values()
+                .all(|s| s.leaving && s.priority == 2 && s.bin_leaving)
+        );
+        let now = t0 + t.window() * rf_life_random(&mut seed);
+        assert!(f.expire(now).is_empty());
+        let leave_at = now + 5.0;
+        f.leave(&[SLOT], leave_at);
+        expand(&gpu, &mut f);
+        assert!(f.expire(leave_at + t.window() - 0.01).is_empty());
+        assert!(
+            f.record(SLOT).alive(),
+            "slot retained through complete window"
+        );
+        assert_eq!(f.expire(leave_at + t.window() + 0.01), [SLOT]);
+        let empty = expand(&gpu, &mut f);
+        assert!(empty.cells.is_empty() && empty.bin_cells.is_empty());
+        assert!(!f.record(SLOT).alive());
+    }
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+#[ignore = "known pop: a leaving cell absent from the next retarget vanishes immediately"]
+fn rf_life_absent_ghost_survives_retarget() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing known absent-ghost regression");
+    let (lib, a, _) = rf_life_fixture();
+    let t = LifeTiming {
+        fade_s: 2.0,
+        grow_s: 1.0,
+        jitter: 0.0,
+        colour_fade_s: 2.0,
+    };
+    let mut f = feed(&gpu, &lib, t);
+    let full = record(a, [1.0, 1.0], 0);
+    let bare = record(a, [0.0, 1.0], 0);
+    f.upsert(&[full]);
+    expand(&gpu, &mut f);
+    f.upsert(&[changing(&full, &bare, 10.0)]);
+    let before = expand(&gpu, &mut f);
+    let shown = sizes_at(&before, SLOT, 11.4, t.grow_s);
+    let recoloured = record(a, [0.0, 1.0], 3);
+    f.upsert(&[changing(&bare, &recoloured, 11.4)]);
+    let after = expand(&gpu, &mut f);
+    let now = sizes_at(&after, SLOT, 11.4, t.grow_s);
+    assert!(shown.values().any(|&s| s > 0.0 && s < 1.0));
+    for (xyz, size) in shown {
+        assert!(
+            (size - now.get(&xyz).copied().unwrap_or(0.0)).abs() <= 1.0 / 125.0,
+            "still-visible leaving cell {xyz:?} popped from {size} to {:?}",
+            now.get(&xyz)
+        );
+    }
+}
+
+#[test]
+fn rf_life_canopy_dirty_is_changed_columns() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing exact canopy dirty-brick reference");
+    let (lib, a, _) = rf_life_fixture();
+    let mut f = feed(&gpu, &lib, timing());
+    let mut r = record(a, [1.0, 1.0], 0);
+    r.site = 0;
+    r.discs[0] = pack_disc(12, 512, 2, 4);
+    let (bw, bh, bd) = (DIMS.0.div_ceil(8), DIMS.1.div_ceil(8), DIMS.2.div_ceil(8));
+    let words = (bw * bh * bd).div_ceil(32);
+    let dirty = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("independent canopy dirty"),
+        size: u64::from(words) * 4,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut expected_old = BTreeSet::new();
+    for (step, (x, z)) in [(0u32, 0u32), (17, 19), (17, 19)].into_iter().enumerate() {
+        r.site = x | z << 16;
+        f.upsert(&[r]);
+        let mut enc = gpu.encoder("independent canopy dirty");
+        f.record_expand(&gpu, &mut enc, None).unwrap();
+        enc.clear_buffer(&dirty, 0, None);
+        f.record_canopy(&gpu, &mut enc, 0.0, Some(&dirty)).unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let mut columns = BTreeSet::new();
+        for dx in -2i32..=2 {
+            for dz in -2i32..=2 {
+                if dx * dx + dz * dz <= 4 {
+                    columns.insert((
+                        (x as i32 + dx).rem_euclid(DIMS.0 as i32) as u32,
+                        (z as i32 + dz).rem_euclid(DIMS.2 as i32) as u32,
+                    ));
+                }
+            }
+        }
+        let moved: BTreeSet<_> = expected_old
+            .symmetric_difference(&columns)
+            .copied()
+            .collect();
+        let mut expected = vec![0u32; words as usize];
+        for (cx, cz) in moved {
+            for by in 0..bh {
+                let b = cx / 8 + bw * (by + bh * (cz / 8));
+                expected[b as usize / 32] |= 1 << (b % 32);
+            }
+        }
+        assert_eq!(
+            read_words(&gpu, &dirty, u64::from(words) * 4).unwrap(),
+            expected,
+            "only changed canopy columns, step {step}"
+        );
+        expected_old = columns;
+    }
+    assert!(gpu.take_errors().is_empty());
+}
+
+// Newly exposed defect: whole-stand leave/re-add takes the settled full size, unlike a
+// per-cell fill reversal. Keep this test active so the independent pass reports it.
+#[test]
+fn rf_life_removed_readd_keeps_size() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing whole-stand re-add continuity");
+    let (lib, a, _) = rf_life_fixture();
+    let t = LifeTiming {
+        fade_s: 2.0,
+        grow_s: 0.7,
+        jitter: 0.0,
+        colour_fade_s: 3.5,
+    };
+    let mut f = feed(&gpu, &lib, t);
+    let full = record(a, [1.0, 1.0], 0);
+    f.upsert(&[full]);
+    expand(&gpu, &mut f);
+    f.leave(&[SLOT], 10.0);
+    let old = expand(&gpu, &mut f);
+    let clock = 10.0 + (t.fade_s - t.grow_s) + t.grow_s * 0.5;
+    let before = sizes_at(&old, SLOT, clock, t.grow_s);
+    assert!(
+        before.values().all(|&s| s > 0.4 && s < 0.6),
+        "all cells visibly half shrunk"
+    );
+    assert!(f.expire(clock).is_empty());
+    f.upsert(&[changing(&full, &full, clock)]);
+    let new = expand(&gpu, &mut f);
+    let after = sizes_at(&new, SLOT, clock, t.grow_s);
+    for (xyz, size) in before {
+        assert!(
+            (size - after.get(&xyz).copied().unwrap_or(0.0)).abs() <= 1.0 / 125.0,
+            "whole-stand re-add popped {xyz:?} from {size} to {:?}",
+            after.get(&xyz)
+        );
+    }
+}
+
+#[test]
+fn rf_life_shape_reversals_preserve_visible_cells() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing nested shape reversals");
+    let (lib, a, b) = rf_life_fixture();
+    let t = LifeTiming {
+        fade_s: 0.9,
+        grow_s: 0.9,
+        jitter: 0.0,
+        colour_fade_s: 1.2,
+    };
+    let mut f = feed(&gpu, &lib, t);
+    let mut current = record(a, [1.0, 1.0], 0);
+    f.upsert(&[current]);
+    let mut out = expand(&gpu, &mut f);
+    let mut clock = 70.0;
+    let mut seed = 0x93e5_40b8_a967_0c21;
+    let mut checked_partial = 0;
+    for _ in 0..12 {
+        clock += 0.1 + 0.3 * rf_life_random(&mut seed);
+        let before = sizes_at(&out, SLOT, clock, t.grow_s);
+        checked_partial += before.values().filter(|&&s| s > 0.0 && s < 1.0).count();
+        let next = record(if current.shape == a { b } else { a }, [1.0, 1.0], 0);
+        f.upsert(&[changing(&current, &next, clock)]);
+        out = expand(&gpu, &mut f);
+        let after = sizes_at(&out, SLOT, clock, t.grow_s);
+        for (&xyz, &size) in &before {
+            assert!(
+                (size - after.get(&xyz).copied().unwrap_or(0.0)).abs() <= 1.0 / 125.0,
+                "shape reversal popped {xyz:?}: {size} -> {:?}",
+                after.get(&xyz)
+            );
+        }
+        for (&xyz, &size) in &after {
+            if !before.contains_key(&xyz) {
+                assert!(size <= 1.0 / 125.0, "new cell starts from zero");
+            }
+        }
+        current = next;
+    }
+    assert!(
+        checked_partial > 10,
+        "nested shape fades were visibly running"
+    );
+    let end = clock + t.window() + 0.01;
+    assert!(f.expire(end).is_empty(), "live slot retained");
+    out = expand(&gpu, &mut f);
+    // Twelve A/B reversals end on A: the anchor, crown above it and crown one cell
+    // along negative world x (the record has quarter turn two).
+    let expected = BTreeSet::from([
+        (ANCHOR.0, ANCHOR.1, ANCHOR.2),
+        (ANCHOR.0, ANCHOR.1 + 2, ANCHOR.2),
+        (ANCHOR.0 - 1, ANCHOR.1 + 2, ANCHOR.2),
+    ]);
+    assert_eq!(set(&cells(&out, SLOT)), expected);
+    assert!(
+        sizes_at(&out, SLOT, end, t.grow_s)
+            .values()
+            .all(|&s| s == 1.0)
+    );
+    assert!(gpu.take_errors().is_empty());
+}

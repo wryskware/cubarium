@@ -457,3 +457,194 @@ fn life_timestamps() {
         println!("life-bench: {k}: {:.3} ms (median of {})", median(v.clone()), v.len());
     }
 }
+
+
+// Independent plant-pass checks use geometric ownership and paired frames, without a
+// golden screenshot or an expectation copied from the current renderer's colours.
+fn rf_life_test_draw(
+    rig: &Rig,
+    at: (u32, u32, u32),
+    slot: u32,
+) -> (LifeFeed, crate::wgpu_backend::life_feed::LifeDraw) {
+    let mut lib = ShapeLib::new(KeyLayout {
+        materials: 8,
+        bands: 4,
+        wilt_levels: 5,
+        warm: 7,
+        lip_material: 6,
+    });
+    let shape = lib
+        .push(
+            &[ShapeCell {
+                offset: [0, 0, 0],
+                tag: 0x10,
+                material: 2,
+                rank: 0,
+            }],
+            0,
+            None,
+        )
+        .unwrap();
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.upsert(&[instance(slot, shape, at)]);
+    let mut enc = rig.gpu.encoder("independent plant render setup");
+    feed.record_expand(&rig.gpu, &mut enc, None).unwrap();
+    rig.gpu.queue.submit([enc.finish()]);
+    let out = feed.read(&rig.gpu).unwrap();
+    assert_eq!(out.cells.len(), 1);
+    feed.colour_rows(&[(
+        out.keys[0],
+        VoxelStyle::new([0.2, 0.7, 0.15], [0.2, 0.7, 0.15], [0.2, 0.7, 0.15]),
+    )]);
+    let mut enc = rig.gpu.encoder("independent plant render setup");
+    feed.record_expand(&rig.gpu, &mut enc, None).unwrap();
+    let draw = feed
+        .record_draw(
+            &rig.gpu,
+            &mut enc,
+            30.0,
+            &LifeWind {
+                breeze: crate::plants::Breeze {
+                    period_s: 0.0,
+                    ..Default::default()
+                },
+                seconds: 0.0,
+                rain: [0.0; 3],
+            },
+            &[1.0],
+        )
+        .unwrap();
+    rig.gpu.queue.submit([enc.finish()]);
+    (feed, draw)
+}
+
+#[test]
+fn rf_life_wet_pick_names_its_stand() {
+    let p = VoxelParams {
+        s: 8,
+        plants: Some(PlantMotion {
+            feed_life: true,
+            supersample: 2,
+            ..Default::default()
+        }),
+        ..params()
+    };
+    let Some(mut rig) = rig_with_params(p) else {
+        return;
+    };
+    println!("rf_life: GPU executing wet plant pass and pick reference");
+    let at = (20, 3, 12);
+    let mut scene = Scene::empty().floor();
+    scene.cells[idx(at.0, at.1, at.2)] = VoxelTexel::pack(0, 2, 1.0, false, 0.0, 1);
+    rig.load(&scene);
+    let mut core = rig.core();
+    assert!(core.feeds_life());
+    let (_feed, draw) = rf_life_test_draw(&rig, at, 37);
+    core.set_life_draw(Some(draw));
+    let view = CoreCamera::orthographic([20.5, 3.5, 12.5], 0.0, 90.0, 10.0).view(PIC);
+    // With life off FEED_LIFE's walk must pass this wet plant cell. This distinguishes
+    // drawing the instance from merely seeing the old volume's wet plant texel.
+    let hidden = rig.shot(
+        &mut core,
+        &view,
+        CoreLook {
+            life: false,
+            water: false,
+            ..plain()
+        },
+    );
+    let drawn = rig.shot(
+        &mut core,
+        &view,
+        CoreLook {
+            life: true,
+            water: false,
+            ..plain()
+        },
+    );
+    let mut found = 0;
+    for (i, surface) in drawn.surface.iter().copied().enumerate() {
+        if kind(surface) != 2 {
+            continue;
+        }
+        found += 1;
+        assert_eq!(plant_pick_slot(surface), Some(37), "wet pixel {i}");
+        assert_eq!(
+            (
+                surface[0] & 4095,
+                (surface[0] >> 12) & 511,
+                surface[0] >> 21
+            ),
+            at
+        );
+        assert_ne!(
+            plant_pick_slot(hidden.surface[i]),
+            Some(37),
+            "wet plant pick came from the pass"
+        );
+    }
+    assert!(found >= 4, "wet plant pass covers pixels: {found}");
+    rig.no_errors();
+}
+
+#[test]
+fn rf_life_disabled_feed_preserves_stamped_pass() {
+    let p = VoxelParams {
+        s: 8,
+        plants: Some(PlantMotion {
+            feed_life: false,
+            supersample: 2,
+            ..Default::default()
+        }),
+        ..params()
+    };
+    let Some(mut rig) = rig_with_params(p) else {
+        return;
+    };
+    println!("rf_life: GPU executing FEED_LIFE-off isolation");
+    let mut scene = Scene::empty().floor();
+    for x in 16..19 {
+        for z in 10..13 {
+            scene.part(x, 3, z, 2);
+        }
+    }
+    rig.load(&scene);
+    rig.key += 1;
+    assert!(rig.r.stage([rig.key; SLOW_PLANES], |st| {
+        let list = st.plants.expect("legacy plant list");
+        list.cells = (16..19)
+            .flat_map(|x| {
+                (10..13).map(move |z| {
+                    crate::plants::pack_cell([x, 3, z], 0, 0.0, false, crate::plants::SETTLED, 0)
+                })
+            })
+            .collect();
+        list.plants = vec![crate::plants::PlantRec::default()];
+    }));
+    rig.target.draw(&rig.gpu, &mut rig.r, ()).unwrap();
+    let mut core = rig.core();
+    assert!(!core.feeds_life());
+    let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 20.0).view(PIC);
+    let look = CoreLook {
+        life: true,
+        water: false,
+        ..plain()
+    };
+    let before = rig.shot(&mut core, &view, look);
+    assert!(
+        before.surface.iter().any(|&s| kind(s) == 2),
+        "stamped baseline shows plants"
+    );
+    // Deliberately contradictory input elsewhere must be completely inert when the
+    // specialization is off, including the surface/pick words.
+    let (_feed, draw) = rf_life_test_draw(&rig, (25, 3, 15), 73);
+    core.set_life_draw(Some(draw));
+    let after = rig.shot(&mut core, &view, look);
+    assert_eq!(before.surface, after.surface);
+    assert_eq!(before.rgba, after.rgba);
+    core.set_life_draw(None);
+    let cleared = rig.shot(&mut core, &view, look);
+    assert_eq!(before.surface, cleared.surface);
+    assert_eq!(before.rgba, cleared.rgba);
+    rig.no_errors();
+}
