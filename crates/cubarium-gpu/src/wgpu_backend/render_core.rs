@@ -378,6 +378,13 @@ pub struct CoreTimes {
     /// The plant pass (RC-LIFE): visibility and shade; FAR-512: its visibility alone.
     pub plants: f64,
     pub plant_vis: f64,
+    /// RF-PLANT-COST: of `plants`, the GPU cull (inside `plant_vis`), the shade's plan and
+    /// arguments, its job pass (each texel lit: the sun, AO and sky) and the full-screen
+    /// shade (0 where a part did not run).
+    pub plant_cull: f64,
+    pub plant_plan: f64,
+    pub plant_jobs: f64,
+    pub plant_shade: f64,
     /// FAR-512: on [`Primary::Mesh`], the extra pass alone (`primary - raster - shade` is it
     /// and the motion pass).
     pub extra: f64,
@@ -425,6 +432,10 @@ impl CoreTimes {
             refine: ms(2, 3),
             plants: ms(3, 4),
             plant_vis: ms(3, 14),
+            plant_cull: ms(3, 20),
+            plant_plan: ms(14, 21),
+            plant_jobs: ms(21, 22),
+            plant_shade: ms(22, 4),
             extra: if mesh { ms(12, 15) } else { 0.0 },
             extra_plan: if mesh { ms(12, 16) } else { 0.0 },
             extra_jobs: if mesh { ms(16, 17) } else { 0.0 },
@@ -500,7 +511,7 @@ pub struct WorkCounts {
 }
 
 /// The timestamps [`RenderCore::record`] writes.
-pub const STAMPS: u32 = 20;
+pub const STAMPS: u32 = 23;
 
 /// The core's outputs for the passes that attach next (`shaders/rcore.wgsl` documents each
 /// texel). All are the picture's size, one texel a pixel, from the centre ray, but
@@ -2194,6 +2205,17 @@ impl RenderCore {
         self.life.cull_life = on;
     }
 
+    /// RF-PLANT-COST: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
+    /// sample, up to 4); `Some(1)` is the room before RF-PLANT-COST, for the bench's
+    /// before-and-after. The targets are made again.
+    #[cfg(test)]
+    pub(crate) fn set_plant_job_room(&mut self, room: Option<u64>) {
+        if self.life.job_room != room {
+            self.life.job_room = room;
+            self.life.release_targets();
+        }
+    }
+
     /// Whether the plant pass draws the GPU expansion (`FEED_LIFE`).
     pub fn feeds_life(&self) -> bool {
         self.life.feeds_life()
@@ -2627,9 +2649,12 @@ impl RenderCore {
                 let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
                 self.life.fine = Some(f.prepare(gpu, renderer, view, size, life_tips)?);
             }
-            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14][i as usize]));
+            self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
         } else {
+            stamp(encoder, 20);
             stamp(encoder, 14);
+            stamp(encoder, 21);
+            stamp(encoder, 22);
             stamp(encoder, 4);
             stamp(encoder, 5);
         }

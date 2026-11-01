@@ -87,8 +87,9 @@ fn plant_dispatch_visits_every_stored_job_once_across_rows_and_capacity() {
             mapped_at_creation: false,
         })
     };
+    // RF-PLANT-COST: a job is 16 bytes (`PlantJob { a: vec4<u32> }`).
     let jobs = buffer(
-        16 + 32 * u64::from(capacity),
+        16 + 16 * u64::from(capacity),
         U::STORAGE | U::COPY_SRC | U::COPY_DST,
     );
     let args = buffer(16, U::INDIRECT | U::COPY_DST);
@@ -151,4 +152,93 @@ fn plant_dispatch_visits_every_stored_job_once_across_rows_and_capacity() {
             }
         });
     }
+}
+
+/// RF-PLANT-COST: a job carries the light a texel sends the bloom in one shared-exponent word
+/// (`plantPackLight`, `plantUnpackLight`). Each channel comes back within one shared step
+/// (the largest channel's power of two over 2^8; one, not a half, as a largest channel that
+/// rounds up to 512 moves the exponent up one and the step with it); nothing is
+/// negative; zero is zero; a power of two and its halves are exact; past the largest (65408)
+/// it clamps there.
+#[test]
+fn the_bloom_light_survives_its_job_word_within_its_shared_step() {
+    let Ok(gpu) = Gpu::open() else { return };
+    let source = include_str!("../../../../shaders/rcore_plant.wgsl");
+    let start = source.find("fn plantPackLight(").expect("plantPackLight");
+    let unpack = source.find("fn plantUnpackLight(").expect("plantUnpackLight");
+    let end = unpack + source[unpack..].find("\n}\n").expect("its end") + 3;
+    let source = format!(
+        "{}\n{}",
+        &source[start..end],
+        r#"
+        @group(0) @binding(0) var<storage, read_write> io: array<vec4<f32>>;
+        @compute @workgroup_size(64)
+        fn roundTrip(@builtin(global_invocation_id) gid: vec3<u32>) {
+            if (gid.x >= arrayLength(&io)) { return; }
+            io[gid.x] = vec4(plantUnpackLight(plantPackLight(io[gid.x].xyz)), 0.0);
+        }
+        "#
+    );
+    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("plant light round trip"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("plant light round trip"),
+        layout: None,
+        module: &module,
+        entry_point: Some("roundTrip"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let cases: Vec<[f32; 4]> = vec![
+        [0.0, 0.0, 0.0, 0.0],
+        [0.125, 0.25, 0.5, 0.0],
+        [1.0, 0.5, 0.25, 0.0],
+        [0.8, 0.5, 0.2, 0.0],
+        [3.7, 0.01, 0.0, 0.0],
+        [0.002, 0.0031, 0.0007, 0.0],
+        [12.5, 40.0, 7.25, 0.0],
+        [0.999, 0.999, 0.999, 0.0],
+        [-1.0, 0.3, 0.2, 0.0],
+        [1.0e6, 2.0, 0.0, 0.0],
+    ];
+    use wgpu::BufferUsages as U;
+    let bytes = (cases.len() * 16) as u64;
+    let io = gpu.buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: U::STORAGE | U::COPY_DST | U::COPY_SRC, mapped_at_creation: false });
+    let read = gpu.buffer(&wgpu::BufferDescriptor { label: None, size: bytes, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false });
+    gpu.queue.write_buffer(&io, 0, bytemuck::cast_slice(&cases));
+    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: io.as_entire_binding() }],
+    });
+    let mut encoder = gpu.encoder("plant light round trip");
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&io, 0, &read, 0, bytes);
+    let out: Vec<[f32; 4]> = map_read(&gpu, encoder, &read, |b| bytemuck::cast_slice(b).to_vec());
+    const MAX: f32 = 65408.0;
+    for (case, got) in cases.iter().zip(&out) {
+        let want = case.map(|c| c.clamp(0.0, MAX));
+        let top = want[0].max(want[1]).max(want[2]);
+        // The shared step: the largest channel's power of two over 2^8 (9-bit mantissas).
+        let step = if top > 0.0 { 2f32.powf(top.log2().floor() - 8.0) } else { 0.0 };
+        for k in 0..3 {
+            assert!(got[k] >= 0.0, "{case:?}: channel {k} came back negative: {got:?}");
+            assert!(
+                (got[k] - want[k]).abs() <= step + 1e-12,
+                "{case:?}: channel {k} came back {} for {} (step {step})",
+                got[k],
+                want[k]
+            );
+        }
+    }
+    assert_eq!(&out[0][..3], &[0.0; 3], "zero light is zero");
+    assert_eq!(&out[1][..3], &[0.125, 0.25, 0.5], "powers of two are exact");
+    assert_eq!(out[9][0], MAX, "light past the word's range clamps to its largest");
 }

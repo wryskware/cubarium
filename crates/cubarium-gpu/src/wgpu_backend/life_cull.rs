@@ -116,6 +116,13 @@ impl LifeCull {
         &self.list
     }
 
+    /// RF-PLANT-COST: the cells the last [`Self::record`] listed over its first `laps` laps
+    /// (read back: waits on the GPU). For benches and tests.
+    pub fn listed(&self, gpu: &Gpu, laps: usize) -> Result<u64> {
+        let words = super::read_words(gpu, &self.args, 16 * laps.min(CULL_LAPS) as u64)?;
+        Ok(words.chunks(4).map(|a| u64::from(a[1])).sum())
+    }
+
     /// **The cull** of `draw`'s cells for a view whose clip transform is `view_proj` (the
     /// plant pass's `life.viewProj`, column-major), on the laps offset by `laps` (world voxels:
     /// `k.z W`, 0, and on a torus `k.w D`), drape cords reaching `reach` voxels. `None` with
