@@ -752,3 +752,6 @@ fn mesh_classes_follow_material_and_marks() {
     assert_eq!(feed_class(Material::Air as u8, mark_word(6 << 2, 0, 0, 0)), GLYPH | STOP);
     assert_eq!(feed_class(Material::Air as u8, mark_word(4 << 2, 0, 0, 0)), GLYPH);
 }
+
+#[path = "encode_independent.rs"]
+mod independent;

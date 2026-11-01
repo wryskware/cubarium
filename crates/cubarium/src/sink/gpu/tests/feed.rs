@@ -310,3 +310,6 @@ fn material_records_name_only_cells_whose_material_moved() {
     let t = ((15 * 20 + 4) * 24 + 23) as u32;
     assert_eq!((tap.mat.cells.as_slice(), tap.mat.vals.as_slice()), (&[t][..], &[Material::Air as u8][..]));
 }
+
+#[path = "feed_independent.rs"]
+mod independent;
