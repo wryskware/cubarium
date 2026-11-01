@@ -34,7 +34,10 @@
 //!   lands; grow-in), `dig` (speed 1; a pit 8 x 6 x 8 under the camera's focus a second in):
 //!   `OUT/<event>/%06d.png`. The world pauses again after each.
 //! - `OUT/capture.json`: the tick, size, shots, frame counts and the renderer's stats.
-//! - `--scenes` prints the framing JSON (and the day clock) for a save, no GPU. `--found`
+//! - `--scenes` prints the framing JSON (and the day clock) for a save, no GPU.
+//!   Its `look` holds shots aimed at the GPU feed's plant look changes ([`look_scenes`]:
+//!   `reflect`, `outline`, `submerged`, `shadow`, `glyph`; write `look.shots` to a
+//!   `--camera-file`), and `look.low_sun`, a tick to pass as `--tick` for a low sun. `--found`
 //!   founds a world (`--size`, torus, `--seed`, `--sim-config`) and saves it to `--save-to`.
 #[path = "live.rs"]
 mod live;
@@ -166,6 +169,186 @@ fn shots(args: &Args, world: &World, flora: &Flora) -> Result<BTreeMap<String, S
         all.extend(serde_json::from_reader::<_, BTreeMap<String, Shot>>(std::fs::File::open(path)?)?);
     }
     Ok(all)
+}
+
+/// The look items' scenes (RF-LOOK-SHOTS), for `--scenes`: shots aimed at what the GPU feed
+/// changed in the plants' look, each with why it was picked, and the first tick from the
+/// save's with a low sun (a `cycle` clock). Columns are read at their top solid cell, so
+/// water counted here is open to the sky; plant cells are `stand::parts_of_in`'s.
+/// - `reflect`: crowns of dry-sited stands with open water (2+ voxels deep) within 6
+///   columns, looked at across the water toward the crowns, low.
+/// - `outline`: the 12 x 12 patch with the most distinct modelled stands' crown cells, close.
+/// - `submerged`: the most cells of stands wholly under a water surface, looked down on
+///   steeply (lower, the tall crowns round the ponds stand in the way).
+/// - `shadow`: the flattest dry 32 x 32 patch with 3 to 10 trees, for a low sun.
+/// - `glyph`: the most stands of species with no baked model (dev glyphs), close.
+fn look_scenes(world: &World, flora: &Flora, root: &Path) -> serde_json::Value {
+    use cubarium::voxel::stand::{Part, parts_of_in};
+    let view = world.view();
+    let c = view.config;
+    let (w, d) = (c.width as usize, c.depth as usize);
+    let vm = c.voxel_m;
+    let torus = matches!(c.topology, cubarium_voxel::config::Topology::Torus).then_some(c.depth);
+    let col = |x: usize, z: usize| x + z * w;
+    let mut top = vec![u32::MAX; w * d];
+    let mut water = vec![0.0f32; w * d];
+    for z in 0..d {
+        for x in 0..w {
+            if let Some(t) = view.surface_y(x as i64, z as u32) {
+                top[col(x, z)] = t;
+                water[col(x, z)] = (view.water_depth_m(x as i64, t, z as u32) / vm) as f32;
+            }
+        }
+    }
+    let fv = flora.view();
+    let lib = cubarium::voxel::model::ModelLibrary::load(&root.join("assets/voxel-models"), vm).ok();
+    let modelled = |s: Species| lib.as_ref().is_some_and(|l| l.plant(s).is_some());
+    // Per stand: its crown and trunk cells, wrapped into the world.
+    struct S { site: [u32; 3], crown: Vec<[u32; 3]>, cells: Vec<[u32; 3]>, model: bool, glowcap: bool }
+    let stands: Vec<S> = fv.stands.iter().map(|st| {
+        let mut crown = Vec::new();
+        let mut cells = Vec::new();
+        for (cell, part) in parts_of_in(fv, st, 0, torus) {
+            if cell.y >= c.height || cell.z >= c.depth {
+                continue;
+            }
+            let p = [cell.x.rem_euclid(w as i64) as u32, cell.y, cell.z];
+            match part {
+                Part::Crown { .. } => { crown.push(p); cells.push(p); }
+                Part::Trunk(_) => cells.push(p),
+                _ => {}
+            }
+        }
+        S { site: [st.site.x % c.width, st.site.y, st.site.z], crown, cells, model: modelled(st.species), glowcap: st.species == Species::Glowcap }
+    }).collect();
+    let mean = |pts: &[[u32; 3]]| -> [f32; 3] {
+        let n = pts.len().max(1) as f32;
+        let s = pts.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0] as f32, a[1] + p[1] as f32, a[2] + p[2] as f32]);
+        [s[0] / n + 0.5, s[1] / n + 0.5, s[2] / n + 0.5]
+    };
+    let best_patch = |size: u32, score: &dyn Fn(&S) -> f32| -> Option<((u32, u32), f32)> {
+        let mut acc: BTreeMap<(u32, u32), f32> = BTreeMap::new();
+        for s in &stands {
+            let v = score(s);
+            if v > 0.0 {
+                *acc.entry((s.site[0] / size, s.site[2] / size)).or_default() += v;
+            }
+        }
+        acc.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let in_patch = |s: &S, size: u32, p: (u32, u32)| (s.site[0] / size, s.site[2] / size) == p;
+    let mut shots = BTreeMap::new();
+    let mut why = BTreeMap::new();
+    // Reflections: a dry-sited stand with open water near it.
+    let near_water = |s: &S| -> Option<[f32; 3]> {
+        if s.glowcap || s.crown.is_empty() || water[col(s.site[0] as usize, s.site[2] as usize)] > 0.5 {
+            return None;
+        }
+        let (mut n, mut acc) = (0.0f32, [0.0f32; 3]);
+        for dz in -6i64..=6 {
+            for dx in -6i64..=6 {
+                let x = (i64::from(s.site[0]) + dx).rem_euclid(w as i64) as usize;
+                let z = i64::from(s.site[2]) + dz;
+                if z < 0 || z >= d as i64 {
+                    continue;
+                }
+                let k = col(x, z as usize);
+                if top[k] != u32::MAX && water[k] >= 2.0 {
+                    n += 1.0;
+                    acc = [acc[0] + (i64::from(s.site[0]) + dx) as f32, acc[1] + top[k] as f32 + water[k], acc[2] + z as f32];
+                }
+            }
+        }
+        (n >= 8.0).then(|| acc.map(|v| v / n))
+    };
+    if let Some((p, n)) = best_patch(16, &|s| near_water(s).map_or(0.0, |_| 1.0)) {
+        let mine: Vec<&S> = stands.iter().filter(|s| in_patch(s, 16, p) && near_water(s).is_some()).collect();
+        let wet: Vec<[f32; 3]> = mine.iter().filter_map(|s| near_water(s)).collect();
+        let wm = wet.iter().fold([0.0f32; 3], |a, v| [a[0] + v[0], a[1] + v[1], a[2] + v[2]]).map(|v| v / wet.len() as f32);
+        let crowns: Vec<[u32; 3]> = mine.iter().flat_map(|s| s.crown.iter().copied()).collect();
+        let cm = mean(&crowns);
+        let (dx, dz) = (cm[0] - wm[0], cm[2] - wm[2]);
+        let yaw = dx.atan2(dz).to_degrees().rem_euclid(360.0);
+        shots.insert("reflect", Shot { focus: [(wm[0] + cm[0]) * 0.5, wm[1] + 6.0, (wm[2] + cm[2]) * 0.5], yaw_deg: yaw, pitch_deg: 15.0, across: 64.0, perspective: true });
+        why.insert("reflect", json!({"stands": n, "water_mean": wm, "crown_mean": cm}));
+    }
+    // Outlines: many distinct modelled crowns close together.
+    if let Some((p, n)) = best_patch(12, &|s| if s.model && !s.glowcap && s.crown.len() >= 4 { 1.0 } else { 0.0 }) {
+        let crowns: Vec<[u32; 3]> = stands.iter().filter(|s| in_patch(s, 12, p) && s.model && !s.glowcap).flat_map(|s| s.crown.iter().copied()).collect();
+        let m = mean(&crowns);
+        let hi = crowns.iter().map(|c| c[1]).max().unwrap_or(0) as f32;
+        shots.insert("outline", Shot { focus: [m[0], (m[1] + hi) * 0.5, m[2]], yaw_deg: 30.0, pitch_deg: 35.0, across: 22.0, perspective: true });
+        why.insert("outline", json!({"stands": n, "crown_cells": crowns.len()}));
+    }
+    // Submerged: plant cells under the water surface.
+    // A stand counts only when all of it is under: nothing above the surface hides the rest.
+    let under = |s: &S| -> Vec<[u32; 3]> {
+        let wet = |p: &[u32; 3]| {
+            let k = col(p[0] as usize, p[2] as usize);
+            top[k] != u32::MAX && p[1] > top[k] && (p[1] as f32) < top[k] as f32 + 1.0 + water[k] - 0.5
+        };
+        if s.cells.iter().all(wet) { s.cells.clone() } else { Vec::new() }
+    };
+    if let Some((p, n)) = best_patch(16, &|s| under(s).len() as f32) {
+        let cells: Vec<[u32; 3]> = stands.iter().filter(|s| in_patch(s, 16, p)).flat_map(|s| under(s)).collect();
+        let m = mean(&cells);
+        let k = col(m[0] as usize % w, (m[2] as usize).min(d - 1));
+        let surface = top[k] as f32 + 1.0 + water[k];
+        shots.insert("submerged", Shot { focus: m, yaw_deg: 30.0, pitch_deg: 75.0, across: 80.0, perspective: true });
+        why.insert("submerged", json!({"cells": n, "focus_water_depth": water[k], "surface_y": surface}));
+    }
+    // Shadows: a few trees (crowns 6+ voxels over their site) on flat, dry, open ground.
+    let tree = |s: &S| !s.glowcap && s.cells.iter().map(|c| c[1]).max().is_some_and(|y| y >= s.site[1] + 6);
+    let mut ground: BTreeMap<(u32, u32), (f64, f64, f64, u32)> = BTreeMap::new();
+    for z in 0..d {
+        for x in 0..w {
+            let k = col(x, z);
+            if top[k] != u32::MAX && water[k] < 0.1 {
+                let e = ground.entry((x as u32 / 32, z as u32 / 32)).or_default();
+                let y = f64::from(top[k]);
+                *e = (e.0 + 1.0, e.1 + y, e.2 + y * y, e.3);
+            }
+        }
+    }
+    for s in stands.iter().filter(|s| tree(s)) {
+        ground.entry((s.site[0] / 32, s.site[2] / 32)).or_default().3 += 1;
+    }
+    let flat = |(n, sy, syy, _): &(f64, f64, f64, u32)| (syy / n - (sy / n).powi(2)).max(0.0).sqrt();
+    if let Some((&p, g)) = ground.iter().filter(|(_, g)| g.0 >= 900.0 && (3..=10).contains(&g.3)).min_by(|a, b| flat(a.1).total_cmp(&flat(b.1))) {
+        let crowns: Vec<[u32; 3]> = stands.iter().filter(|s| in_patch(s, 32, p) && tree(s)).flat_map(|s| s.crown.iter().copied()).collect();
+        let m = mean(&crowns);
+        shots.insert("shadow", Shot { focus: [m[0], (g.1 / g.0) as f32 + 1.0, m[2]], yaw_deg: 30.0, pitch_deg: 40.0, across: 128.0, perspective: true });
+        why.insert("shadow", json!({"trees": g.3, "dry_columns": g.0, "ground_y_mean": g.1 / g.0, "ground_y_sd": flat(g)}));
+    }
+    // Dev glyphs: stands of species with no baked model.
+    let glyphs = stands.iter().filter(|s| !s.model && !s.cells.is_empty()).count();
+    let mut by_species: BTreeMap<String, u32> = BTreeMap::new();
+    let mut all_species: BTreeMap<String, u32> = BTreeMap::new();
+    for (st, s) in fv.stands.iter().zip(&stands) {
+        *all_species.entry(format!("{:?}", st.species)).or_default() += 1;
+        if !s.model {
+            *by_species.entry(format!("{:?}", st.species)).or_default() += 1;
+        }
+    }
+    if let Some((p, n)) = best_patch(16, &|s| if !s.model && !s.cells.is_empty() { 1.0 } else { 0.0 }) {
+        let cells: Vec<[u32; 3]> = stands.iter().filter(|s| in_patch(s, 16, p) && !s.model).flat_map(|s| s.cells.iter().copied()).collect();
+        let m = mean(&cells);
+        shots.insert("glyph", Shot { focus: m, yaw_deg: 30.0, pitch_deg: 30.0, across: 20.0, perspective: true });
+        why.insert("glyph", json!({"stands": n}));
+    }
+    // A low sun: the first tick from the save's with the sun 0.06 to 0.16 rad up.
+    let day = &c.day;
+    let now = day.sun(world.tick(), None);
+    let low = matches!(day.mode, cubarium_voxel::weather::DayMode::Cycle).then(|| {
+        let ticks = (day.day_s() * f64::from(cubarium_voxel::TICK_HZ)).ceil() as u64;
+        let step = (ticks / 4096).max(1);
+        (0..=ticks / step).map(|i| world.tick() + i * step).find(|&t| (0.06..0.16).contains(&day.sun(t, None).elevation))
+    }).flatten();
+    json!({
+        "shots": shots, "why": why, "glyph_stands": glyphs, "glyph_species": by_species, "stand_species": all_species, "models_loaded": lib.is_some(),
+        "sun_now": {"elevation": now.elevation, "phase": now.phase},
+        "low_sun": low.map(|t| json!({"tick": t, "elevation": day.sun(t, None).elevation, "phase": day.sun(t, None).phase})),
+    })
 }
 
 /// Night (the sun 0.1 rad under the horizon) or day (0.35 rad over it): for a `local` day
@@ -301,6 +484,7 @@ fn main() -> Result<()> {
             "day_mode": format!("{:?}", c.day.mode), "day_phase": world.day_phase(),
             "night": {"wall_clock": night_wall, "tick": night_tick}, "day": {"wall_clock": day_wall, "tick": day_tick},
             "shots": all, "forest_found": scenes(&world, &flora).0.is_some(), "cave_found": scenes(&world, &flora).1.is_some(),
+            "look": look_scenes(&world, &flora, &root),
         }))?);
         return Ok(());
     }
