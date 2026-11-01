@@ -2,6 +2,7 @@
 design_status: proposal
 last_reviewed: 2026-11-01
 ---
+> **Superseded 2026-10-31** by `/home/wrysk/wryskware/cubarium/design/render-feed-plan-2026-11-01.md`: straight to the end state, no stage 1 (Wrysk, `design/direction.md`, "Renderer and app look").
 
 # RENDER-FEED-1: the build plan for stage 1 of the GPU-resident world
 
