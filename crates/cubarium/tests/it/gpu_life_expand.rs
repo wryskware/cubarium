@@ -165,12 +165,23 @@ fn drawn(out: &LifeRead, s: u32) -> BTreeSet<((u32, u32, u32), u8)> {
     );
     (a..b)
         .map(|i| {
-            let (xyz, plant, _, dying, _) = unpack_cell(out.cells[i]);
+            let (xyz, plant, ..) = unpack_cell(out.cells[i]);
             assert_eq!(plant, s, "a cell names its own slot");
-            assert!(!dying, "nothing leaves in checkpoint 1");
             ((xyz[0], xyz[1], xyz[2]), band_of(out.keys[i]))
         })
         .collect()
+}
+
+/// RF-W5-PLANTS: settled records leave one cell a voxel; every other cell there (a lost
+/// claim, `life_expand.wgsl`'s `claim_voxels`) is leaving, and no voxel is left with none.
+fn one_claim_a_voxel(out: &LifeRead) {
+    let total = *out.offsets.last().unwrap() as usize;
+    let mut kept: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+    for c in &out.cells[..total] {
+        let (xyz, _, _, dying, _) = unpack_cell(*c);
+        *kept.entry(xyz).or_default() += u32::from(!dying);
+    }
+    assert!(kept.values().all(|&n| n == 1), "one claim a voxel");
 }
 
 fn expand(gpu: &Gpu, feed: &mut LifeFeed, dirty: Option<&wgpu::Buffer>) -> LifeRead {
@@ -285,6 +296,7 @@ fn an_instance_expands_to_exactly_the_stamped_cells() {
         let out = expand(&gpu, &mut feed, None);
         compare(&model, &cases, &view, &out);
         check_bins(&out, dims);
+        one_claim_a_voxel(&out);
 
         // A removal and a fill change land on the next expansion; the rest stay.
         let gone = cases.remove(3);
@@ -299,6 +311,7 @@ fn an_instance_expands_to_exactly_the_stamped_cells() {
         assert_eq!(a, b, "a removed slot draws nothing");
         compare(&model, &cases, &view, &out);
         check_bins(&out, dims);
+        one_claim_a_voxel(&out);
     }
 }
 

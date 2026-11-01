@@ -881,6 +881,94 @@ fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     _ = walk(s, true);
 }
 
+// --- one stand a voxel ---------------------------------------------------------------------
+
+// **Which stand holds a voxel** (RF-W5-PLANTS): stands' shapes overlap (a meadow's turf mats
+// lie over each other; World 5 expands 2.6M cells into 0.69M voxels), and the CPU stamp drew
+// one claim a voxel (`Stands::place`). Here the claim the compose writes into the volume
+// (`feed_compose.wgsl`'s `binKey`) also draws: the lowest (priority, crown, slot), so a live
+// cell beats a leaving one and a trunk a crown, and of two the lower slot (a stand keeps its
+// slot for life, so the winner never changes while neither changes). A losing cell leaves
+// once the winner is whole (a settled winner: already gone), so it covers the winner while
+// that grows and then shrinks inside it; a losing cell still to arrive never shows.
+var<workgroup> claimBest: array<atomic<u32>, 512>;
+var<workgroup> claimPick: array<atomic<u32>, 512>;
+
+const CLAIM_NONE: u32 = 0xFFFFFFFFu;
+
+// A bin entry's claim: `feed_compose.wgsl`'s `binKey`.
+fn claimKey(e: vec4<u32>) -> u32 {
+    let crown = select(1u, 0u, (e.y & 7u) == PART_TRUNK);
+    return (((e.x >> 9u) & 7u) << 21u) | (crown << 20u) | (e.x >> 12u);
+}
+
+// When a cell drawn from `c` is whole: its arrival's end, long ago when settled.
+fn wholeAt(c: vec4<u32>) -> f32 {
+    let t = bitcast<f32>(c.z);
+    if (t <= SETTLED_TIME) {
+        return SETTLED_TIME;
+    }
+    return t + max(p.grow, 0.0);
+}
+
+// One workgroup a brick, after `write`: each voxel's winning bin entry, then every losing
+// cell set leaving (`outCells`' leaving bit and time).
+@compute @workgroup_size(256)
+fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let brick = wg.y * ROW + wg.x;
+    atomicStore(&claimBest[li], CLAIM_NONE);
+    atomicStore(&claimBest[li + 256u], CLAIM_NONE);
+    atomicStore(&claimPick[li], CLAIM_NONE);
+    atomicStore(&claimPick[li + 256u], CLAIM_NONE);
+    var o0 = 0u;
+    var o1 = 0u;
+    if (brick < p.bricks) {
+        o0 = atomicLoad(&bins[brick]);
+        o1 = min(atomicLoad(&bins[brick + 1u]), arrayLength(&binCells));
+    }
+    workgroupBarrier();
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        atomicMin(&claimBest[e.x & 511u], claimKey(e));
+    }
+    workgroupBarrier();
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        if (claimKey(e) == atomicLoad(&claimBest[e.x & 511u])) {
+            atomicMin(&claimPick[e.x & 511u], i);
+        }
+    }
+    workgroupBarrier();
+    let n = arrayLength(&outCells);
+    for (var i = o0 + li; i < o1; i += 256u) {
+        let e = binCells[i];
+        let w = atomicLoad(&claimPick[e.x & 511u]);
+        if (w == i || w == CLAIM_NONE || e.z >= n) {
+            continue;
+        }
+        let won = binCells[w];
+        if (won.z >= n) {
+            continue;
+        }
+        let winner = outCells[won.z];
+        var c = outCells[e.z];
+        let leaving = (c.y & 0x80000u) != 0u;
+        let own = bitcast<f32>(c.z);
+        var at = SETTLED_TIME;
+        if ((winner.y & 0x80000u) == 0u) {
+            let whole = wholeAt(winner);
+            if (leaving) {
+                at = min(own, whole);
+            } else if (own <= SETTLED_TIME) {
+                at = whole;
+            }
+        }
+        c.y = c.y | 0x80000u;
+        c.z = bitcast<u32>(at);
+        outCells[e.z] = c;
+    }
+}
+
 // --- fades that never jump ----------------------------------------------------------------
 
 // **The fade capture** ("Nothing pops"), one workgroup per instance retargeted while its

@@ -1,7 +1,7 @@
 //! RF-WORLD checkpoint 2: the compose and the rolling scrub. Oracle: [`reference`], the plan's
 //! §4.2 rule written out on the CPU (solid takes the terrain texel; in air the lowest
 //! `(priority, slot, entry order)` of the mark lane's word and the life bins wins, the lane's
-//! mark on a tie; a leaving plant only in dry air with no vine). The device tests skip where
+//! mark on a tie, and among bin entries a trunk (part 1) before a crown (RF-W5-PLANTS); a leaving plant only in dry air with no vine). The device tests skip where
 //! no GPU device opens.
 #![forbid(unsafe_code)]
 
@@ -148,8 +148,9 @@ fn reference(world: &World, canopy_on: bool) -> Vec<VoxelTexel> {
             let mark = world.marks[i];
             let present = mark & PRESENT != 0;
             let vine = present && mark & 7 == 0;
-            // (priority, 0 for the lane's mark / 1 for a bin entry, slot, entry order)
-            let mut best: Option<((u8, u8, u32, usize), VoxelTexel)> = None;
+            // (priority, 0 for the lane's mark / 1 for a bin entry, 0 for a trunk / 1 for
+            // anything else, slot, entry order)
+            let mut best: Option<((u8, u8, u8, u32, usize), VoxelTexel)> = None;
             let mut offer = |key, texel| {
                 if best.is_none_or(|(k, _)| key < k) {
                     best = Some((key, texel));
@@ -164,14 +165,15 @@ fn reference(world: &World, canopy_on: bool) -> Vec<VoxelTexel> {
                     (mark >> 8) as u8
                 };
                 let pri = if mark & OVER != 0 { 0 } else { 3 };
-                offer((pri, 0, 0, 0), VoxelTexel([r(mark), water, b, (mark >> 16) as u8]));
+                offer((pri, 0, 0, 0, 0), VoxelTexel([r(mark), water, b, (mark >> 16) as u8]));
             }
             // In the bin of the cell's brick, entries keep the input order.
             for &(order, c) in &bins[i] {
                 if c.priority == 2 && (water != 0 || vine) {
                     continue;
                 }
-                offer((c.priority, 1, c.slot, order), VoxelTexel([r(u32::from(c.life)), water, c.b, 0]));
+                let crown = u8::from(c.life & 7 != 1);
+                offer((c.priority, 1, crown, c.slot, order), VoxelTexel([r(u32::from(c.life)), water, c.b, 0]));
             }
             best.map_or(plain, |(_, t)| t)
         })

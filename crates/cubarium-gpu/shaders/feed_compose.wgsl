@@ -200,6 +200,14 @@ fn canopy_byte(xyz: vec3<u32>) -> u32 {
     return u32(floor(clamp(canopy_at(xyz.x, xyz.z, xyz.y), 0.0, 1.0) * 15.0 + 0.5));
 }
 
+// A bin entry's claim on its voxel, lowest wins: its priority, then a trunk before a crown
+// (`Stands::place`: a trunk through another stand's crown is a trunk), then its slot.
+// `life_expand.wgsl`'s `claimKey` draws the same winner (RF-W5-PLANTS).
+fn binKey(e: vec4<u32>) -> u32 {
+    let crown = select(1u, 0u, (e.y & 7u) == 1u);
+    return (((e.x >> 9u) & 7u) << 21u) | (crown << 20u) | (e.x >> 12u);
+}
+
 // §4.2 step 3, for a cell whose bin winner (or NONE) is known.
 fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
     let code = k.terrain & 0xFFu;
@@ -216,7 +224,7 @@ fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
     }
     var bin_pri = 8u;
     if (key != NONE) {
-        bin_pri = key >> 20u;
+        bin_pri = key >> 21u;
     }
     let present = (k.mark & PRESENT) != 0u;
     if (present) {
@@ -256,21 +264,21 @@ fn brick_texels(brick: u32, li: u32, k0: ptr<function, Cell>, k1: ptr<function, 
     let o1 = bin_offsets[brick + 1u];
     // The lowest (priority, slot) per cell, among the entries the cell admits.
     for (var i = o0 + li; i < o1; i += GROUP) {
-        let w0 = bin_cells[i].x;
-        let c = w0 & 511u;
-        let pri = (w0 >> 9u) & 7u;
+        let e = bin_cells[i];
+        let c = e.x & 511u;
+        let pri = (e.x >> 9u) & 7u;
         let o = open[c];
         if ((o & 1u) == 0u || (pri == PRI_LEAVING && (o & 2u) == 0u)) {
             continue;
         }
-        atomicMin(&best[c], pri << 20u | (w0 >> 12u));
+        atomicMin(&best[c], binKey(e));
     }
     workgroupBarrier();
     // Then the earliest entry holding it.
     for (var i = o0 + li; i < o1; i += GROUP) {
-        let w0 = bin_cells[i].x;
-        let c = w0 & 511u;
-        if ((((w0 >> 9u) & 7u) << 20u | (w0 >> 12u)) == atomicLoad(&best[c])) {
+        let e = bin_cells[i];
+        let c = e.x & 511u;
+        if (binKey(e) == atomicLoad(&best[c])) {
             atomicMin(&pick[c], i - o0);
         }
     }

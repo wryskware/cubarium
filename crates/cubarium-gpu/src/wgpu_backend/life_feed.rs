@@ -567,6 +567,7 @@ struct Pipelines {
     dirty_or: wgpu::ComputePipeline,
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
+    claim: wgpu::ComputePipeline,
     scan_blocks: wgpu::ComputePipeline,
     scan_sums: wgpu::ComputePipeline,
     scan_add: wgpu::ComputePipeline,
@@ -578,6 +579,7 @@ struct Groups {
     scatter: wgpu::BindGroup,
     count: wgpu::BindGroup,
     write: wgpu::BindGroup,
+    claim: wgpu::BindGroup,
     scan_slots: [wgpu::BindGroup; 3],
     scan_bins: [wgpu::BindGroup; 3],
 }
@@ -922,6 +924,7 @@ impl LifeFeed {
             dirty_or: make(&expand, "dirty_or"),
             count: make(&expand, "count"),
             write: make(&expand, "write"),
+            claim: make(&expand, "claim_voxels"),
             scan_blocks: make(&scan, "scan_blocks"),
             scan_sums: make(&scan, "scan_sums"),
             scan_add: make(&scan, "scan_add"),
@@ -1386,6 +1389,11 @@ impl LifeFeed {
             ),
             count: group(&p.count, "life count", &expand),
             write: group(&p.write, "life write", &expand),
+            claim: group(
+                &p.claim,
+                "life claim",
+                &[(0, &self.params), (5, &self.cells), (7, &self.bins), (8, &self.bin_cells)],
+            ),
             scan_slots: scan(&self.scan_slots, &self.offsets, "life slot scan"),
             scan_bins: scan(&self.scan_bins, &self.bins, "life brick scan"),
         }
@@ -1560,6 +1568,11 @@ impl LifeFeed {
                 pass.set_pipeline(&p.write);
                 pass.set_bind_group(0, &groups.write, &[]);
                 pass.dispatch_workgroups(x, y, 1);
+                // One stand a voxel (`life_expand.wgsl`'s `claim_voxels`): a workgroup a brick.
+                let (bx, by) = grid(bricks, 1);
+                pass.set_pipeline(&p.claim);
+                pass.set_bind_group(0, &groups.claim, &[]);
+                pass.dispatch_workgroups(bx, by, 1);
             }
         }
         Ok(self.out())
@@ -1882,6 +1895,10 @@ pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 #[cfg(test)]
 #[path = "life_feed_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "life_claim_tests.rs"]
+mod claim_tests;
 
 #[cfg(test)]
 #[path = "life_cycle_tests.rs"]

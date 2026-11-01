@@ -307,6 +307,12 @@ impl FeedWorld {
         self.by_stand.get(&stand).copied()
     }
 
+    /// The row a colour key draws (tests).
+    #[cfg(test)]
+    pub(super) fn row_of_key(&self, key: u32) -> cubarium_gpu::voxel::VoxelStyle {
+        self.life.row_of(key)
+    }
+
     /// What the plant pass drew in the last frame (a render core made since draws it).
     pub(super) fn life_draw(&self) -> Option<LifeDraw> {
         self.draw.clone()

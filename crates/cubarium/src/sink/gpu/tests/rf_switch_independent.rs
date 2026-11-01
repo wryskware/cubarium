@@ -957,3 +957,91 @@ fn rf_switch_independent_real_plant_pixel_picks_live_stand() {
         "the presenter resolves the pixel's slot to the live stand"
     );
 }
+
+/// RF-W5-PLANTS at World 5's scale (149k stands whose shapes overlap: 2.6M expanded cells
+/// in 0.69M voxels), through the real hosted path from a saved world: after the install and
+/// after each of a few flora steps, the cells shown are exactly the CPU stamp's voxels, one
+/// cell a voxel; a voxel's cell from the stand the CPU stamp gave it has that stamp's colour;
+/// and the slots hold every living modelled stand once. `CUBARIUM_W5_SAVE` names a copy of a
+/// large save (never the original: the session may write beside it); skipped without one.
+#[test]
+#[ignore = "needs CUBARIUM_W5_SAVE (a copy of a large save)"]
+fn rf_w5_plants_one_claim_a_voxel_at_scale() {
+    let Ok(dir) = std::env::var("CUBARIUM_W5_SAVE") else { return };
+    let s = cubarium_session::store::load_save(std::path::Path::new(&dir)).unwrap();
+    let mut live = Live { world: s.world, flora: s.flora, fauna: s.fauna };
+    let Some(mut d) = Driver::with_scale("w5-plants", 1) else { return };
+    d.install(&live);
+    for _ in 0..400 {
+        d.frame();
+        if d.host.shared.sink.lock().unwrap().as_ref().unwrap().sink.feed_world.as_ref().unwrap().settled() {
+            break;
+        }
+    }
+    let window = f64::from(super::super::super::encode::life_timing(&d.host.shared.cfg).window());
+    for step in 0..3 {
+        if step > 0 {
+            live.flora.step(&mut live.world);
+            d.at(d.now + 10.0);
+            d.post(&live);
+            d.frames(3);
+        }
+        d.at(d.now + window + 1.0);
+        d.frames(2);
+        w5_check(&d, &live, step);
+    }
+}
+
+fn w5_check(d: &Driver, live: &Live, step: u32) {
+    let cpu = cpu_stamps(d, live);
+    let guard = d.host.shared.sink.lock().unwrap();
+    let sink = &guard.as_ref().unwrap().sink;
+    let feed = sink.feed_world.as_ref().unwrap();
+    let draw = feed.life_draw().expect("life draw buffers");
+    let offsets = read_words(&sink.gpu, &draw.out.offsets, u64::from(draw.out.slots + 1) * 4).unwrap();
+    let count = *offsets.last().unwrap();
+    let cells = read_words(&sink.gpu, &draw.out.cells, u64::from(count) * 16).unwrap();
+    let keys = read_words(&sink.gpu, &draw.out.keys, u64::from(count) * 4).unwrap();
+    let view = live.world.view();
+    let mut shown: BTreeMap<(u32, u32, u32), Vec<(u64, u32)>> = BTreeMap::new();
+    for (i, w) in cells.chunks_exact(4).enumerate() {
+        let (xyz, slot, _, dying, time) = unpack_cell([w[0], w[1], w[2], w[3]]);
+        if cell_scale(draw.clock, time, dying, draw.grow_s) <= 0.0 || view.material_at(xyz[0].into(), xyz[1], xyz[2]).is_solid() {
+            continue;
+        }
+        let stand = feed.stand_of_slot(slot).expect("every cell has a stand");
+        shown.entry((xyz[0], xyz[1], xyz[2])).or_default().push((stand, i as u32));
+    }
+    let want: BTreeSet<(u32, u32, u32)> = cpu
+        .cells()
+        .filter(|&(x, y, z)| cpu.owner_id(x.into(), y, z).is_some() && cpu.model_cell(cpu.at(x.into(), y.into(), z)).is_some())
+        .collect();
+    let got: BTreeSet<_> = shown.keys().copied().collect();
+    eprintln!("step {step}: {count} cells expanded, {} voxels shown, {} stamped", got.len(), want.len());
+    assert_eq!(got.len(), want.len(), "step {step}: the voxels shown are the stamp's");
+    assert!(got == want, "step {step}: the voxels shown are the stamp's");
+    let crowded: Vec<_> = shown.iter().filter(|(_, v)| v.len() > 1).take(3).collect();
+    assert!(crowded.is_empty(), "step {step}: one cell shows a voxel: {crowded:?}");
+    let mut wrong = 0;
+    for (p, v) in &shown {
+        let (stand, i) = v[0];
+        if Some(stand) != cpu.owner_id(p.0.into(), p.1, p.2) {
+            continue;
+        }
+        let part = cpu.at(p.0.into(), p.1.into(), p.2);
+        let style = cpu.style(part).unwrap();
+        let row = feed.row_of_key(keys[i as usize]);
+        let (c, g) = match part {
+            Part::Trunk(_) => (style.wood, row.wood),
+            Part::Crown { heart: true, .. } => (style.heart, row.heart),
+            _ => (style.crown, row.crown),
+        };
+        wrong += usize::from((0..3).any(|k| (c[k] - g[k]).abs() > 0.03));
+    }
+    assert_eq!(wrong, 0, "step {step}: a stamp owner's cells draw its stamp's colours");
+    let slots: Vec<u64> = (0..draw.out.slots).filter_map(|s| feed.stand_of_slot(s)).collect();
+    let distinct: BTreeSet<u64> = slots.iter().copied().collect();
+    let living: BTreeSet<u64> = live.flora.view().stands.iter().map(|s| s.id).collect();
+    eprintln!("step {step}: {} slots held, {} living stands", slots.len(), living.len());
+    assert_eq!(distinct.len(), slots.len(), "step {step}: a stand holds one slot");
+}

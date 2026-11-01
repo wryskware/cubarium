@@ -457,9 +457,12 @@ fn rf_life_seeded_stamp_and_indirect_count() {
             let got = feed.read(&gpu).unwrap();
             let mut actual: BTreeMap<u32, BTreeSet<_>> =
                 expected.keys().map(|&s| (s, BTreeSet::new())).collect();
+            // RF-W5-PLANTS: every record is settled, so in each voxel exactly one cell stays
+            // and every other (a lost claim) is leaving.
+            let mut kept: BTreeMap<[u32; 3], usize> = BTreeMap::new();
             for (i, &cell) in got.cells.iter().enumerate() {
                 let (xyz, slot, _, leaving, _) = unpack_cell(cell);
-                assert!(!leaving);
+                *kept.entry(xyz).or_default() += usize::from(!leaving);
                 let band = ((got.keys[i] / (2 * 3 * 4 * layout.wilt_levels)) % layout.bands) as u8;
                 assert!(
                     actual
@@ -469,6 +472,7 @@ fn rf_life_seeded_stamp_and_indirect_count() {
                     "duplicate cell"
                 );
             }
+            assert!(kept.values().all(|&n| n == 1), "one claim a voxel");
             for (slot, want) in &expected {
                 let got = &actual[slot];
                 assert!(
