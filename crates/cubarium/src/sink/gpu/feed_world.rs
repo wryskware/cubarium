@@ -75,6 +75,8 @@ struct Version {
     rows: Vec<(u32, VoxelStyle)>,
     boxes: CoreTerrain,
     epoch: f64,
+    /// The glow the instances do not carry, as of this version.
+    glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
 }
 
 /// An install's whole lanes going up.
@@ -121,6 +123,9 @@ pub(super) struct FeedWorld {
     live: FxHashMap<u32, u64>,
     /// Its reverse: each live stand's slot (the fine pass names a plant's tips by it).
     by_stand: FxHashMap<u64, u32>,
+    /// RF-SWITCH 3: the mark emitters and vine fades of the versions applied, evaluated on
+    /// the frame clock each frame into the glow's sources and the emitter table.
+    mark_glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
     /// The epoch of the records applied: the life clock is the frame clock less it.
     epoch: f64,
     /// The mark style table (the encoder's palette), its candle curves, and its key.
@@ -207,6 +212,7 @@ impl FeedWorld {
             load: None,
             live: FxHashMap::default(),
             by_stand: FxHashMap::default(),
+            mark_glow: None,
             epoch: 0.0,
             styles: vec![VoxelStyle::default(); MAX_STYLES],
             curves: [0; MAX_STYLES],
@@ -382,6 +388,7 @@ impl FeedWorld {
             rows,
             boxes: e.boxes,
             epoch: e.epoch,
+            glow: e.glow,
         };
         if e.whole {
             // A load: the lanes go up in slices, then everything else of it applies.
@@ -493,6 +500,9 @@ impl FeedWorld {
                 }
             }
             self.terrain.merge(v.boxes);
+            if v.glow.is_some() {
+                self.mark_glow = v.glow;
+            }
             self.epoch = v.epoch;
             n += 1;
         }
@@ -635,6 +645,11 @@ impl FeedWorld {
             // The glow, the emitter table and what the plant pass draws, on the frame clock.
             if planes.life {
                 let gains = renderer.emit_gains();
+                if let Some(g) = &self.mark_glow {
+                    let (sources, cells) = g.at(now);
+                    self.life.mark_emitters(&sources);
+                    self.life.vine_fades(&cells);
+                }
                 if lit {
                     let glow = self.life.record_glow(gpu, &mut encoder, clock, &gains)?;
                     copy_plane(&mut encoder, &glow, renderer.glow_texture(), renderer.params().glow_extent(), 4);

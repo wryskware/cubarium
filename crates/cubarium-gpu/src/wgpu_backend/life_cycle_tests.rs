@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::plants::{SETTLED, unpack_cell};
+use crate::voxel::GLOW_CELL;
 
 fn open() -> Option<Gpu> {
     match Gpu::open() {
@@ -727,6 +728,39 @@ fn crown_counts_ignore_crown_cells_inside_solid_terrain() {
             assert_eq!(lost, want, "column ({x}, {z})");
         }
     }
+}
+
+/// RF-SWITCH: **the host's mark emitters light the glow** with no instance at all (the
+/// figures', carcasses' and vines' glow, `MarkGlow`'s sources): its own glow cell is lit in
+/// its colour's hue, a cell past the reach is not, and replacing the list with nothing puts
+/// the light out.
+#[test]
+fn mark_emitters_light_the_glow_without_instances() {
+    let Some(gpu) = open() else { return };
+    let lib = ShapeLib::new(keys());
+    let mut f = feed(&gpu, &lib, timing());
+    let (w, h, d) = DIMS;
+    f.set_glow(GlowParams { gain: 1.0, reach: 2 });
+    f.set_glow_terrain(&glow_terrain_counts(DIMS, |_, _, _| false));
+    let g = (w.div_ceil(GLOW_CELL), h.div_ceil(GLOW_CELL), d.div_ceil(GLOW_CELL));
+    let at = |x: u32, y: u32, z: u32| ((((z / GLOW_CELL) * g.1 + y / GLOW_CELL) * g.0 + x / GLOW_CELL) * 4) as usize;
+    let glow = |f: &mut LifeFeed| {
+        let mut encoder = gpu.encoder("mark glow test");
+        f.record_glow(&gpu, &mut encoder, 1.0, &[1.0; 20]).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        f.read_glow(&gpu).unwrap()
+    };
+    f.mark_emitters(&[([20, 10, 30], [0.9, 0.1, 0.05])]);
+    let lit = glow(&mut f);
+    let own = &lit[at(20, 10, 30)..at(20, 10, 30) + 3];
+    assert!(own[0] > 0 && own[0] > own[1] && own[0] > own[2], "the source's cell glows in its hue: {own:?}");
+    let far = at((20 + 8 * GLOW_CELL) % w, 10, (30 + 8 * GLOW_CELL) % d);
+    assert_eq!(&lit[far..far + 3], &[0, 0, 0], "past the reach: dark");
+    assert!(h > 10);
+    f.mark_emitters(&[]);
+    let out = glow(&mut f);
+    assert!(out.chunks(4).all(|c| c[..3] == [0, 0, 0]), "no source, no glow");
 }
 
 /// Each cell's size on screen at `t` (`plants::cell_scale`), 0 for a cell not drawn.

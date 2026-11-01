@@ -47,6 +47,8 @@ use cubarium_voxel_flora::{FaceLayer, FloraView, MAX_FOLIAGE_LAYERS, Species, St
 use crate::present::srgb_linear;
 use crate::voxel::animal::Animals;
 use crate::voxel::candle::Candle;
+use crate::voxel::colour_fade::VineFades;
+use crate::voxel::glow_ease::{self, Ease, GlowEase, Kind as EaseKind, Target as EaseTarget};
 use crate::voxel::figure::{self, AnimalDraw, FigureModels, RigDraw, Spec};
 use crate::voxel::model::{self, ModelCell, ModelLibrary, Tag};
 use crate::voxel::plant_motion::{GrowOrder, PlantConfig};
@@ -423,6 +425,56 @@ pub trait WholeImages {
 
 // --- the packet ----------------------------------------------------------------------------
 
+/// **The glow the instances do not carry** (§1.2's vine fades and mark emitters, RF-SWITCH
+/// 3), as of one version: the presenter evaluates it on the frame clock each frame
+/// ([`MarkGlow::at`]) into `LifeFeed::mark_emitters` (the glow's sources) and
+/// `LifeFeed::vine_fades` (the emitter table's entries). The packer's own sources, ported:
+/// `glow_delta`'s and `ease_step`'s emitters less the stands' (the instances'), and its
+/// `VineFades`.
+#[derive(Clone, Debug, Default)]
+pub struct MarkGlow {
+    /// The world's width and height (texture index to voxel).
+    pub dims: (u32, u32),
+    /// Steady sources, each a voxel and its emissive colour in linear light: the figures',
+    /// the carcasses', and without GLOW-EASE the marks' and the vines' own.
+    pub steady: Vec<([u32; 3], [f32; 3])>,
+    /// GLOW-EASE: the mark emitters on their ramps (vine flowers, tiled and plain), by
+    /// texture index.
+    pub ease: Option<GlowEase>,
+    /// Each vine cell part way through a tile swap (GLOW-EASE round 2).
+    pub vines: VineFades,
+}
+
+impl MarkGlow {
+    /// At frame-clock `now`: the glow's sources (every steady one, then each eased one at
+    /// its ramp) and the emitter table's entries (each eased emitter's colour and on share,
+    /// each swapping vine cell's old tile and the share of it still shown), in cell order,
+    /// as `Packer::emit_cells` gives them.
+    pub fn at(&self, now: f64) -> (Vec<([u32; 3], [f32; 3])>, Vec<cubarium_gpu::voxel::EmitCell>) {
+        use cubarium_gpu::voxel::EmitCell;
+        let (w, h) = (self.dims.0.max(1), self.dims.1.max(1));
+        let xyz = |cell: u32| [cell % w, (cell / w) % h, cell / (w * h)];
+        let mut sources = self.steady.clone();
+        let mut cells = Vec::new();
+        if let Some(e) = &self.ease {
+            e.each(now, |cell, rgb, on| {
+                sources.push((xyz(cell), rgb));
+                cells.push(EmitCell::emitter(cell, rgb, on));
+            });
+            cells.sort_unstable_by_key(|c| c.cell);
+        }
+        if !self.vines.is_empty() {
+            let emitters = cells.len();
+            self.vines.each(now, |cell, tile, share| match cells[..emitters].binary_search_by_key(&cell, |c| c.cell) {
+                Ok(at) => cells[at].vine = Some((tile, share)),
+                Err(_) => cells.push(EmitCell { vine: Some((tile, share)), ..EmitCell::none(cell) }),
+            });
+            cells.sort_unstable_by_key(|c| c.cell);
+        }
+        (sources, cells)
+    }
+}
+
 /// **What one world version sends** (§1.2, §5).
 #[derive(Clone, Debug, Default)]
 pub struct Encoded {
@@ -459,6 +511,8 @@ pub struct Encoded {
     /// The figures' poses this version (§3, unchanged), and the models they draw with.
     pub figures: Vec<Spec>,
     pub figure_models: Option<FigureModels>,
+    /// The glow the instances do not carry, as of this version (`None`: unlit).
+    pub glow: Option<Arc<MarkGlow>>,
     /// Stands with no baked model: not drawn as instances (dev-mode glyph stands).
     pub unmodelled: usize,
     /// Marks drawn with style slot 0 because the mark palette was full.
@@ -538,6 +592,9 @@ impl Encoded {
         m.figures = newer.figures;
         if newer.figure_models.is_some() {
             m.figure_models = newer.figure_models;
+        }
+        if newer.glow.is_some() {
+            m.glow = newer.glow;
         }
         m.unmodelled = newer.unmodelled;
         m.style_overflow = newer.style_overflow;
@@ -777,6 +834,11 @@ pub struct Encoder {
     /// Figures.
     figure_models: FigureModels,
     figure_specs: Vec<Spec>,
+    /// RF-SWITCH 3: the mark emitters' ramps (GLOW-EASE, lit with emission), the vine
+    /// cells' tile swaps, and each open flower's nectar fill this version.
+    ease: Option<GlowEase>,
+    vine_fades: VineFades,
+    ease_fill: FxHashMap<u32, f32>,
     figure_cells: FxHashMap<u64, Arc<Vec<ModelCell>>>,
     /// Versions encoded; the last tick; the clock's epoch for the film's `Instant`s.
     version: u64,
@@ -838,6 +900,9 @@ impl Encoder {
             rows_done: FxHashSet::default(),
             figure_models,
             figure_specs: Vec::new(),
+            ease: emission.then(|| GlowEase::new(Ease::of(&cfg.light))),
+            vine_fades: VineFades::new(if lit { cfg.light.colour_fade_s } else { 0.0 }),
+            ease_fill: FxHashMap::default(),
             figure_cells: FxHashMap::default(),
             version: 0,
             last_tick: None,
@@ -995,6 +1060,9 @@ impl Encoder {
             out.figures.clone_from(&self.figure_specs);
             out.figure_models = Some(self.figure_models.clone());
         }
+        if self.lit {
+            out.glow = Some(Arc::new(self.mark_glow(view, flora, now)));
+        }
         next(2);
         out.laps = laps;
         out
@@ -1023,6 +1091,9 @@ impl Encoder {
             self.animal_dims = Some((w, h, d));
         }
         self.stands.set_film_now(Some(self.epoch + Duration::from_secs_f64(now.max(0.0))));
+        // The vine swaps on the frame clock: a jump clears them, ended ramps go.
+        self.vine_fades.begin(now);
+        self.vine_fades.retire(now, |_| {});
         self.stands.rebuild_with(view, flora, &self.lib);
         self.animals.rebuild_without_living(view, fauna);
         self.animals.stamp_carcasses(view, &flora, fauna.config);
@@ -1051,8 +1122,8 @@ impl Encoder {
             let root = |id| flora.cover.vine(id).map(|v| v.root);
             let key = stand::vine_key(flora.cover.face_draws(), root);
             if all || self.vine_key != Some(key) {
-                cand.extend(self.vine_cells.keys().copied());
-                self.vine_cells.clear();
+                let old = std::mem::take(&mut self.vine_cells);
+                cand.extend(old.keys().copied());
                 for v in vine::cells(&flora.cover.draw(), c, root) {
                     if v.kind.tiled() {
                         let t = index(v.x, v.y, v.z);
@@ -1061,6 +1132,22 @@ impl Encoder {
                     }
                 }
                 self.vine_key = Some(key);
+                // GLOW-EASE round 2 (`Packer::vine_switches`): a cell keeping its vine with
+                // another tile cross-fades from the old one; one gaining or losing it does not.
+                if self.vine_fades.on() {
+                    for (&t, v) in &self.vine_cells {
+                        match old.get(&t) {
+                            Some(o) if o.kind == v.kind => {
+                                let ((_, ob, oa), (_, nb, na)) = (o.texel_bytes(), v.texel_bytes());
+                                self.vine_fades.switch(t, (ob, oa), (nb, na), now);
+                            }
+                            _ => self.vine_fades.forget(t),
+                        }
+                    }
+                    for t in old.keys().filter(|t| !self.vine_cells.contains_key(t)) {
+                        self.vine_fades.forget(*t);
+                    }
+                }
             }
         }
         cand.sort_unstable();
@@ -1119,6 +1206,85 @@ impl Encoder {
             out.words.extend(every.iter().map(|e| e.1));
             out.whole = true;
         }
+    }
+
+    /// RF-SWITCH 3: **this version's [`MarkGlow`]** at frame-clock `now`: the packer's
+    /// `glow_delta` and `ease_step` sources less the stands' (the instances carry those).
+    /// Steady: the carcasses' and the figures' emitters, and without GLOW-EASE every emitting
+    /// mark cell's and tiled vine cell's. With it, those mark and vine emitters are flowers
+    /// on their ramps (each at its nectar fill), moved to this version's targets at `now`.
+    fn mark_glow(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) -> MarkGlow {
+        let c = view.config;
+        let (w, h, d) = (c.width, c.height, c.depth);
+        let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
+        let mut steady: Vec<([u32; 3], [f32; 3])> = Vec::new();
+        if self.emission {
+            for (x, y, z) in self.animals.cells() {
+                if let Some(rgb) = self.animals.emission(self.animals.at(i64::from(x), i64::from(y), z)) {
+                    steady.push(([x, y, z], rgb));
+                }
+            }
+            if self.figures_on {
+                let figs = figure::emitters_in(&self.figure_models, &self.figure_specs, w, h, d, c.wrap().wrap_z);
+                steady.extend(figs.into_iter().map(|((x, y, z), rgb)| ([x, y, z], rgb)));
+            }
+        }
+        match self.ease.as_mut() {
+            Some(ease) => {
+                // Each open flower's nectar fill by the air cell its tile is drawn in
+                // (`Packer::ease_step`'s rule).
+                self.ease_fill.clear();
+                if ease.ease.nectar {
+                    let full = flora.config.latticevine.nectar_per_flower();
+                    for f in flora.cover.flowers() {
+                        let (ox, oy, oz) = f.face.dir.offset();
+                        let y = i64::from(f.face.y) + oy;
+                        let Some(z) = c.wrap().z(i64::from(f.face.z) + oz) else { continue };
+                        if y < 0 || y >= i64::from(h) {
+                            continue;
+                        }
+                        let x = (i64::from(f.face.x) + ox).rem_euclid(i64::from(w)) as u32;
+                        let fill = if full > 0.0 { (f.nectar / full).clamp(0.0, 1.0) } else { 1.0 };
+                        let e = self.ease_fill.entry(index(x, y as u32, z)).or_insert(0.0);
+                        *e = e.max(fill as f32);
+                    }
+                }
+                let fill = |cell: u32| f64::from(self.ease_fill.get(&cell).copied().unwrap_or(0.0));
+                let mut targets = Vec::new();
+                for g in self.stands.stamped() {
+                    let Some(rgb) = self.stands.emission(self.stands.at_index(g)) else { continue };
+                    let (x, y, z) = self.stands.xyz(g);
+                    let cell = index(x, y, z);
+                    let seed = glow_ease::cell_seed(cell);
+                    targets.push(EaseTarget { cell, rgb, level: ease.ease.flower_level(fill(cell)), kind: EaseKind::Flower, seed });
+                }
+                let mouth = srgb_linear(colours::BELL_MOUTH);
+                for (&cell, v) in &self.vine_cells {
+                    if v.accent.emissive() {
+                        let seed = glow_ease::cell_seed(cell);
+                        targets.push(EaseTarget { cell, rgb: mouth, level: ease.ease.flower_level(fill(cell)), kind: EaseKind::Flower, seed });
+                    }
+                }
+                targets.sort_unstable_by_key(|t| t.cell);
+                ease.update(now, targets);
+            }
+            None if self.emission => {
+                for g in self.stands.stamped() {
+                    if let Some(rgb) = self.stands.emission(self.stands.at_index(g)) {
+                        let (x, y, z) = self.stands.xyz(g);
+                        steady.push(([x, y, z], rgb));
+                    }
+                }
+                for v in self.vine_cells.values() {
+                    if let Some(rgb) = colours::vine_emission(v.accent) {
+                        steady.push(([v.x, v.y, v.z], srgb_linear(rgb)));
+                    }
+                }
+            }
+            None => {}
+        }
+        steady.sort_unstable_by_key(|&([x, y, z], _)| (z, y, x));
+        MarkGlow { dims: (w, h), steady, ease: self.ease.clone(), vines: self.vine_fades.clone() }
     }
 
     /// The mark word cell `(x, y, z)` (texture index `t`) draws, and its style key: a

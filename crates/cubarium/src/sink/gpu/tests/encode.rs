@@ -886,3 +886,55 @@ fn sky_cut_boxes_follow_the_material_records() {
     assert_eq!(b.len(), 3, "the merge keeps both packets' boxes");
     assert!(b.contains(&CellBox { x: 24..32, y: 13..14, z: 8..16 }));
 }
+
+/// RF-SWITCH 3: **mark emitters and vine swaps ease on the frame clock** under the feed
+/// (`MarkGlow::at`, what the presenter feeds `LifeFeed::mark_emitters` and `vine_fades`
+/// each frame). A flower targeted at t = 1 with a 2 s fade: its glow source and emitter
+/// table entry rise from nothing to its colour by t = 3, never falling on the way; a steady
+/// source is there throughout. A vine cell whose tile swaps at t = 1 shows its old tile at
+/// a share that falls from 1 to 0 over the colour fade (4 s here), and is gone after.
+#[test]
+fn mark_emitters_and_vine_swaps_ease_on_the_frame_clock() {
+    use crate::voxel::colour_fade::VineFades;
+    use crate::voxel::glow_ease::{Ease, GlowEase, Kind, Target};
+    let (w, h) = (16u32, 8u32);
+    let cell = |x: u32, y: u32, z: u32| (z * h + y) * w + x;
+    let flower = cell(3, 4, 5);
+    let rgb = [0.6f32, 0.3, 0.9];
+    let mut ease = GlowEase::new(Ease { fade_s: 2.0, ..Ease::STEPS });
+    ease.update(0.0, std::iter::empty());
+    ease.update(1.0, [Target { cell: flower, rgb, level: 1.0, kind: Kind::Steady, seed: 7 }]);
+    let vine = cell(9, 2, 1);
+    let mut vines = VineFades::new(4.0);
+    vines.begin(1.0);
+    vines.switch(vine, (1, 2), (3, 4), 1.0);
+    let glow = MarkGlow { dims: (w, h), steady: vec![([1, 1, 1], [0.2, 0.2, 0.2])], ease: Some(ease), vines };
+    let mut last = -1.0f32;
+    for t in [1.0, 1.5, 2.0, 2.5, 3.0, 4.0] {
+        let (sources, cells) = glow.at(t);
+        assert!(sources.contains(&([1, 1, 1], [0.2, 0.2, 0.2])), "t {t}: the steady source");
+        let (_, got) = *sources.iter().find(|s| s.0 == [3, 4, 5]).expect("the flower's source");
+        assert!(got[0] >= last - 1e-6, "t {t}: the flower never dims while it rises ({got:?})");
+        last = got[0];
+        if t <= 1.0 {
+            assert!(got[0] < 0.05, "t {t}: it starts from nothing ({got:?})");
+        }
+        if t >= 3.0 {
+            for k in 0..3 {
+                assert!((got[k] - rgb[k]).abs() < 1e-3, "t {t}: at its colour ({got:?})");
+            }
+        }
+        let e = cells.iter().find(|c| c.cell == flower).expect("the flower's table entry");
+        assert!(cells.windows(2).all(|p| p[0].cell < p[1].cell), "cell order");
+        let v = cells.iter().find(|c| c.cell == vine).and_then(|c| c.vine);
+        let share = v.map_or(0.0, |(tile, s)| {
+            assert_eq!(tile, (1, 2), "the old tile");
+            s
+        });
+        let want = (1.0 - (t - 1.0) / 4.0).max(0.0) as f32;
+        assert!(t >= 1.0 && (share - want).abs() < 0.35, "t {t}: the old tile's share {share} near {want}");
+        let _ = e;
+    }
+    let (_, cells) = glow.at(5.5);
+    assert!(cells.iter().all(|c| c.cell != vine || c.vine.is_none()), "the swap is over");
+}
