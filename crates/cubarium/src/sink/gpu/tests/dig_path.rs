@@ -360,3 +360,7 @@ mod rb_pack_3;
 // RB-PACK-3-STYLES: the change-only pack with plant colour swaps fading.
 #[path = "rb_pack_styles.rs"]
 mod rb_pack_styles;
+
+// Independently authored colour-swap contracts.
+#[path = "rb_pack_styles_contract.rs"]
+mod rb_pack_styles_contract;
