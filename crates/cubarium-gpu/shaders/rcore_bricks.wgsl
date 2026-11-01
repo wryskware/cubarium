@@ -6,6 +6,11 @@
 //   8 free water in an open cell (RC-WATER)
 // A region (`region`, in bricks of the pass's level) is rebuilt: the whole world, or the
 // bricks under a list of dirty tiles. Cells past the world's edge are empty.
+//
+// RF-WORLD (render-feed plan §4.4): `level1_list` and `level2_list` rebuild the blocks of a
+// list of the feed's 8³ bricks instead (`world_feed/derive.rs`): the bricks its last compose
+// wrote, or every brick. One workgroup takes one 8³ brick: its 2³ level-1 blocks, then the
+// level-2 block over it (the 8³ bricks sharing one rewrite it with the same value).
 
 struct Region {
     origin: vec4<u32>,   // the first brick
@@ -67,4 +72,93 @@ fn level2(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     textureStore(l2Out, b, vec4(acc, 0u, 0u, 0u));
+}
+
+// ---------------------------------------------------------------------------------------
+// RF-WORLD: the blocks of a brick list
+
+struct ListParams {
+    // Bricks in the world, and 1 to take every brick instead of the list.
+    bricks: u32,
+    whole: u32,
+    _p0: u32,
+    _p1: u32,
+}
+
+// The feed compose's work buffer: [1] the bricks it wrote, [8..] the bricks (`brick_of` order).
+@group(3) @binding(0) var<storage, read> work: array<u32>;
+@group(3) @binding(1) var<uniform> listP: ListParams;
+
+const LIST_NONE: u32 = 0xFFFFFFFFu;
+
+var<workgroup> listAcc: array<atomic<u32>, 8>;
+
+// This workgroup's 8³ brick (a grid that takes a second dimension past 65,535 groups).
+fn list_brick(wg: vec3<u32>, groups: vec3<u32>) -> u32 {
+    let i = wg.y * groups.x + wg.x;
+    if (listP.whole != 0u) {
+        if (i >= listP.bricks) { return LIST_NONE; }
+        return i;
+    }
+    if (i >= work[1]) { return LIST_NONE; }
+    return work[8u + i];
+}
+
+// The first level-1 block of 8³ brick `b`, in a world of `n1` level-1 blocks.
+fn list_origin1(b: u32, n1: vec3<u32>) -> vec3<u32> {
+    let bw = (n1.x + 1u) / 2u;
+    let bh = (n1.y + 1u) / 2u;
+    return vec3(b % bw, (b / bw) % bh, b / (bw * bh)) * 2u;
+}
+
+// Eight invocations a level-1 block, eight cells each.
+@compute @workgroup_size(64)
+fn level1_list(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let b = list_brick(wg, groups);
+    if (b == LIST_NONE) { return; }
+    let block = li >> 3u;
+    let part = li & 7u;
+    let n1 = textureDimensions(l1Out);
+    let o1 = list_origin1(b, n1) + vec3(block & 1u, (block >> 1u) & 1u, block >> 2u);
+    let world = textureDimensions(cells);
+    var acc = 0u;
+    for (var j = 0u; j < 8u; j++) {
+        let k = part * 8u + j;
+        let c = o1 * 4u + vec3(k & 3u, (k >> 2u) & 3u, k >> 4u);
+        if (all(c < world)) {
+            acc |= bits(textureLoad(cells, c, 0));
+        }
+    }
+    if (acc != 0u) { atomicOr(&listAcc[block], acc); }
+    workgroupBarrier();
+    if (part == 0u && all(o1 < n1)) {
+        textureStore(l1Out, o1, vec4(atomicLoad(&listAcc[block]), 0u, 0u, 0u));
+    }
+}
+
+// One invocation a level-1 block under the brick's level-2 block.
+@compute @workgroup_size(64)
+fn level2_list(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    let b = list_brick(wg, groups);
+    if (b == LIST_NONE) { return; }
+    let n1 = textureDimensions(l1In);
+    let o2 = list_origin1(b, n1) / 4u;
+    let c = o2 * 4u + vec3(li & 3u, (li >> 2u) & 3u, li >> 4u);
+    var v = 0u;
+    if (all(c < n1)) {
+        v = textureLoad(l1In, c, 0).r;
+    }
+    if (v != 0u) { atomicOr(&listAcc[0], v); }
+    workgroupBarrier();
+    if (li == 0u && all(o2 < textureDimensions(l2Out))) {
+        textureStore(l2Out, o2, vec4(atomicLoad(&listAcc[0]), 0u, 0u, 0u));
+    }
 }
