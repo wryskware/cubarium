@@ -21,6 +21,7 @@ use crate::wgpu_backend::Gpu;
 
 mod plant_dispatch;
 mod independent_plant_dispatch;
+mod rf_vram_independent;
 
 // --- small vector helpers (the tests' own, not the camera's) --------------------------------
 
