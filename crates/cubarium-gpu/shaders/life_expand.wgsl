@@ -12,10 +12,18 @@
 // Entry points, in the order `LifeFeed::record_expand` records them:
 // - `scatter`: the frame's changed records into their slots;
 // - `dirty_or`: the bricks of changed instances' old and new boxes into RF-WORLD's dirty bits;
-// - `count`: each slot's kept cells, and each brick's life cells (atomic);
+// - `count`: each slot's cells, and each brick's life cells (atomic);
 // - (`life_scan.wgsl` turns both counts into offsets);
-// - `write`: each kept cell into the plant pass's cell list (`plants::pack_cell` words) and
-//   its colour key, and into its brick's bin.
+// - `write`: each cell into the plant pass's cell list (`plants::pack_cell` words), its
+//   colour keys (now and faded from) and its brick's bin.
+//
+// **Lifecycle** (checkpoint 2, plan §2.5): an instance carries its previous state beside its
+// current one and `t0`, when the change began. A cell the current state keeps and the
+// previous did not arrives; one the previous kept and the current does not leaves (drawn
+// from the previous state, binned at priority 2); each starts at its grow rank's moment in
+// the window after `t0` (`PlantTracker::moment`). A cell both keep stays, its colour fading
+// from the previous state's key to the current's (`life_colour.wgsl`). A `LEAVING` instance
+// draws every previous cell leaving; a settled one draws its current cells as they stand.
 
 struct Params {
     width: u32,
@@ -41,9 +49,11 @@ struct Params {
     listed: u32,
     // Shape headers before the first cell in `lib`.
     shapes: u32,
+    // `LifeTiming`: the window a change's cells start in (`fade_s − grow_s`), and the share
+    // of each cell's moment drawn at random rather than by its grow rank.
+    window: f32,
+    jitter: f32,
     _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
 }
 
 // `GpuInstance`, 128 bytes.
@@ -82,12 +92,20 @@ struct Instance {
 @group(0) @binding(8) var<storage, read_write> binCells: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> brickList: array<u32>;
 @group(0) @binding(10) var<storage, read_write> dirty: array<atomic<u32>>;
+// Each cell's `ModelKey` index in the state it fades from (its own key when it does not).
+@group(0) @binding(11) var<storage, read_write> outPrevKeys: array<u32>;
 
 // Workgroups a dispatch row holds (the portable per-dimension limit), and the group size.
 const ROW: u32 = 65535u;
 const WG: u32 = 64u;
 
 const ALIVE: u32 = 4u;
+const LEAVING: u32 = 8u;
+const SETTLED_BIT: u32 = 16u;
+// `plants::SETTLED`: a cell neither arriving nor leaving.
+const SETTLED_TIME: f32 = -1.0e30;
+// A world cell past the world's edge (`place`).
+const OUTSIDE: u32 = 0xFFFFFFFFu;
 // A fill that keeps every cell (`fill_q24(1.0)`).
 const FULL: u32 = 16777216u;
 const NO_TAG: u32 = 0xFFu;
@@ -97,8 +115,9 @@ const FRUIT_LAYER: u32 = 0xFFu;
 const PART_TRUNK: u32 = 1u;
 const PART_CROWN: u32 = 2u;
 const PART_HEART: u32 = 3u;
-// Bin priority of a live plant cell (§5.3).
+// Bin priorities (§5.3): a live plant cell, a leaving one.
 const PRIORITY_PLANT: u32 = 1u;
+const PRIORITY_LEAVING: u32 = 2u;
 
 // --- the thinning hash, 64-bit in u32 pairs (x low, y high) ---------------------------
 
@@ -173,7 +192,7 @@ fn remEuclid(v: i32, n: u32) -> u32 {
     return u32(((v % m) + m) % m);
 }
 
-// The world cell of a shape cell at `off`, or x = 0xFFFFFFFF where it falls outside.
+// The world cell of a shape cell at `off`, or x = OUTSIDE where it falls outside.
 fn place(anchor: u32, quarter: u32, off: vec3<i32>) -> vec3<u32> {
     let t = turn(quarter, off.x, off.z);
     let y = i32((anchor >> 12u) & 1023u) + off.y;
@@ -191,8 +210,52 @@ fn place(anchor: u32, quarter: u32, off: vec3<i32>) -> vec3<u32> {
     return vec3<u32>(x, u32(y), u32(z));
 }
 
-// Whether a cell of tag byte `tag` survives the instance's foliage thinning.
-fn kept(inst: Instance, idmix: vec2<u32>, tag: u32, off: vec3<i32>) -> bool {
+
+// --- one state of an instance -------------------------------------------------------------
+
+// What an instance draws in one of its two states (current or previous): its shape's header
+// (`y`, the cell count, is 0 for an unknown shape), its layer fills, its colour-state byte
+// (`pack_look`), what shows a warm accent, and its shape id.
+struct Side {
+    head: vec4<u32>,
+    fill: array<u32, 4>,
+    look: u32,
+    accent: u32,
+    shape: u32,
+}
+
+fn sideOf(inst: Instance, prev: bool) -> Side {
+    var s: Side;
+    if (prev) {
+        s.shape = inst.prev_shape;
+        s.fill = inst.prev_fill;
+        s.look = (inst.look >> 8u) & 0xFFu;
+        s.accent = inst.prev_accent;
+    } else {
+        s.shape = inst.shape;
+        s.fill = inst.fill;
+        s.look = inst.look & 0xFFu;
+        s.accent = inst.accent;
+    }
+    s.head = vec4<u32>(0u);
+    if (s.shape < p.shapes) {
+        s.head = lib[s.shape];
+    }
+    return s;
+}
+
+// Whether both states draw the same: nothing arrives, leaves or fades.
+fn sameState(inst: Instance) -> bool {
+    var same = inst.shape == inst.prev_shape && inst.accent == inst.prev_accent
+        && (inst.look & 0xFFu) == ((inst.look >> 8u) & 0xFFu);
+    for (var i = 0u; i < 4u; i += 1u) {
+        same = same && inst.fill[i] == inst.prev_fill[i];
+    }
+    return same;
+}
+
+// Whether a cell of tag byte `tag` survives a state's foliage thinning.
+fn kept(fill: array<u32, 4>, idmix: vec2<u32>, tag: u32, off: vec3<i32>) -> bool {
     let kind = tag >> 4u;
     if (kind != 1u && kind != 2u) {
         return true;
@@ -200,9 +263,41 @@ fn kept(inst: Instance, idmix: vec2<u32>, tag: u32, off: vec3<i32>) -> bool {
     let layer = tag & 15u;
     var q = FULL;
     if (layer < 4u) {
-        q = inst.fill[layer];
+        q = fill[layer];
     }
     return keeps(idmix, off, layer, q);
+}
+
+// An offset packed as a shape cell's first word (`ShapeLib` sorts each shape's cells by it).
+fn packOff(off: vec3<i32>) -> u32 {
+    return (bitcast<u32>(off.x) & 0x3FFu) | ((bitcast<u32>(off.y) & 0xFFFu) << 10u)
+        | ((bitcast<u32>(off.z) & 0x3FFu) << 22u);
+}
+
+// The index in its shape of a state's cell at `off` that the state keeps, or −1.
+fn holds(side: Side, idmix: vec2<u32>, off: vec3<i32>) -> i32 {
+    let key = packOff(off);
+    var lo = 0u;
+    var hi = side.head.y;
+    loop {
+        if (lo >= hi) {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        let c = lib[p.shapes + side.head.x + mid];
+        if (c.x == key) {
+            if (kept(side.fill, idmix, c.y & 0xFFu, off)) {
+                return i32(mid);
+            }
+            return -1;
+        }
+        if (c.x < key) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    return -1;
 }
 
 // `colours::band`, in integers: `round(clamp(dy, 0, top) · (bands − 1) / top)`, halves up.
@@ -221,13 +316,14 @@ struct Keyed {
     key: u32,
 }
 
-fn keyOf(inst: Instance, idmix: vec2<u32>, tag: u32, material: u32, off: vec3<i32>, top: i32, ramp: u32) -> Keyed {
+fn keyOf(species: u32, side: Side, idmix: vec2<u32>, tag: u32, material: u32, off: vec3<i32>) -> Keyed {
     let kind = tag >> 4u;
-    let look = inst.look;
-    let wilt = look & 15u;
-    let lip = (look >> 4u) & 3u;
-    let cured = (look >> 6u) & 1u;
-    let cropRipe = (look >> 7u) & 1u;
+    let top = bitcast<i32>(side.head.z);
+    let ramp = side.head.w;
+    let wilt = side.look & 15u;
+    let lip = (side.look >> 4u) & 3u;
+    let cured = (side.look >> 6u) & 1u;
+    let cropRipe = (side.look >> 7u) & 1u;
     var kindClass = 0u;
     var band = 0u;
     var tint = 0u;
@@ -247,7 +343,7 @@ fn keyOf(inst: Instance, idmix: vec2<u32>, tag: u32, material: u32, off: vec3<i3
             kindClass = 3u;
             band = bandOf(off.y, top);
             part = PART_HEART;
-            ripe = select(0u, 1u, material != p.warm || keeps(idmix, off, FRUIT_LAYER, inst.accent));
+            ripe = select(0u, 1u, material != p.warm || keeps(idmix, off, FRUIT_LAYER, side.accent));
         }
         case 4u: {
             // Fallen: that layer's foliage at the top of its ramp.
@@ -266,13 +362,15 @@ fn keyOf(inst: Instance, idmix: vec2<u32>, tag: u32, material: u32, off: vec3<i3
     let lipKey = select(0u, lip, kindClass == 1u && material == p.lip_material);
     let curedKey = select(0u, cured, part == PART_CROWN && kind != 5u);
     let heart = select(0u, 1u, part == PART_HEART);
-    var i = ((inst.bits >> 8u) & 0xFFu) * 5u + kindClass;
+    var i = species * 5u + kindClass;
     i = i * p.materials + min(material, p.materials - 1u);
     i = i * p.bands + min(band, p.bands - 1u);
     i = i * p.wilt_levels + min(tint, p.wilt_levels - 1u);
     i = ((i * 4u + heart * 2u + ripe) * 3u + lipKey) * 2u + curedKey;
     return Keyed(part, i);
 }
+
+// --- crown edges ----------------------------------------------------------------------------
 
 // The unturned neighbour slot (0 +x, 1 −x, 2 +z, 3 −z) that lies at world x + 1 (or x − 1
 // when `minus`) for a model turned `quarter`.
@@ -295,19 +393,50 @@ fn sideStep(side: u32) -> vec3<i32> {
 }
 
 // Whether the crown goes on across the world-x side of a cell (`Stands::crown_continues`,
-// within the instance): the shape holds a kept neighbour there of the same key.
-fn continues(inst: Instance, idmix: vec2<u32>, c: vec4<u32>, off: vec3<i32>, side: u32, own: u32, top: i32, ramp: u32) -> bool {
+// within the instance): the state `own` keeps a neighbour there of the same key. With
+// `arrivals` (the current state of a changing instance), a neighbour the previous state
+// `was` does not hold is still arriving, and the edge toward it stays drawn until it has
+// grown (CELL-SHRINK; the emitter table fades the edge by its size).
+fn continues(species: u32, own: Side, was: Side, same: bool, arrivals: bool, idmix: vec2<u32>, c: vec4<u32>, off: vec3<i32>, side: u32, key: u32) -> bool {
     let tag = (c.z >> (8u * side)) & 0xFFu;
     if (tag == NO_TAG || (tag >> 4u) == 0u) {
         return false;
     }
     let n = off + sideStep(side);
-    if (!kept(inst, idmix, tag, n)) {
+    if (!kept(own.fill, idmix, tag, n)) {
         return false;
     }
+    if (arrivals) {
+        var before = false;
+        if (same) {
+            before = kept(was.fill, idmix, tag, n);
+        } else {
+            before = holds(was, idmix, n) >= 0;
+        }
+        if (!before) {
+            return false;
+        }
+    }
     let material = (c.w >> (8u * side)) & 0xFFu;
-    return keyOf(inst, idmix, tag, material, n, top, ramp).key == own;
+    return keyOf(species, own, idmix, tag, material, n).key == key;
 }
+
+// Crown edges (`appearance::plant_glyph`): bit 0 open toward −x, bit 1 toward +x.
+fn glyphOf(species: u32, own: Side, was: Side, same: bool, arrivals: bool, idmix: vec2<u32>, c: vec4<u32>, off: vec3<i32>, quarter: u32, keyed: Keyed) -> u32 {
+    if (keyed.part == PART_TRUNK) {
+        return 0u;
+    }
+    var glyph = 0u;
+    if (!continues(species, own, was, same, arrivals, idmix, c, off, worldSide(quarter, true), keyed.key)) {
+        glyph |= 1u;
+    }
+    if (!continues(species, own, was, same, arrivals, idmix, c, off, worldSide(quarter, false), keyed.key)) {
+        glyph |= 2u;
+    }
+    return glyph;
+}
+
+// --- grow-in --------------------------------------------------------------------------------
 
 // `PlantConfig::weight` at a height `h` (a face's, between cells) over the root.
 fn weightAt(h: f32, top: i32) -> f32 {
@@ -319,6 +448,24 @@ fn weightAt(h: f32, top: i32) -> f32 {
 
 fn q12(w: f32) -> u32 {
     return u32(round(clamp(w, 0.0, 1.0) * 4095.0));
+}
+
+// `PlantTracker`'s per-cell draw in [0, 1): the stand id and the cell's texture index
+// through splitmix64 (24 bits of it).
+fn drawOf(inst: Instance, index: u32) -> f32 {
+    let m = mul64(vec2<u32>(index, 0u), vec2<u32>(0x7F4A7C15u, 0x9E3779B9u));
+    return f32(mix64(vec2<u32>(inst.id_lo, inst.id_hi) ^ m).y >> 8u) / 16777216.0;
+}
+
+// When a cell of grow rank `rank` (0..65535, 0 first to arrive) starts arriving, or
+// leaving in reverse order (`PlantTracker::moment`): its place in the window after `t0`,
+// mixed with its draw by `jitter`.
+fn moment(inst: Instance, rank: u32, cell: vec3<u32>, leaving: bool) -> f32 {
+    let r = f32(rank) / 65535.0;
+    let place = select(r, 1.0 - r, leaving);
+    let j = clamp(p.jitter, 0.0, 1.0);
+    let index = (cell.z * p.height + cell.y) * p.width + cell.x;
+    return inst.t0 + max(p.window, 0.0) * ((1.0 - j) * clamp(place, 0.0, 1.0) + j * drawOf(inst, index));
 }
 
 fn slotOf(wg: vec3<u32>, li: u32) -> u32 {
@@ -353,30 +500,166 @@ fn brickOf(cell: vec3<u32>) -> u32 {
     return (cell.x >> 3u) + p.bw * ((cell.y >> 3u) + p.bh * (cell.z >> 3u));
 }
 
+// One drawn cell: its list entry, its keys and its bin entry.
+struct Drawn {
+    cell: vec3<u32>,
+    keyed: Keyed,
+    prevKey: u32,
+    glyph: u32,
+    // Its height over the anchor and its state's top, for the sway weights.
+    dy: i32,
+    top: i32,
+    drape: u32,
+    leaving: bool,
+    time: f32,
+}
+
+fn put(s: u32, at: u32, d: Drawn) {
+    let h = f32(d.dy);
+    if (at < arrayLength(&outCells)) {
+        outCells[at] = vec4<u32>(
+            d.cell.x | (d.cell.y << 12u) | (d.cell.z << 22u),
+            (s & 0x7FFFFu) | (select(0u, 1u, d.leaving) << 19u) | (q12(weightAt(h, d.top)) << 20u),
+            bitcast<u32>(d.time),
+            (1u << 31u) | (d.drape << 30u) | (q12(weightAt(h + 0.5, d.top)) << 12u) | q12(weightAt(h - 0.5, d.top)),
+        );
+        outKeys[at] = d.keyed.key;
+        outPrevKeys[at] = d.prevKey;
+    }
+    let brick = brickOf(d.cell);
+    let b = atomicLoad(&bins[brick]) + atomicAdd(&bins[p.bricks + 1u + brick], 1u);
+    if (b < arrayLength(&binCells)) {
+        let local = (d.cell.x & 7u) | ((d.cell.y & 7u) << 3u) | ((d.cell.z & 7u) << 6u);
+        let priority = select(PRIORITY_PLANT, PRIORITY_LEAVING, d.leaving);
+        binCells[b] = vec4<u32>(
+            local | (priority << 9u) | ((s & 0xFFFFFu) << 12u),
+            d.keyed.part | (d.glyph << 3u) | (select(0u, 1u, d.leaving) << 24u),
+            at,
+            0u,
+        );
+    }
+}
+
+// **One instance's cells** (`emit` false: count them, and each brick's; true: write them
+// from `offsets[s]`). Its current state's kept cells, each arriving when the previous state
+// does not hold it, then the previous state's kept cells the current does not hold, leaving.
+// A settled instance (both states the same, or `SETTLED_BIT`, a clock jump) draws its
+// current cells as they stand; a leaving one (`LEAVING`) draws its previous cells leaving.
+fn walk(s: u32, emit: bool) -> u32 {
+    let inst = instances[s];
+    if ((inst.bits & ALIVE) == 0u) {
+        return 0u;
+    }
+    let species = (inst.bits >> 8u) & 0xFFu;
+    let quarter = inst.bits & 3u;
+    let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
+    let cur = sideOf(inst, false);
+    let prv = sideOf(inst, true);
+    let leavingAll = (inst.bits & LEAVING) != 0u;
+    let settled = !leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst));
+    let same = cur.shape == prv.shape;
+    var at = 0u;
+    if (emit) {
+        at = offsets[s];
+    }
+    var n = 0u;
+    if (!leavingAll) {
+        for (var k = 0u; k < cur.head.y; k += 1u) {
+            let c = lib[p.shapes + cur.head.x + k];
+            let off = offsetOf(c);
+            let cell = place(inst.anchor, quarter, off);
+            let tag = c.y & 0xFFu;
+            if (cell.x == OUTSIDE || !kept(cur.fill, idmix, tag, off)) {
+                continue;
+            }
+            n += 1u;
+            if (!emit) {
+                atomicAdd(&bins[brickOf(cell)], 1u);
+                continue;
+            }
+            // The previous state's cell here, if it held one.
+            var pj = i32(k);
+            if (!settled) {
+                if (same) {
+                    pj = select(-1, i32(k), kept(prv.fill, idmix, tag, off));
+                } else {
+                    pj = holds(prv, idmix, off);
+                }
+            }
+            let keyed = keyOf(species, cur, idmix, tag, (c.y >> 8u) & 0xFFu, off);
+            var d: Drawn;
+            d.cell = cell;
+            d.keyed = keyed;
+            d.prevKey = keyed.key;
+            d.time = SETTLED_TIME;
+            if (!settled) {
+                if (pj < 0) {
+                    d.time = moment(inst, c.y >> 16u, cell, false);
+                } else {
+                    let pc = lib[p.shapes + prv.head.x + u32(pj)];
+                    d.prevKey = keyOf(species, prv, idmix, pc.y & 0xFFu, (pc.y >> 8u) & 0xFFu, off).key;
+                }
+            }
+            d.glyph = glyphOf(species, cur, prv, same, !settled, idmix, c, off, quarter, keyed);
+            d.dy = off.y;
+            d.top = bitcast<i32>(cur.head.z);
+            d.drape = select(0u, 1u, (tag >> 4u) == 2u);
+            d.leaving = false;
+            put(s, at, d);
+            at += 1u;
+        }
+    }
+    if (leavingAll || !settled) {
+        for (var k = 0u; k < prv.head.y; k += 1u) {
+            let c = lib[p.shapes + prv.head.x + k];
+            let off = offsetOf(c);
+            let cell = place(inst.anchor, quarter, off);
+            let tag = c.y & 0xFFu;
+            if (cell.x == OUTSIDE || !kept(prv.fill, idmix, tag, off)) {
+                continue;
+            }
+            if (!leavingAll) {
+                var stays = false;
+                if (same) {
+                    stays = kept(cur.fill, idmix, tag, off);
+                } else {
+                    stays = holds(cur, idmix, off) >= 0;
+                }
+                if (stays) {
+                    continue;
+                }
+            }
+            n += 1u;
+            if (!emit) {
+                atomicAdd(&bins[brickOf(cell)], 1u);
+                continue;
+            }
+            // Drawn from the previous state, as it was: no fade, no arriving neighbours.
+            let keyed = keyOf(species, prv, idmix, tag, (c.y >> 8u) & 0xFFu, off);
+            var d: Drawn;
+            d.cell = cell;
+            d.keyed = keyed;
+            d.prevKey = keyed.key;
+            d.time = moment(inst, c.y >> 16u, cell, true);
+            d.glyph = glyphOf(species, prv, prv, true, false, idmix, c, off, quarter, keyed);
+            d.dy = off.y;
+            d.top = bitcast<i32>(prv.head.z);
+            d.drape = select(0u, 1u, (tag >> 4u) == 2u);
+            d.leaving = true;
+            put(s, at, d);
+            at += 1u;
+        }
+    }
+    return n;
+}
+
 @compute @workgroup_size(64)
 fn count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let s = slotOf(wg, li);
     if (s >= p.slots) {
         return;
     }
-    let inst = instances[s];
-    var n = 0u;
-    if ((inst.bits & ALIVE) != 0u && inst.shape < p.shapes) {
-        let head = lib[inst.shape];
-        let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
-        let quarter = inst.bits & 3u;
-        for (var k = 0u; k < head.y; k += 1u) {
-            let c = lib[p.shapes + head.x + k];
-            let off = offsetOf(c);
-            let cell = place(inst.anchor, quarter, off);
-            if (cell.x == 0xFFFFFFFFu || !kept(inst, idmix, c.y & 0xFFu, off)) {
-                continue;
-            }
-            n += 1u;
-            atomicAdd(&bins[brickOf(cell)], 1u);
-        }
-    }
-    offsets[s] = n;
+    offsets[s] = walk(s, false);
 }
 
 @compute @workgroup_size(64)
@@ -385,61 +668,5 @@ fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     if (s >= p.slots) {
         return;
     }
-    let inst = instances[s];
-    if ((inst.bits & ALIVE) == 0u || inst.shape >= p.shapes) {
-        return;
-    }
-    let head = lib[inst.shape];
-    let top = bitcast<i32>(head.z);
-    let ramp = head.w;
-    let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
-    let quarter = inst.bits & 3u;
-    let settled = bitcast<u32>(f32(-1.0e30));
-    var at = offsets[s];
-    let cap = arrayLength(&outCells);
-    let binCap = arrayLength(&binCells);
-    for (var k = 0u; k < head.y; k += 1u) {
-        let c = lib[p.shapes + head.x + k];
-        let off = offsetOf(c);
-        let cell = place(inst.anchor, quarter, off);
-        let tag = c.y & 0xFFu;
-        if (cell.x == 0xFFFFFFFFu || !kept(inst, idmix, tag, off)) {
-            continue;
-        }
-        let material = (c.y >> 8u) & 0xFFu;
-        let keyed = keyOf(inst, idmix, tag, material, off, top, ramp);
-        // Crown edges (`appearance::plant_glyph`): bit 0 open toward −x, bit 1 toward +x.
-        var glyph = 0u;
-        if (keyed.part != PART_TRUNK) {
-            if (!continues(inst, idmix, c, off, worldSide(quarter, true), keyed.key, top, ramp)) {
-                glyph |= 1u;
-            }
-            if (!continues(inst, idmix, c, off, worldSide(quarter, false), keyed.key, top, ramp)) {
-                glyph |= 2u;
-            }
-        }
-        let h = f32(off.y);
-        let drape = select(0u, 1u, (tag >> 4u) == 2u);
-        if (at < cap) {
-            outCells[at] = vec4<u32>(
-                cell.x | (cell.y << 12u) | (cell.z << 22u),
-                (s & 0x7FFFFu) | (q12(weightAt(h, top)) << 20u),
-                settled,
-                (1u << 31u) | (drape << 30u) | (q12(weightAt(h + 0.5, top)) << 12u) | q12(weightAt(h - 0.5, top)),
-            );
-            outKeys[at] = keyed.key;
-        }
-        let brick = brickOf(cell);
-        let b = atomicLoad(&bins[brick]) + atomicAdd(&bins[p.bricks + 1u + brick], 1u);
-        if (b < binCap) {
-            let local = (cell.x & 7u) | ((cell.y & 7u) << 3u) | ((cell.z & 7u) << 6u);
-            binCells[b] = vec4<u32>(
-                local | (PRIORITY_PLANT << 9u) | ((s & 0xFFFFFu) << 12u),
-                keyed.part | (glyph << 3u),
-                at,
-                0u,
-            );
-        }
-        at += 1u;
-    }
+    _ = walk(s, true);
 }

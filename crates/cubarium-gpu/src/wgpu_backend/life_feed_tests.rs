@@ -101,7 +101,7 @@ fn a_shape_past_the_packing_is_refused() {
     assert!(lib.push(&[far], 0, None).is_err());
 }
 
-/// Both shaders parse and validate (naga, no device), so a GPU run fails only on behaviour.
+/// The life shaders parse and validate (naga, no device), so a GPU run fails only on behaviour.
 #[test]
 fn the_life_shaders_validate() {
     for (name, source) in [
@@ -110,6 +110,7 @@ fn the_life_shaders_validate() {
             include_str!("../../shaders/life_expand.wgsl"),
         ),
         ("life_scan", include_str!("../../shaders/life_scan.wgsl")),
+        ("life_colour", include_str!("../../shaders/life_colour.wgsl")),
     ] {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
