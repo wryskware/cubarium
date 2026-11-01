@@ -18,13 +18,22 @@
 //! lanes and the [`LifeBins`] (§4.2), and [`WorldFeed::record_scrub`] recomposes a few bricks a
 //! frame against the volume to heal any brick a dirty mark missed (§4.3): `world_feed/compose.rs`.
 //!
+//! The derived planes follow from lists (§4.4), `world_feed/derive.rs`:
+//! [`WorldFeed::record_hierarchy`] rebuilds the brick hierarchy's blocks (`rcore_bricks.wgsl`'s
+//! `level1_list` and `level2_list`) of the bricks the last compose wrote, and
+//! [`WorldFeed::record_roof`] (`rcore_roof.wgsl`) the roof of the columns under bricks a
+//! material record touched. [`WorldFeed::take_columns`] hands the CPU the columns of the
+//! water and material records since the last take, for the water surfaces and the sky-cut.
+//!
 //! Nothing in the app calls this yet: RF-SWITCH wires it.
 #![forbid(unsafe_code)]
 
 mod compose;
+mod derive;
 mod life_bins;
 
 pub use compose::{COMPOSE_BUDGET, ComposeStats, FeedCounters, SCRUB, VOLUME_USAGE};
+pub use derive::{Columns, FeedColumns, ROOF_USAGE, roof_storage_ok};
 pub use life_bins::{LifeBins, LifeCell};
 
 use std::time::Duration;
@@ -138,9 +147,10 @@ pub struct WorldFeed {
     materials: Vec<FeedMaterial>,
     terrain: wgpu::Buffer,
     marks: wgpu::Buffer,
-    /// Two sets of one bit a brick of [`BRICK`]³, in `brick_of` order, u32 words: every dirty
+    /// Three sets of one bit a brick of [`BRICK`]³, in `brick_of` order, u32 words: every dirty
     /// brick, then (from word [`Self::dirty_words`]) the bricks a lane record touched, which
-    /// the compose takes first.
+    /// the compose takes first, then (from word `2·dirty_words`) the bricks a material record
+    /// touched, which the roof takes.
     dirty: wgpu::Buffer,
     /// The records of one batch, or one whole byte slice. Grows to the largest seen.
     list: wgpu::Buffer,
@@ -153,6 +163,10 @@ pub struct WorldFeed {
     staged: Vec<Batch>,
     max_groups: u32,
     composer: compose::Composer,
+    deriver: derive::Deriver,
+    /// The columns of the water and material records staged since the last
+    /// [`Self::take_columns`].
+    columns: derive::ColumnLog,
 }
 
 fn storage(gpu: &Gpu, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -184,7 +198,7 @@ impl WorldFeed {
             let copy_src = wgpu::BufferUsages::COPY_SRC;
             let terrain = storage(gpu, "feed terrain lane", lane, copy_src);
             let marks = storage(gpu, "feed mark lane", lane, copy_src);
-            let dirty = storage(gpu, "feed dirty bricks", bricks.div_ceil(32) * 8, copy_src);
+            let dirty = storage(gpu, "feed dirty bricks", bricks.div_ceil(32) * 12, copy_src);
             let list = storage(gpu, "feed list", 64 * 1024, wgpu::BufferUsages::empty());
             let params = gpu.buffer(&wgpu::BufferDescriptor {
                 label: Some("feed params"),
@@ -231,6 +245,7 @@ impl WorldFeed {
             };
             let group = Self::bind(gpu, &layout, &params, &list, &terrain, &marks, &dirty);
             let composer = compose::Composer::new(gpu, materials, bricks)?;
+            let deriver = derive::Deriver::new(gpu)?;
             Ok(WorldFeed {
                 dims,
                 wrap_z,
@@ -248,6 +263,8 @@ impl WorldFeed {
                 staged: Vec::new(),
                 max_groups: limits.max_compute_workgroups_per_dimension,
                 composer,
+                deriver,
+                columns: derive::ColumnLog::default(),
             })
         })
     }
@@ -290,7 +307,8 @@ impl WorldFeed {
     }
     /// The dirty-brick bits: one a brick, `brick_of` order, u32 words (§5.3: RF-LIFE ORs into
     /// words `0..dirty_words()`; the compose takes them). Words from [`Self::dirty_words`] on
-    /// are the scatter's own second set (bricks a lane record touched), which only RF-WORLD
+    /// are the scatter's own second set (bricks a lane record touched) and from
+    /// `2·dirty_words()` its third (bricks a material record touched), which only RF-WORLD
     /// writes.
     pub fn dirty(&self) -> &wgpu::Buffer {
         &self.dirty
@@ -367,6 +385,7 @@ impl WorldFeed {
         let mut params = self.base_params();
         params[5..13].copy_from_slice(&[nm as u32, nw as u32, np as u32, nk as u32, words - nk as u32, v0, v1, v2]);
         self.staged.push(Batch { bytes, params, records: records as u32 });
+        self.columns.note(self.dims, &lanes.material.cells, &lanes.water.cells);
         Ok(())
     }
 
@@ -428,7 +447,8 @@ impl WorldFeed {
 
     /// Bricks of every cell from `first` for `count` cells dirty: whole `z` layers of bricks,
     /// a superset (the compose of a load takes every brick anyway).
-    fn mark_cells(&self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>, first: u32, count: u32) -> Result<()> {
+    /// With `material`, the bricks go into the roof's set too.
+    fn mark_cells(&self, encoder: &mut wgpu::CommandEncoder, upload: &mut Upload<'_>, first: u32, count: u32, material: bool) -> Result<()> {
         if count == 0 {
             return Ok(());
         }
@@ -439,6 +459,7 @@ impl WorldFeed {
         let mut params = self.base_params();
         params[9] = b0;
         params[10] = b1;
+        params[11] = u32::from(material);
         let words = b1.div_ceil(32) - b0 / 32;
         self.dispatch(encoder, upload, &self.mark_bricks, &params, words)
     }
@@ -480,7 +501,13 @@ impl WorldFeed {
                     self.dispatch(encoder, upload, &self.whole_byte, &params, bytes.len() as u32)?;
                 }
             }
-            self.mark_cells(encoder, upload, first, count as u32)?;
+            let (material, water) = match *slice {
+                WholeSlice::Terrain { .. } => (true, true),
+                WholeSlice::Marks { .. } => (false, false),
+                WholeSlice::Byte { lane, .. } => (lane == Lane::Material, lane != Lane::Pore),
+            };
+            self.columns.all(material, water);
+            self.mark_cells(encoder, upload, first, count as u32, material)?;
         }
         Ok(())
     }
@@ -530,3 +557,7 @@ mod tests;
 #[cfg(test)]
 #[path = "world_feed_compose_tests.rs"]
 mod compose_tests;
+
+#[cfg(test)]
+#[path = "world_feed_derive_tests.rs"]
+mod derive_tests;

@@ -4,7 +4,9 @@
 // The terrain lane is one u32 a cell: material | water << 8 | pore << 16. The mark lane is
 // one u32 a cell, the mark word (0: no mark). A record writes its byte of the terrain word
 // (atomicAnd, then atomicOr: lanes of one cell share a word, cells share none) or stores the
-// whole mark word, and ORs its brick's dirty bit.
+// whole mark word, and ORs its brick's dirty bit. A material record (or a whole slice of
+// material) also ORs its brick into the third set, from word `2·dirty_words`: the bricks whose
+// solidity may have changed, which the roof kernel (`rcore_roof.wgsl`) takes.
 //
 // One batch in `list`, word offsets in `P`:
 //   [0, nm)                      material cells   (then water, pore and mark cells, packed)
@@ -30,7 +32,7 @@ struct Params {
     // `mark_bricks`: the first brick.
     first: u32,
     // `scatter`: where each lane's bytes start. `whole_byte`: a[0] is the byte lane's shift.
-    // `mark_bricks`: a[0] is the brick past the last.
+    // `mark_bricks`: a[0] is the brick past the last, a[1] not 0 marks the material set too.
     a0: u32,
     a1: u32,
     a2: u32,
@@ -71,6 +73,12 @@ fn set_dirty(cell: u32) {
     atomicOr(&dirty[P.dirty_words + (b >> 5u)], 1u << (b & 31u));
 }
 
+// The cell's brick into the third set: a material record touched it.
+fn set_material(cell: u32) {
+    let b = brick_of(cell);
+    atomicOr(&dirty[2u * P.dirty_words + (b >> 5u)], 1u << (b & 31u));
+}
+
 fn write_byte(cell: u32, shift: u32, v: u32) {
     atomicAnd(&terrain[cell], ~(0xFFu << shift));
     atomicOr(&terrain[cell], v << shift);
@@ -89,6 +97,7 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     }
     if (i < P.n_mat) {
         write_byte(cell, 0u, byte_at(P.a0, i));
+        set_material(cell);
     } else if (i < P.n_mat + P.n_wat) {
         write_byte(cell, 8u, byte_at(P.a1, i - P.n_mat));
     } else if (i < lanes) {
@@ -125,4 +134,7 @@ fn mark_bricks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
         bits = (1u << n) - 1u;
     }
     atomicOr(&dirty[word], bits << (lo - word * 32u));
+    if (P.a1 != 0u) {
+        atomicOr(&dirty[2u * P.dirty_words + word], bits << (lo - word * 32u));
+    }
 }

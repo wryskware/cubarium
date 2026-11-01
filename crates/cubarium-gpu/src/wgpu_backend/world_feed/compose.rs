@@ -408,10 +408,14 @@ impl WorldFeed {
     }
 
     /// The work buffer: word 1 is the last compose's brick count and its bricks start at word
-    /// 8 (checkpoint 3's hierarchy and roof read them).
-    #[allow(dead_code)]
+    /// 8 (the hierarchy reads them, `derive.rs`).
     pub(crate) fn composed(&self) -> &wgpu::Buffer {
         &self.composer.work
+    }
+
+    /// The last compose's indirect grid: one workgroup a brick it wrote.
+    pub(super) fn compose_grid(&self) -> &wgpu::Buffer {
+        &self.composer.args
     }
 
     /// The compose and scrub counts, read back (tests and tools; it waits on the GPU).
