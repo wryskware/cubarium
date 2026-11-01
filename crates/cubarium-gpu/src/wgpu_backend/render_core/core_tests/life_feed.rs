@@ -917,3 +917,122 @@ fn rf_life_disabled_feed_preserves_stamped_pass() {
     assert_eq!(before.rgba, cleared.rgba);
     rig.no_errors();
 }
+
+/// RF-SWITCH 4a: **the app's frame under the render feed's sun against today's**, at World 5's
+/// scale on [`life_timestamps`]' scene and view, 3840 x 2160, the app's primary (the mesh at
+/// 4x): (1) the feed: `FEED_LIFE`, every expanded cell's part in the volume (as the compose
+/// writes them), meshes from the terrain alone (the encoder's classes), the sun
+/// [`SunPath::HardwarePlantMarch`]; the same scene with [`SunPath::Hardware`] beside it (no
+/// stop geometry: plants cast no shadow, the floor of the cost); (2) today: the stamped list
+/// at today's cap, those cells in the volume, meshes classed from the texels (the plants'
+/// stop geometry in them), [`SunPath::Hardware`]. The median of `LIFE_BENCH_REPS` (default 5)
+/// x 3 frames of each: the core frame, the primary's shade, and the plant pass. Lines start
+/// `sun-bench:`. Needs the `rtx` feature and ray queries:
+/// `cargo nextest run -p cubarium-gpu --lib --features rtx --run-ignored only --no-capture -E 'test(mesh_sun_timestamps)'`.
+#[cfg(feature = "rtx")]
+#[test]
+#[ignore = "a timing bench: run on the timing GPU alone"]
+fn mesh_sun_timestamps() {
+    use crate::wgpu_backend::mesh_core::rtx::RtxPipelines;
+    use crate::wgpu_backend::render_core::{MESH_4X, SunPath};
+    let reps: usize = std::env::var("LIFE_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let (lib, stands) = bench_stands();
+    let view = bench_view();
+    let mut times: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
+    for feed_life in [true, false] {
+        crate::wgpu_backend::allow_ray_queries(true);
+        let p = bench_params(feed_life);
+        let rig = rig_with_params(p.clone());
+        crate::wgpu_backend::allow_ray_queries(false);
+        let Some(mut rig) = rig else { return };
+        if !rig.gpu.ray_queries() {
+            eprintln!("skipped: the device has no ray queries");
+            return;
+        }
+        let gpu_name = rig.gpu.name.clone();
+        let mut feed = LifeFeed::new(&rig.gpu, DIMS, true, &lib).unwrap();
+        feed.upsert(&stands);
+        let mut encoder = rig.gpu.encoder("sun bench");
+        feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+        rig.gpu.queue.submit([encoder.finish()]);
+        let out = feed.read(&rig.gpu).unwrap();
+        let keys: std::collections::BTreeSet<u32> = out.keys.iter().copied().collect();
+        // Today's arm lists (and stamps) up to today's cap; the feed's stamps every cell.
+        let take = if feed_life { out.cells.len() } else { out.cells.len().min(crate::plants::MAX_PLANT_CELLS) };
+        let mut terrain = Vec::new();
+        let mut list = Vec::with_capacity(take);
+        let mut cells_for_meshes = Vec::new();
+        bench_ground(&mut rig, &p, |cells, _| {
+            if feed_life {
+                terrain = cells.to_vec();
+            }
+            for (c, &key) in out.cells.iter().zip(&out.keys).take(take) {
+                let (x, y, z) = (c[0] & 4095, (c[0] >> 12) & 1023, c[0] >> 22);
+                let r6 = (c[3] >> 24) & 63;
+                cells[VoxelStaging::index(DIMS.0, DIMS.1, x, y, z)] = VoxelTexel::pack_glyph(0, (r6 & 7) as u8, (r6 >> 3) as u8, 0.0, true, 1.0, (key % 254 + 1) as u8);
+                list.push([c[0], c[1], c[2], c[3] & !(63 << 24)]);
+            }
+            if !feed_life {
+                cells_for_meshes = cells.to_vec();
+            }
+        });
+        if feed_life {
+            cells_for_meshes = terrain;
+        } else {
+            let plants: Vec<crate::plants::PlantRec> = stands.iter().map(|s| crate::plants::PlantRec { x: s.wind[0], amp: s.wind[1], lag: s.wind[2] }).collect();
+            rig.key += 1;
+            assert!(rig.r.stage([rig.key; SLOW_PLANES], |st| {
+                if let Some(l) = st.plants {
+                    l.cells = list.clone();
+                    l.plants = plants.clone();
+                }
+            }));
+            rig.target.draw(&rig.gpu, &mut rig.r, ()).expect("walk frame");
+        }
+        drop(list);
+        let mut core = rig.core();
+        if feed_life {
+            let green = VoxelStyle::new([0.3, 0.2, 0.1], [0.2, 0.5, 0.2], [0.6, 0.3, 0.5]);
+            feed.colour_rows(&keys.iter().map(|&k| (k, green)).collect::<Vec<_>>());
+            let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 12.0, rain: [0.0; 3] };
+            let mut encoder = rig.gpu.encoder("sun bench");
+            feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+            let draw = feed.record_draw(&rig.gpu, &mut encoder, 30.0, &wind, &[1.0; 20]).unwrap();
+            rig.gpu.queue.submit([encoder.finish()]);
+            core.set_life_draw(Some(draw));
+        }
+        core.sync_meshes(&rig.gpu, &rig.r, &cells_for_meshes).expect("the meshes");
+        drop(cells_for_meshes);
+        let pipes = RtxPipelines::build(&rig.gpu, core.mesh_pipelines()).expect("hardware sun pipelines");
+        core.set_hardware_sun(&rig.gpu, pipes).expect("hand in the hardware sun");
+        let arms: &[(SunPath, &str)] = if feed_life {
+            &[(SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch (the switch)"), (SunPath::Hardware, "feed, Hardware (no plant shadows: the floor)")]
+        } else {
+            &[(SunPath::Hardware, "today, stamped list, Hardware")]
+        };
+        println!("sun-bench: {} of {} cells drawn, device {gpu_name}", take, out.cells.len());
+        for &(sun, name) in arms {
+            let look = CoreLook { primary: MESH_4X, sun, life: true, water: false, ..Default::default() };
+            // Warm: the structures built, the pipelines bound.
+            for _ in 0..3 {
+                let _ = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+            }
+            assert!(core.hardware_sun_drawn(), "{name}: the frame traced its sun");
+            for _ in 0..reps {
+                for _ in 0..3 {
+                    let (_, t) = core.render(&rig.gpu, &rig.r, &view, look, SIZE).expect("core frame");
+                    if let Some(t) = t {
+                        times.entry(format!("{name}: core frame 3840x2160")).or_default().push(t.frame());
+                        times.entry(format!("{name}: mesh shade (CoreTimes::shade)")).or_default().push(t.shade);
+                        times.entry(format!("{name}: extra pass")).or_default().push(t.extra);
+                        times.entry(format!("{name}: plant pass")).or_default().push(t.plants);
+                    }
+                }
+            }
+        }
+        rig.no_errors();
+    }
+    for (k, v) in times {
+        println!("sun-bench: {k}: {:.3} ms (median of {})", median(v.clone()), v.len());
+    }
+}

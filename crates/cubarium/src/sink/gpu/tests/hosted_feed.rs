@@ -14,10 +14,15 @@ use cubarium_voxel::config::Topology;
 
 /// A hosted renderer on a small lit presentation config of its own.
 fn host(name: &str) -> Hosted {
+    host_lit(name, "")
+}
+
+/// [`host`] with `light` more lines of its `[light]` table (RF-SWITCH 4a: a low sun).
+fn host_lit(name: &str, light: &str) -> Hosted {
     let dir = std::env::temp_dir().join(format!("cubarium-hosted-feed-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("feed.toml");
-    std::fs::write(&config, "tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.2\n").unwrap();
+    std::fs::write(&config, format!("tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.2\n{light}")).unwrap();
     let root = crate::manifest_dir().join("../..");
     let host = Hosted::new(HostedOptions { config, root, screen: (160, 96), fps: 120.0, highlight_mix: 0.4 });
     let _ = std::fs::remove_dir_all(&dir);
@@ -169,10 +174,21 @@ fn rf_switch_2_still() {
     for t in 0..16 {
         script(&mut world, t);
     }
-    for (name, feed) in [("main-cpu-texels", false), ("feed-gpu-world", true)] {
+    // RF-SWITCH 4a: and the same at a low sun, so the plants' shadows lie long on the ground
+    // (the feed's under the app's HardwarePlantMarch; today's from the stop geometry).
+    for (name, feed, light) in [
+        ("main-cpu-texels", false, ""),
+        ("feed-gpu-world", true, ""),
+        ("main-cpu-texels-low-sun", false, "sun = [-2.0, 0.6, -1.0]\n"),
+        ("feed-gpu-world-low-sun", true, "sun = [-2.0, 0.6, -1.0]\n"),
+    ] {
         NO_FEED.with(|c| c.set(!feed));
-        let host = host(name);
+        let host = host_lit(name, light);
         host.set_core_only(true);
+        if !feed {
+            // Today's app traced the sun in full (its plants in the stop geometry).
+            host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::Hardware);
+        }
         let mut hook = host.hook();
         hook.installed(&world.world, &world.flora, &world.fauna, clock(&world, 0));
         let g = generation(&host);

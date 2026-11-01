@@ -217,6 +217,39 @@ mod traced {
         rig.no_errors();
     }
 
+    /// RF-SWITCH 4a (render-feed plan §2.4): **plant shadows land on terrain under the hardware
+    /// sun with the plants in no mesh.** The stoppers' world in the volume, its meshes made
+    /// from the terrain alone (as the encoder's classes make them: no stop geometry). The app's
+    /// sun ([`SunPath::HardwarePlantMarch`]: the terrain traced, then the march over the plant
+    /// bricks) draws the march's picture within 10 pixels at every view and says it traced;
+    /// the full query ([`SunPath::Hardware`]), with nothing to stop it, loses the shadows.
+    /// Rejects a plant march that never runs (shadows gone), and one that stops on terrain the
+    /// trace already passed.
+    #[test]
+    fn plant_shadows_land_on_terrain_under_the_hardware_plant_march() {
+        let scene = stoppers();
+        let Some((rig, mut core)) = traced_rig(&scene) else { return };
+        let mut terrain = scene.clone();
+        for t in terrain.cells.iter_mut() {
+            if t.material() == 0 {
+                *t = VoxelTexel::default();
+            }
+        }
+        let (mut rows, mut lost) = (Vec::new(), 0);
+        for (what, view) in views() {
+            let march = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::March));
+            let plant_march = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::HardwarePlantMarch));
+            assert!(core.hardware_sun_drawn(), "{what}: the plant march frame did not trace");
+            let full = mesh_shot(&rig, &mut core, &terrain, &view, mesh(SunPath::Hardware));
+            rows.push((what, differing(&plant_march, &march)));
+            lost += differing(&full, &march);
+        }
+        let bad: Vec<_> = rows.iter().filter(|(_, d)| *d > 10).collect();
+        assert!(bad.is_empty(), "views where the plant march differs from the march at over 10 pixels: {bad:?} (all {rows:?})");
+        assert!(lost >= 50, "fixture: with no stop geometry the full query loses the plants' shadows at only {lost} pixels");
+        rig.no_errors();
+    }
+
     /// An edit that changes only stamped cells rebuilds no terrain BLAS (a stamped cell is
     /// never terrain, so no terrain quad depends on it) but does rebuild the stop geometry of
     /// the chunks it touches; a terrain dig rebuilds a terrain BLAS; and after both, the traced
