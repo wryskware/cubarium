@@ -34,16 +34,60 @@ def summary(out):
         pack_phases_p50 = {k: statistics.median(l.get(k, 0.0) for l in laps) for k in names}
         waits = [e['ms'] for e in ev if e['event'] == 'present']
         pictures = [w['wall_start']] + [e['wall_s'] for e in ev if e['event'] == 'upload'] + [w['wall_end']]
-        pass_n = total('pass_free_n')
         def window_mean(key, count):
-            end, begin = data[-1], before[-1]
-            n1, n0 = end.get(count, 0), begin.get(count, 0)
+            # Optional cumulative timing/count pairs may first appear mid-window.
+            # A missing timing is unknown, including when its count is nonzero.
+            samples = [r for r in before + data if key in r and count in r
+                       and r[key] is not None and r[count] is not None]
+            prior = [r for r in samples if r['t_ms'] < w['start_ms']]
+            inside = [r for r in samples if r['t_ms'] >= w['start_ms']]
+            if not inside:
+                return None
+            end, begin = inside[-1], prior[-1] if prior else {}
+            n1, n0 = end[count], begin.get(count, 0)
             return (end[key] * n1 - begin.get(key, 0) * n0) / (n1 - n0) if n1 > n0 else None
+        # RF-PROOF: RENDER_METER encoder/encode events carry ms, phases and optional
+        # list_records/list_bytes (per packet). Producer events carry ms. Frame
+        # producer_ms/producer_updates and post_ms/post_updates are cumulative means
+        # and counts like step_ms; list/scrub frame counters are interval deltas.
+        # Missing instrumentation remains null/empty, never an invented zero.
+        encoded = [e for e in ev if e['event'] in ('encoder', 'encode') and e.get('ms') is not None]
+        enc_ms = [e['ms'] for e in encoded]
+        enc_laps = [e.get('phases') or {} for e in encoded]
+        enc_names = sorted({k for laps in enc_laps for k in laps})
+        producers = [e['ms'] for e in ev if e['event'] == 'producer' and e.get('ms') is not None]
+        producer_ms = window_mean('producer_ms', 'producer_updates')
+        if producer_ms is None and producers:
+            producer_ms = statistics.mean(producers)
+        def list_values(key):
+            values = [e[key] for e in encoded if e.get(key) is not None]
+            return values or [r[key] for r in data if r.get(key) is not None]
+        lists = {key: list_values(key) for key in ('list_records', 'list_bytes')}
+        scrub = [r['scrub_fixed_texels'] for r in data if r.get('scrub_fixed_texels') is not None]
+        plant_cells = [r['plant_cell_count'] for r in data if r.get('plant_cell_count') is not None]
+        passes = sorted({k for r in data for k in (r.get('passes') or {})})
+        gpu_ms = {}
+        for key in passes:
+            measured = [r for r in data if (r.get('passes') or {}).get(key) is not None and r.get('pass_free_n', 0) > 0]
+            n = sum(r['pass_free_n'] for r in measured)
+            gpu_ms[key] = sum(r['passes'][key] * r['pass_free_n'] for r in measured) / n if n else None
         result['windows'].append(dict(name=w['name'], seconds=seconds,
             command=w['command'], weather_start=w['weather_start'], weather_end=w['weather_end'],
             world_pictures_s=total('free_uploads') / seconds, camera_pictures_s=total('free_frames') / seconds,
             world_versions_s=total('adoptions') / seconds, installed_chunks=total('installed_chunks'),
             pack_phases_ms_p50=pack_phases_p50,
+            encoder_ms_p50=statistics.median(enc_ms) if enc_ms else None,
+            encoder_ms_mean=statistics.mean(enc_ms) if enc_ms else None,
+            encoder_ms_max=max(enc_ms, default=None),
+            encoder_phases_ms_p50={k: statistics.median(laps.get(k, 0.0) for laps in enc_laps) for k in enc_names},
+            producer_ms=producer_ms, post_ms=window_mean('post_ms', 'post_updates'),
+            list_records=sum(lists['list_records']) if lists['list_records'] else None,
+            list_records_max=max(lists['list_records'], default=None),
+            list_bytes=sum(lists['list_bytes']) if lists['list_bytes'] else None,
+            list_bytes_max=max(lists['list_bytes'], default=None),
+            scrub_fixed_texels=sum(scrub) if scrub else None,
+            plant_cell_count=plant_cells[-1] if plant_cells else None,
+            plant_cell_count_max=max(plant_cells, default=None),
             sim_ticks_s=(data[-1]['tick'] - before[-1]['tick']) / seconds, target_ticks_s=20,
             pack_ms_p50=statistics.median(packs) if packs else None, pack_ms_max=max(packs, default=None),
             presenter_wait_ms_mean=statistics.mean(waits) if waits else None, presenter_wait_ms_max=max(waits, default=None),
@@ -51,7 +95,7 @@ def summary(out):
             mesh_all_reclasses=total('mesh_all_reclasses'),
             step_ms=window_mean('step_ms', 'session_stepped'), feed_ms=window_mean('feed_ms', 'feed_updates'),
             session_ms_scope='window means reconstructed from cumulative session means and counts; fresh single-world session',
-            gpu_pass_ms={k:sum(r['passes'].get(k, 0) * r.get('pass_free_n', 0) for r in data) / max(pass_n, 1) for k in {k for r in data for k in r['passes']}},
+            gpu_pass_ms=gpu_ms,
             longest_world_picture_gap_s=max(b-a for a,b in zip(pictures, pictures[1:])),
             gap_resolution='upload-submit wall timestamps; includes window edge gaps'))
     (out / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
