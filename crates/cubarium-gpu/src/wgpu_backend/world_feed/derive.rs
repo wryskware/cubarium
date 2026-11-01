@@ -14,7 +14,9 @@
 //! - **The water surfaces and the sky-cut** ([`WorldFeed::take_columns`]): the cell columns of
 //!   the material and water records staged since the last take, on the CPU, as one-row
 //!   [`TileBox`] runs for `WaterLayer::mark_tiles` and the sky-cut. A whole slice makes its
-//!   kinds [`Columns::All`].
+//!   kinds [`Columns::All`]. With them, the material records' [`SkyBoxes`]: the same columns with
+//!   the highest row a record landed on, for the resident sky's dig cones
+//!   ([`super::SkyResident::bake_columns`]).
 #![forbid(unsafe_code)]
 
 use anyhow::{Result, bail, ensure};
@@ -56,6 +58,31 @@ impl Default for Columns {
     }
 }
 
+/// Columns `x` (round the ring: `x.end` may pass the width) by `z` (`z.end` may pass the depth
+/// on a torus) in which material records landed, and the highest row any of them landed on:
+/// the plane cells whose sky they can change lie at or under `top`, in the fan's cone over the
+/// box ([`super::SkyResident::bake_region`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkyBox {
+    pub x: std::ops::Range<u32>,
+    pub z: std::ops::Range<u32>,
+    pub top: u32,
+}
+
+/// The sky's boxes of one take: listed (one a run of columns along x in one z row, ascending
+/// by `(z, x)`), or every column (a whole material slice: a whole bake).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkyBoxes {
+    Listed(Vec<SkyBox>),
+    All,
+}
+
+impl Default for SkyBoxes {
+    fn default() -> Self {
+        SkyBoxes::Listed(Vec::new())
+    }
+}
+
 /// The columns changed since the last [`WorldFeed::take_columns`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FeedColumns {
@@ -64,6 +91,8 @@ pub struct FeedColumns {
     pub water: Columns,
     /// Under material records: where the terrain moved (the sky-cut's boxes).
     pub material: Columns,
+    /// The material records' columns with their highest row: the resident sky's re-bakes.
+    pub sky: SkyBoxes,
 }
 
 /// The columns noted between takes, as `z·w + x`.
@@ -71,6 +100,8 @@ pub struct FeedColumns {
 pub(super) struct ColumnLog {
     water: Vec<u32>,
     material: Vec<u32>,
+    /// The material records' `(z·w + x) << 32 | y`.
+    sky: Vec<u64>,
     water_all: bool,
     material_all: bool,
 }
@@ -83,6 +114,20 @@ fn squash(cols: &mut Vec<u32>) {
     cols.dedup();
 }
 
+/// Sorted, each column's highest row alone.
+fn squash_sky(cols: &mut Vec<u64>) {
+    cols.sort_unstable();
+    let mut out = 0;
+    for i in 0..cols.len() {
+        if i + 1 < cols.len() && cols[i + 1] >> 32 == cols[i] >> 32 {
+            continue;
+        }
+        cols[out] = cols[i];
+        out += 1;
+    }
+    cols.truncate(out);
+}
+
 impl ColumnLog {
     pub(super) fn note(&mut self, (w, h, _): (u32, u32, u32), material: &[u32], water: &[u32]) {
         let col = |&c: &u32| c / (w * h) * w + c % w;
@@ -90,6 +135,10 @@ impl ColumnLog {
             self.material.extend(material.iter().map(col));
             if self.material.len() > COLUMN_SLACK {
                 squash(&mut self.material);
+            }
+            self.sky.extend(material.iter().map(|c| u64::from(col(c)) << 32 | u64::from(c / w % h)));
+            if self.sky.len() > COLUMN_SLACK {
+                squash_sky(&mut self.sky);
             }
         }
         if !self.water_all {
@@ -104,6 +153,7 @@ impl ColumnLog {
         if material {
             self.material_all = true;
             self.material = Vec::new();
+            self.sky = Vec::new();
         }
         if water {
             self.water_all = true;
@@ -129,9 +179,29 @@ impl ColumnLog {
             cols.clear();
             Columns::Listed(boxes)
         };
+        let sky = if self.material_all {
+            self.sky.clear();
+            SkyBoxes::All
+        } else {
+            squash_sky(&mut self.sky);
+            let mut boxes: Vec<SkyBox> = Vec::new();
+            for &e in &self.sky {
+                let (c, y) = ((e >> 32) as u32, e as u32);
+                let (x, z) = (c % w, c / w);
+                match boxes.last_mut() {
+                    Some(b) if b.z.start == z && b.x.end == x => {
+                        b.x.end = x + 1;
+                        b.top = b.top.max(y);
+                    }
+                    _ => boxes.push(SkyBox { x: x..x + 1, z: z..z + 1, top: y }),
+                }
+            }
+            self.sky.clear();
+            SkyBoxes::Listed(boxes)
+        };
         let water = one(&mut self.water_all, &mut self.water);
         let material = one(&mut self.material_all, &mut self.material);
-        FeedColumns { water, material }
+        FeedColumns { water, material, sky }
     }
 }
 
@@ -365,7 +435,7 @@ impl WorldFeed {
 
     /// `texture` read back in texture order, `texel` bytes a texel (tests and tools; it waits
     /// on the GPU). It needs `COPY_SRC`.
-    fn read_texture(&self, gpu: &Gpu, texture: &wgpu::Texture, texel: u32) -> Result<Vec<u8>> {
+    pub(super) fn read_texture(&self, gpu: &Gpu, texture: &wgpu::Texture, texel: u32) -> Result<Vec<u8>> {
         let (w, h, d) = (texture.width(), texture.height(), texture.depth_or_array_layers());
         let row = (w * texel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let size = u64::from(row) * u64::from(h) * u64::from(d);

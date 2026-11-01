@@ -25,15 +25,22 @@
 //! material record touched. [`WorldFeed::take_columns`] hands the CPU the columns of the
 //! water and material records since the last take, for the water surfaces and the sky-cut.
 //!
+//! The sky plane is baked from the terrain lane into the resident plane by [`SkyResident`]
+//! (`world_feed/sky.rs`, `shaders/sky_resident.wgsl`): a whole bake spread over frames into a
+//! back plane, then copied over the live one, and dig cones re-baked from the material
+//! records' [`SkyBoxes`]. Nothing comes back to the CPU.
+//!
 //! Nothing in the app calls this yet: RF-SWITCH wires it.
 #![forbid(unsafe_code)]
 
 mod compose;
 mod derive;
 mod life_bins;
+mod sky;
 
 pub use compose::{COMPOSE_BUDGET, ComposeStats, FeedCounters, SCRUB, VOLUME_USAGE};
-pub use derive::{Columns, FeedColumns, ROOF_USAGE, roof_storage_ok};
+pub use derive::{Columns, FeedColumns, ROOF_USAGE, SkyBox, SkyBoxes, roof_storage_ok};
+pub use sky::{SKY_USAGE, SkyResident, SkyStep};
 pub use life_bins::{LifeBins, LifeCell};
 
 use std::time::Duration;
@@ -167,6 +174,9 @@ pub struct WorldFeed {
     /// The columns of the water and material records staged since the last
     /// [`Self::take_columns`].
     columns: derive::ColumnLog,
+    /// At or over the highest row any material record or whole slice has made solid
+    /// ([`Self::solid_top`]); never lowered.
+    solid_top: Option<u32>,
 }
 
 fn storage(gpu: &Gpu, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -265,6 +275,7 @@ impl WorldFeed {
                 composer,
                 deriver,
                 columns: derive::ColumnLog::default(),
+                solid_top: None,
             })
         })
     }
@@ -313,6 +324,37 @@ impl WorldFeed {
     pub fn dirty(&self) -> &wgpu::Buffer {
         &self.dirty
     }
+    /// **A row at or over the highest solid cell of the lanes** (`None`: nothing has been made
+    /// solid): the highest row any material record staged, or whole slice uploaded, has made
+    /// solid. Never lowered by a dig, so an upper bound, which is all the sky bake's open-sky
+    /// shortcut needs to give the same bytes (a fan from at or over the true top escapes
+    /// whole either way); the bound only costs it the fans between the two.
+    pub fn solid_top(&self) -> Option<u32> {
+        self.solid_top
+    }
+
+    /// Raise [`Self::solid_top`] over the cells `first..first + count`, of which `solid(k)` says
+    /// whether cell `first + k` is solid: each z slab's rows from the top down to the bound, to
+    /// the first with a solid cell.
+    fn raise_top(&mut self, first: u32, count: usize, solid: impl Fn(usize) -> bool) {
+        let (w, h, _) = (self.dims.0 as usize, self.dims.1 as usize, self.dims.2 as usize);
+        let (start, end) = (first as usize, first as usize + count);
+        if count == 0 {
+            return;
+        }
+        for z in start / (w * h)..=(end - 1) / (w * h) {
+            let lo = self.solid_top.map_or(0, |t| t as usize + 1);
+            for y in (lo..h).rev() {
+                let row = (z * h + y) * w;
+                let (a, b) = (row.max(start), (row + w).min(end));
+                if a < b && (a..b).any(|i| solid(i - start)) {
+                    self.solid_top = Some(y as u32);
+                    break;
+                }
+            }
+        }
+    }
+
     /// Batches staged and not yet recorded.
     pub fn staged(&self) -> usize {
         self.staged.len()
@@ -386,6 +428,11 @@ impl WorldFeed {
         params[5..13].copy_from_slice(&[nm as u32, nw as u32, np as u32, nk as u32, words - nk as u32, v0, v1, v2]);
         self.staged.push(Batch { bytes, params, records: records as u32 });
         self.columns.note(self.dims, &lanes.material.cells, &lanes.water.cells);
+        let (w, h, _) = self.dims;
+        let built = lanes.material.cells.iter().zip(&lanes.material.vals).filter(|(_, v)| **v != 0);
+        if let Some(y) = built.map(|(c, _)| c / w % h).max() {
+            self.solid_top = self.solid_top.max(Some(y));
+        }
         Ok(())
     }
 
@@ -485,11 +532,15 @@ impl WorldFeed {
             match *slice {
                 WholeSlice::Terrain { first, words } => {
                     upload.bytes(encoder, &self.terrain, u64::from(first) * 4, bytemuck::cast_slice(words))?;
+                    self.raise_top(first, words.len(), |k| words[k] & 0xff != 0);
                 }
                 WholeSlice::Marks { first, words } => {
                     upload.bytes(encoder, &self.marks, u64::from(first) * 4, bytemuck::cast_slice(words))?;
                 }
                 WholeSlice::Byte { lane, first, bytes } => {
+                    if lane == Lane::Material {
+                        self.raise_top(first, bytes.len(), |k| bytes[k] != 0);
+                    }
                     let mut packed = bytes.to_vec();
                     packed.resize(bytes.len().next_multiple_of(4), 0);
                     self.reserve_list(gpu, packed.len() as u64)?;
@@ -561,3 +612,11 @@ mod compose_tests;
 #[cfg(test)]
 #[path = "world_feed_derive_tests.rs"]
 mod derive_tests;
+
+#[cfg(test)]
+#[path = "world_feed_sky_tests.rs"]
+mod sky_tests;
+
+#[cfg(test)]
+#[path = "world_feed_bench_tests.rs"]
+mod bench_tests;

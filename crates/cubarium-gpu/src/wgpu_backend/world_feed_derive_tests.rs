@@ -501,5 +501,5 @@ fn columns_follow_water_and_material_records() {
     assert_eq!(got.water, Columns::All);
     assert_eq!(columns_of(&got.material), BTreeSet::from([col(lone)]));
     frame(&gpu, |e, up| feed.upload_whole(&gpu, e, up, &[WholeSlice::Terrain { first: 0, words: &words }]).expect("whole"));
-    assert_eq!(feed.take_columns(), FeedColumns { water: Columns::All, material: Columns::All });
+    assert_eq!(feed.take_columns(), FeedColumns { water: Columns::All, material: Columns::All, sky: SkyBoxes::All });
 }
