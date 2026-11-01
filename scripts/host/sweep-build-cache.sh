@@ -8,7 +8,7 @@
 #   - its tree (named by the .wrysk-tree marker) no longer exists: delete the whole target, by
 #     `btrfs subvolume delete` when it is a subvolume (rm -rf at low IO priority when it is
 #     not, or when the mount lacks user_subvol_rm_allowed), one at a time;
-#   - its tree is alive: retain the newest WRYSK_BUILD_KEEP (4) workspace-owned hashes per
+#   - its tree is alive: retain the newest WRYSK_BUILD_KEEP (2) workspace-owned hashes per
 #     profile/name, independently for artifacts and incremental dirs. Also remove owned
 #     incremental units older than SWEEP_INCR_DAYS (7) and owned artifact units unchanged in
 #     SWEEP_UNIT_DAYS (14). External libraries are never pruned. Ownership and whole-unit
@@ -16,7 +16,9 @@
 #   - a cargo/rustc process in the tree or a binary running out of the target: skip it;
 #   - no marker, or the tree's target points elsewhere: leave it and say so.
 # labd's build slots (<root>/labd/slots/<k>/target; LABD_SLOTS names another slots dir) are live
-# targets too and get the same retention/age rules, under the slot's lease: the sweep takes
+# targets too and get the same retention rules but shorter ages, SWEEP_SLOT_DAYS (2) for both
+# incremental and artifact units (a slot reuses one hash per configuration, so an older unit is
+# dead; 2026-10-31 they held 435 GB), under the slot's lease: the sweep takes
 # <slots>/<k>.lock exclusively without waiting and skips a slot a job holds. A slot target is
 # never deleted whole, even when its checkout is missing (labd remakes the checkout around it).
 #
@@ -51,8 +53,9 @@
 #   SWEEP_DELETE_GAP=180     seconds between subvolume deletes when that sync is not permitted
 # A drive at least SWEEP_FULL_PCT (85) percent used puts the run in pressed mode: in labd's build
 # slots (where the space piles up: their targets are not snapshots, so a delete frees it) both ages
-# drop to SWEEP_PRESSED_DAYS (2); worktree targets keep the normal ages (they are snapshots of
-# main's, so deleting shared units would free little and force rebuilds). Running builds no longer
+# drop to SWEEP_PRESSED_DAYS (2) when that is shorter than SWEEP_SLOT_DAYS; worktree targets keep
+# the normal ages (they are snapshots of main's, so deleting shared units would free little and
+# force rebuilds). Running builds no longer
 # defer a pressed run (SWEEP_DEFER_ON_BUILDS=0 unless set; IO pressure still does, and a tree with
 # cargo in it or a leased slot is still skipped).
 # --if-full exits at once unless the drive is that full: the hourly build-cache-sweep-full.timer
@@ -71,7 +74,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=build-lib.sh
 source "$here/build-lib.sh"
 
-usage() { sed -n '2,66p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+usage() { sed -n '2,70p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 
 dry=0
 install=0
@@ -145,8 +148,8 @@ incr_days=${SWEEP_INCR_DAYS:-7}
 unit_days=${SWEEP_UNIT_DAYS:-14}
 pressed_days=${SWEEP_PRESSED_DAYS:-2}
 pressed=0
-slot_incr_days=$incr_days
-slot_unit_days=$unit_days
+slot_incr_days=${SWEEP_SLOT_DAYS:-2}
+slot_unit_days=${SWEEP_SLOT_DAYS:-2}
 if ((used_pct >= full_pct)); then
     pressed=1
     ((pressed_days < slot_incr_days)) && slot_incr_days=$pressed_days

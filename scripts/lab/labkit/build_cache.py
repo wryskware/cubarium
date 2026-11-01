@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prune only workspace-owned Cargo units. Callers must exclude running builds.
 
-WRYSK_BUILD_KEEP (default 4) retains the newest K hashes per profile and target
+WRYSK_BUILD_KEEP (default 2) retains the newest K hashes per profile and target
 name, and independently per incremental name. Optional age cutoffs apply only
 to our units too. Sizes are apparent bytes, including reflink-shared data.
 """
@@ -39,7 +39,7 @@ def workspace_names(repo):
 
 
 def keep_count():
-    keep = int(os.environ.get("WRYSK_BUILD_KEEP", "4"))
+    keep = int(os.environ.get("WRYSK_BUILD_KEEP", "2"))
     if keep < 1:
         raise ValueError("WRYSK_BUILD_KEEP must be at least 1")
     return keep
