@@ -33,7 +33,7 @@ use cubarium::sink::gpu::voxel::snapshot::{PackSnapshot, SnapshotCopier};
 use cubarium::voxel::VoxelConfig;
 
 /// One tick's numbers, in [`COLUMNS`] order after the tick and phase.
-const COLUMNS: [&str; 19] = [
+const COLUMNS: [&str; 24] = [
     "sim_ms",
     "post_ms",
     "feed_ms",
@@ -44,6 +44,12 @@ const COLUMNS: [&str; 19] = [
     "marks_ms",
     "instances_ms",
     "figures_ms",
+    // RF-SWITCH 4b: the mark walk's laps, and the process's resident set (MiB).
+    "marks_stands_ms",
+    "marks_cands_ms",
+    "marks_judge_ms",
+    "marks_apply_ms",
+    "rss_mib",
     "material",
     "water",
     "pore",
@@ -162,7 +168,7 @@ fn main() -> Result<()> {
 
     let mut csv = std::io::BufWriter::new(std::fs::File::create(&csv_path)?);
     writeln!(csv, "tick,phase,{}", COLUMNS.join(","))?;
-    let mut rows: Vec<(&'static str, [f64; 19])> = Vec::new();
+    let mut rows: Vec<(&'static str, [f64; 24])> = Vec::new();
     let total = dry + 1 + rain;
     for t in 1..=total {
         if t == dry + 1 {
@@ -202,6 +208,11 @@ fn main() -> Result<()> {
             p.laps[0],
             p.laps[1],
             p.laps[2],
+            p.mark_laps[0],
+            p.mark_laps[1],
+            p.mark_laps[2],
+            p.mark_laps[3],
+            cubarium::render_meter::rss_bytes().map_or(0.0, |b| b as f64 / (1u64 << 20) as f64),
             z[0],
             z[1],
             z[2],
@@ -213,14 +224,17 @@ fn main() -> Result<()> {
             z[8],
         ];
         writeln!(csv, "{tick},{phase},{}", row.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(","))?;
-        eprintln!("tick {tick} {phase}: sim {sim_ms:.0} ms, post {post_ms:.1} ms, encode {encode_ms:.1} ms; water {} pore {} upserts {}", z[1], z[2], z[4]);
+        eprintln!(
+            "tick {tick} {phase}: sim {sim_ms:.0} ms, post {post_ms:.1} ms, encode {encode_ms:.1} ms (marks {:.1}: judge {:.1}); water {} pore {} upserts {} marks {}",
+            p.laps[0], p.mark_laps[2], z[1], z[2], z[4], z[3]
+        );
         rows.push((phase, row));
     }
     csv.flush()?;
 
     println!("phase,stat,{}", COLUMNS.join(","));
     for phase in ["dry", "shower", "rain", "plant"] {
-        let of: Vec<&[f64; 19]> = rows.iter().filter(|r| r.0 == phase).map(|r| &r.1).collect();
+        let of: Vec<&[f64; 24]> = rows.iter().filter(|r| r.0 == phase).map(|r| &r.1).collect();
         if of.is_empty() {
             println!("{phase},none");
             continue;

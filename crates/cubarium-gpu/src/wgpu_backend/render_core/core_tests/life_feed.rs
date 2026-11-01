@@ -434,6 +434,42 @@ fn the_cull_lists_no_cell_of_a_slot_the_fine_pass_draws() {
     rig.no_errors();
 }
 
+/// RF-SWITCH 4b: **where the plant pass will not cull, the core says so**, so the host leaves
+/// the fine plants to it (drawn once, by the plant pass): the cull off, or a view seeing more
+/// laps than the cull lists. A near view with the cull on culls; a core not fed life never
+/// does.
+#[test]
+fn culls_life_holds_only_where_the_cull_runs() {
+    use crate::wgpu_backend::life_feed::CULL_LAPS;
+    let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }), ..params() };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let near = CoreCamera::perspective([W as f32 / 2.0, 3.0, D as f32 / 2.0], 20.0, 25.0, 40.0, 80.0).view(PIC);
+    let mut core = rig.core();
+    assert!(core.feeds_life(), "fixture: FEED_LIFE");
+    let laps = |v: &CoreView| super::super::life::life_laps(v, (W, H, D), false, 8.0).len();
+    assert!((1..=CULL_LAPS).contains(&laps(&near)), "fixture: the near view sees {} laps", laps(&near));
+    assert!(core.culls_life(&near), "the cull runs for a near view");
+    // Far out over the ring, looking along it: more laps than the cull lists.
+    let mut far = None;
+    for dist in [400.0f32, 1600.0, 6400.0, 25600.0] {
+        let v = CoreCamera::perspective([W as f32 / 2.0, 3.0, D as f32 / 2.0], 0.0, 30.0, 60.0, dist).view(PIC);
+        if laps(&v) > CULL_LAPS {
+            far = Some(v);
+            break;
+        }
+    }
+    let far = far.expect("fixture: a view seeing more laps than the cull lists");
+    assert!(!core.culls_life(&far), "past {CULL_LAPS} laps the plant pass draws every cell");
+    core.set_cull_life(false);
+    assert!(!core.culls_life(&near), "the cull off: every cell drawn");
+    let plain = VoxelParams { plants: Some(PlantMotion { supersample: 2, feed_life: false, ..PlantMotion::default() }), ..params() };
+    if let Some(mut rig) = rig_with_params(plain) {
+        rig.load(&Scene::empty().floor());
+        assert!(!rig.core().culls_life(&near), "a core not fed life never culls the expansion");
+    }
+}
+
 /// GPU time (ms, by timestamps around the commands; wall time where the device has none
 /// inside encoders) of what `f` records.
 fn timed<R>(gpu: &Gpu, f: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> (f64, R) {

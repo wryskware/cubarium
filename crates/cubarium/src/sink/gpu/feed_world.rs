@@ -753,6 +753,12 @@ impl FeedWorld {
         Some(t)
     }
 
+    /// RF-SWITCH 4b (tests): the last expansion's cells' instance slots, read back (waits).
+    #[cfg(test)]
+    pub(super) fn expanded_slots(&self, gpu: &Gpu) -> Result<Vec<u32>> {
+        Ok(self.life.read(gpu)?.cells.iter().map(|c| c[1] & 0x7FFFF).collect())
+    }
+
     /// The compose may still be working off the last versions (tests).
     #[cfg(test)]
     pub(super) fn owed_compose(&self) -> bool {

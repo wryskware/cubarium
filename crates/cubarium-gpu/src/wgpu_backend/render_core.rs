@@ -2199,6 +2199,13 @@ impl RenderCore {
         self.life.feeds_life()
     }
 
+    /// RF-SWITCH 4b: whether the plant pass culls the expansion for `view`, leaving out every
+    /// cell of the slots the fine pass draws; `false`: it draws them all (the cull off, or
+    /// more laps than the cull lists), so a fine plant must not be drawn by the fine pass too.
+    pub fn culls_life(&self, view: &CoreView) -> bool {
+        self.life.culls_life(view)
+    }
+
     /// Time as viewed, independent of simulation speed and render duration. Live hosts
     /// pass elapsed wall seconds; captures pass frame index / fps. Repeated or backwards
     /// time holds weather easing. `None` restores the standalone wall-clock fallback.

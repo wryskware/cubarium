@@ -1071,6 +1071,18 @@ impl Life {
         self.plant.as_ref().is_some_and(|p| p.feed_life)
     }
 
+    /// RF-SWITCH 4b: whether the plant pass culls the expansion for `view` (and so draws no
+    /// cell of a slot the fine pass draws): it feeds life, the cull is on, the cords' reach is
+    /// finite and the view sees one to [`crate::wgpu_backend::life_feed::CULL_LAPS`] laps. Otherwise
+    /// it draws every cell, those slots' too.
+    pub(super) fn culls_life(&self, view: &CoreView) -> bool {
+        if !self.feeds_life() || !self.cull_life || !self.cord_reach.is_finite() {
+            return false;
+        }
+        let laps = life_laps(view, self.world_size, self.wrap_z, 8.0 + 2.0 * self.cord_reach);
+        !laps.is_empty() && laps.len() <= crate::wgpu_backend::life_feed::CULL_LAPS
+    }
+
     /// The plant pass's group 1 for `ld` (render, compute), made again when its buffers
     /// changed (an expansion that grew them).
     fn feed_groups(&mut self, gpu: &Gpu, ld: &LifeDraw, cull: &wgpu::Buffer) -> Option<(wgpu::BindGroup, wgpu::BindGroup)> {

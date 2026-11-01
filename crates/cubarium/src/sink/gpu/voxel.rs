@@ -807,7 +807,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             Some(_) => {}
         }
-        self.prepare_fine(size)?;
+        self.prepare_fine(size, view)?;
         let (core, _) = self.core.as_mut().unwrap();
         let now = self.presenter_now.unwrap_or_else(Instant::now);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
@@ -875,7 +875,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
-    fn prepare_fine(&mut self, size: (u32, u32)) -> Result<()> {
+    fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         if !self.fine_config.enabled {
@@ -976,7 +976,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
         // RF-SWITCH 4b: a fed pack sends them so (the encoder's slots, no plant tracker).
         let by_slot = self.feed_world.as_ref().filter(|_| self.core.as_ref().is_some_and(|(c, _)| c.feeds_life()));
+        // RF-SWITCH 4b: a fine plant is drawn once. Where the plant pass will not cull this
+        // view (the cull off, or more laps than it lists) it draws every cell, the fine
+        // plants' too: the fine pass then draws none.
+        let culls = self.core.as_ref().is_some_and(|(c, _)| c.culls_life(view));
         let plants: Vec<_> = match &self.packer.fed_plants {
+            _ if by_slot.is_some() && !culls => Vec::new(),
             Some(fed) => fed.iter().filter(|_| by_slot.is_some()).map(|&s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect(),
             None => self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default()
                 .into_iter()

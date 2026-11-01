@@ -17,12 +17,22 @@ fn host(name: &str) -> Hosted {
     host_lit(name, "")
 }
 
+/// [`host`] drawing the dev-mode glyphs (no baked models).
+fn host_glyphs(name: &str) -> Hosted {
+    host_with(name, "organisms = \"glyphs\"\n", "")
+}
+
 /// [`host`] with `light` more lines of its `[light]` table (RF-SWITCH 4a: a low sun).
 fn host_lit(name: &str, light: &str) -> Hosted {
+    host_with(name, "", light)
+}
+
+/// [`host`] with `top` more top-level lines and `light` more `[light]` lines.
+fn host_with(name: &str, top: &str, light: &str) -> Hosted {
     let dir = std::env::temp_dir().join(format!("cubarium-hosted-feed-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("feed.toml");
-    std::fs::write(&config, format!("tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n\n[light]\nsky_fade_s = 0.2\n{light}")).unwrap();
+    std::fs::write(&config, format!("tilt_degrees = 30.0\npx_per_voxel = 4\nlighting = \"lit\"\ntextures = false\nvine_tiles = false\n{top}\n[light]\nsky_fade_s = 0.2\n{light}")).unwrap();
     let root = crate::manifest_dir().join("../..");
     let host = Hosted::new(HostedOptions { config, root, screen: (160, 96), fps: 120.0, highlight_mix: 0.4 });
     let _ = std::fs::remove_dir_all(&dir);
@@ -312,4 +322,100 @@ fn a_hosted_pick_through_a_plant_pixel_names_its_stand() {
     assert_eq!((hit.kind, hit.plant_slot), (2, Some(slot)), "the pick is the plant pixel's slot: {pick:?}");
     assert_eq!(pick.stand, Some(want), "the pick names the stand in slot {slot}: {pick:?}");
     host.set_free(false);
+}
+
+/// RF-SWITCH 4b: **a fed world's pack packs nothing, and its figures keep their pose track.**
+/// A ring world installed through the live hook and moved through RF-ENCODE's script, each
+/// version adopted: the pack side is fed and holds no texels, the presenter keeps no texels
+/// and no plant tracker, every version went up as lists (no texel upload, the encoder counted
+/// with its records), and the figure track, fed by the lists alone, draws the world's living
+/// animals at the last version (none of another).
+#[test]
+fn a_fed_world_packs_nothing_and_its_figures_keep_their_track() {
+    let _queues = super::super::super::light::preview_queues();
+    if let Err(e) = crate::sink::gpu::open_device() {
+        eprintln!("skipped: no GPU device: {e:#}");
+        return;
+    }
+    let host = host("fed");
+    let mut hook = host.hook();
+    let mut rig = Rig::new(&config(Topology::Ring));
+    hook.installed(&rig.world, &rig.flora, &rig.fauna, clock(&rig, 0));
+    let g = generation(&host);
+    for t in 0..8 {
+        let before = rig.world.tick();
+        script(&mut rig, t);
+        hook.period(&rig.world, &rig.flora, &rig.fauna, true, clock(&rig, rig.world.tick() - before));
+        adopted(&host, g, rig.world.tick(), &format!("version {t}"));
+    }
+    {
+        let side = host.shared.pack_side.lock().unwrap();
+        let side = side.as_ref().expect("a pack side");
+        assert!(side.fed(), "the world is fed: an encoder makes its lists");
+        assert!(side.master().len() <= 1, "the pack side keeps no texels (a one-cell holder: {} texels)", side.master().len());
+    }
+    let s = host.stats();
+    assert!(s.encodes >= 8, "every version encoded ({} encodes)", s.encodes);
+    assert!(s.list_records > 0 && s.list_bytes > s.list_records, "the lists carried records ({} records, {} bytes)", s.list_records, s.list_bytes);
+    assert_eq!(s.full_uploads, 0, "no packet carried a whole volume");
+    let g2 = host.shared.sink.lock().unwrap();
+    let st = g2.as_ref().expect("a world installed");
+    assert!(st.sink.packer.delta.master.len() <= 1, "the presenter keeps no texels (a one-cell twin: {} texels)", st.sink.packer.delta.master.len());
+    assert!(st.sink.packer.plants.is_none(), "the presenter keeps no plant tracker");
+    assert_eq!(st.sink.split().expect("split").feed_image.material.len(), (rig.world.config().width * rig.world.config().height * rig.world.config().depth) as usize, "fixture: the lists built the world");
+    let living: std::collections::BTreeSet<u64> = rig.fauna.view().animals.iter().map(|a| a.id).collect();
+    assert!(!living.is_empty(), "fixture: living animals");
+    let mut track = st.sink.figure_track.clone().expect("animals drawn as figures");
+    let (models, _) = st.sink.feed_figures.as_ref().expect("the figure models came with the lists");
+    let (_, drawn) = track.frame(rig.world.tick() as f64, None, models);
+    let ids: std::collections::BTreeSet<u64> = drawn.iter().map(|f| f.id).collect();
+    assert!(!ids.is_empty(), "the track draws figures from the lists");
+    assert!(ids.is_subset(&living), "every figure drawn is a living animal of this version ({ids:?} against {living:?})");
+}
+
+/// RF-SWITCH 4b: **a dev glyph draws on the GPU.** With no baked models every stand is a dev
+/// glyph instance (RF-SWITCH 4a); installed live, the GPU expansion writes cells for every
+/// live instance's slot, and only for slots the lists hold.
+#[test]
+fn dev_glyphs_expand_on_the_gpu() {
+    let _queues = super::super::super::light::preview_queues();
+    if let Err(e) = crate::sink::gpu::open_device() {
+        eprintln!("skipped: no GPU device: {e:#}");
+        return;
+    }
+    let host = host_glyphs("glyphs");
+    let mut hook = host.hook();
+    let mut rig = Rig::new(&config(Topology::Ring));
+    hook.installed(&rig.world, &rig.flora, &rig.fauna, clock(&rig, 0));
+    let g = generation(&host);
+    for t in 0..3 {
+        let before = rig.world.tick();
+        script(&mut rig, t);
+        hook.period(&rig.world, &rig.flora, &rig.fauna, true, clock(&rig, rig.world.tick() - before));
+        adopted(&host, g, rig.world.tick(), &format!("version {t}"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        while host.take_frame().is_some() {}
+        {
+            let guard = host.shared.sink.lock().unwrap();
+            let st = guard.as_ref().expect("a world installed");
+            assert!(st.sink.packer.models.is_none(), "fixture: no baked models");
+            let feed = st.sink.feed_world.as_ref().expect("a GPU world");
+            if feed.settled() {
+                let image = &st.sink.split().expect("split").feed_image;
+                let live: std::collections::BTreeSet<u32> = image.instances.iter().filter(|(_, r)| r.alive()).map(|(&s, _)| s).collect();
+                assert!(!live.is_empty(), "fixture: glyph stands as instances");
+                let slots = feed.expanded_slots(&st.sink.gpu).expect("the expansion read back");
+                let drawn: std::collections::BTreeSet<u32> = slots.iter().copied().collect();
+                for s in &live {
+                    assert!(drawn.contains(s), "live glyph instance in slot {s} expanded no cell");
+                }
+                assert!(drawn.iter().all(|s| image.instances.contains_key(s)), "every cell is of a slot the lists hold");
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "the GPU world did not settle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
