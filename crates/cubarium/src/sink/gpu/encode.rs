@@ -1,0 +1,1422 @@
+//! RENDER-FEED (RF-ENCODE): **the encoder**. The pack thread's end-state job
+//! (`design/render-feed-plan-2026-11-01.md` §1.2, §2, §5): from one world version it sends
+//! only what changed, as lists a GPU-resident world applies.
+//!
+//! - **Lanes** (§5.1): material records from the terrain edit log ([`MaterialFeed`]), and the
+//!   session's water and pore records ([`FieldDelta`]) passed through.
+//! - **Marks** (§2.6): ground marks, the vine and carcasses as mark words, diffed against the
+//!   encoder's shadow (cell → word). Ground marks and the vine come from a [`Stands`] that
+//!   stamps marks only ([`Stands::set_marks_only`]); carcasses from [`Animals`]. The 256-slot
+//!   [`Palette`] serves marks alone.
+//! - **Instances** (§2.2, §5.2): one [`Instance`] per drawn stand, in a slot stable for its
+//!   life ([`Slots`]), sent when what it draws moved. A change keeps the previous state and
+//!   its start time `t0` so the GPU fades between them; once the fade window has passed a
+//!   settled record follows. A gone stand is sent leaving, and removed (its slot freed) only
+//!   after its fade.
+//! - **Shapes** (§5.2): [`ShapeLib`], every model step, variant and foliage state, plus
+//!   shapes made on first use: a dressed fruit, and a plant beneath drawn in front of the
+//!   trunk over it (RENDER-UNDER).
+//! - **Colour rows** (§2.5): one per `ModelKey` index an instance can draw, filled on first
+//!   use with the colours `Stands::model_style` paints ([`crate::voxel::stand::model_colours`]).
+//! - **Figures** (§3): the figure track's poses, unchanged.
+//!
+//! **The contract with RF-LIFE.** [`Instance`], [`ShapeCell`], [`KeyLayout`] and the packing
+//! helpers mirror `crates/cubarium-gpu/src/wgpu_backend/life_feed.rs` at commit `520a5203`
+//! (branch `rf-life`): `GpuInstance` (:67-89), `split_id` (:102), `pack_anchor` (:107),
+//! `fill_q24` (:114), `accent_q24` (:126), `pack_look` (:137), `pack_disc` (:146), `ShapeCell`
+//! (:159), `KeyLayout` (:171) and `ShapeLib::push(cells, top, fruit)` (:226). [`ShapeLib`]
+//! holds each shape as exactly `push`'s three arguments, in id order, so RF-SWITCH pushes them
+//! in order and the ids agree; an [`Instance`] casts to a `GpuInstance` byte for byte.
+//!
+//! [`FeedImage`] applies [`Encoded`] packets on the CPU, as a receiver would: the tests'
+//! stand-in for the GPU world.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use bytemuck::{Pod, Zeroable};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use cubarium_gpu::voxel::{PART_ANIMAL_INTERIM, PART_NONE, VoxelStaging};
+use cubarium_voxel::VoxelView;
+use cubarium_voxel_fauna::FaunaView;
+use cubarium_voxel_flora::{FaceLayer, FloraView, MAX_FOLIAGE_LAYERS, Species, Stand};
+
+use crate::present::srgb_linear;
+use crate::voxel::animal::Animals;
+use crate::voxel::candle::Candle;
+use crate::voxel::figure::{self, AnimalDraw, FigureModels, RigDraw, Spec};
+use crate::voxel::model::{self, ModelCell, ModelLibrary, Tag};
+use crate::voxel::plant_motion::{GrowOrder, PlantConfig};
+use crate::voxel::stand::{self, ModelKey, Part, Stands};
+use crate::voxel::textures::SpeciesFaces;
+use crate::voxel::{Lighting, VoxelConfig, appearance, colours, vine};
+
+use super::feed::{FieldDelta, Lane, MaterialFeed};
+use super::super::palette::{Palette, StyleKey, key_bits};
+use super::{emit_key, role_of};
+
+// --- the RF-LIFE contract (life_feed.rs at 520a5203) -------------------------------------
+
+/// Foliage layers an instance carries fills for (life_feed.rs:29).
+pub const LAYERS: usize = 4;
+const _: () = assert!(LAYERS == MAX_FOLIAGE_LAYERS);
+/// A fill that keeps every cell (life_feed.rs:31).
+pub const FULL: u32 = 1 << 24;
+/// [`Instance::bits`]: the quarter turn, bits 0–1 (life_feed.rs:36).
+pub const BIT_QUARTER: u32 = 3;
+/// [`Instance::bits`]: the stand is drawn (life_feed.rs:38).
+pub const BIT_ALIVE: u32 = 1 << 2;
+/// [`Instance::bits`]: the whole stand is leaving (life_feed.rs:40).
+pub const BIT_LEAVING: u32 = 1 << 3;
+/// [`Instance::bits`]: draw as it stands, nothing arriving or leaving (life_feed.rs:42).
+pub const BIT_SETTLED: u32 = 1 << 4;
+/// [`Instance::bits`]: the species index, bits 8–15 (life_feed.rs:44).
+pub const SPECIES_SHIFT: u32 = 8;
+/// [`Instance::prev_shape`] of a stand that had no previous shape: every cell arrives.
+pub const NO_SHAPE: u32 = u32::MAX;
+
+/// **One stand, as the GPU draws it**: `GpuInstance` (life_feed.rs:46-89), field for field
+/// and with its packing. See that type's doc for each field.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Instance {
+    pub slot: u32,
+    pub id: [u32; 2],
+    pub anchor: u32,
+    pub shape: u32,
+    pub prev_shape: u32,
+    pub bits: u32,
+    pub look: u32,
+    pub fill: [u32; LAYERS],
+    pub prev_fill: [u32; LAYERS],
+    pub accent: u32,
+    pub prev_accent: u32,
+    pub t0: f32,
+    pub site: u32,
+    pub wind: [f32; 3],
+    pub emit: u32,
+    pub discs: [[u32; 2]; LAYERS],
+}
+
+const _: () = assert!(std::mem::size_of::<Instance>() == 128);
+
+impl Instance {
+    pub fn stand_id(&self) -> u64 {
+        u64::from(self.id[0]) | u64::from(self.id[1]) << 32
+    }
+
+    pub fn alive(&self) -> bool {
+        self.bits & BIT_ALIVE != 0
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.bits & BIT_LEAVING != 0
+    }
+}
+
+/// life_feed.rs:102.
+pub fn split_id(id: u64) -> [u32; 2] {
+    [id as u32, (id >> 32) as u32]
+}
+
+/// life_feed.rs:107.
+pub fn pack_anchor(x: u32, y: u32, z: u32) -> u32 {
+    (x & 4095) | (y & 1023) << 12 | (z & 1023) << 22
+}
+
+/// life_feed.rs:114: `keeps(.., f)` is exactly `threshold < fill_q24(f)` over 24 bits.
+pub fn fill_q24(f: f64) -> u32 {
+    if !(f > 0.0) {
+        0
+    } else if f >= 1.0 {
+        FULL
+    } else {
+        ((f * f64::from(FULL)).ceil() as u32).min(FULL)
+    }
+}
+
+/// life_feed.rs:126.
+pub fn accent_q24(ripe: f64, fruit: bool, ripe_at: f64) -> u32 {
+    if fruit {
+        fill_q24(ripe)
+    } else if ripe >= ripe_at {
+        FULL
+    } else {
+        0
+    }
+}
+
+/// life_feed.rs:137: one colour state's byte of [`Instance::look`].
+pub fn pack_look(wilt: u8, lip: u8, cured: bool, crop_ripe: bool) -> u32 {
+    u32::from(wilt & 15) | u32::from(lip & 3) << 4 | u32::from(cured) << 6 | u32::from(crop_ripe) << 7
+}
+
+/// life_feed.rs:146.
+pub fn pack_disc(cell: u16, t_1024: u16, reach: u32, r2: u32) -> [u32; 2] {
+    [u32::from(cell) | u32::from(t_1024.min(2047)) << 16, (reach & 0xFFF) | (r2 & 0xF_FFFF) << 12]
+}
+
+/// One cell of a shape: life_feed.rs:159's `ShapeCell`. `tag` is [`Tag::to_byte`]; `rank`
+/// its place in the plant's grow order ([`GrowOrder`]) as a fraction of `u16::MAX`, 0 first
+/// to arrive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShapeCell {
+    pub offset: [i32; 3],
+    pub tag: u8,
+    pub material: u8,
+    pub rank: u16,
+}
+
+/// life_feed.rs:171's `KeyLayout`: what `ModelKey::index` is built of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyLayout {
+    pub materials: u32,
+    pub bands: u32,
+    pub wilt_levels: u32,
+    pub warm: u8,
+    pub lip_material: u8,
+}
+
+impl KeyLayout {
+    /// This build's.
+    pub fn current() -> KeyLayout {
+        KeyLayout {
+            materials: model::PALETTE.len() as u32,
+            bands: u32::from(colours::BANDS),
+            wilt_levels: u32::from(model::WILT_LEVELS),
+            warm: model::WARM,
+            lip_material: model::named_index("p2"),
+        }
+    }
+}
+
+// --- shapes --------------------------------------------------------------------------------
+
+/// One shape, as `ShapeLib::push` (life_feed.rs:226) takes it: its cells, its top (the
+/// highest `dy` of the full state, which every state of it bands by) and a dressed fruit's
+/// `(base, top)` ramp.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeDef {
+    pub cells: Vec<ShapeCell>,
+    pub top: i32,
+    pub fruit: Option<(i32, i32)>,
+}
+
+/// What a shape is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ShapeKey {
+    /// A baked model's step, variant and foliage state.
+    Model { species: u8, step: u32, variant: u32, state: u32 },
+    /// A shape with a fruit dressed on ([`crate::voxel::fruit::dress`]); the draw's `ripe`
+    /// is a colour, not a shape, and is always `false` here.
+    Dressed { base: u32, draw: crate::voxel::fruit::FruitDraw },
+    /// A plant beneath (`FaceLayer::Under`) at quarter `quarter`, its cells inside the trunk
+    /// of the plant over it (`over` at `over_quarter`) moved in front of it.
+    Under { base: u32, quarter: u8, over: u32, over_quarter: u8 },
+}
+
+/// **The shape library** (§5.2), as RF-LIFE's `ShapeLib` is pushed: [`ShapeLib::shapes`] in id
+/// order. Built whole from the models ([`ShapeLib::from_models`]); shapes made on first use
+/// are appended.
+#[derive(Clone, Debug)]
+pub struct ShapeLib {
+    pub keys: KeyLayout,
+    pub shapes: Vec<ShapeDef>,
+    index: FxHashMap<ShapeKey, u32>,
+    order: GrowOrder,
+}
+
+impl ShapeLib {
+    /// Every plant model's steps, variants and foliage states, in species, step, variant and
+    /// state order; ranks by `order`. Fails if a cell lies past the GPU's packing (±511 in
+    /// `x` and `z`, ±2047 in `y`).
+    pub fn from_models(lib: &ModelLibrary, order: GrowOrder) -> Result<ShapeLib> {
+        let mut out = ShapeLib { keys: KeyLayout::current(), shapes: Vec::new(), index: FxHashMap::default(), order };
+        for &species in Species::ALL.iter() {
+            let Some(m) = lib.plant(species) else { continue };
+            for (step, st) in m.steps.iter().enumerate() {
+                for variant in 0..st.variants.len() {
+                    let full = &st.variants[variant];
+                    let top = top_of(full);
+                    for state in 0..1 + st.states.len() {
+                        let Some(cells) = st.cells(variant, state) else { continue };
+                        let key = ShapeKey::Model {
+                            species: species.index() as u8,
+                            step: step as u32,
+                            variant: variant as u32,
+                            state: state as u32,
+                        };
+                        let def = shape_def(cells, top, None, order);
+                        out.insert(key, def)?;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Shapes held.
+    pub fn len(&self) -> usize {
+        self.shapes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.shapes.is_empty()
+    }
+
+    fn insert(&mut self, key: ShapeKey, def: ShapeDef) -> Result<u32> {
+        for c in &def.cells {
+            let [dx, dy, dz] = c.offset;
+            if !(-511..=511).contains(&dx) || !(-2047..=2047).contains(&dy) || !(-511..=511).contains(&dz) {
+                bail!("shape cell offset {:?} is past the GPU's packing (±511, ±2047, ±511)", c.offset);
+            }
+        }
+        let id = self.shapes.len() as u32;
+        self.shapes.push(def);
+        self.index.insert(key, id);
+        Ok(id)
+    }
+
+    fn get(&self, key: &ShapeKey) -> Option<u32> {
+        self.index.get(key).copied()
+    }
+
+    /// The shape's cells back as model cells (unturned offset, tag, material).
+    fn model_cells(&self, id: u32) -> Vec<ModelCell> {
+        self.shapes[id as usize]
+            .cells
+            .iter()
+            .map(|c| ModelCell { offset: c.offset, material: c.material, tag: Tag::from_byte(c.tag).unwrap_or(Tag::Fruit) })
+            .collect()
+    }
+}
+
+/// The highest `dy` of a model's cells.
+fn top_of(cells: &[ModelCell]) -> i32 {
+    cells.iter().map(|m| m.offset[1]).max().unwrap_or(0)
+}
+
+/// A shape from model cells, ranked by `order`: root up by `dy` over the top, or out from
+/// the axis by the horizontal distance over the widest cell's.
+fn shape_def(cells: &[ModelCell], top: i32, fruit: Option<(i32, i32)>, order: GrowOrder) -> ShapeDef {
+    let radius = cells
+        .iter()
+        .map(|m| f64::from(m.offset[0] * m.offset[0] + m.offset[2] * m.offset[2]).sqrt())
+        .fold(0.0, f64::max);
+    let cells = cells
+        .iter()
+        .map(|m| {
+            let r = match order {
+                GrowOrder::RootUp => {
+                    if top > 0 { f64::from(m.offset[1].clamp(0, top)) / f64::from(top) } else { 0.0 }
+                }
+                GrowOrder::CentreOut => {
+                    let d = f64::from(m.offset[0] * m.offset[0] + m.offset[2] * m.offset[2]).sqrt();
+                    if radius > 0.0 { d / radius } else { 0.0 }
+                }
+            };
+            ShapeCell {
+                offset: m.offset,
+                // A dressed plate's tag byte (0x50) is not a file tag; `Tag::to_byte` gives it.
+                tag: m.tag.to_byte(),
+                material: m.material,
+                rank: (r.clamp(0.0, 1.0) * f64::from(u16::MAX)).round() as u16,
+            }
+        })
+        .collect();
+    ShapeDef { cells, top, fruit }
+}
+
+// --- marks ---------------------------------------------------------------------------------
+
+/// Mark word bits (§5.1): bits 0–5 the texel's `r` bits 2–7 (part class, then glyph), 8–15
+/// `b`, 16–23 `a`, and the flags.
+pub const MARK_PRESENT: u32 = 1 << 24;
+/// An animal's stamp: it beats a plant in its cell (a carcass).
+pub const MARK_OVER_PLANTS: u32 = 1 << 25;
+/// A part whose `b` (the plant byte) the canopy sets: the lit tier's ground marks and vine
+/// cells.
+pub const MARK_B_CANOPY: u32 = 1 << 26;
+
+/// A mark word from a texel's `r`, `b` and `a` bytes and flags.
+#[inline]
+pub fn mark_word(r: u8, b: u8, a: u8, flags: u32) -> u32 {
+    u32::from(r >> 2) | u32::from(b) << 8 | u32::from(a) << 16 | MARK_PRESENT | flags
+}
+
+/// A mark's part class (the texel's `r` bits 2–4).
+#[inline]
+pub fn mark_part(word: u32) -> u8 {
+    (word & 7) as u8
+}
+
+/// A mark's style slot or vine tile byte (`a`).
+#[inline]
+pub fn mark_a(word: u32) -> u8 {
+    (word >> 16) as u8
+}
+
+/// **One list of mark records** (§5.1): `cells` in texture order, unique and ascending, each
+/// with its word; a word of 0 deletes. `whole`: the receiver clears every mark first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkList {
+    pub cells: Vec<u32>,
+    pub words: Vec<u32>,
+    pub whole: bool,
+}
+
+impl MarkList {
+    pub fn is_empty(&self) -> bool {
+        !self.whole && self.cells.is_empty()
+    }
+}
+
+// --- the packet ----------------------------------------------------------------------------
+
+/// **What one world version sends** (§1.2, §5).
+#[derive(Clone, Debug, Default)]
+pub struct Encoded {
+    /// The world tick it is of.
+    pub tick: u64,
+    /// Everything below is whole: the receiver starts again from it (a load, an install).
+    pub whole: bool,
+    /// Lanes (§5.1): material from the edit log; water and pore passed through.
+    pub material: Lane,
+    pub fields: FieldDelta,
+    /// Mark records (§2.6), carcasses among them with [`MARK_OVER_PLANTS`].
+    pub marks: MarkList,
+    /// The mark style table, all 256 slots, when it moved (a slot's [`StyleKey`]).
+    pub styles: Option<Vec<Option<StyleKey>>>,
+    /// Instance upserts, by slot ascending; removals (§5.2), whose slots are free after.
+    pub upserts: Vec<Instance>,
+    pub removes: Vec<u32>,
+    /// The slot → stand id additions (picks map a slot back to its stand).
+    pub slots: Vec<(u32, u64)>,
+    /// New shapes: [`ShapeLib::shapes`] from id `shapes_from` on, in order.
+    pub shapes_from: u32,
+    pub shapes: Vec<ShapeDef>,
+    /// New colour rows: `(ModelKey index, row)`.
+    pub rows: Vec<(u32, StyleKey)>,
+    /// The figures' poses this version (§3, unchanged), and the models they draw with.
+    pub figures: Vec<Spec>,
+    pub figure_models: Option<FigureModels>,
+    /// Stands with no baked model: not drawn as instances (dev-mode glyph stands).
+    pub unmodelled: usize,
+    /// Marks drawn with style slot 0 because the mark palette was full.
+    pub style_overflow: u64,
+}
+
+impl Encoded {
+    /// Whether it changes nothing a receiver holds (figures aside).
+    pub fn is_empty(&self) -> bool {
+        !self.whole
+            && self.material.is_empty()
+            && self.fields.is_empty()
+            && self.marks.is_empty()
+            && self.styles.is_none()
+            && self.upserts.is_empty()
+            && self.removes.is_empty()
+            && self.shapes.is_empty()
+            && self.rows.is_empty()
+    }
+}
+
+// --- the slot table ------------------------------------------------------------------------
+
+/// **Instance slots** (§2.2): each stand's slot for its life; a freed slot goes to the next
+/// new stand, lowest first.
+#[derive(Default)]
+pub struct Slots {
+    of: FxHashMap<u64, u32>,
+    /// Slot → stand id, `None` while free.
+    stand: Vec<Option<u64>>,
+    /// Free slots, highest first (so `pop` gives the lowest).
+    free: Vec<u32>,
+}
+
+impl Slots {
+    pub fn get(&self, stand: u64) -> Option<u32> {
+        self.of.get(&stand).copied()
+    }
+
+    /// The stand in `slot`.
+    pub fn stand(&self, slot: u32) -> Option<u64> {
+        self.stand.get(slot as usize).copied().flatten()
+    }
+
+    /// Slots in use.
+    pub fn live(&self) -> usize {
+        self.of.len()
+    }
+
+    fn take(&mut self, stand: u64) -> u32 {
+        let slot = match self.free.pop() {
+            Some(s) => s,
+            None => {
+                self.stand.push(None);
+                self.stand.len() as u32 - 1
+            }
+        };
+        self.stand[slot as usize] = Some(stand);
+        self.of.insert(stand, slot);
+        slot
+    }
+
+    fn free(&mut self, slot: u32) {
+        if let Some(id) = self.stand[slot as usize].take() {
+            self.of.remove(&id);
+            let at = self.free.partition_point(|&s| s > slot);
+            self.free.insert(at, slot);
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Slots::default();
+    }
+}
+
+/// The band of a fraction within which a stand keeps the same cells: `lo < f ≤ hi`
+/// (`model::keeps` keeps a cell iff its threshold `< f`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Band {
+    lo: f64,
+    hi: f64,
+}
+
+impl Band {
+    const ANY: Band = Band { lo: f64::NEG_INFINITY, hi: f64::INFINITY };
+
+    fn around(f: f64, thresholds: impl Iterator<Item = f64>) -> Band {
+        let mut b = Band::ANY;
+        for t in thresholds {
+            if t < f {
+                b.lo = b.lo.max(t);
+            } else {
+                b.hi = b.hi.min(t);
+            }
+        }
+        b
+    }
+
+    fn holds(self, f: f64) -> bool {
+        self.lo < f && f <= self.hi
+    }
+}
+
+/// A fraction as `model::keeps` reads it.
+fn effective(f: f64) -> f64 {
+    if !(f > 0.0) {
+        0.0
+    } else if f >= 1.0 {
+        1.0
+    } else {
+        f
+    }
+}
+
+/// What a stand draws now, before it is a record.
+#[derive(Clone, Copy, Debug)]
+struct Want {
+    anchor: u32,
+    quarter: u8,
+    species: u8,
+    shape: u32,
+    look: u32,
+    fills: [f64; LAYERS],
+    /// Whether the fills thin (a species drawn by foliage state draws whole).
+    thinned: bool,
+    ripe: f64,
+    fruit: bool,
+    curve: u8,
+    site: u32,
+    wind: [f32; 3],
+    discs: [[u32; 2]; LAYERS],
+}
+
+impl Want {
+    fn fill_q(&self) -> [u32; LAYERS] {
+        if self.thinned { self.fills.map(fill_q24) } else { [FULL; LAYERS] }
+    }
+
+    fn accent(&self) -> u32 {
+        accent_q24(self.ripe, self.fruit, model::RIPE_AT)
+    }
+}
+
+/// One slot's state between versions.
+struct Live {
+    rec: Instance,
+    /// The bands its fills and fruit sit in: a fill within its band draws the same cells.
+    bands: [Band; LAYERS],
+    fruit_band: Band,
+    /// What the visible part was compared on (`anchor`, `quarter`, `shape`, `look`, the
+    /// accent's shown-or-not for a non-fruit, the candle curve).
+    key: (u32, u8, u32, u32, u32, u8),
+    /// The stand's value at the last version, and the discs read from it.
+    stand: Stand,
+    discs: [[u32; 2]; LAYERS],
+    /// The version that last saw it; when its fade ends (frame-clock seconds).
+    seen: u64,
+    fade_end: Option<f64>,
+}
+
+/// A tick further from the last than this is a jump (a load, a seek): every change is drawn
+/// as it stands (the plant tracker's `SETTLE_GAP`).
+const SETTLE_GAP: u64 = 100;
+
+// --- the encoder ---------------------------------------------------------------------------
+
+/// **The encoder** (§1.2): one per hosted live world, on the pack thread.
+pub struct Encoder {
+    lib: Arc<ModelLibrary>,
+    shapes: ShapeLib,
+    /// Shapes the receiver holds: `shapes.shapes[..sent_shapes]`.
+    sent_shapes: usize,
+    lit: bool,
+    emission: bool,
+    tiles: bool,
+    figures_on: bool,
+    plants: PlantConfig,
+    fade_s: f64,
+    candle: Option<Candle>,
+    faces: SpeciesFaces,
+    material: MaterialFeed,
+    /// The mark pass and the carcasses.
+    stands: Stands,
+    animals: Animals,
+    /// The world shape `animals` is built for, and the config it is set up from (an
+    /// `Animals` of another shape starts again and loses its settings).
+    animal_dims: Option<(u32, u32, u32)>,
+    animal_cfg: VoxelConfig,
+    palette: Palette,
+    palette_sent: Option<u64>,
+    style_overflow: u64,
+    /// The mark shadow: texture cell → word, and the palette slot it holds (keyed marks).
+    marks: FxHashMap<u32, (u32, Option<u8>)>,
+    /// Last version's carcass cells and tile vine cells (texture order).
+    carcass_cells: Vec<u32>,
+    /// Whether the receiver holds the shadow's marks (false: the next list is whole).
+    marks_valid: bool,
+    vine_cells: FxHashMap<u32, vine::VineCell>,
+    vine_key: Option<u64>,
+    /// Instances.
+    slots: Slots,
+    live: FxHashMap<u32, Live>,
+    /// Each stand's foliage state ([`model::next_state`]'s hysteresis needs the last one).
+    states: FxHashMap<u64, u8>,
+    /// Colour rows sent, a bit per `ModelKey` index, and the `(shape, look)` pairs whose rows
+    /// are all sent.
+    rows_sent: Vec<u64>,
+    rows_done: FxHashSet<(u32, u32)>,
+    /// Figures.
+    figure_models: FigureModels,
+    figure_specs: Vec<Spec>,
+    figure_cells: FxHashMap<u64, Arc<Vec<ModelCell>>>,
+    /// Versions encoded; the last tick; the clock's epoch for the film's `Instant`s.
+    version: u64,
+    last_tick: Option<u64>,
+    epoch: Instant,
+    /// Set by [`Encoder::whole`] until the next version: every change is drawn as it stands.
+    settle_all: bool,
+}
+
+impl Encoder {
+    /// An encoder for `cfg`'s look, drawing `lib`'s models. Vine cells are plain mark cells
+    /// until [`Encoder::set_vine_tiles`]; species faces are none until
+    /// [`Encoder::set_species_faces`].
+    pub fn new(cfg: &VoxelConfig, lib: Arc<ModelLibrary>) -> Result<Encoder> {
+        let shapes = ShapeLib::from_models(&lib, cfg.plants.order)?;
+        let lit = cfg.lighting == Lighting::Lit;
+        let emission = lit && cfg.light.emission;
+        let candle = Candle::of(&cfg.light);
+        let mut figure_models = FigureModels::default();
+        figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
+        let mut enc = Encoder {
+            lib,
+            shapes,
+            sent_shapes: 0,
+            lit,
+            emission,
+            tiles: false,
+            figures_on: cfg.figures.animals == AnimalDraw::Models,
+            plants: cfg.plants.clone(),
+            fade_s: cfg.foliage_fade_s.max(0.0),
+            candle: (emission && candle.on()).then_some(candle),
+            faces: SpeciesFaces::default(),
+            material: MaterialFeed::new(),
+            stands: Stands::empty(0, 0, 0),
+            animals: Animals::empty(0, 0, 0),
+            animal_dims: None,
+            animal_cfg: cfg.clone(),
+            palette: Palette::new(),
+            palette_sent: None,
+            style_overflow: 0,
+            marks: FxHashMap::default(),
+            carcass_cells: Vec::new(),
+            marks_valid: false,
+            vine_cells: FxHashMap::default(),
+            vine_key: None,
+            slots: Slots::default(),
+            live: FxHashMap::default(),
+            states: FxHashMap::default(),
+            rows_sent: vec![0; ModelKey::COUNT.div_ceil(64)],
+            rows_done: FxHashSet::default(),
+            figure_models,
+            figure_specs: Vec::new(),
+            figure_cells: FxHashMap::default(),
+            version: 0,
+            last_tick: None,
+            epoch: Instant::now(),
+            settle_all: true,
+        };
+        enc.fresh_stands();
+        Ok(enc)
+    }
+
+    /// The latticevine as the tile layer (textures on) rather than plain mark cells. Takes
+    /// effect at the next [`Encoder::whole`].
+    pub fn set_vine_tiles(&mut self, on: bool) {
+        self.tiles = on;
+        self.fresh_stands();
+    }
+
+    /// The species face slots each colour row carries ([`SpeciesFaces`]). Takes effect for
+    /// rows not yet sent; [`Encoder::whole`] sends every row again.
+    pub fn set_species_faces(&mut self, faces: SpeciesFaces) {
+        self.faces = faces;
+    }
+
+    /// The shape library as it stands.
+    pub fn shapes(&self) -> &ShapeLib {
+        &self.shapes
+    }
+
+    /// The slot table.
+    pub fn slots(&self) -> &Slots {
+        &self.slots
+    }
+
+    fn fresh_stands(&mut self) {
+        let mut s = Stands::empty(0, 0, 0);
+        s.set_marks_only(true);
+        s.set_incremental(true);
+        s.set_vine_cells(!self.tiles);
+        s.set_emission(self.emission);
+        s.set_plant_turn(self.plants.turn);
+        self.stands = s;
+    }
+
+    /// **Everything whole** (a load, an install, a generation reset, §4.6): material, marks,
+    /// every instance (drawn as it stands), every shape and every row the instances need.
+    /// `fields` are the session's whole lanes ([`super::feed::FieldFeed::reset_from`]); `now`
+    /// the frame clock in seconds.
+    pub fn whole(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, fields: FieldDelta, now: f64) -> Encoded {
+        self.material.reset();
+        self.fresh_stands();
+        self.palette.reset();
+        self.palette_sent = None;
+        self.marks.clear();
+        self.carcass_cells.clear();
+        self.marks_valid = false;
+        self.vine_cells.clear();
+        self.vine_key = None;
+        self.slots.clear();
+        self.live.clear();
+        self.states.clear();
+        self.rows_sent.fill(0);
+        self.rows_done.clear();
+        self.sent_shapes = 0;
+        self.settle_all = true;
+        let mut out = self.encode(view, flora, fauna, fields, now);
+        out.whole = true;
+        out.marks.whole = true;
+        out
+    }
+
+    /// **One version's changes** (§1.2). `view` needs the terrain only (material and config;
+    /// its water is not read); `fields` are the session's water and pore records for this
+    /// version ([`super::feed::FieldFeed::fill`]); `now` the frame clock in seconds, on which
+    /// fades and the film ease.
+    pub fn encode(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, fields: FieldDelta, now: f64) -> Encoded {
+        self.version += 1;
+        let tick = view.tick;
+        let jump = self.last_tick.is_some_and(|t| tick.abs_diff(t) > SETTLE_GAP);
+        self.last_tick = Some(tick);
+        let settle = std::mem::take(&mut self.settle_all) || jump;
+        let mut out = Encoded { tick, fields, ..Encoded::default() };
+        self.material.fill(view, &mut out.material);
+        self.encode_marks(view, flora, fauna, &out.material, now, &mut out.marks);
+        if self.palette_sent != Some(self.palette.version()) {
+            self.palette_sent = Some(self.palette.version());
+            out.styles = Some((0..cubarium_gpu::voxel::MAX_STYLES).map(|s| self.palette.key(s as u8).copied()).collect());
+        }
+        out.style_overflow = self.style_overflow;
+        self.encode_instances(view, flora, now, settle, &mut out);
+        out.shapes_from = self.sent_shapes as u32;
+        out.shapes.extend_from_slice(&self.shapes.shapes[self.sent_shapes..]);
+        self.sent_shapes = self.shapes.shapes.len();
+        if self.figures_on {
+            figure::specs(&self.animals, view, fauna, Some(self.lib.as_ref()), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
+            out.figures.clone_from(&self.figure_specs);
+            out.figure_models = Some(self.figure_models.clone());
+        }
+        out
+    }
+
+    // --- marks ---------------------------------------------------------------------------
+
+    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, out: &mut MarkList) {
+        let c = view.config;
+        let (w, h, d) = (c.width, c.height, c.depth);
+        // The terrain the mark pass stamps against moved where the material records say.
+        if material.whole {
+            self.stands.reset_incremental();
+        } else if !material.cells.is_empty() {
+            self.stands.terrain_flipped(material.cells.iter().map(|&t| (t % w, (t / w) % h, t / (w * h))));
+        }
+        if self.animal_dims != Some((w, h, d)) {
+            let cfg = &self.animal_cfg;
+            let mut a = Animals::empty(w, h, d);
+            a.set_emission(self.emission);
+            a.set_hunker_s(cfg.hunker_s);
+            a.set_idle_actions(cfg.figures.idle.clone());
+            a.set_meal_flash(cfg.meal_flash);
+            a.set_condition_fade_s(cfg.light.colour_fade_s);
+            self.animals = a;
+            self.animal_dims = Some((w, h, d));
+        }
+        self.stands.set_film_now(Some(self.epoch + Duration::from_secs_f64(now.max(0.0))));
+        self.stands.rebuild_with(view, flora, &self.lib);
+        self.animals.rebuild_without_living(view, fauna);
+        self.animals.stamp_carcasses(view, &flora, fauna.config);
+        let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
+        // The cells to compose again: everything on a fresh shadow, else what moved.
+        let mut cand: Vec<u32> = Vec::new();
+        let all = !self.marks_valid || material.whole;
+        self.marks_valid = true;
+        if all {
+            cand.extend(self.marks.keys().copied());
+            cand.extend(self.stands.cells().map(|(x, y, z)| index(x, y, z)));
+        } else {
+            // A crown cell's glyph reads its x neighbours: each dirty cell and its two.
+            for &g in self.stands.dirty() {
+                let (x, y, z) = self.stands.xyz(g);
+                for dx in [w - 1, 0, 1] {
+                    cand.push(index((x + dx) % w.max(1), y, z));
+                }
+            }
+        }
+        let carcass: Vec<u32> = self.animals.cells().map(|(x, y, z)| index(x, y, z)).collect();
+        cand.extend_from_slice(&self.carcass_cells);
+        cand.extend_from_slice(&carcass);
+        self.carcass_cells = carcass;
+        if self.tiles {
+            let root = |id| flora.cover.vine(id).map(|v| v.root);
+            let key = stand::vine_key(flora.cover.face_draws(), root);
+            if all || self.vine_key != Some(key) {
+                cand.extend(self.vine_cells.keys().copied());
+                self.vine_cells.clear();
+                for v in vine::cells(&flora.cover.draw(), c, root) {
+                    if v.kind.tiled() {
+                        let t = index(v.x, v.y, v.z);
+                        self.vine_cells.insert(t, v);
+                        cand.push(t);
+                    }
+                }
+                self.vine_key = Some(key);
+            }
+        }
+        cand.sort_unstable();
+        cand.dedup();
+        for &t in &cand {
+            let (x, y, z) = (t % w, (t / w) % h, t / (w * h));
+            let now = self.mark_at(x, y, z, t, d);
+            let held = self.marks.get(&t).copied();
+            let (word, key) = match now {
+                Some(n) => n,
+                None => (0, None),
+            };
+            // Compare by content: the slot a key would take is the one it holds.
+            let same = match (held, &key) {
+                (None, _) => word == 0,
+                (Some((hw, Some(hs))), Some(k)) => {
+                    hw & !(0xFF << 16) == word & !(0xFF << 16) && self.palette.key(hs).is_some_and(|hk| key_bits(hk) == key_bits(k))
+                }
+                (Some((hw, None)), None) => hw == word,
+                _ => false,
+            };
+            if same {
+                continue;
+            }
+            let slot = key.as_ref().map(|k| match self.palette.acquire(k) {
+                Some(s) => Some(s),
+                None => {
+                    self.style_overflow += 1;
+                    None
+                }
+            });
+            let slot = slot.flatten();
+            if let Some((_, Some(s))) = held {
+                self.palette.release(s);
+            }
+            let word = match (word, key.is_some()) {
+                (0, _) => 0,
+                (w, true) => (w & !(0xFF << 16)) | u32::from(slot.unwrap_or(0)) << 16,
+                (w, false) => w,
+            };
+            if word == 0 {
+                self.marks.remove(&t);
+            } else {
+                self.marks.insert(t, (word, slot));
+            }
+            out.cells.push(t);
+            out.words.push(word);
+        }
+        if all {
+            // A whole list: every mark the shadow holds, ascending.
+            let mut every: Vec<(u32, u32)> = self.marks.iter().map(|(&t, &(w, _))| (t, w)).collect();
+            every.sort_unstable();
+            out.cells.clear();
+            out.words.clear();
+            out.cells.extend(every.iter().map(|e| e.0));
+            out.words.extend(every.iter().map(|e| e.1));
+            out.whole = true;
+        }
+    }
+
+    /// The mark word cell `(x, y, z)` (texture index `t`) draws, and its style key: a
+    /// carcass, else a ground mark or vine cell of the mark pass, else a tile vine cell.
+    /// The word's `a` is the slot to be taken for a keyed mark (filled by the caller).
+    fn mark_at(&self, x: u32, y: u32, z: u32, t: u32, depth: u32) -> Option<(u32, Option<StyleKey>)> {
+        if z >= depth {
+            return None;
+        }
+        let (xi, yi) = (i64::from(x), i64::from(y));
+        let beast = self.animals.at(xi, yi, z);
+        if let Some(style) = self.animals.style(beast) {
+            let emit = self.animals.emission(beast);
+            let key: StyleKey = (style, 0, [None; 2], emit.map(|e| emit_key(e, false)));
+            let glyph = match emit {
+                Some(_) => appearance::animal_emissive_glyph(beast.glyph()),
+                None => beast.glyph(),
+            };
+            let r = PART_ANIMAL_INTERIM << 2 | (glyph.0 & 7) << 5;
+            let b = self.animals.pose_at(xi, yi, z);
+            return Some((mark_word(r, b, 0, MARK_OVER_PLANTS), Some(key)));
+        }
+        let p = self.stands.at(xi, yi, z);
+        let class = appearance::plant_class(p);
+        if class != PART_NONE {
+            let stands = &self.stands;
+            let mut glyph = appearance::plant_glyph(p, !stands.crown_continues(p, xi - 1, y, z), !stands.crown_continues(p, xi + 1, y, z));
+            let emits = stands.emission(p);
+            if matches!(p, Part::Crown { .. }) && emits.is_some() {
+                glyph = appearance::emissive_glyph(glyph);
+            }
+            let key = stands.style(p).map(|style| {
+                let cell = stands.model_cell(p);
+                let faces = cell.map_or([None; 2], |(sp, tag)| self.faces.faces(sp, tag));
+                (style, role_of(cell.map(|(_, tag)| tag)), faces, emits.map(|e| emit_key(e, stands.emits_whole(p))))
+            });
+            let r = class << 2 | (glyph.0 & 7) << 5;
+            let flags = if self.lit { MARK_B_CANOPY } else { 0 };
+            return Some((mark_word(r, 0, 0, flags), key));
+        }
+        let v = self.vine_cells.get(&t)?;
+        let (glyph, b, a) = v.texel_bytes();
+        Some((mark_word((glyph & 7) << 5, b, a, 0), None))
+    }
+
+    // --- instances -----------------------------------------------------------------------
+
+    fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, out: &mut Encoded) {
+        let version = self.version;
+        for stand in flora.stands {
+            let Some(want) = self.want(view, flora, stand) else {
+                if lib_has(&self.lib, stand.species).is_none() {
+                    out.unmodelled += 1;
+                }
+                continue;
+            };
+            let (slot, new) = match self.slots.get(stand.id) {
+                Some(s) => (s, false),
+                None => {
+                    let s = self.slots.take(stand.id);
+                    out.slots.push((s, stand.id));
+                    (s, true)
+                }
+            };
+            let key = (want.anchor, want.quarter, want.shape, want.look, if want.fruit { 0 } else { want.accent() }, want.curve);
+            let fills_hold = |l: &Live| {
+                !want.thinned || l.bands.iter().zip(&want.fills).all(|(b, &f)| b.holds(effective(f)))
+            };
+            let holds = !new
+                && self.live.get(&slot).is_some_and(|l| {
+                    !l.rec.leaving() && l.key == key && fills_hold(l) && (!want.fruit || l.fruit_band.holds(effective(want.ripe)))
+                });
+            let send = if holds {
+                let l = self.live.get_mut(&slot).expect("held");
+                l.seen = version;
+                l.stand = *stand;
+                let quiet = l.rec.site != want.site || l.rec.wind != want.wind || l.rec.discs != want.discs;
+                let ended = l.fade_end.is_some_and(|e| settle || now >= e);
+                if ended {
+                    // The fade window has passed: previous := current.
+                    settle_record(&mut l.rec);
+                    l.fade_end = None;
+                }
+                if quiet {
+                    l.rec.site = want.site;
+                    l.rec.wind = want.wind;
+                    l.rec.discs = want.discs;
+                    l.discs = want.discs;
+                }
+                quiet || ended
+            } else {
+                let prev = self.live.get(&slot).map(|l| l.rec);
+                let rec = self.record(slot, stand.id, &want, prev, now, settle);
+                let (bands, fruit_band) = self.bands(stand.id, &want);
+                self.live.insert(
+                    slot,
+                    Live {
+                        rec,
+                        bands,
+                        fruit_band,
+                        key,
+                        stand: *stand,
+                        discs: want.discs,
+                        seen: version,
+                        fade_end: (!settle).then_some(now + self.fade_s),
+                    },
+                );
+                self.rows_for(flora, want.shape, want.look, stand.species, &mut out.rows);
+                true
+            };
+            if send {
+                out.upserts.push(self.live[&slot].rec);
+            }
+        }
+        // Stands gone: leaving, then removed once their fade has passed.
+        let mut gone = Vec::new();
+        for (&slot, l) in self.live.iter_mut() {
+            if l.seen == version {
+                continue;
+            }
+            if l.rec.leaving() {
+                if settle || l.fade_end.is_none_or(|e| now >= e) {
+                    gone.push(slot);
+                }
+                continue;
+            }
+            if settle {
+                gone.push(slot);
+                continue;
+            }
+            settle_record(&mut l.rec);
+            l.rec.bits = (l.rec.bits | BIT_LEAVING) & !BIT_SETTLED;
+            l.rec.t0 = now as f32;
+            l.fade_end = Some(now + self.fade_s);
+            out.upserts.push(l.rec);
+        }
+        gone.sort_unstable();
+        for slot in gone {
+            let l = self.live.remove(&slot).expect("listed");
+            self.states.remove(&l.rec.stand_id());
+            self.slots.free(slot);
+            out.removes.push(slot);
+        }
+        out.upserts.sort_by_key(|r| r.slot);
+    }
+
+    /// The record of a stand drawing `want` in `slot`, after `prev` (its last record, if
+    /// it had one).
+    fn record(&self, slot: u32, id: u64, want: &Want, prev: Option<Instance>, now: f64, settle: bool) -> Instance {
+        let mut r = Instance {
+            slot,
+            id: split_id(id),
+            anchor: want.anchor,
+            shape: want.shape,
+            prev_shape: NO_SHAPE,
+            bits: u32::from(want.quarter & 3) | BIT_ALIVE | u32::from(want.species) << SPECIES_SHIFT,
+            look: want.look,
+            fill: want.fill_q(),
+            prev_fill: [0; LAYERS],
+            accent: want.accent(),
+            prev_accent: 0,
+            t0: now as f32,
+            site: want.site,
+            wind: want.wind,
+            emit: u32::from(want.curve),
+            discs: want.discs,
+        };
+        if let Some(p) = prev {
+            // From what it drew: a stand coming back while leaving grows from its ghost.
+            r.prev_shape = p.shape;
+            r.prev_fill = p.fill;
+            r.prev_accent = p.accent;
+            r.look |= (p.look & 0xFF) << 8;
+            r.emit |= (p.emit & 0xFFFF) << 16;
+        } else {
+            r.look |= (want.look & 0xFF) << 8;
+            r.emit |= u32::from(want.curve) << 16;
+        }
+        if settle {
+            r.prev_shape = r.shape;
+            r.prev_fill = r.fill;
+            r.prev_accent = r.accent;
+            r.look = (want.look & 0xFF) * 0x101;
+            r.emit = u32::from(want.curve) * 0x1_0001;
+            r.bits |= BIT_SETTLED;
+        }
+        r
+    }
+
+    /// The bands a stand drawing `want` keeps its cells within.
+    fn bands(&self, id: u64, want: &Want) -> ([Band; LAYERS], Band) {
+        let cells = &self.shapes.shapes[want.shape as usize].cells;
+        let mut bands = [Band::ANY; LAYERS];
+        if want.thinned {
+            for (i, b) in bands.iter_mut().enumerate() {
+                *b = Band::around(
+                    effective(want.fills[i]),
+                    cells.iter().filter_map(|c| match Tag::from_byte(c.tag) {
+                        Some(Tag::Foliage(l) | Tag::Drape(l)) if usize::from(l) == i => Some(model::keep_threshold(id, c.offset, l)),
+                        _ => None,
+                    }),
+                );
+            }
+        }
+        let fruit = if want.fruit {
+            Band::around(
+                effective(want.ripe),
+                cells
+                    .iter()
+                    .filter(|c| Tag::from_byte(c.tag) == Some(Tag::Accent) && c.material == model::WARM)
+                    .map(|c| model::keep_threshold(id, c.offset, model::FRUIT_LAYER)),
+            )
+        } else {
+            Band::ANY
+        };
+        (bands, fruit)
+    }
+
+    /// What `stand` draws now, or `None` when it draws nothing (hidden, or no model).
+    fn want(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Option<Want> {
+        let drawn = match stand::as_drawn(view, flora, stand) {
+            stand::Drawn::Hidden => return None,
+            stand::Drawn::Same => *stand,
+            stand::Drawn::As(s) => s,
+        };
+        let m = lib_has(&self.lib, drawn.species)?;
+        let sc = flora.config.species(drawn.species);
+        let (step, variant) = m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id)?;
+        // The foliage state, switched at once (the plant pass grows the change in).
+        let n = m.state_count().min(sc.foliage_state_below.len() + 1);
+        let state = if n >= 2 {
+            let below = &sc.foliage_state_below[..n - 1];
+            let f = stand::total_foliage_fraction(&drawn, sc);
+            let at = match self.states.get(&drawn.id) {
+                Some(&s) if usize::from(s) < n => model::next_state(usize::from(s), f, below, sc.foliage_state_hysteresis),
+                _ => model::state_at(f, below),
+            };
+            self.states.insert(drawn.id, at as u8);
+            Some(stand::StateDraw { step, variant, track: model::FoliageTrack::settled(at as u8) })
+        } else {
+            None
+        };
+        let inp = stand::model_inputs_of(flora, &drawn, self.emission, state);
+        let base = self.shapes.get(&ShapeKey::Model {
+            species: drawn.species.index() as u8,
+            step: step as u32,
+            variant: variant as u32,
+            state: state.map_or(0, |s| u32::from(s.track.to)),
+        })?;
+        let quarter = if self.plants.turn { model::plant_quarter(drawn.id) } else { 0 };
+        let mut shape = base;
+        if let Some(d) = inp.crop {
+            shape = self.dressed(shape, d).ok()?;
+        }
+        if drawn.place == FaceLayer::Under
+            && let Some(top) = flora.stand_at(drawn.site)
+            && let Some(over) = self.over_shape(flora, top)
+        {
+            let over_quarter = if self.plants.turn { model::plant_quarter(top.id) } else { 0 };
+            shape = self.under(shape, quarter, over, over_quarter).ok()?;
+        }
+        let c = view.config;
+        let x = inp.anchor.x.rem_euclid(i64::from(c.width.max(1))) as u32;
+        let top = self.shapes.shapes[shape as usize].top;
+        let height = f64::from(top.max(0));
+        let curve = match &self.candle {
+            Some(cd) if drawn.species == Species::Glowcap => cd.class_of(drawn.id),
+            _ => 0,
+        };
+        let discs = match self.slots.get(stand.id).and_then(|s| self.live.get(&s)) {
+            Some(l) if l.stand == *stand => l.discs,
+            _ => discs_of(flora, stand),
+        };
+        Some(Want {
+            anchor: pack_anchor(x, inp.anchor.y, inp.anchor.z),
+            quarter,
+            species: drawn.species.index() as u8,
+            shape,
+            look: pack_look(inp.wilt, inp.lip as u8, inp.cured.is_some(), inp.crop.is_some_and(|d| d.ripe)),
+            fills: inp.foliage,
+            thinned: state.is_none(),
+            ripe: inp.ripe,
+            fruit: inp.fruit,
+            curve,
+            site: stand.site.x | stand.site.z << 16,
+            wind: [
+                x as f32,
+                self.plants.tip_amplitude(height, drawn.species) as f32,
+                (self.plants.lag_s_per_voxel * height) as f32,
+            ],
+            discs,
+        })
+    }
+
+    /// The full-state shape of the plant `top` (the plant over a plant beneath).
+    fn over_shape(&self, flora: FloraView<'_>, top: &Stand) -> Option<u32> {
+        let m = lib_has(&self.lib, top.species)?;
+        let sc = flora.config.species(top.species);
+        let (step, variant) = m.pick_sized(sc.crown_height_m_at(top.wood), sc.crown_radius_m_at(top.wood), top.id)?;
+        self.shapes.get(&ShapeKey::Model { species: top.species.index() as u8, step: step as u32, variant: variant as u32, state: 0 })
+    }
+
+    /// Shape `base` with the fruit `draw` dressed on, made on first use.
+    fn dressed(&mut self, base: u32, draw: crate::voxel::fruit::FruitDraw) -> Result<u32> {
+        let mut d = draw;
+        d.ripe = false;
+        let key = ShapeKey::Dressed { base, draw: d };
+        if let Some(id) = self.shapes.get(&key) {
+            return Ok(id);
+        }
+        let cells = self.shapes.model_cells(base);
+        let dressed = crate::voxel::fruit::dress(&cells, d, self.lib.voxel_m().unwrap_or(0.0));
+        let top = self.shapes.shapes[base as usize].top;
+        let def = shape_def(&dressed.cells, top, Some((dressed.base, dressed.top)), self.shapes.order);
+        self.shapes.insert(key, def)
+    }
+
+    /// RENDER-UNDER (`stand::in_front_of_trunk`): shape `base` at `quarter`, beneath a plant
+    /// drawn with shape `over` at `over_quarter` on the same anchor, its cells inside that
+    /// plant's trunk moved toward the camera (`z − 1`, …) to the first cell the trunk does not
+    /// hold, a moved cell landing on one of its own dropped. Made on first use. Unlike the
+    /// stamp, it works on the unthinned shape and ignores the world's front edge; a moved
+    /// cell then thins by its new offset.
+    fn under(&mut self, base: u32, quarter: u8, over: u32, over_quarter: u8) -> Result<u32> {
+        let key = ShapeKey::Under { base, quarter, over, over_quarter };
+        if let Some(id) = self.shapes.get(&key) {
+            return Ok(id);
+        }
+        let turned = |q: u8, o: [i32; 3]| {
+            let (dx, dz) = model::turn(q, o[0], o[2]);
+            (dx, o[1], dz)
+        };
+        let mut trunk: Vec<(i32, i32, i32)> = self.shapes.shapes[over as usize]
+            .cells
+            .iter()
+            .filter(|c| Tag::from_byte(c.tag) == Some(Tag::Trunk))
+            .map(|c| turned(over_quarter, c.offset))
+            .collect();
+        trunk.sort_unstable();
+        let src = self.shapes.shapes[base as usize].clone();
+        let mut own: Vec<(i32, i32, i32)> =
+            src.cells.iter().map(|c| turned(quarter, c.offset)).filter(|p| trunk.binary_search(p).is_err()).collect();
+        own.sort_unstable();
+        let back = (4 - (quarter & 3)) & 3;
+        let mut cells = Vec::with_capacity(src.cells.len());
+        for c in &src.cells {
+            let p = turned(quarter, c.offset);
+            if trunk.binary_search(&p).is_err() {
+                cells.push(*c);
+                continue;
+            }
+            let mut f = p;
+            while trunk.binary_search(&f).is_ok() {
+                f.2 -= 1;
+            }
+            match own.binary_search(&f) {
+                Ok(_) => continue,
+                Err(at) => own.insert(at, f),
+            }
+            let (dx, dz) = model::turn(back, f.0, f.2);
+            cells.push(ShapeCell { offset: [dx, f.1, dz], ..*c });
+        }
+        self.shapes.insert(key, ShapeDef { cells, ..src })
+    }
+
+    /// The colour rows a stand of `species` drawing `shape` in colour state `look` needs, not
+    /// yet sent, into `out` (the keys `Stands::stamp_model` gives its cells).
+    fn rows_for(&mut self, flora: FloraView<'_>, shape: u32, look: u32, species: Species, out: &mut Vec<(u32, StyleKey)>) {
+        let look = look & 0xFF;
+        if !self.rows_done.insert((shape, look)) {
+            return;
+        }
+        let wilt = (look & 15) as u8;
+        let lip = match (look >> 4) & 3 {
+            1 => colours::Lip::Fruiting,
+            2 => colours::Lip::Ripe,
+            _ => colours::Lip::None,
+        };
+        let cured = look >> 6 & 1 != 0;
+        let crop_ripe = look >> 7 & 1 != 0;
+        let straw = flora.config.species(species).cured_srgb;
+        let def = &self.shapes.shapes[shape as usize];
+        let (top, fruit_ramp) = (def.top, def.fruit);
+        let mut keys: Vec<ModelKey> = Vec::new();
+        for c in &def.cells {
+            let Some(tag) = Tag::from_byte(c.tag).or((c.tag == Tag::Fruit.to_byte()).then_some(Tag::Fruit)) else { continue };
+            let dy = c.offset[1];
+            let (tag, band) = match tag {
+                Tag::Fallen(i) => (Tag::Foliage(i), colours::BANDS - 1),
+                Tag::Fruit => {
+                    let (base, ftop) = fruit_ramp.unwrap_or((0, 0));
+                    (Tag::Fruit, colours::band(dy - base, ftop - base))
+                }
+                t => (t, colours::band(dy, top)),
+            };
+            let crown = matches!(tag, Tag::Foliage(_) | Tag::Drape(_) | Tag::Fruit);
+            let (tint, ripes): (u8, &[bool]) = match tag {
+                Tag::Trunk => (0, &[true]),
+                Tag::Fruit => (0, if crop_ripe { &[true] } else { &[false] }),
+                Tag::Foliage(_) | Tag::Drape(_) | Tag::Fallen(_) if cured => (0, &[true]),
+                Tag::Foliage(_) | Tag::Drape(_) | Tag::Fallen(_) => (wilt, &[true]),
+                // Shown or not by ripeness: both rows (the GPU picks by the accent fill).
+                Tag::Accent => {
+                    if c.material != model::WARM { (0, &[true]) } else { (0, &[false, true]) }
+                }
+            };
+            for &ripe in ripes {
+                keys.push(ModelKey {
+                    species,
+                    tag,
+                    material: c.material,
+                    band,
+                    wilt: tint,
+                    heart: tag == Tag::Accent,
+                    ripe,
+                    lip: if matches!(tag, Tag::Foliage(_)) && c.material == model::named_index("p2") { lip } else { colours::Lip::None },
+                    cured: cured && straw != 0 && crown && tag != Tag::Fruit,
+                });
+            }
+        }
+        for key in keys {
+            let i = key.index();
+            if self.rows_sent[i / 64] >> (i % 64) & 1 != 0 {
+                continue;
+            }
+            self.rows_sent[i / 64] |= 1 << (i % 64);
+            let (style, glow) = stand::model_colours(key, (straw != 0).then_some(straw), self.emission);
+            let row: StyleKey = (
+                style,
+                role_of(Some(key.tag)),
+                self.faces.faces(species, key.tag),
+                glow.map(|g| emit_key(srgb_linear(g.rgb), g.whole)),
+            );
+            out.push((i as u32, row));
+        }
+    }
+}
+
+/// Previous := current: what a record says once its fade has passed (and what a leaving
+/// record fades out from).
+fn settle_record(r: &mut Instance) {
+    r.prev_shape = r.shape;
+    r.prev_fill = r.fill;
+    r.prev_accent = r.accent;
+    r.look = (r.look & 0xFF) * 0x101;
+    r.emit = (r.emit & 0xFFFF) | (r.emit & 0xFFFF) << 16;
+    r.bits |= BIT_SETTLED;
+}
+
+/// `species`' plant model in `lib`, if it serves this voxel size.
+fn lib_has(lib: &ModelLibrary, species: Species) -> Option<&model::PlantModel> {
+    lib.plant(species)
+}
+
+/// A stand's canopy discs, one per foliage layer (`Canopy::stand_discs`, light.rs, packed by
+/// [`pack_disc`]): transmission rounded to 1/1024, layers letting everything through left out.
+fn discs_of(flora: FloraView<'_>, stand: &Stand) -> [[u32; 2]; LAYERS] {
+    let mut out = [[0u32; 2]; LAYERS];
+    let mut k = 0;
+    for layer in flora.layers(stand) {
+        if k == LAYERS {
+            break;
+        }
+        let t = (-layer.optical_depth).exp();
+        let t = (t * 1024.0).round() / 1024.0;
+        if t.is_nan() || t >= 1.0 || layer.cell <= 0 {
+            continue;
+        }
+        let r = layer.radius_v.max(0.0);
+        let cell = layer.cell.min(i64::from(u16::MAX)) as u16;
+        out[k] = pack_disc(cell, (t * 1024.0).round() as u16, r.floor() as u32, (r * r).floor() as u32);
+        k += 1;
+    }
+    out
+}
+
+// --- the applier ---------------------------------------------------------------------------
+
+/// **A CPU receiver of [`Encoded`]**: the lanes, marks, mark styles, instances, slot map,
+/// shapes and colour rows a GPU world holds after every packet it was sent.
+#[derive(Clone, Debug, Default)]
+pub struct FeedImage {
+    pub material: Vec<u8>,
+    pub water: Vec<u8>,
+    pub pore: Vec<u8>,
+    pub marks: FxHashMap<u32, u32>,
+    pub styles: Vec<Option<StyleKey>>,
+    pub instances: FxHashMap<u32, Instance>,
+    pub slots: FxHashMap<u32, u64>,
+    pub shapes: Vec<ShapeDef>,
+    pub rows: FxHashMap<u32, StyleKey>,
+}
+
+impl FeedImage {
+    /// Take one packet in.
+    pub fn apply(&mut self, p: &Encoded) {
+        if p.whole {
+            *self = FeedImage::default();
+        }
+        p.material.apply(&mut self.material);
+        p.fields.water.apply(&mut self.water);
+        p.fields.pore.apply(&mut self.pore);
+        if p.marks.whole {
+            self.marks.clear();
+        }
+        for (&c, &w) in p.marks.cells.iter().zip(&p.marks.words) {
+            if w == 0 {
+                self.marks.remove(&c);
+            } else {
+                self.marks.insert(c, w);
+            }
+        }
+        if let Some(s) = &p.styles {
+            self.styles.clone_from(s);
+        }
+        assert_eq!(p.shapes_from as usize, self.shapes.len(), "shapes arrive in id order");
+        self.shapes.extend_from_slice(&p.shapes);
+        for &(k, row) in &p.rows {
+            self.rows.insert(k, row);
+        }
+        for &(slot, id) in &p.slots {
+            self.slots.insert(slot, id);
+        }
+        for r in &p.upserts {
+            self.instances.insert(r.slot, *r);
+        }
+        for &slot in &p.removes {
+            self.instances.remove(&slot);
+            self.slots.remove(&slot);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/encode.rs"]
+mod tests;

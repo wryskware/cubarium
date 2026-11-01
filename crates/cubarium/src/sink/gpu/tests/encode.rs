@@ -1,0 +1,462 @@
+//! RF-ENCODE checkpoint 2: the encoder's packets applied by [`FeedImage`] against the live
+//! world, on small hand-built worlds with the repository's baked models. No device is opened.
+//!
+//! Expectations come from the world itself: the lanes from a fresh quantisation, the marks
+//! and the instance set from a **fresh encoder's** whole packet of the same state (it shares
+//! no shadow, slot or palette with the encoder under test).
+#![forbid(unsafe_code)]
+
+use super::super::feed::FieldFeed;
+use super::super::super::palette::KeyBits;
+use super::*;
+use cubarium_voxel::config::Topology;
+use cubarium_voxel::{Command, Config, Material, World};
+use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
+use cubarium_voxel_flora::{Carcass, Command as FloraCommand, Deposit, DepositKind, Flora, FloraConfig, Site};
+
+fn config(topology: Topology) -> Config {
+    Config { width: 32, height: 14, depth: 6, topology, ..Config::default() }
+}
+
+fn set(w: &mut World, x: i64, y: u32, z: u32, material: Material) {
+    w.apply(Command::SetMaterial { x, y, z, material });
+}
+
+/// Bedrock, rock, a soil floor and a raised soil bank, and a pool.
+fn world(c: &Config) -> World {
+    let mut w = World::empty(c.clone());
+    for z in 0..c.depth {
+        for x in 0..i64::from(c.width) {
+            set(&mut w, x, 0, z, Material::Bedrock);
+            set(&mut w, x, 1, z, Material::Rock);
+            set(&mut w, x, 2, z, Material::Soil);
+            if (10..20).contains(&x) {
+                set(&mut w, x, 3, z, Material::Soil);
+            }
+        }
+    }
+    let v = c.voxel_volume();
+    for z in 0..c.depth {
+        for x in -2..4i64 {
+            w.apply(Command::AddWater { x, y: 3, z, volume_m3: v });
+        }
+    }
+    w
+}
+
+fn site(w: &World, x: i64, z: u32) -> Site {
+    let v = w.view();
+    let y = (0..v.config.height).rev().find(|&y| v.material_at(x, y, z).is_solid()).expect("ground");
+    Site { x: x.rem_euclid(i64::from(v.config.width)) as u32, y, z }
+}
+
+fn seed(f: &mut Flora, w: &World, x: i64, z: u32, species: Species, of_max: f64) {
+    let wood = f.config().species(species).wood_max * of_max;
+    assert!(f.apply(w, FloraCommand::Seed { x, z, species, wood }), "a support face at ({x}, {z})");
+}
+
+fn grazer(w: &World, x: i64, z: u32) -> Fauna {
+    let mut f = Fauna::new(FaunaConfig::default());
+    assert!(f.apply(w, FaunaCommand::IntroduceFounder { x, z, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0 }));
+    f
+}
+
+fn voxel_cfg(c: &Config) -> VoxelConfig {
+    VoxelConfig {
+        sim: cubarium_session::SimParams { world: c.clone(), ..Default::default() },
+        lighting: Lighting::Lit,
+        ..VoxelConfig::default()
+    }
+}
+
+fn models(c: &Config) -> Arc<ModelLibrary> {
+    let root = crate::manifest_dir().join("../../assets/voxel-models");
+    Arc::new(ModelLibrary::load(&root, c.voxel_m).expect("the baked models"))
+}
+
+/// A mark word with its `a` resolved: the style key's bits for a keyed part, else the byte.
+fn resolved(word: u32, styles: &[Option<StyleKey>]) -> (u32, Option<KeyBits>, u8) {
+    let a = mark_a(word);
+    if mark_part(word) != PART_NONE {
+        let key = styles.get(usize::from(a)).copied().flatten().map(|k| key_bits(&k));
+        (word & !(0xFF << 16), key, 0)
+    } else {
+        (word & !(0xFF << 16), None, a)
+    }
+}
+
+type Drawn = (u32, u32, u32, u32, [u32; 3], [[u32; 2]; LAYERS], ShapeDef);
+
+/// Whether a threshold (`model::keep_threshold`) is below a 24-bit fill: `model::keeps`.
+fn below(threshold: f64, fill: u32) -> bool {
+    fill >= FULL || ((threshold * f64::from(FULL)) as u32) < fill
+}
+
+/// What an instance draws now: its placement, colour state, canopy and wind, and its shape
+/// by content, thinned by its fills and accent as `model::keeps` thins it (a fill held
+/// within its band draws the same cells, so the cells are compared, not the fill).
+fn drawn(r: &Instance, shapes: &[ShapeDef]) -> Drawn {
+    let mut shape = shapes.get(r.shape as usize).cloned().expect("an instance's shape was sent");
+    let id = r.stand_id();
+    let species = (r.bits >> SPECIES_SHIFT) & 0xFF;
+    let fruit = Species::ALL.iter().find(|s| s.index() as u32 == species) == Some(&Species::Lanternberry);
+    shape.cells.retain(|c| match Tag::from_byte(c.tag) {
+        Some(Tag::Foliage(l) | Tag::Drape(l)) => below(model::keep_threshold(id, c.offset, l), r.fill.get(usize::from(l)).copied().unwrap_or(FULL)),
+        Some(Tag::Accent) if c.material == model::WARM => {
+            if fruit { below(model::keep_threshold(id, c.offset, model::FRUIT_LAYER), r.accent) } else { r.accent == FULL }
+        }
+        _ => true,
+    });
+    (r.anchor, r.bits & (BIT_QUARTER | 0xFF << SPECIES_SHIFT), r.look & 0xFF, r.site, r.wind.map(f32::to_bits), r.discs, shape)
+}
+
+struct Rig {
+    cfg: VoxelConfig,
+    lib: Arc<ModelLibrary>,
+    world: World,
+    flora: Flora,
+    fauna: Fauna,
+    feed: FieldFeed,
+    enc: Encoder,
+    image: FeedImage,
+    now: f64,
+    last: Encoded,
+}
+
+impl Rig {
+    fn new(c: &Config) -> Rig {
+        let cfg = voxel_cfg(c);
+        let lib = models(c);
+        let world = world(c);
+        let flora = Flora::new(FloraConfig::default());
+        let fauna = grazer(&world, 6, 1);
+        let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+        let enc = Encoder::new(&cfg, lib.clone()).expect("the shape library");
+        Rig { cfg, lib, world, flora, fauna, feed: FieldFeed::new(pool), enc, image: FeedImage::default(), now: 0.0, last: Encoded::default() }
+    }
+
+    /// One version: encode, check the packet's form, apply it, and hold the image to the
+    /// live world.
+    fn post(&mut self, what: &str) {
+        let view = self.world.view();
+        let mut fields = FieldDelta::default();
+        self.feed.fill(&view, &mut fields);
+        let p = self.enc.encode(&view, self.flora.view(), self.fauna.view(), fields, self.now);
+        let n = self.world.config().cells();
+        for lane in [&p.material, &p.fields.water, &p.fields.pore] {
+            assert!(lane.whole || lane.cells.windows(2).all(|q| q[0] < q[1]), "{what}: lane cells ascending and unique");
+        }
+        assert!(p.marks.cells.windows(2).all(|q| q[0] < q[1]), "{what}: mark cells ascending and unique");
+        assert!(p.marks.cells.iter().all(|&c| (c as usize) < n), "{what}: marks in the world");
+        assert!(p.upserts.windows(2).all(|q| q[0].slot < q[1].slot), "{what}: one upsert a slot");
+        assert!(p.upserts.iter().all(|u| !p.removes.contains(&u.slot)), "{what}: no slot both upserted and removed");
+        self.image.apply(&p);
+        self.check(what);
+        self.last = p;
+    }
+
+    fn check(&self, what: &str) {
+        let view = self.world.view();
+        let c = view.config;
+        // Lanes: a fresh quantisation.
+        let (mut water, mut pore, mut mat) = (Vec::new(), Vec::new(), Vec::new());
+        for z in 0..c.depth {
+            for y in 0..c.height {
+                for x in 0..c.width {
+                    let src = c.index(i64::from(x), y, z);
+                    water.push(super::super::water_byte(view.free[src]));
+                    pore.push(super::super::pore_byte(view.pore(src)));
+                    mat.push(view.material[src] as u8);
+                }
+            }
+        }
+        assert!(self.image.water == water, "{what}: the water lane is the world's");
+        assert!(self.image.pore == pore, "{what}: the pore lane is the world's");
+        assert!(self.image.material == mat, "{what}: the material lane is the world's");
+        // Marks and instances: a fresh encoder's whole packet of the same state.
+        let mut fresh = Encoder::new(&self.cfg, self.lib.clone()).unwrap();
+        let w = fresh.whole(&view, self.flora.view(), self.fauna.view(), FieldDelta::default(), self.now);
+        let mut want = FeedImage::default();
+        want.apply(&w);
+        let marks = |img: &FeedImage| {
+            let mut v: Vec<(u32, (u32, Option<KeyBits>, u8))> = img.marks.iter().map(|(&c, &w)| (c, resolved(w, &img.styles))).collect();
+            v.sort_unstable_by_key(|e| e.0);
+            v
+        };
+        let (got, exp) = (marks(&self.image), marks(&want));
+        assert_eq!(got.len(), exp.len(), "{what}: mark count");
+        for (g, e) in got.iter().zip(&exp) {
+            assert_eq!(g, e, "{what}: the mark at cell {}", e.0);
+        }
+        for (&cell, &word) in &self.image.marks {
+            if mark_part(word) != PART_NONE {
+                assert!(self.image.styles.get(usize::from(mark_a(word))).is_some_and(|s| s.is_some()), "{what}: mark {cell}'s style slot is filled");
+            }
+        }
+        // Instances: the live (not leaving) set by stand, each drawing what a fresh whole
+        // draws.
+        let set = |img: &FeedImage| {
+            let mut v: Vec<(u64, Drawn)> =
+                img.instances.values().filter(|r| r.alive() && !r.leaving()).map(|r| (r.stand_id(), drawn(r, &img.shapes))).collect();
+            v.sort_by_key(|e| e.0);
+            v
+        };
+        let (got, exp) = (set(&self.image), set(&want));
+        assert_eq!(got.iter().map(|e| e.0).collect::<Vec<_>>(), exp.iter().map(|e| e.0).collect::<Vec<_>>(), "{what}: the instance set");
+        for (g, e) in got.iter().zip(&exp) {
+            let brief = |d: &Drawn| (d.0, d.1, d.2, d.3, d.4, d.5, d.6.cells.len(), d.6.top, d.6.fruit);
+            assert!(g.1 == e.1, "{what}: stand {} draws as a fresh whole draws it:\n got {:?}\nwant {:?}", e.0, brief(&g.1), brief(&e.1));
+        }
+        for (slot, r) in &self.image.instances {
+            assert_eq!(self.image.slots.get(slot), Some(&r.stand_id()), "{what}: slot {slot} names its stand");
+            assert_eq!(r.slot, *slot);
+            if r.prev_shape != NO_SHAPE {
+                assert!((r.prev_shape as usize) < self.image.shapes.len(), "{what}: a previous shape was sent");
+            }
+        }
+        // Every colour row a fresh whole needs is held.
+        for k in want.rows.keys() {
+            assert!(self.image.rows.contains_key(k), "{what}: colour row {k}");
+        }
+    }
+
+    /// The world and plants move `ticks` ticks; the clock `dt` seconds.
+    fn step(&mut self, ticks: u32, dt: f64) {
+        for _ in 0..ticks {
+            self.world.step_with(1);
+            self.flora.step(&mut self.world);
+        }
+        self.now += dt;
+    }
+}
+
+/// **The applier equals the live world after every packet**: lanes, marks (ground marks,
+/// carcasses), and the instance set, through showers, digs, builds, plant steps, births and
+/// deaths, on a ring and a torus with stands and digs on the seams, one tick a version and
+/// ten (a 10× period).
+#[test]
+fn the_image_fed_every_packet_is_the_live_world() {
+    for topology in [Topology::Ring, Topology::Torus] {
+        let c = config(topology);
+        let mut r = Rig::new(&c);
+        let w = i64::from(c.width);
+        for &(x, z, sp, of) in &[
+            (5i64, 1u32, Species::Umbrellafrond, 1.0),
+            (6, 1, Species::Springturf, 1.0),
+            (14, 2, Species::Bloomcrown, 0.6),
+            (w - 1, 0, Species::Umbrellafrond, 0.5),
+            (24, c.depth - 1, Species::Lanternberry, 0.8),
+            (20, 4, Species::Glowcap, 0.6),
+        ] {
+            seed(&mut r.flora, &r.world, x, z, sp, of);
+        }
+
+        r.post("first");
+        assert!(r.last.material.whole && r.last.marks.whole, "the first version sends whole lanes and marks");
+        assert!(!r.last.upserts.is_empty() && r.last.upserts.iter().all(|u| u.bits & BIT_SETTLED != 0), "the first version draws every stand as it stands");
+        let v = c.voxel_volume();
+        let (mut seen_marks, mut seen_over) = (0, false);
+        for t in 0..48u32 {
+            let ticks = if t % 6 == 5 { 10 } else { 1 };
+            match t {
+                3 => seed(&mut r.flora, &r.world, 28, 3, Species::Stonecushion, 0.7),
+                6 => {
+                    let at = site(&r.world, 17, 4);
+                    assert!(r.flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 }));
+                    assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 1.0 }));
+                }
+                9 => {
+                    // Digs on the seams and next to a tree; a build.
+                    set(&mut r.world, 0, 2, 0, Material::Air);
+                    set(&mut r.world, w - 1, 2, c.depth - 1, Material::Air);
+                    set(&mut r.world, 15, 3, 2, Material::Air);
+                    for x in 0..4 {
+                        set(&mut r.world, x, 9, 2, Material::Rock);
+                    }
+                }
+                14 => assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 14, z: 2 })),
+                18 => {
+                    let at = site(&r.world, 17, 4);
+                    assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 40.0 }));
+                }
+                22 => seed(&mut r.flora, &r.world, 14, 2, Species::Bloomcrown, 1.0),
+                30 => assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 5, z: 1 })),
+                _ => {}
+            }
+            if (4..30).contains(&t) {
+                for x in [2i64, 11, w - 1] {
+                    r.world.apply(Command::AddWater { x, y: 10, z: t % c.depth, volume_m3: v * 0.3 });
+                }
+            }
+            r.fauna = grazer(&r.world, 6 + i64::from(t / 4), 1);
+            r.step(ticks, 0.25 * f64::from(ticks));
+            r.post(&format!("{topology:?} version {t} ({ticks} ticks)"));
+            seen_marks = seen_marks.max(r.image.marks.len());
+            seen_over = seen_over || r.image.marks.values().any(|&m| m & MARK_OVER_PLANTS != 0);
+        }
+        assert!(seen_marks > 0 && seen_over, "fixture: ground marks and a carcass were compared");
+    }
+}
+
+/// **Slots are stable while a stand lives and freed only after its fade**: a cleared stand
+/// is sent leaving in its own slot, which no new stand takes until its fade has passed; then
+/// it is removed and the next new stand takes it.
+#[test]
+fn a_slot_lives_with_its_stand_and_frees_after_the_fade() {
+    let c = config(Topology::Ring);
+    let mut r = Rig::new(&c);
+    let fade = r.cfg.foliage_fade_s;
+    assert!(fade > 0.0, "fixture: a fade window");
+    seed(&mut r.flora, &r.world, 5, 1, Species::Umbrellafrond, 1.0);
+    seed(&mut r.flora, &r.world, 20, 3, Species::Springturf, 1.0);
+    r.post("first");
+    let id = |r: &Rig, x: u32| r.flora.view().stands.iter().find(|s| s.site.x == x).map(|s| s.id).unwrap();
+    let (a, b) = (id(&r, 5), id(&r, 20));
+    let (sa, sb) = (r.enc.slots().get(a).unwrap(), r.enc.slots().get(b).unwrap());
+    for i in 0..6 {
+        r.step(1, 0.5);
+        r.post(&format!("living {i}"));
+        assert_eq!((r.enc.slots().get(a), r.enc.slots().get(b)), (Some(sa), Some(sb)), "a living stand keeps its slot");
+    }
+    assert!(r.flora.apply(&r.world, FloraCommand::Clear { x: 5, z: 1 }));
+    r.step(1, 0.1);
+    r.post("cleared");
+    let up = r.last.upserts.iter().find(|u| u.slot == sa).expect("the cleared stand is sent");
+    assert!(up.leaving() && up.stand_id() == a, "sent leaving, in its own slot");
+    assert!(r.last.removes.is_empty(), "not removed before its fade");
+    seed(&mut r.flora, &r.world, 26, 2, Species::Umbrellafrond, 1.0);
+    r.step(1, 0.1);
+    r.post("born while the other fades");
+    let s1 = r.enc.slots().get(id(&r, 26)).unwrap();
+    assert!(s1 != sa && s1 != sb, "a fading stand's slot is not given away");
+    assert_eq!(r.enc.slots().get(a), Some(sa), "the fading stand still holds its slot");
+    r.step(1, fade + 0.1);
+    r.post("faded");
+    assert_eq!(r.last.removes, vec![sa], "removed once its fade has passed");
+    assert_eq!(r.enc.slots().get(a), None);
+    seed(&mut r.flora, &r.world, 10, 4, Species::Springturf, 1.0);
+    r.step(1, 0.1);
+    r.post("born after");
+    assert_eq!(r.enc.slots().get(id(&r, 10)), Some(sa), "the freed slot is taken next");
+}
+
+/// **An unchanged world sends empty lists** once every fade has settled.
+#[test]
+fn an_unchanged_world_sends_nothing() {
+    let c = config(Topology::Torus);
+    let mut r = Rig::new(&c);
+    seed(&mut r.flora, &r.world, 5, 1, Species::Umbrellafrond, 1.0);
+    seed(&mut r.flora, &r.world, 24, 3, Species::Lanternberry, 0.8);
+    let at = site(&r.world, 17, 4);
+    assert!(r.flora.deposit(at, Deposit { kind: DepositKind::Carrion, organic: 0.8, mineral: 0.0, energy: 0.0 }));
+    assert!(r.flora.lay_carcass(at, Carcass { lineage: 0, heading_rad: 0.0, organic: 1.0 }));
+    for i in 0..4 {
+        r.step(1, 0.2);
+        r.post(&format!("moving {i}"));
+    }
+    // Every fade ends, the world unstepped.
+    for _ in 0..2 {
+        r.now += 10.0;
+        r.post("settling");
+    }
+    r.now += 0.5;
+    r.post("still");
+    let p = &r.last;
+    assert!(p.is_empty(), "nothing moved, nothing sent: {:?}", (&p.material, &p.fields, &p.marks, &p.upserts, &p.removes, p.rows.len(), p.shapes.len()));
+}
+
+/// **The shape library holds every baked step, variant and state** of both voxel sizes,
+/// within the GPU's packing.
+#[test]
+fn the_shape_library_holds_every_baked_model_within_the_packing() {
+    for voxel_m in [0.125, 0.25] {
+        let c = Config { voxel_m, ..config(Topology::Ring) };
+        let lib = models(&c);
+        let shapes = ShapeLib::from_models(&lib, GrowOrder::RootUp).expect("every model fits the packing");
+        let mut want = 0;
+        for sp in Species::ALL.iter() {
+            let Some(m) = lib.plant(*sp) else { continue };
+            for st in &m.steps {
+                want += st.variants.len() * (1 + st.states.len());
+            }
+        }
+        assert!(want > 0, "fixture: models");
+        assert_eq!(shapes.len(), want, "{voxel_m}: a shape per step, variant and state");
+        for s in &shapes.shapes {
+            assert!(s.cells.iter().all(|c| Tag::from_byte(c.tag).is_some()), "baked cells carry file tags");
+            // Root up: the top cell arrives last, the root first.
+            if s.top > 0 {
+                for c in &s.cells {
+                    let want = (f64::from(c.offset[1].clamp(0, s.top)) / f64::from(s.top) * 65535.0).round() as u16;
+                    assert_eq!(c.rank, want);
+                }
+            }
+        }
+    }
+}
+
+/// **RENDER-UNDER as a shape**: a plant beneath, at each turn, keeps every cell outside the
+/// trunk over it where it was, moves each cell inside it toward the camera to the first cell
+/// the trunk does not hold, and never puts two cells in one place. A dressed fruit is its
+/// own shape with the fruit's ramp, made once.
+#[test]
+fn under_and_dressed_shapes_are_made_once_by_their_rules() {
+    let c = config(Topology::Ring);
+    let lib = models(&c);
+    let mut enc = Encoder::new(&voxel_cfg(&c), lib.clone()).unwrap();
+    let id = |enc: &Encoder, sp: Species, step: u32| enc.shapes.get(&ShapeKey::Model { species: sp.index() as u8, step, variant: 0, state: 0 }).unwrap();
+    let frond = lib.plant(Species::Umbrellafrond).unwrap();
+    let over = id(&enc, Species::Umbrellafrond, frond.steps.len() as u32 - 1);
+    // A cover beneath of the turf's widest step: its cells around the anchor meet the trunk.
+    let turf = lib.plant(Species::Springturf).unwrap();
+    let base = id(&enc, Species::Springturf, turf.steps.len() as u32 - 1);
+    let n0 = enc.shapes.len();
+    for q in 0..4u8 {
+        for oq in 0..4u8 {
+            let s = enc.under(base, q, over, oq).unwrap();
+            assert_eq!(enc.under(base, q, over, oq).unwrap(), s, "made once");
+            let turned = |q: u8, o: [i32; 3]| {
+                let (dx, dz) = model::turn(q, o[0], o[2]);
+                (dx, o[1], dz)
+            };
+            let trunk: FxHashSet<_> = enc.shapes.shapes[over as usize]
+                .cells
+                .iter()
+                .filter(|c| Tag::from_byte(c.tag) == Some(Tag::Trunk))
+                .map(|c| turned(oq, c.offset))
+                .collect();
+            let src = enc.shapes.shapes[base as usize].cells.clone();
+            let got = &enc.shapes.shapes[s as usize].cells;
+            let mut at = FxHashSet::default();
+            for c in got {
+                let p = turned(q, c.offset);
+                assert!(!trunk.contains(&p), "q {q}/{oq}: no cell left in the trunk");
+                assert!(at.insert(p), "q {q}/{oq}: one cell a place");
+            }
+            for c in &src {
+                let p = turned(q, c.offset);
+                if !trunk.contains(&p) {
+                    assert!(got.contains(c), "q {q}/{oq}: a cell outside the trunk stays");
+                } else {
+                    let mut f = p;
+                    while trunk.contains(&f) {
+                        f.2 -= 1;
+                    }
+                    let moved = got.iter().any(|g| turned(q, g.offset) == f && g.tag == c.tag && g.material == c.material);
+                    assert!(moved || src.iter().any(|o| turned(q, o.offset) == f), "q {q}/{oq}: a trunk cell moves in front, or yields to its own");
+                }
+            }
+        }
+    }
+    assert!(enc.shapes.len() > n0, "fixture: under shapes were made");
+    let bloom = lib.plant(Species::Bloomcrown).unwrap();
+    let base = id(&enc, Species::Bloomcrown, bloom.steps.len() as u32 - 1);
+    let draw = crate::voxel::fruit::FruitDraw::new(cubarium_voxel_flora::CropStage::Ripe, 1.0, 1.0).expect("a fruit draw");
+    let d = enc.dressed(base, draw).unwrap();
+    let mut unripe = draw;
+    unripe.ripe = false;
+    assert_eq!(enc.dressed(base, unripe).unwrap(), d, "ripeness is a colour, not a shape");
+    let def = &enc.shapes.shapes[d as usize];
+    assert!(def.fruit.is_some() && def.top == enc.shapes.shapes[base as usize].top, "a fruit ramp, banded by the base's top");
+    assert!(def.cells.iter().any(|c| c.tag == Tag::Fruit.to_byte()), "the plates are dressed on");
+}

@@ -100,6 +100,10 @@ use snapshot::{Hint, Mirror, PackSnapshot, WaterHint};
 #[path = "feed.rs"]
 pub mod feed;
 
+/// RENDER-FEED: the encoder, a version's changes as lists for the GPU-resident world (RF-ENCODE).
+#[path = "encode.rs"]
+pub mod encode;
+
 /// RB-UNTANGLE: the live world's pack prepares off the presenter; the presenter adopts.
 #[path = "prepared.rs"]
 mod prepared;
