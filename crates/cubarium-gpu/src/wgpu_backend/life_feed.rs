@@ -944,9 +944,12 @@ impl LifeFeed {
 
     /// **Expiry** at frame-clock `now`: every changing record whose change has landed
     /// ([`LifeTiming::window`] after its `t0`) is settled (previous state := current, so its
-    /// leaving cells go and its arriving ones stand), and every leaving one is removed. The
-    /// removed slots, ascending: the caller may reuse them.
-    pub fn expire(&mut self, now: f32) -> Vec<u32> {
+    /// leaving cells go and its arriving ones stand), and every leaving one is cleared, so it
+    /// draws nothing. **The host's encoder is the single owner of slots** (RF-SWITCH): a slot
+    /// cleared here is not free for reuse; the encoder removes it (a no-op here) and only
+    /// then gives it to another stand, once its own clock, which never runs ahead of the
+    /// frame clock, has passed the same window ([`LifeTiming::window`] of the same config).
+    pub fn expire(&mut self, now: f32) {
         let window = self.timing.window();
         let mut due: Vec<u32> = self
             .changing
@@ -955,17 +958,14 @@ impl LifeFeed {
             .map(|(&slot, _)| slot)
             .collect();
         due.sort_unstable();
-        let mut freed = Vec::new();
         for slot in due {
             let r = self.record(slot);
             if r.bits & BIT_LEAVING != 0 {
                 self.remove(&[slot]);
-                freed.push(slot);
             } else {
                 self.upsert(&[settle(&r)]);
             }
         }
-        freed
     }
 
     /// Slots changing (not settled), leaving ones included.

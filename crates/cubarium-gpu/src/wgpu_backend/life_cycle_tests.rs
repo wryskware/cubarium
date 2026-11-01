@@ -225,9 +225,10 @@ fn a_change_makes_exactly_the_dropped_cells_leave_and_the_new_ones_arrive() {
         }
 
         // Expiry settles it: what stands is the new state, nothing changing.
-        assert_eq!(f.expire(t0 + t.window() - 0.01), Vec::<u32>::new());
+        f.expire(t0 + t.window() - 0.01);
         assert_eq!(f.changing(), 1);
-        assert_eq!(f.expire(t0 + t.window()), Vec::<u32>::new(), "a settle frees nothing");
+        f.expire(t0 + t.window());
+        assert!(f.record(SLOT).alive(), "a settle keeps the stand");
         assert_eq!(f.changing(), 0);
         let after = cells(&expand(&gpu, &mut f), SLOT);
         assert_eq!(set(&after), now);
@@ -236,9 +237,10 @@ fn a_change_makes_exactly_the_dropped_cells_leave_and_the_new_ones_arrive() {
 }
 
 /// A stand that leaves draws every cell it showed leaving (priority 2 in the bins); its slot
-/// stays until the window has passed and is then freed and draws nothing.
+/// stays until the window has passed and then draws nothing (RF-SWITCH: the slot stays the
+/// encoder's to remove and reuse).
 #[test]
-fn a_stand_that_leaves_fades_whole_and_its_slot_is_freed_after_the_window() {
+fn a_stand_that_leaves_fades_whole_and_draws_nothing_after_the_window() {
     let Some(gpu) = open() else { return };
     let mut lib = ShapeLib::new(keys());
     let a = lib.push(&tree(0), 4, None).unwrap();
@@ -256,12 +258,12 @@ fn a_stand_that_leaves_fades_whole_and_its_slot_is_freed_after_the_window() {
         assert!(s.time >= t0 && s.time <= t0 + t.fade_s - t.grow_s, "{xyz:?} at {}", s.time);
         assert_eq!(s.key, before[xyz].key);
     }
-    assert_eq!(f.expire(t0 + t.window() - 0.01), Vec::<u32>::new(), "not yet");
-    assert!(f.record(SLOT).alive());
-    assert_eq!(f.expire(t0 + t.window()), vec![SLOT], "freed after the window");
-    assert!(!f.record(SLOT).alive());
+    f.expire(t0 + t.window() - 0.01);
+    assert!(f.record(SLOT).alive(), "not yet");
+    f.expire(t0 + t.window());
+    assert!(!f.record(SLOT).alive(), "cleared after the window");
     let out = expand(&gpu, &mut f);
-    assert!(cells(&out, SLOT).is_empty(), "a freed slot draws nothing");
+    assert!(cells(&out, SLOT).is_empty(), "a cleared slot draws nothing");
     assert_eq!(*out.bin_offsets.last().unwrap(), 0, "and bins nothing");
 }
 

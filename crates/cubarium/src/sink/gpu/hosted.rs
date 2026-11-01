@@ -87,6 +87,12 @@ mod hosted_warm_tests;
 #[cfg(test)]
 #[path = "hosted_frame_tests.rs"]
 mod hosted_frame_tests;
+
+// RF-SWITCH: the hosted pack's lists, adopted, build the live world.
+#[cfg(test)]
+#[path = "tests/hosted_feed.rs"]
+mod hosted_feed_tests;
+
 /// FREE-CAM-OOM: the free camera when its allocations fail; its VRAM study (GPU).
 #[cfg(test)]
 #[path = "free_fit_tests.rs"]
@@ -1324,10 +1330,20 @@ impl Shared {
         let started = Instant::now();
         let prep = side.prepare(snap, ctx);
         let pack_ms = started.elapsed().as_secs_f64() * 1e3;
+        // RENDER-FEED: the same version's lists, on the frame clock the pack read (the
+        // snapshot's tick before the first frame).
+        let now = if ctx.clock_s > 0.0 { ctx.clock_s } else { snap.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ) };
+        let mut lists = side.encode(snap, now);
         let (mut full, mut published) = (false, false);
         let packed = match prep {
-            Prep::AwaitingLight => Packed::AwaitingLight,
-            Prep::Ready(p) => {
+            Prep::AwaitingLight => {
+                if let Some(l) = lists.take() {
+                    side.hold_lists(l);
+                }
+                Packed::AwaitingLight
+            }
+            Prep::Ready(mut p) => {
+                p.lists = lists.take();
                 full = p.carried.full;
                 published = true;
                 // RB-UNTANGLE-2 (Astra P2.7): prepared again until both the sky plane and the
@@ -1348,7 +1364,13 @@ impl Shared {
                 let held = Instant::now();
                 // RB-UNTANGLE-3: with the pack's texels, so a merge past a quarter of the bricks
                 // goes whole from here, never copied out on the presenter.
-                self.handover.publish_with(p, &side.packer.delta.master);
+                match side.encoder() {
+                    Some(enc) => {
+                        let (view, _, _) = snap.scene_views();
+                        self.handover.publish_with_feed(p, &side.packer.delta.master, super::encode::LIST_CAP, &enc.images(&view));
+                    }
+                    None => self.handover.publish_with(p, &side.packer.delta.master),
+                }
                 let hold_ms = held.elapsed().as_secs_f64() * 1e3;
                 if let Ok(mut s) = self.stats.lock() {
                     (s.pack_hold_ms, s.pack_hold_max_ms) = crate::render_meter::sample(s.pack_hold_ms, s.pack_hold_max_ms, hold_ms);
@@ -2439,6 +2461,7 @@ impl Hosted {
             proj: None,
             owed: false,
             copier: SnapshotCopier::new(self.shared.cfg.pack.pore_sweep),
+            feed: super::feed::FieldFeed::new(super::feed::shared_pool()),
             generation: 0,
         })
     }
@@ -3071,6 +3094,9 @@ struct LiveHook {
     /// The world moved while a snapshot still waited: copy one at the next period.
     owed: bool,
     copier: SnapshotCopier,
+    /// RENDER-FEED: the session's producer of water and pore records (§1.2), on the feed
+    /// pool; reset with each world installed.
+    feed: super::feed::FieldFeed,
     /// The installed renderer's generation, carried by every snapshot.
     generation: u64,
 }
@@ -3092,7 +3118,14 @@ impl LiveHook {
         }
         let Some(spare) = self.shared.lane.claim() else { return false };
         let mut snap = spare.unwrap_or_default();
-        self.copier.fill(&world.view(), flora.view(), fauna.view(), &mut snap);
+        let view = world.view();
+        self.copier.fill(&view, flora.view(), fauna.view(), &mut snap);
+        // RENDER-FEED: the version's records ride on the same snapshot; another world's
+        // records it never handed to an encoder are dropped.
+        if snap.generation != self.generation {
+            snap.drop_feed();
+        }
+        self.copier.fill_feed(&view, &mut self.feed, &mut snap);
         snap.generation = self.generation;
         let ms = snap.copy_ms();
         self.shared.lane.post(snap);
@@ -3101,6 +3134,24 @@ impl LiveHook {
             s.snapshots += 1;
         }
         true
+    }
+
+    /// RENDER-FEED (§4.6): a new world's whole lists (lanes, every mark, every instance) at
+    /// frame-clock `now`, and the encoder that goes on from them. The producers start again
+    /// here: the field producer from `world`'s lanes, the copier's material records from its
+    /// terrain.
+    fn whole_lists(&mut self, world: &World, flora: &Flora, fauna: &Fauna, side: &super::prepared::PackSide, now: f64) -> Result<(super::encode::Encoder, Box<super::encode::Encoded>)> {
+        let view = world.view();
+        let mut fields = super::feed::FieldDelta::default();
+        self.feed.reset_from(&view, &mut fields);
+        self.copier.sent_material(&view);
+        let models = side.packer.models.clone().unwrap_or_default();
+        let mut encoder = super::encode::Encoder::new(&self.shared.cfg, models)?;
+        encoder.set_pool(Some(self.feed.pool().clone()));
+        encoder.set_vine_tiles(side.packer.vine_tiles);
+        encoder.set_species_faces(side.packer.species.clone());
+        let whole = encoder.whole(&view, flora.view(), fauna.view(), fields, now);
+        Ok((encoder, Box::new(whole)))
     }
 }
 
@@ -3126,6 +3177,16 @@ impl LoopHook for LiveHook {
                 self.shared.publish_pick(&sink, &proj, solid);
                 // RB-UNTANGLE: from here on the pack thread owns the pack's state.
                 let mut side = sink.split_pack_side(0);
+                // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's
+                // renderer starts from them, the pack thread's encoder goes on from them.
+                let now = world.tick() as f64 / f64::from(cubarium_voxel::TICK_HZ);
+                match self.whole_lists(world, flora, fauna, &side, now) {
+                    Ok((encoder, whole)) => {
+                        sink.stage_lists(whole);
+                        side.set_encoder(encoder, now);
+                    }
+                    Err(e) => eprintln!("cubarium: the render feed's encoder could not start: {e:#}"),
+                }
                 let p = side.params();
                 if let Ok(mut pp) = self.shared.pick_proj.lock() {
                     *pp = Some(proj);

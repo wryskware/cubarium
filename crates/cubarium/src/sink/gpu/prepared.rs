@@ -729,30 +729,42 @@ impl Handover {
     /// anyway (past a quarter of them) goes as the whole volume, made here, so the presenter
     /// never copies a volume out of its own texels.
     pub(super) fn publish_with(&self, p: Box<Prepared>, master: &[VoxelTexel]) {
-        if let Some(claim) = self.claim(p) {
-            let (w, h, d) = claim.dims;
-            let mut p = claim.merged();
-            let (bw, bh, bd) = cubarium_gpu::voxel::brick_dims(w, h, d);
-            let bricks = (bw * bh * bd) as usize;
-            if !p.carried.full && master.len() == w as usize * h as usize * d as usize && cubarium_gpu::voxel::bricks_go_whole(p.carried.bricks.len(), bricks, master.len()) {
-                p.voxels.clear();
-                p.voxels.extend_from_slice(master);
-                p.carried = Carried { full: true, bricks: Vec::new() };
-                p.stage.clear();
-            }
-            p.make_stage_copy();
-            self.place(p);
-        }
+        self.publish_as(p, Some(master), None);
     }
 
     /// RENDER-FEED: [`Self::publish`] of a packet carrying the encoder's lists; once merged,
     /// a list past `cap` ([`super::encode::LIST_CAP`]) goes whole from `images`, the
     /// encoder's images at `p`'s version ([`super::encode::Encoded::cap`]).
-    #[cfg_attr(not(test), allow(dead_code, reason = "RF-SWITCH wires the hosted pack to it"))]
+    #[cfg(test)]
     pub(super) fn publish_feed(&self, p: Box<Prepared>, cap: usize, images: &dyn super::encode::WholeImages) {
+        self.publish_as(p, None, Some((cap, images)));
+    }
+
+    /// RF-SWITCH, while the hosted pack still makes texels too: [`Self::publish_with`] and
+    /// [`Self::publish_feed`] at once.
+    pub(super) fn publish_with_feed(&self, p: Box<Prepared>, master: &[VoxelTexel], cap: usize, images: &dyn super::encode::WholeImages) {
+        self.publish_as(p, Some(master), Some((cap, images)));
+    }
+
+    fn publish_as(&self, p: Box<Prepared>, master: Option<&[VoxelTexel]>, lists: Option<(usize, &dyn super::encode::WholeImages)>) {
         if let Some(claim) = self.claim(p) {
+            let (w, h, d) = claim.dims;
             let mut p = claim.merged();
-            if let Some(l) = p.lists.as_mut() {
+            let (bw, bh, bd) = cubarium_gpu::voxel::brick_dims(w, h, d);
+            let bricks = (bw * bh * bd) as usize;
+            if let Some(master) = master
+                && !p.carried.full
+                && master.len() == w as usize * h as usize * d as usize
+                && cubarium_gpu::voxel::bricks_go_whole(p.carried.bricks.len(), bricks, master.len())
+            {
+                p.voxels.clear();
+                p.voxels.extend_from_slice(master);
+                p.carried = Carried { full: true, bricks: Vec::new() };
+                p.stage.clear();
+            }
+            if let Some((cap, images)) = lists
+                && let Some(l) = p.lists.as_mut()
+            {
                 l.cap(cap, images);
             }
             p.make_stage_copy();
@@ -1005,6 +1017,12 @@ pub(super) struct PackSide {
     /// ([`PrepCtx::whole_asked`]), and a spent packet's brick buffer to fill again.
     whole_done: u64,
     spare: Vec<VoxelTexel>,
+    /// RENDER-FEED (RF-SWITCH): the encoder ([`Self::set_encoder`]); the lists encoded and not
+    /// yet published (a pack that waited for its light), absorbed into the next packet; the
+    /// last clock it encoded at (its clock never runs back).
+    encoder: Option<Box<super::encode::Encoder>>,
+    held_lists: Option<Box<super::encode::Encoded>>,
+    feed_now: f64,
 }
 
 /// The 8³ bricks covering chunks `meshes` (16³ cells each) of a `dims` world, sorted.
@@ -1051,6 +1069,45 @@ impl PackSide {
             Some(l) if !l.current => l.worker.wait(timeout),
             _ => true,
         }
+    }
+
+    /// RENDER-FEED: the encoder of this world from now on, which last encoded at frame-clock
+    /// `now` (the install's whole lists, [`super::encode::Encoder::whole`]).
+    pub(super) fn set_encoder(&mut self, encoder: super::encode::Encoder, now: f64) {
+        self.encoder = Some(Box::new(encoder));
+        self.held_lists = None;
+        self.feed_now = now;
+    }
+
+    /// RENDER-FEED: **the lists of `snap`'s version** (§1.2), encoded at frame-clock `now`
+    /// (held at the last clock if it went back), with any lists still held absorbed; `None`
+    /// without an encoder.
+    pub(super) fn encode(&mut self, snap: &mut PackSnapshot, now: f64) -> Option<Box<super::encode::Encoded>> {
+        let enc = self.encoder.as_mut()?;
+        self.feed_now = self.feed_now.max(now);
+        let mut lists = Box::new(enc.encode_snapshot(snap, self.feed_now));
+        if let Some(older) = self.held_lists.take() {
+            lists.absorb(*older);
+        }
+        Some(lists)
+    }
+
+    /// RENDER-FEED: the frame clock the encoder last encoded at.
+    #[cfg(test)]
+    pub(super) fn feed_now(&self) -> f64 {
+        self.feed_now
+    }
+
+    /// RENDER-FEED: lists no packet carried (the pack waited for its light): the next packet
+    /// takes them in.
+    pub(super) fn hold_lists(&mut self, lists: Box<super::encode::Encoded>) {
+        self.held_lists = Some(lists);
+    }
+
+    /// RENDER-FEED: the encoder, if this world has one (its images are what a list past the
+    /// cap goes whole from, [`super::encode::Encoded::cap`]).
+    pub(super) fn encoder(&self) -> Option<&super::encode::Encoder> {
+        self.encoder.as_deref()
     }
 
     /// Send every slow plane again with the next packet (the renderer's store lost them).
@@ -1378,6 +1435,11 @@ pub(super) struct Split {
     /// RB-UNTANGLE-4: quads the core writes a frame (`None`: [`INSTALL_QUADS`]; checks set
     /// fewer to stage a version over several frames).
     pub(super) install_budget: Option<u64>,
+    /// RENDER-FEED: lists staged ([`VoxelGpuSink::stage_lists`]), the install's whole ones
+    /// included; in tests, the image they build.
+    pub(super) lists_staged: u64,
+    #[cfg(test)]
+    pub(super) feed_image: super::encode::FeedImage,
     /// Adoptions, and their presenter milliseconds (sum, max).
     pub(super) adoptions: u64,
     pub(super) adopt_ms: f64,
@@ -1444,7 +1506,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             prepared: 0,
             whole_done: 0,
             spare: Vec::new(),
+            encoder: None,
+            held_lists: None,
+            feed_now: f64::NEG_INFINITY,
         }
+    }
+
+    /// **RENDER-FEED: the encoder's lists of one adopted version** (or an install's whole
+    /// ones), in adoption order. RF-SWITCH checkpoint 1 only produces them: checkpoint 2
+    /// stages them here into the GPU world (`WorldFeed`, `LifeFeed`). Tests keep the image
+    /// they build ([`Split::feed_image`]).
+    pub(super) fn stage_lists(&mut self, lists: Box<super::encode::Encoded>) {
+        let split = self.split.get_or_insert_with(Split::default);
+        split.lists_staged += 1;
+        #[cfg(test)]
+        split.feed_image.apply(&lists);
+        drop(lists);
     }
 
     /// RB-UNTANGLE-4: quads the free camera's core writes a frame ([`Split::install_budget`]).
@@ -1603,6 +1680,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let light_pending = feed.light_pending;
         self.packer.put_feed(feed);
         self.packer.core_terrain.merge(std::mem::take(&mut p.core_terrain));
+        if let Some(lists) = p.lists.take() {
+            self.stage_lists(lists);
+        }
         let core_meshes = self.core_has_meshes();
         let split = self.split.get_or_insert_with(Split::default);
         split.light_pending = light_pending;

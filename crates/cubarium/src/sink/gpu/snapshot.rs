@@ -281,6 +281,12 @@ impl PackSnapshot {
         (std::mem::take(&mut self.feed_material), std::mem::take(&mut self.fields))
     }
 
+    /// RENDER-FEED: drop the records it still holds (a snapshot of another world).
+    pub fn drop_feed(&mut self) {
+        self.feed_material.clear();
+        self.fields.clear();
+    }
+
     /// RENDER-FEED: the views of its scene parts. The terrain view holds material only (no
     /// water, no soil): the encoder reads water and pore as records.
     pub fn scene_views(&self) -> (VoxelView<'_>, FloraView<'_>, FaunaView<'_>) {
@@ -788,6 +794,25 @@ impl SnapshotCopier {
         snap.copy_parts = parts;
         snap.applied = false;
         snap.copy_ms = at.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// **RENDER-FEED beside [`SnapshotCopier::fill`]** (RF-SWITCH, until the hosted pack's old
+    /// path goes): the material records from the edit log and the water and pore records
+    /// from `feed`, the session's producer, into a snapshot `fill` just filled. Records the
+    /// encoder has not taken yet (a snapshot of this world not encoded) are kept, the new
+    /// ones merged in.
+    pub fn fill_feed(&mut self, view: &VoxelView<'_>, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
+        let (mut m, mut d) = (Lane::default(), FieldDelta::default());
+        let material_feed = &mut self.material_feed;
+        feed.pool().clone().install(|| rayon::join(|| material_feed.fill(view, &mut m), || feed.fill(view, &mut d)));
+        snap.feed_material.merge(m);
+        snap.fields.merge(d);
+    }
+
+    /// RENDER-FEED: an install sent `view`'s material whole: the next fill's material records
+    /// are only what moved since.
+    pub fn sent_material(&mut self, view: &VoxelView<'_>) {
+        self.material_feed.sent_whole(view);
     }
 
     /// RB-PACK-2: bring `snap`'s soil buckets to `view`'s, whatever the snapshot held: left

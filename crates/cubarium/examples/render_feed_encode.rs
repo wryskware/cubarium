@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release -p cubarium --example render_feed_encode -- --save DIR \
 //!     [--config config/desktop/terrarium.toml] [--set 'k = v']... [--dry 60] [--rain 60] \
-//!     [--threads 10] [--csv OUT.csv] [--keep-rain]
+//!     [--threads 10] [--csv OUT.csv] [--keep-rain] [--serial]
 //! ```
 //!
 //! Loads an app save as `render_delta_count` does (the app's sim settings), ends its rain
@@ -85,7 +85,7 @@ fn main() -> Result<()> {
     let mut save: Option<PathBuf> = None;
     let (mut dry, mut rain, mut threads) = (60usize, 60usize, 10usize);
     let mut csv_path = PathBuf::from("render_feed_encode.csv");
-    let mut keep_rain = false;
+    let (mut keep_rain, mut serial) = (false, false);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().context("missing value");
@@ -98,6 +98,7 @@ fn main() -> Result<()> {
             "--threads" => threads = v()?.parse()?,
             "--csv" => csv_path = v()?.into(),
             "--keep-rain" => keep_rain = true,
+            "--serial" => serial = true,
             _ => bail!("unknown argument {k}"),
         }
     }
@@ -127,6 +128,11 @@ fn main() -> Result<()> {
     let lib = cubarium::voxel::load_models(&cfg).context("the baked models (organisms = models)")?;
     let mut enc = Encoder::new(&cfg, lib)?;
     let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("feed-{i}")).build()?);
+    // RF-SWITCH: the encoder's instance compare runs on the same pool, as in the hosted pack
+    // (`--serial` times it on one thread, as before).
+    if !serial {
+        enc.set_pool(Some(pool.clone()));
+    }
     let mut feed = FieldFeed::new(pool);
     let mut copier = SnapshotCopier::new(0);
     let mut snap = PackSnapshot::default();

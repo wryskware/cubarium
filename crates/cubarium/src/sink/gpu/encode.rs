@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use cubarium_gpu::voxel::{PART_ANIMAL_INTERIM, PART_NONE, VoxelStaging};
@@ -436,6 +437,12 @@ pub struct Encoded {
     pub marks: MarkList,
     /// The mark style table, all 256 slots, when it moved (a slot's [`StyleKey`]).
     pub styles: Option<Vec<Option<StyleKey>>>,
+    /// The frame-clock second the records' `t0` count from: the GPU's f32 clock is the
+    /// frame clock less this ([`Encoder::rebase`]).
+    pub epoch: f64,
+    /// Where the terrain moved (the sky-cut's boxes, one per 8³ brick column of material
+    /// records; whole past 4096 or with a whole lane), from the material records.
+    pub(crate) boxes: super::CoreTerrain,
     /// Instance upserts, by slot ascending; removals (§5.2), whose slots are free after.
     /// `instances_whole`: the receiver clears every instance and the slot map first (a
     /// whole packet, or a list past [`LIST_CAP`]).
@@ -489,6 +496,8 @@ impl Encoded {
         let newer = std::mem::take(self);
         let mut m = older;
         m.tick = newer.tick;
+        m.epoch = newer.epoch;
+        m.boxes.merge(newer.boxes);
         m.material.merge(newer.material);
         m.fields.merge(newer.fields);
         m.marks.merge(newer.marks);
@@ -703,11 +712,10 @@ struct Live {
     /// What the visible part was compared on (`anchor`, `quarter`, `shape`, `look`, the
     /// accent's shown-or-not for a non-fruit, the candle curve).
     key: (u32, u8, u32, u32, u32, u8),
-    /// The stand's value at the last version, and the discs read from it.
+    /// A stand's value it was drawn from, and the discs read from it.
     stand: Stand,
     discs: [[u32; 2]; LAYERS],
-    /// The version that last saw it; when its fade ends (frame-clock seconds).
-    seen: u64,
+    /// When its fade ends (frame-clock seconds).
     fade_end: Option<f64>,
 }
 
@@ -753,6 +761,13 @@ pub struct Encoder {
     /// Instances.
     slots: Slots,
     live: FxHashMap<u32, Live>,
+    /// The slots this version saw; the parallel compare's answers (kept for their room).
+    seen: SlotBits,
+    pre: Vec<Pre>,
+    /// The pool the compare fans out on (`None`: serial).
+    pool: Option<Arc<rayon::ThreadPool>>,
+    /// The records' clock epoch, frame-clock seconds ([`Encoder::rebase`]; `-inf`: none yet).
+    epoch_s: f64,
     /// Each stand's foliage state ([`model::next_state`]'s hysteresis needs the last one).
     states: FxHashMap<u64, u8>,
     /// Colour rows sent, a bit per `ModelKey` index, and the `(shape, look)` pairs whose rows
@@ -794,8 +809,9 @@ impl Encoder {
             tiles: false,
             figures_on: cfg.figures.animals == AnimalDraw::Models,
             plants: cfg.plants.clone(),
-            // RF-LIFE's `LifeTiming::window`: a change has landed once both fades are over.
-            fade_s: cfg.foliage_fade_s.max(f64::from(cfg.light.colour_fade_s)).max(0.0),
+            // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
+            // once both fades are over, and only then is its slot removed or settled here.
+            fade_s: f64::from(life_timing(cfg).window()),
             candle: (emission && candle.on()).then_some(candle),
             faces: SpeciesFaces::default(),
             material: MaterialFeed::new(),
@@ -813,6 +829,10 @@ impl Encoder {
             vine_key: None,
             slots: Slots::default(),
             live: FxHashMap::default(),
+            seen: SlotBits::default(),
+            pre: Vec::new(),
+            pool: None,
+            epoch_s: f64::NEG_INFINITY,
             states: FxHashMap::default(),
             rows_sent: vec![0; ModelKey::COUNT.div_ceil(64)],
             rows_done: FxHashSet::default(),
@@ -840,6 +860,12 @@ impl Encoder {
     /// rows not yet sent; [`Encoder::whole`] sends every row again.
     pub fn set_species_faces(&mut self, faces: SpeciesFaces) {
         self.faces = faces;
+    }
+
+    /// Run the instance compare in parallel chunks on `pool` (`None`: serially). The output
+    /// is the same either way.
+    pub fn set_pool(&mut self, pool: Option<Arc<rayon::ThreadPool>>) {
+        self.pool = pool;
     }
 
     /// The shape library as it stands.
@@ -888,6 +914,7 @@ impl Encoder {
         self.vine_key = None;
         self.slots.clear();
         self.live.clear();
+        self.epoch_s = f64::NEG_INFINITY;
         self.states.clear();
         self.rows_sent.fill(0);
         self.rows_done.clear();
@@ -942,7 +969,7 @@ impl Encoder {
                 img.merge(lane.clone());
             }
         }
-        let mut out = Encoded { tick, material, fields, ..Encoded::default() };
+        let mut out = Encoded { tick, boxes: boxes_of(&material, view.config), material, fields, ..Encoded::default() };
         let mut lap = Instant::now();
         let mut laps = [0.0; 3];
         let mut next = |i: usize| {
@@ -958,6 +985,7 @@ impl Encoder {
         }
         out.style_overflow = self.style_overflow;
         self.encode_instances(view, flora, now, settle, &mut out);
+        out.epoch = self.epoch_s;
         next(1);
         out.shapes_from = self.sent_shapes as u32;
         out.shapes.extend_from_slice(&self.shapes.shapes[self.sent_shapes..]);
@@ -1139,76 +1167,55 @@ impl Encoder {
     // --- instances -----------------------------------------------------------------------
 
     fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, out: &mut Encoded) {
-        let version = self.version;
-        for stand in flora.stands {
-            let Some(want) = self.want(view, flora, stand) else {
-                if lib_has(&self.lib, stand.species).is_none() {
-                    out.unmodelled += 1;
-                }
-                continue;
-            };
-            let (slot, new) = match self.slots.get(stand.id) {
-                Some(s) => (s, false),
+        let rebased = self.rebase(now);
+        let t0 = (now - self.epoch_s) as f32;
+        // RF-SWITCH: the compare runs read-only in parallel chunks on the pool (serial, it
+        // was 43-45 ms of World 5's encode over 149k stands); its answers are applied here in
+        // stand order, so slots, rows and records come out as the serial compare made them.
+        let mut pre = std::mem::take(&mut self.pre);
+        {
+            let judge = self.judge(now, settle);
+            let one = |s: &Stand| judge.pre(view, flora, s);
+            match &self.pool {
+                Some(pool) => pool.install(|| flora.stands.par_iter().with_min_len(PAR_STANDS).map(one).collect_into_vec(&mut pre)),
                 None => {
-                    let s = self.slots.take(stand.id);
-                    out.slots.push((s, stand.id));
-                    (s, true)
+                    pre.clear();
+                    pre.extend(flora.stands.iter().map(one));
                 }
-            };
-            let key = (want.anchor, want.quarter, want.shape, want.look, if want.fruit { 0 } else { want.accent() }, want.curve);
-            let fills_hold = |l: &Live| {
-                !want.thinned || l.bands.iter().zip(&want.fills).all(|(b, &f)| b.holds(effective(f)))
-            };
-            let holds = !new
-                && self.live.get(&slot).is_some_and(|l| {
-                    !l.rec.leaving() && l.key == key && fills_hold(l) && (!want.fruit || l.fruit_band.holds(effective(want.ripe)))
-                });
-            let send = if holds {
-                let l = self.live.get_mut(&slot).expect("held");
-                l.seen = version;
-                l.stand = *stand;
-                let quiet = l.rec.site != want.site || l.rec.wind != want.wind || l.rec.discs != want.discs;
-                let ended = l.fade_end.is_some_and(|e| settle || now >= e);
-                if ended {
-                    // The fade window has passed: previous := current.
-                    settle_record(&mut l.rec);
-                    l.fade_end = None;
-                }
-                if quiet {
-                    l.rec.site = want.site;
-                    l.rec.wind = want.wind;
-                    l.rec.discs = want.discs;
-                    l.discs = want.discs;
-                }
-                quiet || ended
-            } else {
-                let prev = self.live.get(&slot).map(|l| l.rec);
-                let rec = self.record(slot, stand.id, &want, prev, now, settle);
-                let (bands, fruit_band) = self.bands(stand.id, &want);
-                self.live.insert(
-                    slot,
-                    Live {
-                        rec,
-                        bands,
-                        fruit_band,
-                        key,
-                        stand: *stand,
-                        discs: want.discs,
-                        seen: version,
-                        fade_end: (!settle).then_some(now + self.fade_s),
-                    },
-                );
-                self.rows_for(flora, want.shape, want.look, stand.species, &mut out.rows);
-                true
-            };
-            if send {
-                out.upserts.push(self.live[&slot].rec);
             }
         }
+        self.seen.clear();
+        for (stand, p) in flora.stands.iter().zip(pre.drain(..)) {
+            let (want, judged) = match p {
+                Pre::Hidden(unmodelled) => {
+                    out.unmodelled += usize::from(unmodelled);
+                    continue;
+                }
+                // A shape made on first use: asked again, now able to make it.
+                Pre::Serial => match self.want(view, flora, stand) {
+                    Some(w) => {
+                        let j = self.judge(now, settle).judged(stand, &w);
+                        (w, j)
+                    }
+                    None => {
+                        out.unmodelled += usize::from(lib_has(&self.lib, stand.species).is_none());
+                        continue;
+                    }
+                },
+                Pre::Drawn(w, state, j) => {
+                    if let Some((id, s)) = state {
+                        self.states.insert(id, s);
+                    }
+                    (w, j)
+                }
+            };
+            self.apply(flora, stand, &want, judged, now, t0, settle, out);
+        }
+        self.pre = pre;
         // Stands gone: leaving, then removed once their fade has passed.
         let mut gone = Vec::new();
         for (&slot, l) in self.live.iter_mut() {
-            if l.seen == version {
+            if self.seen.contains(&slot) {
                 continue;
             }
             if l.rec.leaving() {
@@ -1223,7 +1230,7 @@ impl Encoder {
             }
             settle_record(&mut l.rec);
             l.rec.bits = (l.rec.bits | BIT_LEAVING) & !BIT_SETTLED;
-            l.rec.t0 = now as f32;
+            l.rec.t0 = t0;
             l.fade_end = Some(now + self.fade_s);
             out.upserts.push(l.rec);
         }
@@ -1234,12 +1241,104 @@ impl Encoder {
             self.slots.free(slot);
             out.removes.push(slot);
         }
+        // A new epoch: every record still fading goes again with its `t0` from it.
+        for slot in rebased {
+            if let Some(l) = self.live.get(&slot) {
+                out.upserts.push(l.rec);
+            }
+        }
         out.upserts.sort_by_key(|r| r.slot);
+        out.upserts.dedup_by_key(|r| r.slot);
+    }
+
+    /// **The f32 clock's epoch** (RF-LIFE's `t0` and frame clock are f32 seconds from it).
+    /// Moved to `now` (whole seconds) on the first version and once `now` is [`REBASE_S`]
+    /// past it (or before it: a clock that went back): every record still fading has its
+    /// `t0` re-counted from the new epoch, from its fade's end in f64, so no fade moves; the
+    /// slots are returned to be sent again. The packet carries the epoch
+    /// ([`Encoded::epoch`]), so the GPU's clock and these records change epoch at one flip.
+    fn rebase(&mut self, now: f64) -> Vec<u32> {
+        if now >= self.epoch_s && now - self.epoch_s < REBASE_S {
+            return Vec::new();
+        }
+        let epoch = now.floor();
+        let mut slots = Vec::new();
+        for (&slot, l) in self.live.iter_mut() {
+            if let Some(end) = l.fade_end {
+                l.rec.t0 = (end - self.fade_s - epoch) as f32;
+                slots.push(slot);
+            }
+        }
+        self.epoch_s = epoch;
+        slots
+    }
+
+    /// The read-only half of the compare, borrowing what it reads.
+    fn judge(&self, now: f64, settle: bool) -> Judge<'_> {
+        Judge {
+            lib: &self.lib,
+            shapes: &self.shapes,
+            states: &self.states,
+            slots: &self.slots,
+            live: &self.live,
+            plants: &self.plants,
+            candle: self.candle.as_ref(),
+            emission: self.emission,
+            now,
+            settle,
+        }
+    }
+
+    /// One stand's answer taken in: a held record touched only when its site, wind or discs
+    /// moved or its fade ended; a changed one recorded (in a new slot for a new stand).
+    #[allow(clippy::too_many_arguments)]
+    fn apply(&mut self, flora: FloraView<'_>, stand: &Stand, want: &Want, judged: Judged, now: f64, t0: f32, settle: bool, out: &mut Encoded) {
+        match judged {
+            Judged::Holds { slot, quiet, ended } => {
+                self.seen.insert(slot);
+                if !(quiet || ended) {
+                    return;
+                }
+                let l = self.live.get_mut(&slot).expect("held");
+                l.stand = *stand;
+                if ended {
+                    // The fade window has passed: previous := current.
+                    settle_record(&mut l.rec);
+                    l.fade_end = None;
+                }
+                if quiet {
+                    l.rec.site = want.site;
+                    l.rec.wind = want.wind;
+                    l.rec.discs = want.discs;
+                    l.discs = want.discs;
+                }
+                out.upserts.push(l.rec);
+            }
+            Judged::Changed { slot, bands, fruit_band } => {
+                let slot = match slot {
+                    Some(s) => s,
+                    None => {
+                        let s = self.slots.take(stand.id);
+                        out.slots.push((s, stand.id));
+                        s
+                    }
+                };
+                self.seen.insert(slot);
+                let prev = self.live.get(&slot).map(|l| l.rec);
+                let rec = self.record(slot, stand.id, want, prev, t0, settle);
+                self.live.insert(
+                    slot,
+                    Live { rec, bands, fruit_band, key: key_of(want), stand: *stand, discs: want.discs, fade_end: (!settle).then_some(now + self.fade_s) },
+                );
+                self.rows_for(flora, want.shape, want.look, stand.species, &mut out.rows);
+                out.upserts.push(rec);
+            }
+        }
     }
 
     /// The record of a stand drawing `want` in `slot`, after `prev` (its last record, if
-    /// it had one).
-    fn record(&self, slot: u32, id: u64, want: &Want, prev: Option<Instance>, now: f64, settle: bool) -> Instance {
+    /// it had one), its change starting at `t0` (seconds from the epoch).
+    fn record(&self, slot: u32, id: u64, want: &Want, prev: Option<Instance>, t0: f32, settle: bool) -> Instance {
         let mut r = Instance {
             slot,
             id: split_id(id),
@@ -1252,7 +1351,7 @@ impl Encoder {
             prev_fill: [0; LAYERS],
             accent: want.accent(),
             prev_accent: 0,
-            t0: now as f32,
+            t0,
             site: want.site,
             wind: want.wind,
             emit: u32::from(want.curve),
@@ -1280,119 +1379,26 @@ impl Encoder {
         r
     }
 
-    /// The bands a stand drawing `want` keeps its cells within.
-    fn bands(&self, id: u64, want: &Want) -> ([Band; LAYERS], Band) {
-        let cells = &self.shapes.shapes[want.shape as usize].cells;
-        let mut bands = [Band::ANY; LAYERS];
-        if want.thinned {
-            for (i, b) in bands.iter_mut().enumerate() {
-                *b = Band::around(
-                    effective(want.fills[i]),
-                    cells.iter().filter_map(|c| match Tag::from_byte(c.tag) {
-                        Some(Tag::Foliage(l) | Tag::Drape(l)) if usize::from(l) == i => Some(model::keep_threshold(id, c.offset, l)),
-                        _ => None,
-                    }),
-                );
-            }
-        }
-        let fruit = if want.fruit {
-            Band::around(
-                effective(want.ripe),
-                cells
-                    .iter()
-                    .filter(|c| Tag::from_byte(c.tag) == Some(Tag::Accent) && c.material == model::WARM)
-                    .map(|c| model::keep_threshold(id, c.offset, model::FRUIT_LAYER)),
-            )
-        } else {
-            Band::ANY
-        };
-        (bands, fruit)
-    }
-
-    /// What `stand` draws now, or `None` when it draws nothing (hidden, or no model).
+    /// What `stand` draws now, or `None` when it draws nothing (hidden, or no model):
+    /// [`Judge::want_of`], making the shapes it needs first.
     fn want(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Option<Want> {
-        let drawn = match stand::as_drawn(view, flora, stand) {
-            stand::Drawn::Hidden => return None,
-            stand::Drawn::Same => *stand,
-            stand::Drawn::As(s) => s,
-        };
-        let m = lib_has(&self.lib, drawn.species)?;
-        let sc = flora.config.species(drawn.species);
-        let (step, variant) = m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id)?;
-        // The foliage state, switched at once (the plant pass grows the change in).
-        let n = m.state_count().min(sc.foliage_state_below.len() + 1);
-        let state = if n >= 2 {
-            let below = &sc.foliage_state_below[..n - 1];
-            let f = stand::total_foliage_fraction(&drawn, sc);
-            let at = match self.states.get(&drawn.id) {
-                Some(&s) if usize::from(s) < n => model::next_state(usize::from(s), f, below, sc.foliage_state_hysteresis),
-                _ => model::state_at(f, below),
+        loop {
+            let need = match self.judge(0.0, false).want_of(view, flora, stand) {
+                Ok(None) => return None,
+                Ok(Some((w, state))) => {
+                    if let Some((id, s)) = state {
+                        self.states.insert(id, s);
+                    }
+                    return Some(w);
+                }
+                Err(need) => need,
             };
-            self.states.insert(drawn.id, at as u8);
-            Some(stand::StateDraw { step, variant, track: model::FoliageTrack::settled(at as u8) })
-        } else {
-            None
-        };
-        let inp = stand::model_inputs_of(flora, &drawn, self.emission, state);
-        let base = self.shapes.get(&ShapeKey::Model {
-            species: drawn.species.index() as u8,
-            step: step as u32,
-            variant: variant as u32,
-            state: state.map_or(0, |s| u32::from(s.track.to)),
-        })?;
-        let quarter = if self.plants.turn { model::plant_quarter(drawn.id) } else { 0 };
-        let mut shape = base;
-        if let Some(d) = inp.crop {
-            shape = self.dressed(shape, d).ok()?;
+            match need {
+                Need::Dressed(base, draw) => self.dressed(base, draw).ok()?,
+                Need::Under { base, quarter, over, over_quarter } => self.under(base, quarter, over, over_quarter).ok()?,
+            };
         }
-        if drawn.place == FaceLayer::Under
-            && let Some(top) = flora.stand_at(drawn.site)
-            && let Some(over) = self.over_shape(flora, top)
-        {
-            let over_quarter = if self.plants.turn { model::plant_quarter(top.id) } else { 0 };
-            shape = self.under(shape, quarter, over, over_quarter).ok()?;
-        }
-        let c = view.config;
-        let x = inp.anchor.x.rem_euclid(i64::from(c.width.max(1))) as u32;
-        let top = self.shapes.shapes[shape as usize].top;
-        let height = f64::from(top.max(0));
-        let curve = match &self.candle {
-            Some(cd) if drawn.species == Species::Glowcap => cd.class_of(drawn.id),
-            _ => 0,
-        };
-        let discs = match self.slots.get(stand.id).and_then(|s| self.live.get(&s)) {
-            Some(l) if l.stand == *stand => l.discs,
-            _ => discs_of(flora, stand),
-        };
-        Some(Want {
-            anchor: pack_anchor(x, inp.anchor.y, inp.anchor.z),
-            quarter,
-            species: drawn.species.index() as u8,
-            shape,
-            look: pack_look(inp.wilt, inp.lip as u8, inp.cured.is_some(), inp.crop.is_some_and(|d| d.ripe)),
-            fills: inp.foliage,
-            thinned: state.is_none(),
-            ripe: inp.ripe,
-            fruit: inp.fruit,
-            curve,
-            site: stand.site.x | stand.site.z << 16,
-            wind: [
-                x as f32,
-                self.plants.tip_amplitude(height, drawn.species) as f32,
-                (self.plants.lag_s_per_voxel * height) as f32,
-            ],
-            discs,
-        })
     }
-
-    /// The full-state shape of the plant `top` (the plant over a plant beneath).
-    fn over_shape(&self, flora: FloraView<'_>, top: &Stand) -> Option<u32> {
-        let m = lib_has(&self.lib, top.species)?;
-        let sc = flora.config.species(top.species);
-        let (step, variant) = m.pick_sized(sc.crown_height_m_at(top.wood), sc.crown_radius_m_at(top.wood), top.id)?;
-        self.shapes.get(&ShapeKey::Model { species: top.species.index() as u8, step: step as u32, variant: variant as u32, state: 0 })
-    }
-
     /// Shape `base` with the fruit `draw` dressed on, made on first use.
     fn dressed(&mut self, base: u32, draw: crate::voxel::fruit::FruitDraw) -> Result<u32> {
         let mut d = draw;
@@ -1567,6 +1573,287 @@ fn discs_of(flora: FloraView<'_>, stand: &Stand) -> [[u32; 2]; LAYERS] {
     out
 }
 
+/// **The sky-cut's boxes of a material lane** (the hosted pack's rule, `Packer`'s
+/// `core_terrain`): one box per 8³ brick column holding records, its rows those the records
+/// span; whole for a whole lane or past 4096 boxes.
+fn boxes_of(material: &Lane, c: &cubarium_voxel::Config) -> super::CoreTerrain {
+    use super::CoreTerrain;
+    use cubarium_gpu::voxel::BRICK;
+    use cubarium_gpu::wgpu_backend::render_core::skycut::CellBox;
+    if material.whole {
+        return CoreTerrain::Whole;
+    }
+    if material.cells.is_empty() {
+        return CoreTerrain::Nothing;
+    }
+    let (w, h, d) = (c.width, c.height, c.depth);
+    let mut cols: FxHashMap<(u32, u32), (u32, u32)> = FxHashMap::default();
+    for &t in &material.cells {
+        let (x, y, z) = (t % w, (t / w) % h, t / (w * h));
+        let e = cols.entry((x / BRICK, z / BRICK)).or_insert((y, y));
+        *e = (e.0.min(y), e.1.max(y));
+    }
+    if cols.len() > 4096 {
+        return CoreTerrain::Whole;
+    }
+    let mut boxes: Vec<CellBox> = cols
+        .into_iter()
+        .map(|((bx, bz), (y0, y1))| CellBox { x: bx * BRICK..((bx + 1) * BRICK).min(w), y: y0..y1 + 1, z: bz * BRICK..((bz + 1) * BRICK).min(d) })
+        .collect();
+    boxes.sort_by_key(|b| (b.z.start, b.x.start));
+    CoreTerrain::Boxes(boxes)
+}
+
+/// **RF-LIFE's timing from the presentation config** (`LifeTiming`'s own doc): the foliage
+/// fade, the grow-in and its jitter from `[plants]`, the colour fade from `[light]`. The
+/// encoder's fade window is its `window()`, so a slot is settled or removed here only once
+/// the GPU's fades of it are over.
+pub fn life_timing(cfg: &VoxelConfig) -> cubarium_gpu::wgpu_backend::life_feed::LifeTiming {
+    cubarium_gpu::wgpu_backend::life_feed::LifeTiming {
+        fade_s: cfg.foliage_fade_s.max(0.0) as f32,
+        grow_s: cfg.plants.grow_s.max(0.0) as f32,
+        jitter: cfg.plants.jitter.clamp(0.0, 1.0) as f32,
+        colour_fade_s: cfg.light.colour_fade_s.max(0.0),
+    }
+}
+
+// --- the compare, read-only ----------------------------------------------------------------
+
+/// Stands a parallel task takes at least (the compare is about 0.3 µs a stand; tests split
+/// their few stands across tasks).
+const PAR_STANDS: usize = if cfg!(test) { 2 } else { 2048 };
+
+/// Seconds from the epoch past which it moves ([`Encoder::rebase`]): an f32 there resolves
+/// 2^14 · 2^-23 s ≈ 2 ms, an eighth of a 60 fps frame, where ten days (the uptime the f32
+/// clock would otherwise reach) resolve 1/16 s and fades step visibly.
+pub const REBASE_S: f64 = 16_384.0;
+
+/// A shape [`Judge::want_of`] needs that the library lacks: made on first use, serially.
+enum Need {
+    Dressed(u32, crate::voxel::fruit::FruitDraw),
+    Under { base: u32, quarter: u8, over: u32, over_quarter: u8 },
+}
+
+/// One stand's answer from the parallel compare.
+enum Pre {
+    /// Draws nothing; `true` when its species has no model (counted in [`Encoded::unmodelled`]).
+    Hidden(bool),
+    /// Needs a shape made first: the serial half asks again.
+    Serial,
+    /// Draws `Want`, with its foliage state to remember (when it moved) and the verdict.
+    Drawn(Want, Option<(u64, u8)>, Judged),
+}
+
+/// The verdict on a stand's record.
+#[derive(Clone, Copy)]
+enum Judged {
+    /// Its record in `slot` holds: `quiet` when its site, wind or discs moved (sent, no new
+    /// `t0`); `ended` when its fade window has passed (a settled record follows).
+    Holds { slot: u32, quiet: bool, ended: bool },
+    /// A new record, in `slot` (`None`: a new stand, a slot to take), keeping its cells
+    /// within these bands.
+    Changed { slot: Option<u32>, bands: [Band; LAYERS], fruit_band: Band },
+}
+
+/// What a visible part was compared on ([`Live::key`]).
+fn key_of(w: &Want) -> (u32, u8, u32, u32, u32, u8) {
+    (w.anchor, w.quarter, w.shape, w.look, if w.fruit { 0 } else { w.accent() }, w.curve)
+}
+
+/// What the compare reads of the encoder, shared by the pool's tasks.
+struct Judge<'a> {
+    lib: &'a ModelLibrary,
+    shapes: &'a ShapeLib,
+    states: &'a FxHashMap<u64, u8>,
+    slots: &'a Slots,
+    live: &'a FxHashMap<u32, Live>,
+    plants: &'a PlantConfig,
+    candle: Option<&'a Candle>,
+    emission: bool,
+    now: f64,
+    settle: bool,
+}
+
+impl Judge<'_> {
+    fn pre(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> Pre {
+        match self.want_of(view, flora, stand) {
+            Err(_) => Pre::Serial,
+            Ok(None) => Pre::Hidden(lib_has(self.lib, stand.species).is_none()),
+            Ok(Some((w, state))) => {
+                let j = self.judged(stand, &w);
+                Pre::Drawn(w, state, j)
+            }
+        }
+    }
+
+    /// Whether `stand`'s record holds for `want`, or the bands of a new one.
+    fn judged(&self, stand: &Stand, want: &Want) -> Judged {
+        let slot = self.slots.get(stand.id);
+        if let Some(s) = slot
+            && let Some(l) = self.live.get(&s)
+            && !l.rec.leaving()
+            && l.key == key_of(want)
+            && (!want.thinned || l.bands.iter().zip(&want.fills).all(|(b, &f)| b.holds(effective(f))))
+            && (!want.fruit || l.fruit_band.holds(effective(want.ripe)))
+        {
+            let quiet = l.rec.site != want.site || l.rec.wind != want.wind || l.rec.discs != want.discs;
+            let ended = l.fade_end.is_some_and(|e| self.settle || self.now >= e);
+            return Judged::Holds { slot: s, quiet, ended };
+        }
+        let (bands, fruit_band) = bands(self.shapes, stand.id, want);
+        Judged::Changed { slot, bands, fruit_band }
+    }
+
+    /// What `stand` draws now, or `None` when it draws nothing (hidden, or no model), with
+    /// its foliage state to remember when that moved; `Err` when a shape it needs is not
+    /// made yet.
+    #[allow(clippy::type_complexity)]
+    fn want_of(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> std::result::Result<Option<(Want, Option<(u64, u8)>)>, Need> {
+        let drawn = match stand::as_drawn(view, flora, stand) {
+            stand::Drawn::Hidden => return Ok(None),
+            stand::Drawn::Same => *stand,
+            stand::Drawn::As(s) => s,
+        };
+        let Some(m) = lib_has(self.lib, drawn.species) else { return Ok(None) };
+        let sc = flora.config.species(drawn.species);
+        let Some((step, variant)) = m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id) else { return Ok(None) };
+        // The foliage state, switched at once (the plant pass grows the change in).
+        let n = m.state_count().min(sc.foliage_state_below.len() + 1);
+        let mut remember = None;
+        let state = if n >= 2 {
+            let below = &sc.foliage_state_below[..n - 1];
+            let f = stand::total_foliage_fraction(&drawn, sc);
+            let held = self.states.get(&drawn.id).copied();
+            let at = match held {
+                Some(s) if usize::from(s) < n => model::next_state(usize::from(s), f, below, sc.foliage_state_hysteresis),
+                _ => model::state_at(f, below),
+            };
+            if held != Some(at as u8) {
+                remember = Some((drawn.id, at as u8));
+            }
+            Some(stand::StateDraw { step, variant, track: model::FoliageTrack::settled(at as u8) })
+        } else {
+            None
+        };
+        let inp = stand::model_inputs_of(flora, &drawn, self.emission, state);
+        let Some(base) = self.shapes.get(&ShapeKey::Model {
+            species: drawn.species.index() as u8,
+            step: step as u32,
+            variant: variant as u32,
+            state: state.map_or(0, |s| u32::from(s.track.to)),
+        }) else {
+            return Ok(None);
+        };
+        let quarter = if self.plants.turn { model::plant_quarter(drawn.id) } else { 0 };
+        let mut shape = base;
+        if let Some(d) = inp.crop {
+            let mut key = d;
+            key.ripe = false;
+            shape = self.shapes.get(&ShapeKey::Dressed { base: shape, draw: key }).ok_or(Need::Dressed(shape, d))?;
+        }
+        if drawn.place == FaceLayer::Under
+            && let Some(top) = flora.stand_at(drawn.site)
+            && let Some(over) = self.over_shape(flora, top)
+        {
+            let over_quarter = if self.plants.turn { model::plant_quarter(top.id) } else { 0 };
+            shape = self.shapes.get(&ShapeKey::Under { base: shape, quarter, over, over_quarter }).ok_or(Need::Under { base: shape, quarter, over, over_quarter })?;
+        }
+        let c = view.config;
+        let x = inp.anchor.x.rem_euclid(i64::from(c.width.max(1))) as u32;
+        let top = self.shapes.shapes[shape as usize].top;
+        let height = f64::from(top.max(0));
+        let curve = match self.candle {
+            Some(cd) if drawn.species == Species::Glowcap => cd.class_of(drawn.id),
+            _ => 0,
+        };
+        let discs = match self.slots.get(stand.id).and_then(|s| self.live.get(&s)) {
+            Some(l) if l.stand == *stand => l.discs,
+            _ => discs_of(flora, stand),
+        };
+        Ok(Some((
+            Want {
+                anchor: pack_anchor(x, inp.anchor.y, inp.anchor.z),
+                quarter,
+                species: drawn.species.index() as u8,
+                shape,
+                look: pack_look(inp.wilt, inp.lip as u8, inp.cured.is_some(), inp.crop.is_some_and(|d| d.ripe)),
+                fills: inp.foliage,
+                thinned: state.is_none(),
+                ripe: inp.ripe,
+                fruit: inp.fruit,
+                curve,
+                site: stand.site.x | stand.site.z << 16,
+                wind: [
+                    x as f32,
+                    self.plants.tip_amplitude(height, drawn.species) as f32,
+                    (self.plants.lag_s_per_voxel * height) as f32,
+                ],
+                discs,
+            },
+            remember,
+        )))
+    }
+
+    /// The full-state shape of the plant `top` (the plant over a plant beneath).
+    fn over_shape(&self, flora: FloraView<'_>, top: &Stand) -> Option<u32> {
+        let m = lib_has(self.lib, top.species)?;
+        let sc = flora.config.species(top.species);
+        let (step, variant) = m.pick_sized(sc.crown_height_m_at(top.wood), sc.crown_radius_m_at(top.wood), top.id)?;
+        self.shapes.get(&ShapeKey::Model { species: top.species.index() as u8, step: step as u32, variant: variant as u32, state: 0 })
+    }
+}
+
+/// The bands a stand drawing `want` keeps its cells within.
+fn bands(shapes: &ShapeLib, id: u64, want: &Want) -> ([Band; LAYERS], Band) {
+    let cells = &shapes.shapes[want.shape as usize].cells;
+    let mut bands = [Band::ANY; LAYERS];
+    if want.thinned {
+        for (i, b) in bands.iter_mut().enumerate() {
+            *b = Band::around(
+                effective(want.fills[i]),
+                cells.iter().filter_map(|c| match Tag::from_byte(c.tag) {
+                    Some(Tag::Foliage(l) | Tag::Drape(l)) if usize::from(l) == i => Some(model::keep_threshold(id, c.offset, l)),
+                    _ => None,
+                }),
+            );
+        }
+    }
+    let fruit = if want.fruit {
+        Band::around(
+            effective(want.ripe),
+            cells
+                .iter()
+                .filter(|c| Tag::from_byte(c.tag) == Some(Tag::Accent) && c.material == model::WARM)
+                .map(|c| model::keep_threshold(id, c.offset, model::FRUIT_LAYER)),
+        )
+    } else {
+        Band::ANY
+    };
+    (bands, fruit)
+}
+
+/// A bit per slot (the slots a version saw).
+#[derive(Default)]
+struct SlotBits(Vec<u64>);
+
+impl SlotBits {
+    fn clear(&mut self) {
+        self.0.fill(0);
+    }
+
+    fn insert(&mut self, slot: u32) {
+        let i = slot as usize / 64;
+        if i >= self.0.len() {
+            self.0.resize(i + 1, 0);
+        }
+        self.0[i] |= 1 << (slot % 64);
+    }
+
+    fn contains(&self, slot: &u32) -> bool {
+        self.0.get(*slot as usize / 64).is_some_and(|w| w >> (slot % 64) & 1 != 0)
+    }
+}
+
 // --- whole images --------------------------------------------------------------------------
 
 /// The encoder's [`WholeImages`] ([`Encoder::images`]).
@@ -1722,4 +2009,4 @@ impl FeedImage {
 
 #[cfg(test)]
 #[path = "tests/encode.rs"]
-mod tests;
+pub(super) mod tests;

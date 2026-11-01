@@ -14,7 +14,7 @@ use cubarium_voxel::{Command, Config, Material, World};
 use cubarium_voxel_fauna::{Command as FaunaCommand, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel_flora::{Carcass, Command as FloraCommand, Deposit, DepositKind, Flora, FloraConfig, Site};
 
-fn config(topology: Topology) -> Config {
+pub(crate) fn config(topology: Topology) -> Config {
     Config { width: 32, height: 14, depth: 6, topology, ..Config::default() }
 }
 
@@ -110,12 +110,12 @@ fn drawn(r: &Instance, shapes: &[ShapeDef]) -> Drawn {
     (r.anchor, r.bits & (BIT_QUARTER | 0xFF << SPECIES_SHIFT), r.look & 0xFF, r.site, r.wind.map(f32::to_bits), r.discs, shape)
 }
 
-struct Rig {
+pub(crate) struct Rig {
     cfg: VoxelConfig,
     lib: Arc<ModelLibrary>,
-    world: World,
-    flora: Flora,
-    fauna: Fauna,
+    pub(crate) world: World,
+    pub(crate) flora: Flora,
+    pub(crate) fauna: Fauna,
     feed: FieldFeed,
     enc: Encoder,
     image: FeedImage,
@@ -124,14 +124,16 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(c: &Config) -> Rig {
+    pub(crate) fn new(c: &Config) -> Rig {
         let cfg = voxel_cfg(c);
         let lib = models(c);
         let world = world(c);
         let flora = Flora::new(FloraConfig::default());
         let fauna = grazer(&world, 6, 1);
         let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
-        let enc = Encoder::new(&cfg, lib.clone()).expect("the shape library");
+        // RF-SWITCH: the compare runs in parallel chunks, as the hosted pack runs it.
+        let mut enc = Encoder::new(&cfg, lib.clone()).expect("the shape library");
+        enc.set_pool(Some(pool.clone()));
         Rig { cfg, lib, world, flora, fauna, feed: FieldFeed::new(pool), enc, image: FeedImage::default(), now: 0.0, last: Encoded::default() }
     }
 
@@ -156,7 +158,27 @@ impl Rig {
     }
 
     fn check(&self, what: &str) {
-        let view = self.world.view();
+        assert_live(&self.image, &self.cfg, &self.lib, &self.world, &self.flora, &self.fauna, self.now, what);
+    }
+
+    /// The world and plants move `ticks` ticks; the clock `dt` seconds.
+    fn step(&mut self, ticks: u32, dt: f64) {
+        for _ in 0..ticks {
+            self.world.step_with(1);
+            self.flora.step(&mut self.world);
+        }
+        self.now += dt;
+    }
+}
+
+/// **`image` is the live world** (`world`, `flora`, `fauna`): its lanes a fresh
+/// quantisation; its marks and live instance set what a fresh encoder of `cfg` drawing `lib`
+/// sends whole at frame-clock `now`; every slot names its stand; every row a fresh whole
+/// needs is held.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assert_live(image: &FeedImage, cfg: &VoxelConfig, lib: &Arc<ModelLibrary>, world: &World, flora: &Flora, fauna: &Fauna, now: f64, what: &str) {
+    {
+        let view = world.view();
         let c = view.config;
         // Lanes: a fresh quantisation.
         let (mut water, mut pore, mut mat) = (Vec::new(), Vec::new(), Vec::new());
@@ -170,12 +192,12 @@ impl Rig {
                 }
             }
         }
-        assert!(self.image.water == water, "{what}: the water lane is the world's");
-        assert!(self.image.pore == pore, "{what}: the pore lane is the world's");
-        assert!(self.image.material == mat, "{what}: the material lane is the world's");
+        assert!(image.water == water, "{what}: the water lane is the world's");
+        assert!(image.pore == pore, "{what}: the pore lane is the world's");
+        assert!(image.material == mat, "{what}: the material lane is the world's");
         // Marks and instances: a fresh encoder's whole packet of the same state.
-        let mut fresh = Encoder::new(&self.cfg, self.lib.clone()).unwrap();
-        let w = fresh.whole(&view, self.flora.view(), self.fauna.view(), FieldDelta::default(), self.now);
+        let mut fresh = Encoder::new(cfg, lib.clone()).unwrap();
+        let w = fresh.whole(&view, flora.view(), fauna.view(), FieldDelta::default(), now);
         let mut want = FeedImage::default();
         want.apply(&w);
         let marks = |img: &FeedImage| {
@@ -183,14 +205,14 @@ impl Rig {
             v.sort_unstable_by_key(|e| e.0);
             v
         };
-        let (got, exp) = (marks(&self.image), marks(&want));
+        let (got, exp) = (marks(image), marks(&want));
         assert_eq!(got.len(), exp.len(), "{what}: mark count");
         for (g, e) in got.iter().zip(&exp) {
             assert_eq!(g, e, "{what}: the mark at cell {}", e.0);
         }
-        for (&cell, &word) in &self.image.marks {
+        for (&cell, &word) in &image.marks {
             if mark_part(word) != PART_NONE {
-                assert!(self.image.styles.get(usize::from(mark_a(word))).is_some_and(|s| s.is_some()), "{what}: mark {cell}'s style slot is filled");
+                assert!(image.styles.get(usize::from(mark_a(word))).is_some_and(|s| s.is_some()), "{what}: mark {cell}'s style slot is filled");
             }
         }
         // Instances: the live (not leaving) set by stand, each drawing what a fresh whole
@@ -201,32 +223,23 @@ impl Rig {
             v.sort_by_key(|e| e.0);
             v
         };
-        let (got, exp) = (set(&self.image), set(&want));
+        let (got, exp) = (set(image), set(&want));
         assert_eq!(got.iter().map(|e| e.0).collect::<Vec<_>>(), exp.iter().map(|e| e.0).collect::<Vec<_>>(), "{what}: the instance set");
         for (g, e) in got.iter().zip(&exp) {
             let brief = |d: &Drawn| (d.0, d.1, d.2, d.3, d.4, d.5, d.6.cells.len(), d.6.top, d.6.fruit);
             assert!(g.1 == e.1, "{what}: stand {} draws as a fresh whole draws it:\n got {:?}\nwant {:?}", e.0, brief(&g.1), brief(&e.1));
         }
-        for (slot, r) in &self.image.instances {
-            assert_eq!(self.image.slots.get(slot), Some(&r.stand_id()), "{what}: slot {slot} names its stand");
+        for (slot, r) in &image.instances {
+            assert_eq!(image.slots.get(slot), Some(&r.stand_id()), "{what}: slot {slot} names its stand");
             assert_eq!(r.slot, *slot);
             if r.prev_shape != NO_SHAPE {
-                assert!((r.prev_shape as usize) < self.image.shapes.len(), "{what}: a previous shape was sent");
+                assert!((r.prev_shape as usize) < image.shapes.len(), "{what}: a previous shape was sent");
             }
         }
         // Every colour row a fresh whole needs is held.
         for k in want.rows.keys() {
-            assert!(self.image.rows.contains_key(k), "{what}: colour row {k}");
+            assert!(image.rows.contains_key(k), "{what}: colour row {k}");
         }
-    }
-
-    /// The world and plants move `ticks` ticks; the clock `dt` seconds.
-    fn step(&mut self, ticks: u32, dt: f64) {
-        for _ in 0..ticks {
-            self.world.step_with(1);
-            self.flora.step(&mut self.world);
-        }
-        self.now += dt;
     }
 }
 
@@ -482,7 +495,7 @@ impl Rig {
 
 /// The world moves one scripted version `t`: births, deaths, a carcass, digs, a build and
 /// showers, as the first test's script; then `step`.
-fn script(r: &mut Rig, t: u32) {
+pub(crate) fn script(r: &mut Rig, t: u32) {
     let c = r.world.config().clone();
     let w = i64::from(c.width);
     match t {
@@ -755,3 +768,95 @@ fn mesh_classes_follow_material_and_marks() {
 
 #[path = "encode_independent.rs"]
 mod independent;
+
+// --- RF-SWITCH ---------------------------------------------------------------------------
+
+/// **The parallel compare sends what the serial one sends**: two encoders fed the same
+/// versions of the scripted world (births, deaths, a carcass, digs, showers, ten-tick steps),
+/// one comparing in parallel chunks of two stands on a pool and one serially, give the same
+/// lists every version: upserts, removals, slots, colour rows, shapes and marks.
+#[test]
+fn the_parallel_compare_sends_what_the_serial_one_sends() {
+    for topology in [Topology::Ring, Topology::Torus] {
+        let c = config(topology);
+        let mut r = Rig::new(&c);
+        let mut serial = Encoder::new(&r.cfg, r.lib.clone()).unwrap();
+        let mut drawn = 0;
+        for t in 0..18 {
+            script(&mut r, t);
+            let view = r.world.view();
+            let mut fields = FieldDelta::default();
+            r.feed.fill(&view, &mut fields);
+            let a = r.enc.encode(&view, r.flora.view(), r.fauna.view(), fields.clone(), r.now);
+            let b = serial.encode(&view, r.flora.view(), r.fauna.view(), fields, r.now);
+            let what = format!("{topology:?} version {t}");
+            assert_eq!(a.upserts, b.upserts, "{what}: upserts");
+            assert_eq!(a.removes, b.removes, "{what}: removals");
+            assert_eq!(a.slots, b.slots, "{what}: slot additions");
+            assert_eq!(a.rows, b.rows, "{what}: colour rows");
+            assert_eq!((a.shapes_from, &a.shapes), (b.shapes_from, &b.shapes), "{what}: shapes");
+            assert_eq!((&a.marks.cells, &a.marks.words), (&b.marks.cells, &b.marks.words), "{what}: marks");
+            assert_eq!(a.unmodelled, b.unmodelled, "{what}: unmodelled");
+            drawn += a.upserts.len();
+        }
+        assert!(drawn > 4, "{topology:?}: the script moved stands ({drawn} upserts)");
+    }
+}
+
+/// **A new clock epoch moves no fade** (RF-LIFE's clock is f32 seconds from the epoch): a
+/// stand born just before the frame clock passes [`REBASE_S`] past the epoch fades from
+/// frame-clock `T`; the version after the crossing carries a new epoch and sends its record
+/// again with `t0` counted from it, so epoch + `t0` is still `T` (to f32's 2 ms there).
+#[test]
+fn a_new_epoch_moves_no_fade() {
+    let c = config(Topology::Ring);
+    let mut r = Rig::new(&c);
+    seed(&mut r.flora, &r.world, 5, 1, Species::Umbrellafrond, 1.0);
+    r.post("first");
+    assert_eq!(r.last.epoch, 0.0, "the first version's epoch is its clock");
+    let born_at = REBASE_S - 0.5;
+    r.now = born_at - 0.25;
+    seed(&mut r.flora, &r.world, 20, 3, Species::Springturf, 1.0);
+    r.step(1, 0.25);
+    r.post("born");
+    let id = r.flora.view().stands.iter().find(|s| s.site.x == 20).map(|s| s.id).unwrap();
+    let slot = r.enc.slots().get(id).unwrap();
+    let born = *r.last.upserts.iter().find(|u| u.slot == slot).expect("the new stand is sent");
+    assert_eq!(born.bits & BIT_SETTLED, 0, "fixture: it fades in");
+    assert_eq!(r.last.epoch, 0.0, "no new epoch yet");
+    assert_eq!(f64::from(born.t0), born_at);
+    r.step(1, 1.0);
+    r.post("past the rebase point");
+    assert_eq!(r.last.epoch, (born_at + 1.0).floor(), "a new epoch, whole seconds");
+    let again = r.last.upserts.iter().find(|u| u.slot == slot).expect("a record still fading goes again");
+    assert!((r.last.epoch + f64::from(again.t0) - born_at).abs() < 2e-3, "its fade starts where it did: {} + {}", r.last.epoch, again.t0);
+    assert_eq!((again.shape, again.prev_shape, again.bits), (born.shape, born.prev_shape, born.bits), "nothing else moved");
+}
+
+/// **The sky-cut's boxes follow the material records**: one box per 8³ brick column holding
+/// records, its rows those they span; nothing without records; whole for a whole lane; and
+/// a merge of two packets keeps both packets' boxes.
+#[test]
+fn sky_cut_boxes_follow_the_material_records() {
+    use super::super::CoreTerrain;
+    use cubarium_gpu::wgpu_backend::render_core::skycut::CellBox;
+    let c = Config { width: 32, height: 14, depth: 16, ..Config::default() };
+    let t = |x: u32, y: u32, z: u32| (z * c.height + y) * c.width + x;
+    let lane = |cells: Vec<u32>| Lane { vals: vec![1; cells.len()], cells, whole: false };
+    assert_eq!(boxes_of(&lane(Vec::new()), &c), CoreTerrain::Nothing);
+    assert_eq!(boxes_of(&Lane { cells: Vec::new(), vals: vec![0; 32 * 14 * 16], whole: true }, &c), CoreTerrain::Whole);
+    let mut cells = vec![t(1, 2, 0), t(6, 5, 7), t(9, 3, 9)];
+    cells.sort_unstable();
+    let first = boxes_of(&lane(cells), &c);
+    assert_eq!(
+        first,
+        CoreTerrain::Boxes(vec![CellBox { x: 0..8, y: 2..6, z: 0..8 }, CellBox { x: 8..16, y: 3..4, z: 8..16 }]),
+        "two brick columns, each over the rows its records span"
+    );
+    let older = Encoded { boxes: first, ..Encoded::default() };
+    let mut newer = Encoded { boxes: boxes_of(&lane(vec![t(31, 13, 15)]), &c), ..Encoded::default() };
+    newer.absorb(older);
+    let CoreTerrain::Boxes(b) = &newer.boxes else { panic!("merged boxes: {:?}", newer.boxes) };
+    assert_eq!(b.len(), 3, "the merge keeps both packets' boxes");
+    assert!(b.contains(&CellBox { x: 24..32, y: 13..14, z: 8..16 }));
+}
