@@ -1,0 +1,74 @@
+// RF-LIFE: the plant pass's cells under FEED_LIFE (render-feed plan §2.4), composed after
+// `rcore_plant.wgsl` with `life_rows.wgsl` before it (`render_core::life::plant_source_for`).
+// The cells are the GPU expansion's (`life_feed::LifeOut::cells`, `plants::pack_cell` words
+// whose face word carries the cell's part and glyph in bits 24–29); `tips` is
+// `life_feed::LifeDraw::slots`, four planes of `slot_cap` per slot: its tip, its `t0`, its
+// candle curve's gain and its captured fade starts' first row plus one.
+//
+// A cell draws its part and glyph from the expansion, its plant byte from the volume (the
+// compose wrote it from the canopy), and its colours from the colour table: the row of its
+// `ModelKey`, faded from its previous key's row (or the colour a retarget captured) over the
+// colour fade (`life_rows.wgsl`'s `shownRow`), its emission times its curve's gain. A cell
+// inside solid terrain is not drawn.
+
+// `life_feed::LifeOut`: each cell's key and the key it fades from; the colour table.
+@group(1) @binding(2) var<storage, read> lifeKeys: array<u32>;
+@group(1) @binding(3) var<storage, read> lifePrevKeys: array<u32>;
+@group(1) @binding(4) var<storage, read> rows: array<Row>;
+@group(1) @binding(5) var<storage, read> rowOf: array<u32>;
+
+// `life_draw::DrawParams`.
+struct LifeDrawParams {
+    base: u32,
+    rows: u32,
+    keys: u32,
+    fade: f32,
+    slot_cap: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+}
+@group(1) @binding(6) var<uniform> lifeDraw: LifeDrawParams;
+
+// Cell `i`'s voxel: its part and glyph from the expansion, its plant byte from the volume
+// (every nibble lit where the volume holds no plant there); false inside solid terrain.
+fn lifeVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
+    let p = plantCellAt(c);
+    let here = at(p.x, p.y, p.z);
+    if (solidV(here)) { return false; }
+    var b = 0xFFu;
+    if (plantBlockPart(partOf(here))) { b = here.b; }
+    *v = vec4(((c.w >> 24u) & 63u) << 2u, 0u, b, 0u);
+    return true;
+}
+
+fn lifeEmits(r: Row) -> bool {
+    return max(r.emit.x, max(r.emit.y, r.emit.z)) > 0.0;
+}
+
+// Cell `i`'s colours as they show now into `LIFE_ROW` and `LIFE_GAIN`, and the emissive
+// glyph bit on a crown or heart cell whose row, or the row it fades from, emits
+// (`life_colour.wgsl`'s `emissive`).
+fn lifeColours(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) {
+    let slot = plantOf(c);
+    let cap = lifeDraw.slot_cap;
+    let t0 = tips[cap + slot];
+    let fromAt = bitcast<u32>(tips[3u * cap + slot]);
+    let view = RowView(lifeDraw.base, lifeDraw.rows, lifeDraw.keys, lifeDraw.fade);
+    let key = lifeKeys[i];
+    let prev = lifePrevKeys[i];
+    let row = rowAt(view, key);
+    var shown = row;
+    var emits = lifeEmits(row);
+    if (prev != key) {
+        let start = startRow(view, prev, fromAt);
+        shown = blendRows(start, row, fadeShare(pc.t.x, t0, view.fade));
+        emits = emits || lifeEmits(start);
+    }
+    LIFE_ROW = array(shown.wood, shown.crown, shown.heart, shown.emit);
+    LIFE_GAIN = tips[2u * cap + slot];
+    let part = partOf(*v);
+    if (emits && (part == CROWN || part == CROWN_HEART)) {
+        (*v).r = (*v).r | 128u;
+    }
+}

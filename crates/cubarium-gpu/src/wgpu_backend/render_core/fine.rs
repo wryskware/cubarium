@@ -556,7 +556,10 @@ impl FinePass {
     }
 
     /// Pick, cull and upload this frame's entries for `view`.
-    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32)) -> Result<FineFrame> {
+    /// `life_tips`: RF-LIFE's per-slot tips (`LifeDraw::slots`, its first plane) when the plant
+    /// pass draws the GPU expansion; a [`FinePlace::Plant`]'s plant is then its stand's slot,
+    /// and its plant-pass cells are not left out (the expansion has no per-plant filter).
+    pub(super) fn prepare(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, view: &CoreView, size: (u32, u32), life_tips: Option<&wgpu::Buffer>) -> Result<FineFrame> {
         let prepare_at = std::time::Instant::now();
         let mut cpu = FineCpu::default();
         let (frame, _, plant_pass) = renderer.life_inputs();
@@ -850,7 +853,9 @@ impl FinePass {
         if !bones.is_empty() {
             gpu.queue.write_buffer(&self.bones, 0, bytemuck::cast_slice(&bones));
         }
-        let tips = plant_pass.and_then(|p| p.core_buffers()).map_or(&self.still_tips, |(_, tips)| tips);
+        let tips = life_tips
+            .or_else(|| plant_pass.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
+            .unwrap_or(&self.still_tips);
         let group = life::group(gpu, "core fine data", &self.data_layout, &[
             (0, self.faces.as_entire_binding()),
             (1, self.entries.as_entire_binding()),
@@ -877,7 +882,7 @@ impl FinePass {
         let hidden_plants: std::collections::HashSet<u32> = self.scene.instances.iter().filter_map(|i| {
             match i.place { FinePlace::Plant { plant, .. } => plant, _ => None }
         }).collect();
-        let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty()).map(|(list, _)| {
+        let plant_cells = renderer.plant_drawn().filter(|_| !hidden_plants.is_empty() && life_tips.is_none()).map(|(list, _)| {
             let cells: Vec<[u32; 4]> = list.cells.iter().copied()
                 // Keep the same cell budget as the normal plant draw. This path has
                 // its own buffer; it must also respect the visibility key's bound.

@@ -1479,6 +1479,9 @@ mod sky_tests;
 // RC-LIFE's animal and plant passes (LIFE-TESTS).
 mod life;
 
+// RF-LIFE: the plant pass drawing the GPU expansion (FEED_LIFE).
+mod life_feed;
+
 // --- RC-STREAM: the falling-water looks ------------------------------------------------------
 
 fn water(s: &mut Scene, x: u32, y: u32, z: u32, free: f32) {

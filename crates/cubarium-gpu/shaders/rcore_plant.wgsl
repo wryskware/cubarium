@@ -50,8 +50,10 @@ fn plantTally(i: u32, k: u32) {
 
 const CORNER = array(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0));
 
-// `plant_main.wgsl`'s: which voxel a cell draws.
-fn plantVoxel(c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
+// `plant_main.wgsl`'s: which voxel cell `i` (`c`) draws. Under FEED_LIFE, the expansion's
+// cell as it carries it (`lifeVoxel`), its colours set apart (`lifeColours`).
+fn plantVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
+    if (FEED_LIFE) { return lifeVoxel(i, c, v); }
     if (plantDying(c)) {
         *v = plantCarried(c);
         return true;
@@ -59,6 +61,13 @@ fn plantVoxel(c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
     let p = plantCellAt(c);
     *v = at(p.x, p.y, p.z);
     return plantHidden(*v);
+}
+
+// Whether cell `c` (voxel `v`) is a drape cord: under FEED_LIFE its shape cell's drape bit
+// (the vertex stage has no colour row to read the role from).
+fn plantCord(c: vec4<u32>, v: vec4<u32>) -> bool {
+    if (FEED_LIFE) { return u.tex.z > 0 && partOf(v) == CROWN && ((c.w >> 30u) & 1u) != 0u; }
+    return cordCell(v);
 }
 
 // `plant_vis.frag.wgsl`'s: a drape cord's sample at `uv` across and down the swaying cell's
@@ -107,12 +116,13 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
     setWorld();
     let inst = i32(instanceIndex);
     let vertex = i32(vertexIndex);
+    if (u32(inst) >= arrayLength(&cells)) { return plantCull(); }
     let c = cells[inst];
     if (plantScale(c) <= 0.0) { return plantCull(); }
     var v: vec4<u32>;
-    if (!plantVoxel(c, &v)) { return plantCull(); }
+    if (!plantVoxel(u32(inst), c, &v)) { return plantCull(); }
     let k = vertex / 6;
-    let cord = cordCell(v);
+    let cord = plantCord(c, v);
     if (cord && k != 0) { return plantCull(); }
     var ab = CORNER[vertex % 6];
     var ctr: vec3<f32>;
@@ -143,8 +153,10 @@ fn rcPlantVert(@builtin(instance_index) instanceIndex: u32, @builtin(vertex_inde
 // unchanged interpolated f32 depth. MAX_PLANT_CELLS = 2^18, including the fine
 // replacement list: inst+1 needs 19 bits. The old texel word needs at most 13
 // bits at MAX_PX_PER_VOXEL = 64 (11 at S=16). Zero remains the empty sample.
-const PLANT_VIS_TEXEL_BITS = 13u;
-const PLANT_VIS_TEXEL_MASK = (1u << PLANT_VIS_TEXEL_BITS) - 1u;
+// Under FEED_LIFE (S at most 16, as the texel's decode takes it) 11 texel bits, so 21 bits
+// name up to 2,097,150 cells (World 5 expands about 700,000).
+fn plantVisBits() -> u32 { return select(13u, 11u, FEED_LIFE); }
+fn plantVisMask() -> u32 { return (1u << plantVisBits()) - 1u; }
 
 // A fragment's sample, or false where the glyph or the leaf has a hole (discarded).
 fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
@@ -152,10 +164,11 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let k = i32(in.vId & 7u);
     let c = cells[inst];
     var v: vec4<u32>;
-    if (!plantVoxel(c, &v)) { return false; }
+    if (!plantVoxel(u32(inst), c, &v)) { return false; }
+    lifeColours(u32(inst), c, &v);
     let p = plantCellAt(c);
     let uv = in.vUV;
-    if (cordCell(v)) {
+    if (ownCord(v)) {
         if (!plantCordShows(c, p, uv)) { return false; }
     } else if (uv.x < 0.0 || uv.x >= 1.0) {
         return false;
@@ -165,7 +178,7 @@ fn plantVisOf(in: PlantV, out: ptr<function, vec2<u32>>) -> bool {
     let dv = clamp(i32(floor(uv.y * f32(S))), 0, S - 1);
     if (!rcGlyphOpaque(p, n, v, rcFrameAt(p, n, du, dv))) { return false; }
     let texel = u32(k) | (u32(du) << 3u) | (u32(dv) << 7u);
-    *out = vec2((u32(inst + 1) << PLANT_VIS_TEXEL_BITS) | texel, bitcast<u32>(in.vDepth));
+    *out = vec2((u32(inst + 1) << plantVisBits()) | texel, bitcast<u32>(in.vDepth));
     return true;
 }
 
@@ -189,6 +202,8 @@ fn rcPlantVisCount(in: PlantV) -> @location(0) vec2<u32> {
 }
 
 const PLANT_SAMPLES = 16;
+// Where a FEED_LIFE plant pixel's slot plus one sits in the surface output's info word.
+const PLANT_PICK_SHIFT = 13u;
 
 // RC-LOD: whether a plant face texel at view depth `z` spans fewer than `life.lod.x` pixels
 // (a pixel's footprint there: the ray step a pixel down plus the fan's), so its cell is
@@ -231,8 +246,8 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
             let z = bitcast<f32>(s.y);
             // The core's own surface in front hides the sample.
             if (z > wz + life.k.y) { g.hidden += 1u; continue; }
-            let texel = s.x & PLANT_VIS_TEXEL_MASK;
-            var key = vec2(s.x >> PLANT_VIS_TEXEL_BITS, texel);
+            let texel = s.x & plantVisMask();
+            var key = vec2(s.x >> plantVisBits(), texel);
             if (plantOneBox(z)) { key.y = key.y & 7u; }
             var e = 0;
             for (; e < g.m; e++) {
@@ -257,7 +272,8 @@ fn plantGroups(px: vec2<i32>, wz: f32) -> PlantGroups {
 fn plantTexelShade(inst: u32, texel: u32, depth: f32, rgb: ptr<function, vec3<f32>>) -> bool {
     let c = cells[i32(inst) - 1];
     var v: vec4<u32>;
-    plantVoxel(c, &v);
+    plantVoxel(inst - 1u, c, &v);
+    lifeColours(inst - 1u, c, &v);
     let p = plantCellAt(c);
     let k = i32(texel & 7u);
     let n = lifeFaceN(k);
@@ -393,8 +409,13 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     out.colour = vec4(col * inv, cover * inv);
     out.occluder = min(wz, zNear);
     if (cover * inv >= 0.5) {
-        let p = plantCellAt(cells[i32(g.keys[best].x) - 1]);
-        textureStore(plantSurface, px, vec4(lifeCellKey(p), g.texel[best] | (2u << 11u), bitcast<u32>(g.depths[best]),
+        let c = cells[i32(g.keys[best].x) - 1];
+        let p = plantCellAt(c);
+        // Picks (RF-LIFE, plan §2.4): under FEED_LIFE the cell's instance slot plus one over
+        // the texel and kind (`life_feed::plant_pick_slot`).
+        var info = g.texel[best] | (2u << 11u);
+        if (FEED_LIFE) { info |= (plantOf(c) + 1u) << PLANT_PICK_SHIFT; }
+        textureStore(plantSurface, px, vec4(lifeCellKey(p), info, bitcast<u32>(g.depths[best]),
             pack4x8unorm(vec4(rcSrgb(em * inv), 0.0))));
     }
     return out;

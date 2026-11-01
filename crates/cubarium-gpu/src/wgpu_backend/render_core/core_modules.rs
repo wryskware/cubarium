@@ -178,7 +178,7 @@ pub fn entry_spirv(source: &str, constants: &naga::back::PipelineConstants, entr
 }
 
 /// The pipeline constants a spec gives a source (`@id` switches, `WRAP_Z`), as a map.
-pub fn spec_constants(source: &str, spec_bits: [bool; 12], wrap_z: bool) -> Result<naga::back::PipelineConstants> {
+pub fn spec_constants(source: &str, spec_bits: [bool; crate::wgpu_backend::shader::SPEC_IDS], wrap_z: bool) -> Result<naga::back::PipelineConstants> {
     let module = naga::front::wgsl::parse_str(source).map_err(|e| anyhow!("core source: {}", e.emit_to_string(source)))?;
     Ok(shader::constants_for(&module, Specialization(spec_bits), wrap_z).into_iter().collect())
 }
@@ -317,7 +317,7 @@ pub fn probe_entries(name: &str) -> Result<Vec<String>> {
 /// milliseconds the pipeline took. Its layout is derived from the shader (bindings as
 /// written, as the app's explicit layouts give them), no pipeline cache. A driver crash ends
 /// the process; a validation error, or an inlined module that could not be built, is an error.
-pub fn probe_compile(gpu: &Gpu, source_name: &str, entry: &str, how: &CoreModule, spec_bits: [bool; 12], wrap_z: bool) -> Result<f64> {
+pub fn probe_compile(gpu: &Gpu, source_name: &str, entry: &str, how: &CoreModule, spec_bits: [bool; crate::wgpu_backend::shader::SPEC_IDS], wrap_z: bool) -> Result<f64> {
     let source = probe_source(source_name)?;
     let constants = spec_constants(&source, spec_bits, wrap_z)?;
     let constants: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();

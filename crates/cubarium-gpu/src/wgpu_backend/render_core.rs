@@ -841,7 +841,7 @@ pub struct CorePipelines {
     /// The device they were compiled on ([`Gpu::id`]).
     device: u64,
     world_layout: wgpu::BindGroupLayout,
-    spec: [bool; 12],
+    spec: [bool; super::shader::SPEC_IDS],
     /// WRAP-RENDER: compiled for a torus ([`Self::wrap_z`]).
     wrap_z: bool,
     primary: wgpu::ComputePipeline,
@@ -869,12 +869,13 @@ pub struct CorePipelines {
 
 impl CorePipelines {
     /// The core shader's specialisation for `p`: the walk's effect switches for the lit tier.
-    pub fn spec_of(p: &VoxelParams) -> [bool; 12] {
-        let mut spec = [false; 12];
+    pub fn spec_of(p: &VoxelParams) -> [bool; super::shader::SPEC_IDS] {
+        let mut spec = [false; super::shader::SPEC_IDS];
         for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
             spec[i] = v != 0;
         }
         spec[11] = true;
+        spec[super::shader::FEED_LIFE] = p.plants.is_some_and(|m| m.feed_life);
         spec
     }
 
@@ -883,7 +884,7 @@ impl CorePipelines {
         &self.world_layout
     }
     /// The effect switches these were compiled for ([`Self::spec_of`]).
-    pub fn spec(&self) -> [bool; 12] {
+    pub fn spec(&self) -> [bool; super::shader::SPEC_IDS] {
         self.spec
     }
     /// WRAP-RENDER: whether these were compiled for a world that wraps in z too (a torus,
@@ -932,7 +933,7 @@ impl CorePipelines {
         Ok(made)
     }
 
-    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; 12], wrap_z: bool, plant_models: bool) -> Result<Self> {
+    fn compile(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool, plant_models: bool) -> Result<Self> {
         let shared = Shared::new(gpu, spec_bits, wrap_z)?;
         let constants = shared.constants();
         // The two big ones side by side: a cold driver compiles each on one thread, ~40 s
@@ -1043,7 +1044,7 @@ impl CorePipelines {
 struct Shared {
     source: String,
     constants: Vec<(String, f64)>,
-    spec_bits: [bool; 12],
+    spec_bits: [bool; super::shader::SPEC_IDS],
     wrap_z: bool,
     core_module: core_modules::CoreShader,
     post_module: wgpu::ShaderModule,
@@ -1070,7 +1071,7 @@ struct Rest {
 }
 
 impl Shared {
-    fn new(gpu: &Gpu, spec_bits: [bool; 12], wrap_z: bool) -> Result<Self> {
+    fn new(gpu: &Gpu, spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> Result<Self> {
         let source = source()?;
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
@@ -1223,7 +1224,7 @@ impl Shared {
 /// the sky's ...), specialised for `spec_bits` and `wrap_z`, the way wgpu's Vulkan backend
 /// writes it for a robustness2 device (`super::inline::spirv_options`; bindings as written,
 /// where wgpu would remap them by the pipeline layout). CPU only.
-pub fn core_spirv(spec_bits: [bool; 12], wrap_z: bool) -> Result<Vec<(String, Vec<u32>)>> {
+pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> Result<Vec<(String, Vec<u32>)>> {
     let source = source()?;
     let module = naga::front::wgsl::parse_str(&source)
         .map_err(|e| anyhow::anyhow!("rcore.wgsl: {}", e.emit_to_string(&source)))?;
@@ -2133,6 +2134,21 @@ impl RenderCore {
         self.split_plants = on;
     }
 
+    /// **RF-LIFE**: what the plant pass draws from the next frame on, when the renderer's
+    /// plants are built with `FEED_LIFE` ([`crate::plants::PlantMotion::feed_life`]): the
+    /// GPU expansion's cells and colours ([`super::life_feed::LifeFeed::record_draw`], from
+    /// this frame's encoder or an earlier one on the same queue). `None` (or no `FEED_LIFE`)
+    /// draws no plants that way. A plant pixel's surface output then names its instance slot
+    /// ([`super::life_feed::plant_pick_slot`]).
+    pub fn set_life_draw(&mut self, draw: Option<super::life_feed::LifeDraw>) {
+        self.life.life_draw = draw;
+    }
+
+    /// Whether the plant pass draws the GPU expansion (`FEED_LIFE`).
+    pub fn feeds_life(&self) -> bool {
+        self.life.feeds_life()
+    }
+
     /// Time as viewed, independent of simulation speed and render duration. Live hosts
     /// pass elapsed wall seconds; captures pass frame index / fps. Repeated or backwards
     /// time holds weather easing. `None` restores the standalone wall-clock fallback.
@@ -2558,7 +2574,8 @@ impl RenderCore {
             #[cfg(not(feature = "rtx"))]
             let hw = None;
             if let Some(f) = &mut self.fine {
-                self.life.fine = Some(f.prepare(gpu, renderer, view, size)?);
+                let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
+                self.life.fine = Some(f.prepare(gpu, renderer, view, size, life_tips)?);
             }
             self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14][i as usize]));
         } else {

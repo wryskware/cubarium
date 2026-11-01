@@ -1058,7 +1058,7 @@ impl VoxelRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let mut spec = Specialization([false; 12]);
+        let mut spec = Specialization([false; super::shader::SPEC_IDS]);
         for (i, &v) in p.effects.spec_constants(p.lit).iter().enumerate() {
             spec.0[i] = v != 0;
         }

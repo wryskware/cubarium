@@ -234,6 +234,7 @@ impl PlantConfig {
             supersample: self.supersample.clamp(1, cubarium_gpu::plants::MAX_SUPERSAMPLE),
             grow_s: self.grow_s as f32,
             breeze: self.wind.breeze(),
+            feed_life: false,
         }
     }
 }

@@ -65,8 +65,8 @@ fn inlined_fixtures_write_spirv() {
 
 /// The default, all off, all on, and each switch flipped from the default.
 fn specs() -> Vec<Specialization> {
-    let mut out = vec![Specialization::default(), Specialization([false; 12]), Specialization([true; 12])];
-    for i in 0..12 {
+    let mut out = vec![Specialization::default(), Specialization([false; super::shader::SPEC_IDS]), Specialization([true; super::shader::SPEC_IDS])];
+    for i in 0..super::shader::SPEC_IDS {
         let mut s = Specialization::default();
         s.0[i] = !s.0[i];
         out.push(s);

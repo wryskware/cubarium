@@ -1,0 +1,1775 @@
+//! **RF-LIFE: plants as GPU instances** (`design/render-feed-plan-2026-11-01.md` §2, §5.2,
+//! §5.3). Each stand is one [`GpuInstance`] in a slot that is stable for its life; the shapes
+//! it draws are a [`ShapeLib`] uploaded once. `life_expand.wgsl` voxelises every live
+//! instance with the CPU's stamping rule, ported (`cubarium::voxel::model::each_plant_cell`,
+//! `keeps`, and `Stands::stamp_model`'s colour key), into:
+//! - the plant pass's cell list, in [`crate::plants::pack_cell`] words, with each cell's
+//!   `ModelKey` index in a parallel list ([`LifeOut::cells`], [`LifeOut::keys`]);
+//! - the life cells binned by brick for RF-WORLD's compose ([`LifeOut::bins`], §5.3).
+//!
+//! What it does **not** do, unlike `each_plant_cell`: drop cells inside solid terrain. The
+//! compose ignores life in solid cells and the plant pass discards them, so a dig beside a
+//! tree needs no re-expansion.
+//!
+//! **Recording owns uploads** (as the backend's note asks): the changed records, the dirty
+//! brick list and the parameters go through one staging buffer copied in the encoder, so a
+//! dropped encoder drops them too and [`LifeFeed::record_expand`] may be recorded any number
+//! of times per submit.
+
+use std::collections::{BTreeMap, HashMap};
+
+use anyhow::{Result, bail};
+use bytemuck::{Pod, Zeroable};
+
+use super::Gpu;
+use crate::voxel::{BRICK, VoxelStyle, brick_dims};
+
+/// Foliage layers an instance carries fills for (`stand::MAX_FOLIAGE_LAYERS`); a cell of a
+/// later layer counts as full, as `each_plant_cell`'s `unwrap_or(1.0)` does.
+pub const LAYERS: usize = 4;
+/// A fill that keeps every cell ([`fill_q24`] of 1).
+pub const FULL: u32 = 1 << 24;
+/// A shape cell's neighbour slot with no cell there.
+pub const NO_TAG: u8 = 0xFF;
+
+/// [`GpuInstance::bits`]: the quarter turn (`model::plant_quarter`), bits 0–1.
+pub const BIT_QUARTER: u32 = 3;
+/// [`GpuInstance::bits`]: the stand is drawn.
+pub const BIT_ALIVE: u32 = 1 << 2;
+/// [`GpuInstance::bits`]: the whole stand is leaving: every cell of its **previous** state
+/// leaves from `t0` ([`LifeFeed::leave`] sets it).
+pub const BIT_LEAVING: u32 = 1 << 3;
+/// [`GpuInstance::bits`]: draw the current state as it stands, nothing arriving, leaving or
+/// fading (a clock jump). A record whose two states are equal draws so without it.
+pub const BIT_SETTLED: u32 = 1 << 4;
+/// [`GpuInstance::bits`]: the species index (`Species::index`), bits 8–15.
+pub const SPECIES_SHIFT: u32 = 8;
+
+/// **One stand, as the GPU draws it** (§2.2, §5.2): 128 bytes, `#[repr(C)]`, 16-byte aligned.
+/// RF-ENCODE fills it; the packing is this type's, through the helpers below.
+///
+/// - `slot`: its index in the instance table (the scatter writes it there).
+/// - `id`: the stand id, low then high word: the thinning hash's key.
+/// - `anchor`: the anchor cell, `x | y << 12 | z << 22` ([`pack_anchor`]; `x` in `0..width`).
+/// - `shape`, `prev_shape`: shape ids in the [`ShapeLib`] (the previous for grow-in and ghosts).
+/// - `bits`: [`BIT_QUARTER`], [`BIT_ALIVE`], [`BIT_LEAVING`], [`BIT_SETTLED`], species at
+///   [`SPECIES_SHIFT`].
+/// - `look`: the colour state, current in bits 0–7 and previous in 8–15, each [`pack_look`]:
+///   wilt level (4 bits), glowcap lip (`colours::Lip as u8`, 2 bits), cured, crop ripe.
+/// - `fill`, `prev_fill`: each foliage layer's fill as [`fill_q24`] (layers past the stand's
+///   own: [`FULL`]). For a species drawn by foliage state, every layer [`FULL`].
+/// - `accent`, `prev_accent`: what shows a warm accent ([`accent_q24`]).
+/// - `t0`: frame-clock seconds from the feed's epoch at which the change from the previous
+///   state began. A cell the current state keeps and the previous does not arrives, one the
+///   previous keeps and the current does not leaves, each at its grow rank's moment in the
+///   window after `t0`; a cell both keep fades from the previous state's colour key to the
+///   current's ([`LifeTiming`]). Equal states draw as they stand.
+/// - `site`: the canopy column, `x | z << 16` (the stand's own site, `Disc`'s `x`, `z`).
+/// - `wind`: `PlantRec`'s `x`, `amp`, `lag`.
+/// - `emit`: candle curve (bits 0–7), emits whole (bit 8); previous in bits 16–24
+///   (the glow reads the current curve, [`LifeFeed::record_glow`]).
+/// - `discs`: one per foliage layer, [`pack_disc`]; `[0, 0]` for none.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GpuInstance {
+    pub slot: u32,
+    pub id: [u32; 2],
+    pub anchor: u32,
+    pub shape: u32,
+    pub prev_shape: u32,
+    pub bits: u32,
+    pub look: u32,
+    pub fill: [u32; LAYERS],
+    pub prev_fill: [u32; LAYERS],
+    pub accent: u32,
+    pub prev_accent: u32,
+    pub t0: f32,
+    pub site: u32,
+    pub wind: [f32; 3],
+    pub emit: u32,
+    pub discs: [[u32; 2]; LAYERS],
+}
+
+const _: () = assert!(std::mem::size_of::<GpuInstance>() == 128);
+
+/// `life_expand.wgsl` with the shared rows (`life_rows.wgsl`) before it.
+pub(crate) const EXPAND_WGSL: &str = concat!(
+    include_str!("../../shaders/life_rows.wgsl"),
+    include_str!("../../shaders/life_expand.wgsl")
+);
+/// `life_colour.wgsl` with the shared rows before it.
+pub(crate) const COLOUR_WGSL: &str = concat!(
+    include_str!("../../shaders/life_rows.wgsl"),
+    include_str!("../../shaders/life_colour.wgsl")
+);
+/// **Picks** (plan §2.4): the instance slot a pixel of the render core's surface output
+/// shows, when the plant pass drew it under `FEED_LIFE` (`rcore_plant.wgsl` writes the slot
+/// plus one at bit 13 of the info word, over the face, texel and kind 2), else `None`. The
+/// presenter maps the slot to its stand from the packets' slot table (RF-SWITCH).
+pub fn plant_pick_slot(surface: [u32; 4]) -> Option<u32> {
+    let info = surface[1];
+    let kind = (info >> 11) & 3;
+    let slot = info >> PLANT_PICK_SHIFT;
+    (kind == 2 && slot != 0).then(|| slot - 1)
+}
+
+/// Where [`plant_pick_slot`] reads the slot plus one in the surface's info word.
+pub const PLANT_PICK_SHIFT: u32 = 13;
+
+/// [`LifeOut::prev_keys`]: a previous key with this bit is the index of the cell's captured
+/// fade start in its slot's region of [`LifeOut::rows`] (`life_rows.wgsl`'s `FROM_BIT`).
+pub const FROM_BIT: u32 = 1 << 31;
+
+impl GpuInstance {
+    /// The stand id the record carries.
+    pub fn stand_id(&self) -> u64 {
+        u64::from(self.id[0]) | u64::from(self.id[1]) << 32
+    }
+
+    pub fn alive(&self) -> bool {
+        self.bits & BIT_ALIVE != 0
+    }
+}
+
+/// The two id words of a stand id.
+pub fn split_id(id: u64) -> [u32; 2] {
+    [id as u32, (id >> 32) as u32]
+}
+
+/// An anchor cell as [`GpuInstance::anchor`] holds it (`x` already on the ring).
+pub fn pack_anchor(x: u32, y: u32, z: u32) -> u32 {
+    (x & 4095) | (y & 1023) << 12 | (z & 1023) << 22
+}
+
+/// A layer's fill (`stock / capacity`) as [`GpuInstance::fill`] holds it: `keeps(.., f)` is
+/// exactly `threshold < fill_q24(f)` over the hash's 24 bits, so the GPU thins as the CPU
+/// does. 0 for `f <= 0` or NaN (keeps nothing), [`FULL`] for `f >= 1` (keeps everything).
+pub fn fill_q24(f: f64) -> u32 {
+    if !(f > 0.0) {
+        0
+    } else if f >= 1.0 {
+        FULL
+    } else {
+        ((f * f64::from(FULL)).ceil() as u32).min(FULL)
+    }
+}
+
+/// [`GpuInstance::accent`]: a warm accent shows iff `keeps(id, offset, FRUIT_LAYER, ripe)`
+/// for fruit, or `ripe >= ripe_at` otherwise (`Stands::stamp_model`).
+pub fn accent_q24(ripe: f64, fruit: bool, ripe_at: f64) -> u32 {
+    if fruit {
+        fill_q24(ripe)
+    } else if ripe >= ripe_at {
+        FULL
+    } else {
+        0
+    }
+}
+
+/// One colour state's byte of [`GpuInstance::look`].
+pub fn pack_look(wilt: u8, lip: u8, cured: bool, crop_ripe: bool) -> u32 {
+    u32::from(wilt & 15)
+        | u32::from(lip & 3) << 4
+        | u32::from(cured) << 6
+        | u32::from(crop_ripe) << 7
+}
+
+/// One canopy disc (`Disc`): its drawn cell, its transmission in 1/1024 steps
+/// (`TRANSMISSION_STEP`; below 1024), its reach and its radius squared (whole).
+pub fn pack_disc(cell: u16, t_1024: u16, reach: u32, r2: u32) -> [u32; 2] {
+    [
+        u32::from(cell) | u32::from(t_1024.min(2047)) << 16,
+        (reach & 0xFFF) | (r2 & 0xF_FFFF) << 12,
+    ]
+}
+
+// --- shapes ------------------------------------------------------------------------------
+
+/// A shape cell's offset as its first word: `dx` 10 bits, `dy` 12, `dz` 10, each two's
+/// complement (`life_expand.wgsl`'s `offsetOf` and `packOff`).
+fn pack_offset([dx, dy, dz]: [i32; 3]) -> u32 {
+    (dx as u32 & 0x3FF) | (dy as u32 & 0xFFF) << 10 | (dz as u32 & 0x3FF) << 22
+}
+
+/// One cell of a shape (§5.2): its unturned offset from the anchor (`dx` and `dz` within
+/// ±511, `dy` within ±2047), its tag byte (`model::Tag::to_byte`: kind in the high nibble,
+/// foliage layer in the low), its palette material and its grow rank: its place in the
+/// plant's `GrowOrder` as `0..=65535` (0 arrives first, leaves last), the encoder's
+/// `rank · 65535` rounded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShapeCell {
+    pub offset: [i32; 3],
+    pub tag: u8,
+    pub material: u8,
+    pub rank: u16,
+}
+
+/// What `ModelKey::index` is built of, as the encoder's colour code knows it: the palette's
+/// size (`model::PALETTE.len()`), the height bands (`colours::BANDS`), the wilt levels
+/// (`model::WILT_LEVELS`), the warm accent material (`model::WARM`) and the glowcap lip
+/// material (`model::named_index("p2")`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyLayout {
+    pub materials: u32,
+    pub bands: u32,
+    pub wilt_levels: u32,
+    pub warm: u8,
+    pub lip_material: u8,
+}
+
+/// A shape's box about its anchor, unturned: the widest `|dx|` or `|dz|`, and the lowest and
+/// highest `dy`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Extent {
+    reach: i32,
+    y0: i32,
+    y1: i32,
+}
+
+/// **The shape library** (§5.2): per shape its cells, its top (the full state's highest
+/// `dy`, which every state of it bands by) and, for a dressed fruit, the fruit's own ramp.
+/// Each cell carries the tag and material of its four unturned neighbours (±x, ±z), so the
+/// GPU finds crown edges without searching.
+#[derive(Clone, Debug)]
+pub struct ShapeLib {
+    pub keys: KeyLayout,
+    heads: Vec<[u32; 4]>,
+    cells: Vec<[u32; 4]>,
+    extents: Vec<Extent>,
+}
+
+impl ShapeLib {
+    pub fn new(keys: KeyLayout) -> ShapeLib {
+        ShapeLib {
+            keys,
+            heads: Vec::new(),
+            cells: Vec::new(),
+            extents: Vec::new(),
+        }
+    }
+
+    /// Shapes held.
+    pub fn len(&self) -> usize {
+        self.heads.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.heads.is_empty()
+    }
+
+    /// Cells of shape `id`.
+    pub fn cell_count(&self, id: u32) -> u32 {
+        self.heads.get(id as usize).map_or(0, |h| h[1])
+    }
+
+    /// Add a shape; its id. `top` is the highest `dy` of the shape's full state; `fruit` the
+    /// fruit's `(base, top)` ramp (`fruit::dress`), `None` when it carries no fruit.
+    pub fn push(
+        &mut self,
+        cells: &[ShapeCell],
+        top: i32,
+        fruit: Option<(i32, i32)>,
+    ) -> Result<u32> {
+        let mut at: HashMap<[i32; 3], usize> = HashMap::with_capacity(cells.len());
+        let mut extent = Extent {
+            reach: 0,
+            y0: i32::MAX,
+            y1: i32::MIN,
+        };
+        for (i, c) in cells.iter().enumerate() {
+            let [dx, dy, dz] = c.offset;
+            if !(-511..=511).contains(&dx)
+                || !(-2047..=2047).contains(&dy)
+                || !(-511..=511).contains(&dz)
+            {
+                bail!(
+                    "shape cell offset {:?} is past the GPU's packing (±511, ±2047, ±511)",
+                    c.offset
+                );
+            }
+            at.insert(c.offset, i);
+            extent.reach = extent.reach.max(dx.abs()).max(dz.abs());
+            extent.y0 = extent.y0.min(dy);
+            extent.y1 = extent.y1.max(dy);
+        }
+        if cells.is_empty() {
+            extent = Extent::default();
+        }
+        let first = self.cells.len() as u32;
+        const SIDES: [[i32; 3]; 4] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+        // Sorted by the packed offset, so the GPU finds a cell of another state by bisection.
+        let mut order: Vec<&ShapeCell> = cells.iter().collect();
+        order.sort_by_key(|c| pack_offset(c.offset));
+        for c in order {
+            let [dx, dy, dz] = c.offset;
+            let (mut tags, mut materials) = (0u32, 0u32);
+            for (k, s) in SIDES.iter().enumerate() {
+                let n = [dx + s[0], dy + s[1], dz + s[2]];
+                let (t, m) = at
+                    .get(&n)
+                    .map_or((NO_TAG, 0), |&j| (cells[j].tag, cells[j].material));
+                tags |= u32::from(t) << (8 * k);
+                materials |= u32::from(m) << (8 * k);
+            }
+            self.cells.push([
+                pack_offset(c.offset),
+                u32::from(c.tag) | u32::from(c.material) << 8 | u32::from(c.rank) << 16,
+                tags,
+                materials,
+            ]);
+        }
+        let ramp = fruit.map_or(0, |(base, top)| {
+            (base as u16 as u32) | (top as u16 as u32) << 16
+        });
+        self.heads
+            .push([first, cells.len() as u32, top as u32, ramp]);
+        self.extents.push(extent);
+        Ok(self.heads.len() as u32 - 1)
+    }
+
+    fn words(&self) -> Vec<[u32; 4]> {
+        let mut out = Vec::with_capacity(self.heads.len() + self.cells.len());
+        out.extend_from_slice(&self.heads);
+        out.extend_from_slice(&self.cells);
+        out
+    }
+}
+
+// --- the feed ------------------------------------------------------------------------------
+
+/// `life_expand.wgsl`'s `Params`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct Params {
+    width: u32,
+    height: u32,
+    depth: u32,
+    wrap_z: u32,
+    bw: u32,
+    bh: u32,
+    bricks: u32,
+    slots: u32,
+    materials: u32,
+    bands: u32,
+    wilt_levels: u32,
+    warm: u32,
+    lip_material: u32,
+    bend: f32,
+    upserts: u32,
+    listed: u32,
+    shapes: u32,
+    window: f32,
+    jitter: f32,
+    colour_fade: f32,
+    slot_cap: u32,
+    row_base: u32,
+    rows_len: u32,
+    keys_len: u32,
+    captures: u32,
+    grow: f32,
+    _pad: u32,
+}
+
+/// `life_colour.wgsl`'s `ColourParams`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub(super) struct ColourParams {
+    pub(super) now: f32,
+    pub(super) fade: f32,
+    pub(super) cells: u32,
+    pub(super) rows: u32,
+    pub(super) keys: u32,
+    pub(super) base: u32,
+    pub(super) slot_cap: u32,
+    pub(super) slots: u32,
+    pub(super) gw: u32,
+    pub(super) gh: u32,
+    pub(super) gd: u32,
+    pub(super) gain: f32,
+    pub(super) grow: f32,
+    pub(super) _pad: [u32; 3],
+    pub(super) gains: [f32; 20],
+}
+
+/// **How changes run on the frame clock** (seconds). RF-SWITCH sets them from the config:
+/// `fade_s` from `foliage_fade_s` (`stand::FOLIAGE_FADE_S`), `grow_s` and `jitter` from
+/// `PlantConfig`, `colour_fade_s` from `[light] colour_fade_s`.
+/// - A changing cell starts at a moment in `fade_s − grow_s` after the record's `t0` (its
+///   grow rank mixed with a per-cell draw by `jitter`) and the plant pass scales it over
+///   `grow_s`, so every cell has arrived or left by `t0 + fade_s`.
+/// - A colour fade runs from `t0` over `colour_fade_s`.
+/// - [`LifeFeed::expire`] settles or frees a record once both have ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LifeTiming {
+    pub fade_s: f32,
+    pub grow_s: f32,
+    pub jitter: f32,
+    pub colour_fade_s: f32,
+}
+
+impl Default for LifeTiming {
+    fn default() -> LifeTiming {
+        LifeTiming {
+            fade_s: 2.0,
+            grow_s: 0.35,
+            jitter: 0.3,
+            colour_fade_s: 2.0,
+        }
+    }
+}
+
+impl LifeTiming {
+    /// Seconds after `t0` at which a change has fully landed.
+    pub fn window(&self) -> f32 {
+        self.fade_s.max(self.colour_fade_s).max(0.0)
+    }
+}
+
+/// `life_scan.wgsl`'s `ScanParams`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+struct ScanParams {
+    n: u32,
+    blocks: u32,
+    _pad: [u32; 2],
+}
+
+const WG: u32 = 64;
+const ROW: u32 = 65535;
+const SCAN_BLOCK: u32 = 1024;
+
+/// Whether a record draws its current state as it stands: nothing arriving, leaving or
+/// fading (`life_expand.wgsl`'s `settled`).
+fn settled(r: &GpuInstance) -> bool {
+    r.bits & BIT_LEAVING == 0
+        && (r.bits & BIT_SETTLED != 0
+            || (r.shape == r.prev_shape
+                && r.fill == r.prev_fill
+                && r.accent == r.prev_accent
+                && r.look & 0xFF == (r.look >> 8) & 0xFF))
+}
+
+/// `r` with its previous state set to its current one: it draws as it stands.
+fn settle(r: &GpuInstance) -> GpuInstance {
+    GpuInstance {
+        prev_shape: r.shape,
+        prev_fill: r.fill,
+        prev_accent: r.accent,
+        look: (r.look & !0xFF00) | (r.look & 0xFF) << 8,
+        bits: r.bits & !BIT_SETTLED,
+        ..*r
+    }
+}
+
+/// **The life bins** (§5.3): `offsets` holds `bricks + 1` words (brick `b`'s cells are
+/// `cells[offsets[b] .. offsets[b + 1]]`; then `bricks` words of the write pass's scratch);
+/// `cells` are `vec4<u32>`:
+/// - `w0` = cell within the brick (`x & 7 | (y & 7) << 3 | (z & 7) << 6`) | priority << 9 |
+///   slot (20 bits) << 12;
+/// - `w1` = the life bits (the texel's `r >> 2`: part in bits 0–2, glyph in 3–5) | `b` << 8
+///   ([`LifeFeed::record_plant_bytes`] writes it, and the emissive glyph bit, bit 5) |
+///   leaving << 24;
+/// - priority 1 for a plant cell, 2 for a leaving one (the compose takes it only in dry air
+///   with no vine, §5.3);
+/// - `w2` = the cell's index in [`LifeOut::cells`] and its keys;
+/// - `w3` = 0.
+///
+/// Within a brick the order is not fixed: the compose picks the lowest `(priority, slot)`.
+#[derive(Clone, Debug)]
+pub struct LifeBins {
+    pub offsets: wgpu::Buffer,
+    pub cells: wgpu::Buffer,
+    pub bricks: u32,
+}
+
+/// **What an expansion leaves on the GPU.** `cells` are [`crate::plants::pack_cell`]'s four
+/// words per cell: the voxel, the instance slot (19 bits), the leaving bit and the cell's
+/// sway weight, the moment it starts arriving or leaving (seconds on the feed's clock;
+/// [`crate::plants::SETTLED`] for neither) and the face word ([`crate::plants::pack_faces`],
+/// for leaving cells too: their colour is their key's row, not a texel). `keys` is each
+/// cell's `ModelKey` index (a leaving cell's from the previous state), `prev_keys` the key
+/// its colour fades from (its own when it does not fade), both parallel to `cells`; a
+/// previous key with [`FROM_BIT`] is instead the index of the cell's captured fade start in
+/// its slot's region of `rows` (a retarget mid-fade, `life_rows.wgsl`).
+/// `offsets[s]` is slot `s`'s first cell and `offsets[slots]` the total; from
+/// `offsets[slot_cap + 1]` on, each slot's captured region's first row plus one (0: none).
+/// `row_of` maps a key to its row of the colour table ([`LifeFeed::colour_rows`]; 0: none
+/// yet), which starts at row `row_base` of `rows` (the captured starts come first).
+#[derive(Clone, Debug)]
+pub struct LifeOut {
+    pub cells: wgpu::Buffer,
+    pub keys: wgpu::Buffer,
+    pub prev_keys: wgpu::Buffer,
+    pub offsets: wgpu::Buffer,
+    pub slots: u32,
+    pub slot_cap: u32,
+    pub bins: LifeBins,
+    pub row_of: wgpu::Buffer,
+    pub rows: wgpu::Buffer,
+    pub row_base: u32,
+}
+
+/// [`LifeOut`] read back (tests and diagnostics).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LifeRead {
+    pub cells: Vec<[u32; 4]>,
+    pub keys: Vec<u32>,
+    pub prev_keys: Vec<u32>,
+    /// Per slot its first cell, then the total.
+    pub offsets: Vec<u32>,
+    /// Per brick its first bin cell, then the total.
+    pub bin_offsets: Vec<u32>,
+    pub bin_cells: Vec<[u32; 4]>,
+}
+
+struct Pipelines {
+    scatter: wgpu::ComputePipeline,
+    dirty_or: wgpu::ComputePipeline,
+    count: wgpu::ComputePipeline,
+    write: wgpu::ComputePipeline,
+    scan_blocks: wgpu::ComputePipeline,
+    scan_sums: wgpu::ComputePipeline,
+    scan_add: wgpu::ComputePipeline,
+    resolve: wgpu::ComputePipeline,
+    capture: wgpu::ComputePipeline,
+}
+
+struct Groups {
+    scatter: wgpu::BindGroup,
+    count: wgpu::BindGroup,
+    write: wgpu::BindGroup,
+    scan_slots: [wgpu::BindGroup; 3],
+    scan_bins: [wgpu::BindGroup; 3],
+}
+
+/// One scan's parameters and block sums.
+struct Scan {
+    params: wgpu::Buffer,
+    sums: wgpu::Buffer,
+}
+
+/// **Plants on the GPU**: the instance table, the shape library and the expansion.
+pub struct LifeFeed {
+    dims: (u32, u32, u32),
+    wrap_z: bool,
+    brick_grid: (u32, u32, u32),
+    keys: KeyLayout,
+    bend: f32,
+    timing: LifeTiming,
+    shape_cells: Vec<u32>,
+    extents: Vec<Extent>,
+    lib: wgpu::Buffer,
+    shapes: u32,
+    /// Each slot's last record (not alive: empty).
+    records: Vec<GpuInstance>,
+    /// Slots whose record is changing (not settled), by `t0`: [`LifeFeed::expire`]'s list.
+    changing: HashMap<u32, f32>,
+    /// One past the highest slot ever written.
+    slots: u32,
+    /// Sum of the live slots' shape cells: no expansion writes more.
+    bound: u64,
+    pending: Vec<GpuInstance>,
+    dirty_bricks: Vec<u32>,
+    instances: wgpu::Buffer,
+    slot_cap: u32,
+    upload: wgpu::Buffer,
+    upload_cap: u32,
+    params: wgpu::Buffer,
+    offsets: wgpu::Buffer,
+    cells: wgpu::Buffer,
+    cell_keys: wgpu::Buffer,
+    prev_keys: wgpu::Buffer,
+    bin_cells: wgpu::Buffer,
+    cell_cap: u64,
+    bins: wgpu::Buffer,
+    brick_list: wgpu::Buffer,
+    brick_cap: u32,
+    scan_slots: Scan,
+    scan_bins: Scan,
+    pipelines: Pipelines,
+    groups: Option<Groups>,
+    dirty_group: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup)>,
+    colours: Colours,
+    /// Each slot's record as the GPU last had it, for slots written since the last
+    /// expansion: what a fade capture compares the new record with.
+    before: HashMap<u32, GpuInstance>,
+    /// Slots whose fade starts were captured: their region of the rows buffer (first row,
+    /// rows).
+    captures: HashMap<u32, (u32, u32)>,
+    /// The captured regions' allocator, in rows from the start of the rows buffer.
+    spans: Spans,
+    /// Each slot's captured region's first row plus one (0: none), to write into `offsets`.
+    from_dirty: Vec<(u32, u32)>,
+    /// The canopy, glow and emitter table (`life_planes.rs`).
+    planes: planes::Planes,
+    /// Something changed since the last expansion.
+    stale: bool,
+    /// What the plant pass draws (`life_draw.rs`), made on first use.
+    draw: Option<draw::DrawState>,
+}
+
+/// First-fit allocator of row spans (the captured fade starts).
+#[derive(Default)]
+struct Spans {
+    free: BTreeMap<u32, u32>,
+    top: u32,
+}
+
+impl Spans {
+    fn alloc(&mut self, n: u32) -> u32 {
+        if let Some((&at, &len)) = self.free.iter().find(|&(_, &len)| len >= n) {
+            self.free.remove(&at);
+            if len > n {
+                self.free.insert(at + n, len - n);
+            }
+            return at;
+        }
+        self.top += n;
+        self.top - n
+    }
+
+    fn release(&mut self, at: u32, n: u32) {
+        let (mut at, mut n) = (at, n);
+        if let Some((&a, &len)) = self.free.range(..at).next_back()
+            && a + len == at
+        {
+            self.free.remove(&a);
+            at = a;
+            n += len;
+        }
+        if let Some(len) = self.free.remove(&(at + n)) {
+            n += len;
+        }
+        if at + n == self.top {
+            self.top = at;
+        } else {
+            self.free.insert(at, n);
+        }
+    }
+}
+
+/// **The colour table** (§2.5): one row per `ModelKey` index the encoder has sent, kept on
+/// the CPU too so a change uploads only the span it touched. Row 0 is "none yet". The rows
+/// buffer holds `from_cap` rows of captured fade starts first, then `rows_cap` table rows.
+struct Colours {
+    row_of: Vec<u32>,
+    rows: Vec<VoxelStyle>,
+    row_of_buf: wgpu::Buffer,
+    rows_buf: wgpu::Buffer,
+    from_cap: u32,
+    rows_cap: u32,
+    /// Spans of `row_of` and `rows` changed since the last upload (`start..end`).
+    row_of_dirty: Option<(usize, usize)>,
+    rows_dirty: Option<(usize, usize)>,
+}
+
+fn widen(span: &mut Option<(usize, usize)>, at: usize) {
+    *span = Some(span.map_or((at, at + 1), |(a, b)| (a.min(at), b.max(at + 1))));
+}
+
+fn storage(gpu: &Gpu, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
+    super::upload::buffer(
+        gpu,
+        label,
+        size,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | extra,
+    )
+}
+
+fn uniform(gpu: &Gpu, label: &str, size: u64) -> wgpu::Buffer {
+    super::upload::buffer(gpu, label, size, wgpu::BufferUsages::UNIFORM)
+}
+
+/// A buffer created holding `bytes` (a multiple of 4).
+fn filled(gpu: &Gpu, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> Result<wgpu::Buffer> {
+    let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage,
+        mapped_at_creation: true,
+    });
+    buffer
+        .slice(..)
+        .get_mapped_range_mut()?
+        .copy_from_slice(bytes);
+    buffer.unmap();
+    Ok(buffer)
+}
+
+/// One recording's uploads: bytes laid end to end, each copied to its place in the encoder.
+#[derive(Default)]
+struct Staging {
+    bytes: Vec<u8>,
+    copies: Vec<(u64, wgpu::Buffer, u64, u64)>,
+}
+
+impl Staging {
+    fn put(&mut self, data: &[u8], to: &wgpu::Buffer) {
+        self.put_at(data, to, 0);
+    }
+
+    /// `data` to `to` at byte `dst` (both multiples of 4).
+    fn put_at(&mut self, data: &[u8], to: &wgpu::Buffer, dst: u64) {
+        if data.is_empty() {
+            return;
+        }
+        let at = self.bytes.len() as u64;
+        self.bytes.extend_from_slice(data);
+        self.copies.push((at, to.clone(), dst, data.len() as u64));
+    }
+
+    fn record(self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
+        if self.bytes.is_empty() {
+            return Ok(());
+        }
+        let src = filled(
+            gpu,
+            "life staging",
+            &self.bytes,
+            wgpu::BufferUsages::COPY_SRC,
+        )?;
+        for (at, to, dst, size) in self.copies {
+            encoder.copy_buffer_to_buffer(&src, at, &to, dst, size);
+        }
+        Ok(())
+    }
+}
+
+/// Workgroups for `n` invocations of `per`, as a grid of rows of at most [`ROW`].
+fn grid(n: u32, per: u32) -> (u32, u32) {
+    let groups = n.div_ceil(per).max(1);
+    (groups.min(ROW), groups.div_ceil(ROW))
+}
+
+impl LifeFeed {
+    /// A feed for a `dims = (width, height, depth)` world (a torus when `wrap_z`) drawing the
+    /// shapes of `lib`. No instance yet.
+    pub fn new(gpu: &Gpu, dims: (u32, u32, u32), wrap_z: bool, lib: &ShapeLib) -> Result<LifeFeed> {
+        let brick_grid = brick_dims(dims.0, dims.1, dims.2);
+        let bricks = brick_grid.0 * brick_grid.1 * brick_grid.2;
+        let mut words = lib.words();
+        if words.is_empty() {
+            words.push([0; 4]);
+        }
+        let lib_buffer = filled(
+            gpu,
+            "life shapes",
+            bytemuck::cast_slice(&words),
+            wgpu::BufferUsages::STORAGE,
+        )?;
+        let pipelines = Self::pipelines(gpu);
+        let scan = |label: &str, n: u32| Scan {
+            params: uniform(gpu, label, std::mem::size_of::<ScanParams>() as u64),
+            sums: storage(
+                gpu,
+                label,
+                (n.div_ceil(SCAN_BLOCK).max(1) * 4) as u64,
+                wgpu::BufferUsages::empty(),
+            ),
+        };
+        Ok(LifeFeed {
+            dims,
+            wrap_z,
+            brick_grid,
+            keys: lib.keys,
+            bend: 1.0,
+            timing: LifeTiming::default(),
+            shape_cells: lib.heads.iter().map(|h| h[1]).collect(),
+            extents: lib.extents.clone(),
+            lib: lib_buffer,
+            shapes: lib.heads.len() as u32,
+            records: Vec::new(),
+            changing: HashMap::new(),
+            slots: 0,
+            bound: 0,
+            pending: Vec::new(),
+            dirty_bricks: Vec::new(),
+            instances: storage(gpu, "life instances", 128, wgpu::BufferUsages::empty()),
+            slot_cap: 1,
+            upload: storage(gpu, "life upserts", 128, wgpu::BufferUsages::empty()),
+            upload_cap: 1,
+            params: uniform(gpu, "life params", std::mem::size_of::<Params>() as u64),
+            offsets: storage(gpu, "life slot offsets", 12, wgpu::BufferUsages::empty()),
+            cells: storage(gpu, "life cells", 16, wgpu::BufferUsages::VERTEX),
+            cell_keys: storage(gpu, "life cell keys", 4, wgpu::BufferUsages::VERTEX),
+            prev_keys: storage(gpu, "life cell prev keys", 4, wgpu::BufferUsages::VERTEX),
+            bin_cells: storage(gpu, "life bin cells", 16, wgpu::BufferUsages::empty()),
+            cell_cap: 1,
+            bins: storage(
+                gpu,
+                "life bins",
+                u64::from(2 * bricks + 1) * 4,
+                wgpu::BufferUsages::empty(),
+            ),
+            brick_list: storage(gpu, "life dirty bricks", 4, wgpu::BufferUsages::empty()),
+            brick_cap: 1,
+            scan_slots: scan("life slot scan", 1),
+            scan_bins: scan("life brick scan", bricks),
+            pipelines,
+            groups: None,
+            dirty_group: None,
+            colours: Colours {
+                row_of: Vec::new(),
+                rows: vec![VoxelStyle::default()],
+                row_of_buf: storage(gpu, "life row of key", 4, wgpu::BufferUsages::COPY_DST),
+                rows_buf: storage(gpu, "life colour rows", 64, wgpu::BufferUsages::COPY_DST),
+                from_cap: 0,
+                rows_cap: 1,
+                row_of_dirty: None,
+                rows_dirty: Some((0, 1)),
+            },
+            before: HashMap::new(),
+            captures: HashMap::new(),
+            spans: Spans::default(),
+            from_dirty: Vec::new(),
+            planes: planes::Planes::new(gpu, dims),
+            stale: true,
+            draw: None,
+        })
+    }
+
+    fn pipelines(gpu: &Gpu) -> Pipelines {
+        let expand = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("life expand"),
+            source: wgpu::ShaderSource::Wgsl(EXPAND_WGSL.into()),
+        });
+        let scan = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("life scan"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/life_scan.wgsl").into()),
+        });
+        let colour = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("life colour"),
+            source: wgpu::ShaderSource::Wgsl(COLOUR_WGSL.into()),
+        });
+        let make = |module: &wgpu::ShaderModule, entry: &str| {
+            crate::pipeline_cache::compute_pipeline(
+                &gpu.device,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: None,
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: gpu.disk_pipeline_cache(),
+                },
+            )
+        };
+        Pipelines {
+            scatter: make(&expand, "scatter"),
+            dirty_or: make(&expand, "dirty_or"),
+            count: make(&expand, "count"),
+            write: make(&expand, "write"),
+            scan_blocks: make(&scan, "scan_blocks"),
+            scan_sums: make(&scan, "scan_sums"),
+            scan_add: make(&scan, "scan_add"),
+            resolve: make(&colour, "resolve"),
+            capture: make(&expand, "capture"),
+        }
+    }
+
+    /// `PlantConfig::bend_exponent`: how a cell's share of its plant's sway grows with its
+    /// height. 1 until set.
+    pub fn set_bend_exponent(&mut self, bend: f32) {
+        if bend != self.bend {
+            self.bend = bend;
+            self.stale = true;
+        }
+    }
+
+    fn bricks(&self) -> u32 {
+        self.brick_grid.0 * self.brick_grid.1 * self.brick_grid.2
+    }
+
+    /// Cells the expansion can write at most: each live slot's current shape's cells, plus
+    /// its previous shape's while it changes shape (or leaves).
+    pub fn cell_bound(&self) -> u64 {
+        self.bound
+    }
+
+    /// How changes run on the frame clock.
+    pub fn set_timing(&mut self, timing: LifeTiming) {
+        if timing != self.timing {
+            self.timing = timing;
+            self.stale = true;
+        }
+    }
+
+    pub fn timing(&self) -> LifeTiming {
+        self.timing
+    }
+
+    /// Slot `slot`'s last record (empty when none).
+    pub fn record(&self, slot: u32) -> GpuInstance {
+        self.records.get(slot as usize).copied().unwrap_or_default()
+    }
+
+    /// Write or replace these records in their slots. A record without [`BIT_ALIVE`] draws
+    /// nothing. Lands at the next [`LifeFeed::record_expand`].
+    pub fn upsert(&mut self, records: &[GpuInstance]) {
+        for r in records {
+            self.set_slot(*r);
+            self.pending.push(*r);
+        }
+    }
+
+    /// Clear these slots at once: they draw nothing until written again.
+    pub fn remove(&mut self, slots: &[u32]) {
+        for &slot in slots {
+            let r = GpuInstance {
+                slot,
+                ..GpuInstance::default()
+            };
+            self.set_slot(r);
+            self.pending.push(r);
+        }
+    }
+
+    /// **A stand gone** (§2.5): each of these slots' cells leaves from `t0`, drawn as the
+    /// record's current state showed it; [`LifeFeed::expire`] frees the slot once they have.
+    /// A slot with nothing alive is left alone.
+    pub fn leave(&mut self, slots: &[u32], t0: f32) {
+        for &slot in slots {
+            let r = self.record(slot);
+            if !r.alive() {
+                continue;
+            }
+            let gone = GpuInstance {
+                bits: (r.bits | BIT_LEAVING) & !BIT_SETTLED,
+                t0,
+                ..settle(&r)
+            };
+            self.upsert(&[gone]);
+        }
+    }
+
+    /// **Expiry** at frame-clock `now`: every changing record whose change has landed
+    /// ([`LifeTiming::window`] after its `t0`) is settled (previous state := current, so its
+    /// leaving cells go and its arriving ones stand), and every leaving one is removed. The
+    /// removed slots, ascending: the caller may reuse them.
+    pub fn expire(&mut self, now: f32) -> Vec<u32> {
+        let window = self.timing.window();
+        let mut due: Vec<u32> = self
+            .changing
+            .iter()
+            .filter(|&(_, &t0)| now >= t0 + window)
+            .map(|(&slot, _)| slot)
+            .collect();
+        due.sort_unstable();
+        let mut freed = Vec::new();
+        for slot in due {
+            let r = self.record(slot);
+            if r.bits & BIT_LEAVING != 0 {
+                self.remove(&[slot]);
+                freed.push(slot);
+            } else {
+                self.upsert(&[settle(&r)]);
+            }
+        }
+        freed
+    }
+
+    /// Slots changing (not settled), leaving ones included.
+    pub fn changing(&self) -> usize {
+        self.changing.len()
+    }
+
+    /// **Colour rows** (§2.5, §5.2): each `(ModelKey index, row)`, filled the first time an
+    /// instance needs the key and replaced when sent again. A key with no row draws row 0
+    /// (black) until it has one.
+    pub fn colour_rows(&mut self, rows: &[(u32, VoxelStyle)]) {
+        let c = &mut self.colours;
+        for &(key, row) in rows {
+            let k = key as usize;
+            if c.row_of.len() <= k {
+                c.row_of.resize(k + 1, 0);
+                widen(&mut c.row_of_dirty, k);
+            }
+            let r = match c.row_of[k] {
+                0 => {
+                    c.rows.push(row);
+                    c.row_of[k] = (c.rows.len() - 1) as u32;
+                    widen(&mut c.row_of_dirty, k);
+                    c.rows.len() - 1
+                }
+                r => {
+                    c.rows[r as usize] = row;
+                    r as usize
+                }
+            };
+            widen(&mut c.rows_dirty, r);
+        }
+        self.planes.bytes_stale = true;
+    }
+
+    /// The row key `key` draws (row 0 when it has none).
+    pub fn row_of(&self, key: u32) -> VoxelStyle {
+        let c = &self.colours;
+        let r = c.row_of.get(key as usize).copied().unwrap_or(0);
+        c.rows[r as usize]
+    }
+
+    /// Cells a record draws at most.
+    fn cells_of(&self, r: &GpuInstance) -> u64 {
+        if !r.alive() {
+            return 0;
+        }
+        let n = |shape: u32| u64::from(self.shape_cells.get(shape as usize).copied().unwrap_or(0));
+        if r.bits & BIT_LEAVING != 0 {
+            n(r.prev_shape)
+        } else if settled(r) || r.shape == r.prev_shape {
+            n(r.shape)
+        } else {
+            n(r.shape) + n(r.prev_shape)
+        }
+    }
+
+    fn set_slot(&mut self, r: GpuInstance) {
+        let i = r.slot as usize;
+        if self.records.len() <= i {
+            self.records.resize(i + 1, GpuInstance::default());
+        }
+        let old = self.records[i];
+        self.before.entry(r.slot).or_insert(old);
+        self.planes.record_moved(&old, &r);
+        self.bound -= self.cells_of(&old);
+        self.mark_boxes(&old);
+        self.bound += self.cells_of(&r);
+        self.mark_boxes(&r);
+        if r.alive() && !settled(&r) {
+            self.changing.insert(r.slot, r.t0);
+        } else {
+            self.changing.remove(&r.slot);
+        }
+        self.records[i] = r;
+        self.slots = self.slots.max(r.slot + 1);
+        self.stale = true;
+    }
+
+    /// The bricks of both a record's states' boxes, into the dirty list.
+    fn mark_boxes(&mut self, r: &GpuInstance) {
+        if !r.alive() {
+            return;
+        }
+        if r.bits & BIT_LEAVING == 0 {
+            self.box_bricks(r.shape, r.anchor);
+        }
+        if r.prev_shape != r.shape || r.bits & BIT_LEAVING != 0 {
+            self.box_bricks(r.prev_shape, r.anchor);
+        }
+    }
+
+    /// The bricks of a shape's box about `anchor`, into the dirty list.
+    fn box_bricks(&mut self, shape: u32, anchor: u32) {
+        let Some(&e) = self.extents.get(shape as usize) else {
+            return;
+        };
+        let (w, h, d) = self.dims;
+        let (ax, ay, az) = (
+            i64::from(anchor & 4095),
+            i64::from((anchor >> 12) & 1023),
+            i64::from(anchor >> 22),
+        );
+        let r = i64::from(e.reach);
+        let ys = (ay + i64::from(e.y0)).max(0)..=(ay + i64::from(e.y1)).min(i64::from(h) - 1);
+        if ys.is_empty() {
+            return;
+        }
+        let mut bxs: Vec<u32> = (ax - r..=ax + r)
+            .map(|x| x.rem_euclid(i64::from(w)) as u32 / BRICK)
+            .collect();
+        bxs.sort_unstable();
+        bxs.dedup();
+        let mut bzs: Vec<u32> = (az - r..=az + r)
+            .filter_map(|z| {
+                if (0..i64::from(d)).contains(&z) {
+                    Some(z as u32)
+                } else if self.wrap_z {
+                    Some(z.rem_euclid(i64::from(d)) as u32)
+                } else {
+                    None
+                }
+            })
+            .map(|z| z / BRICK)
+            .collect();
+        bzs.sort_unstable();
+        bzs.dedup();
+        let (by0, by1) = (*ys.start() as u32 / BRICK, *ys.end() as u32 / BRICK);
+        let (bw, bh, _) = self.brick_grid;
+        for &bz in &bzs {
+            for by in by0..=by1 {
+                for &bx in &bxs {
+                    self.dirty_bricks.push(bx + bw * (by + bh * bz));
+                }
+            }
+        }
+    }
+
+    /// Grow the buffers to what the pending changes need; rebuilds the bind groups when any
+    /// moved.
+    fn ensure(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        let mut moved = self.groups.is_none();
+        if self.slots > self.slot_cap {
+            let cap = self.slots.max(self.slot_cap * 3 / 2).max(1024);
+            let instances = storage(
+                gpu,
+                "life instances",
+                u64::from(cap) * 128,
+                wgpu::BufferUsages::empty(),
+            );
+            encoder.copy_buffer_to_buffer(&self.instances, 0, &instances, 0, self.instances.size());
+            self.instances = instances;
+            // Then each slot's captured region (`LifeOut`), written again below.
+            self.offsets = storage(
+                gpu,
+                "life slot offsets",
+                u64::from(2 * cap + 1) * 4,
+                wgpu::BufferUsages::empty(),
+            );
+            self.from_dirty
+                .extend(self.captures.iter().map(|(&slot, &(at, _))| (slot, at + 1)));
+            self.scan_slots.sums = storage(
+                gpu,
+                "life slot scan",
+                u64::from(cap.div_ceil(SCAN_BLOCK).max(1)) * 4,
+                wgpu::BufferUsages::empty(),
+            );
+            self.slot_cap = cap;
+            moved = true;
+        }
+        if self.bound > self.cell_cap {
+            let cap = (self.bound + self.bound / 4).max(4096);
+            self.cells = storage(gpu, "life cells", cap * 16, wgpu::BufferUsages::VERTEX);
+            self.cell_keys = storage(gpu, "life cell keys", cap * 4, wgpu::BufferUsages::VERTEX);
+            self.prev_keys = storage(gpu, "life cell prev keys", cap * 4, wgpu::BufferUsages::VERTEX);
+            self.bin_cells = storage(gpu, "life bin cells", cap * 16, wgpu::BufferUsages::empty());
+            self.cell_cap = cap;
+            moved = true;
+        }
+        let ups = self.pending.len() as u32;
+        if ups > self.upload_cap {
+            let cap = ups.max(self.upload_cap * 3 / 2).max(1024);
+            self.upload = storage(
+                gpu,
+                "life upserts",
+                u64::from(cap) * 128,
+                wgpu::BufferUsages::empty(),
+            );
+            self.upload_cap = cap;
+            moved = true;
+        }
+        let listed = self.dirty_bricks.len() as u32;
+        if listed > self.brick_cap {
+            let cap = listed.max(self.brick_cap * 3 / 2).max(1024);
+            self.brick_list = storage(
+                gpu,
+                "life dirty bricks",
+                u64::from(cap) * 4,
+                wgpu::BufferUsages::empty(),
+            );
+            self.brick_cap = cap;
+            self.dirty_group = None;
+        }
+        let need_from = self.spans.top;
+        let c = &mut self.colours;
+        if c.row_of.len() as u64 * 4 > c.row_of_buf.size() {
+            let cap = (c.row_of.len() as u64 * 3 / 2).max(1024);
+            c.row_of_buf = storage(gpu, "life row of key", cap * 4, wgpu::BufferUsages::COPY_DST);
+            c.row_of_dirty = Some((0, c.row_of.len()));
+        }
+        let need_rows = c.rows.len() as u32;
+        let rows_moved = need_from > c.from_cap || need_rows > c.rows_cap;
+        if rows_moved {
+            // The captured starts keep their rows; the table moves up and is written again.
+            let from_cap = if need_from > c.from_cap {
+                (need_from * 3 / 2).max(1024)
+            } else {
+                c.from_cap
+            };
+            let rows_cap = if need_rows > c.rows_cap {
+                (need_rows * 3 / 2).max(256)
+            } else {
+                c.rows_cap
+            };
+            let rows = storage(
+                gpu,
+                "life colour rows",
+                u64::from(from_cap + rows_cap) * 64,
+                wgpu::BufferUsages::COPY_DST,
+            );
+            if c.from_cap > 0 {
+                encoder.copy_buffer_to_buffer(&c.rows_buf, 0, &rows, 0, u64::from(c.from_cap) * 64);
+            }
+            c.rows_buf = rows;
+            c.from_cap = from_cap;
+            c.rows_cap = rows_cap;
+            c.rows_dirty = Some((0, c.rows.len()));
+        }
+        // The write pass reads the captured sizes from the rows (`walk`).
+        if moved || rows_moved {
+            self.groups = Some(self.make_groups(gpu));
+        }
+    }
+
+    /// The colour table's changed spans into its buffers.
+    fn flush_colours(&mut self, staging: &mut Staging) {
+        let c = &mut self.colours;
+        if let Some((a, b)) = c.row_of_dirty.take() {
+            staging.put_at(
+                bytemuck::cast_slice(&c.row_of[a..b]),
+                &c.row_of_buf,
+                a as u64 * 4,
+            );
+        }
+        if let Some((a, b)) = c.rows_dirty.take() {
+            staging.put_at(
+                bytemuck::cast_slice(&c.rows[a..b]),
+                &c.rows_buf,
+                (u64::from(c.from_cap) + a as u64) * 64,
+            );
+        }
+        for (slot, v) in self.from_dirty.drain(..) {
+            staging.put_at(
+                bytemuck::bytes_of(&v),
+                &self.offsets,
+                u64::from(self.slot_cap + 1 + slot) * 4,
+            );
+        }
+    }
+
+    fn make_groups(&self, gpu: &Gpu) -> Groups {
+        let group =
+            |pipeline: &wgpu::ComputePipeline, label: &str, entries: &[(u32, &wgpu::Buffer)]| {
+                let entries: Vec<_> = entries
+                    .iter()
+                    .map(|&(binding, b)| wgpu::BindGroupEntry {
+                        binding,
+                        resource: b.as_entire_binding(),
+                    })
+                    .collect();
+                gpu.bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                })
+            };
+        let p = &self.pipelines;
+        // Count and write walk the same cells (`walk`), so they bind the same buffers.
+        let expand = [
+            (0, &self.params),
+            (1, &self.instances),
+            (3, &self.lib),
+            (4, &self.offsets),
+            (5, &self.cells),
+            (6, &self.cell_keys),
+            (7, &self.bins),
+            (8, &self.bin_cells),
+            (11, &self.prev_keys),
+            (19, &self.colours.rows_buf),
+        ];
+        let scan = |s: &Scan, data: &wgpu::Buffer, label: &str| {
+            [
+                group(
+                    &p.scan_blocks,
+                    label,
+                    &[(0, &s.params), (1, data), (2, &s.sums)],
+                ),
+                group(
+                    &p.scan_sums,
+                    label,
+                    &[(0, &s.params), (1, data), (2, &s.sums)],
+                ),
+                group(
+                    &p.scan_add,
+                    label,
+                    &[(0, &s.params), (1, data), (2, &s.sums)],
+                ),
+            ]
+        };
+        Groups {
+            scatter: group(
+                &p.scatter,
+                "life scatter",
+                &[(0, &self.params), (1, &self.instances), (2, &self.upload)],
+            ),
+            count: group(&p.count, "life count", &expand),
+            write: group(&p.write, "life write", &expand),
+            scan_slots: scan(&self.scan_slots, &self.offsets, "life slot scan"),
+            scan_bins: scan(&self.scan_bins, &self.bins, "life brick scan"),
+        }
+    }
+
+    /// **The expansion**, into `encoder`: this frame's changed records into their slots, the
+    /// bricks of every changed instance's old and new box into `dirty` (RF-WORLD's dirty
+    /// bits, one per brick in u32 words; `None`: not marked), and, when anything changed,
+    /// every live instance re-expanded into [`LifeOut`]. Once per submit (the module note).
+    pub fn record_expand(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        dirty: Option<&wgpu::Buffer>,
+    ) -> Result<LifeOut> {
+        let colours = self.colours.row_of_dirty.is_some() || self.colours.rows_dirty.is_some();
+        if !self.stale
+            && !colours
+            && self.pending.is_empty()
+            && (self.dirty_bricks.is_empty() || dirty.is_none())
+        {
+            self.dirty_bricks.clear();
+            return Ok(self.out());
+        }
+        let captures = self.plan_captures();
+        self.ensure(gpu, encoder);
+        let mut staging = Staging::default();
+        self.flush_colours(&mut staging);
+        let ups = self.flush_pending(&mut staging);
+        let listed = self.flush_bricks(gpu, dirty, &mut staging);
+        let params = Params {
+            width: self.dims.0,
+            height: self.dims.1,
+            depth: self.dims.2,
+            wrap_z: u32::from(self.wrap_z),
+            bw: self.brick_grid.0,
+            bh: self.brick_grid.1,
+            bricks: self.bricks(),
+            slots: self.slots,
+            materials: self.keys.materials.max(1),
+            bands: self.keys.bands.max(1),
+            wilt_levels: self.keys.wilt_levels.max(1),
+            warm: u32::from(self.keys.warm),
+            lip_material: u32::from(self.keys.lip_material),
+            bend: self.bend,
+            upserts: ups,
+            listed,
+            shapes: self.shapes,
+            window: (self.timing.fade_s - self.timing.grow_s.max(0.0)).max(0.0),
+            jitter: self.timing.jitter,
+            colour_fade: self.timing.colour_fade_s,
+            slot_cap: self.slot_cap,
+            row_base: self.colours.from_cap,
+            rows_len: self.colours.rows.len() as u32,
+            keys_len: self.colours.row_of.len() as u32,
+            captures: captures.len() as u32,
+            grow: self.timing.grow_s.max(0.0),
+            _pad: 0,
+        };
+        staging.put(bytemuck::bytes_of(&params), &self.params);
+        let bricks = self.bricks();
+        let scan_params = |n: u32| ScanParams {
+            n,
+            blocks: n.div_ceil(SCAN_BLOCK),
+            _pad: [0; 2],
+        };
+        staging.put(
+            bytemuck::bytes_of(&scan_params(self.slots)),
+            &self.scan_slots.params,
+        );
+        staging.put(
+            bytemuck::bytes_of(&scan_params(bricks)),
+            &self.scan_bins.params,
+        );
+        staging.record(gpu, encoder)?;
+        if !captures.is_empty() {
+            let job_words: Vec<[u32; 4]> = captures.iter().map(|c| c.0).collect();
+            let jobs = filled(
+                gpu,
+                "life fade captures",
+                bytemuck::cast_slice(&job_words),
+                wgpu::BufferUsages::STORAGE,
+            )?;
+            let nexts: Vec<GpuInstance> = captures.iter().map(|c| c.1).collect();
+            let nexts = filled(
+                gpu,
+                "life capture records",
+                bytemuck::cast_slice(&nexts),
+                wgpu::BufferUsages::STORAGE,
+            )?;
+            let group = bind(
+                gpu,
+                &self.pipelines.capture,
+                "life capture",
+                &[
+                    (0, &self.params),
+                    (1, &self.instances),
+                    (2, &nexts),
+                    (3, &self.lib),
+                    (14, &jobs),
+                    (18, &self.colours.row_of_buf),
+                    (19, &self.colours.rows_buf),
+                ],
+            );
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life capture"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipelines.capture);
+            pass.set_bind_group(0, &group, &[]);
+            let (x, y) = grid(captures.len() as u32, 1);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        let groups = self.groups.as_ref().expect("ensure made the groups");
+        let p = &self.pipelines;
+        if ups > 0 {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life scatter"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&p.scatter);
+            pass.set_bind_group(0, &groups.scatter, &[]);
+            let (x, y) = grid(ups, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        if listed > 0
+            && let Some((_, _, group)) = &self.dirty_group
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life dirty"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&p.dirty_or);
+            pass.set_bind_group(0, group, &[]);
+            let (x, y) = grid(listed, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        if self.stale {
+            self.stale = false;
+            self.planes.bytes_stale = true;
+            encoder.clear_buffer(&self.bins, 0, None);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life expand"),
+                timestamp_writes: None,
+            });
+            let (x, y) = grid(self.slots, WG);
+            if self.slots > 0 {
+                pass.set_pipeline(&p.count);
+                pass.set_bind_group(0, &groups.count, &[]);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+            for (n, g) in [
+                (self.slots, &groups.scan_slots),
+                (bricks, &groups.scan_bins),
+            ] {
+                let blocks = n.div_ceil(SCAN_BLOCK);
+                if blocks > 0 {
+                    pass.set_pipeline(&p.scan_blocks);
+                    pass.set_bind_group(0, &g[0], &[]);
+                    pass.dispatch_workgroups(blocks, 1, 1);
+                }
+                pass.set_pipeline(&p.scan_sums);
+                pass.set_bind_group(0, &g[1], &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+                if blocks > 0 {
+                    pass.set_pipeline(&p.scan_add);
+                    pass.set_bind_group(0, &g[2], &[]);
+                    pass.dispatch_workgroups(blocks, 1, 1);
+                }
+            }
+            if self.slots > 0 {
+                pass.set_pipeline(&p.write);
+                pass.set_bind_group(0, &groups.write, &[]);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+        }
+        Ok(self.out())
+    }
+
+    /// **Fade captures** ("Nothing pops", §2.5): each slot written since the last expansion
+    /// whose new record starts a change while the change its old record ran is still under
+    /// way (its colour fade or its cells' arrivals and departures: a retarget, of any kind)
+    /// gets a region of captured starts: one row per cell of the old record's current shape,
+    /// which the new record's previous shape must be (its colour, and its size in `emit.w`),
+    /// then the new current shape's cells' sizes, 16 to a row. `capture` fills it with what
+    /// each cell shows at the new `t0`, and the new change runs from there. A record that
+    /// settles, goes or starts afresh drops its region; one resent within the same change
+    /// keeps it. Returns the capture jobs: (slot, the old region's first row plus one or 0,
+    /// the new region's first row, the new `t0` as bits), each with its new record.
+    fn plan_captures(&mut self) -> Vec<([u32; 4], GpuInstance)> {
+        let mut befores: Vec<(u32, GpuInstance)> = self.before.drain().collect();
+        befores.sort_unstable_by_key(|b| b.0);
+        let fade = self.timing.window();
+        let mut jobs = Vec::new();
+        let mut frees = Vec::new();
+        for (slot, old) in befores {
+            let new = self.record(slot);
+            let had = self.captures.get(&slot).copied();
+            let live = new.alive() && !settled(&new);
+            let same_change = old.alive() && new.t0 == old.t0 && same_previous(&new, &old);
+            if live && same_change && had.is_some() {
+                continue;
+            }
+            let running = old.alive()
+                && old.bits & BIT_LEAVING == 0
+                && !settled(&old)
+                && fade > 0.0
+                && new.t0 < old.t0 + fade;
+            let shape_cells = |id: u32| self.shape_cells.get(id as usize).copied().unwrap_or(0);
+            let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16);
+            let want = live && running && !same_change && new.prev_shape == old.shape && shape_cells(old.shape) > 0;
+            if let Some(h) = had {
+                frees.push(h);
+                self.captures.remove(&slot);
+            }
+            if want {
+                let at = self.spans.alloc(cells);
+                self.captures.insert(slot, (at, cells));
+                self.from_dirty.push((slot, at + 1));
+                jobs.push(([slot, had.map_or(0, |h| h.0 + 1), at, new.t0.to_bits()], new));
+            } else if had.is_some() {
+                self.from_dirty.push((slot, 0));
+            }
+        }
+        // Freed only now, so no region read this time is written this time.
+        for (at, n) in frees {
+            self.spans.release(at, n);
+        }
+        jobs
+    }
+
+    /// Slots with captured fade starts.
+    pub fn captured(&self) -> usize {
+        self.captures.len()
+    }
+
+    /// The pending records, last write per slot winning, into the upload buffer; how many.
+    fn flush_pending(&mut self, staging: &mut Staging) -> u32 {
+        if self.pending.is_empty() {
+            return 0;
+        }
+        let mut last: HashMap<u32, usize> = HashMap::with_capacity(self.pending.len());
+        for (i, r) in self.pending.iter().enumerate() {
+            last.insert(r.slot, i);
+        }
+        let mut keep: Vec<usize> = last.into_values().collect();
+        keep.sort_unstable();
+        let records: Vec<GpuInstance> = keep.into_iter().map(|i| self.pending[i]).collect();
+        self.pending.clear();
+        staging.put(bytemuck::cast_slice(&records), &self.upload);
+        records.len() as u32
+    }
+
+    /// The dirty brick list, deduplicated, into its buffer; how many (0 with no `dirty`).
+    fn flush_bricks(
+        &mut self,
+        gpu: &Gpu,
+        dirty: Option<&wgpu::Buffer>,
+        staging: &mut Staging,
+    ) -> u32 {
+        let mut list = std::mem::take(&mut self.dirty_bricks);
+        let Some(dirty) = dirty else {
+            return 0;
+        };
+        if list.is_empty() {
+            return 0;
+        }
+        list.sort_unstable();
+        list.dedup();
+        let fresh =
+            !matches!(&self.dirty_group, Some((d, l, _)) if d == dirty && l == &self.brick_list);
+        if fresh {
+            let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("life dirty"),
+                layout: &self.pipelines.dirty_or.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: self.brick_list.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: dirty.as_entire_binding(),
+                    },
+                ],
+            });
+            self.dirty_group = Some((dirty.clone(), self.brick_list.clone(), group));
+        }
+        staging.put(bytemuck::cast_slice(&list), &self.brick_list);
+        list.len() as u32
+    }
+
+    /// The buffers of the last expansion.
+    pub fn out(&self) -> LifeOut {
+        LifeOut {
+            cells: self.cells.clone(),
+            keys: self.cell_keys.clone(),
+            prev_keys: self.prev_keys.clone(),
+            offsets: self.offsets.clone(),
+            slots: self.slots,
+            slot_cap: self.slot_cap,
+            bins: LifeBins {
+                offsets: self.bins.clone(),
+                cells: self.bin_cells.clone(),
+                bricks: self.bricks(),
+            },
+            row_of: self.colours.row_of_buf.clone(),
+            rows: self.colours.rows_buf.clone(),
+            row_base: self.colours.from_cap,
+        }
+    }
+
+    /// The last expansion read back (tests and diagnostics; waits for the device).
+    pub fn read(&self, gpu: &Gpu) -> Result<LifeRead> {
+        let offsets = read_words(gpu, &self.offsets, u64::from(self.slots + 1) * 4)?;
+        let total = u64::from(*offsets.last().unwrap_or(&0));
+        let bricks = self.bricks();
+        let bin_offsets = read_words(gpu, &self.bins, u64::from(bricks + 1) * 4)?;
+        let bin_total = u64::from(*bin_offsets.last().unwrap_or(&0));
+        let quads = |w: Vec<u32>| {
+            w.chunks_exact(4)
+                .map(|c| [c[0], c[1], c[2], c[3]])
+                .collect::<Vec<_>>()
+        };
+        Ok(LifeRead {
+            cells: quads(read_words(gpu, &self.cells, total.min(self.cell_cap) * 16)?),
+            keys: read_words(gpu, &self.cell_keys, total.min(self.cell_cap) * 4)?,
+            prev_keys: read_words(gpu, &self.prev_keys, total.min(self.cell_cap) * 4)?,
+            offsets,
+            bin_offsets,
+            bin_cells: quads(read_words(
+                gpu,
+                &self.bin_cells,
+                bin_total.min(self.cell_cap) * 16,
+            )?),
+        })
+    }
+}
+
+impl LifeFeed {
+    /// **Every cell's colour row at frame-clock `now`** (`life_colour.wgsl`'s `resolve`):
+    /// what the plant pass draws, a fade blended. Tests and diagnostics; records and submits
+    /// its own work after the last expansion and waits for the device.
+    pub fn resolve_colours(&self, gpu: &Gpu, now: f32) -> Result<Vec<VoxelStyle>> {
+        let offsets = read_words(gpu, &self.offsets, u64::from(self.slots + 1) * 4)?;
+        let n = (*offsets.last().unwrap_or(&0)).min(self.cell_cap as u32);
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let c = &self.colours;
+        let params = ColourParams {
+            now,
+            fade: self.timing.colour_fade_s,
+            cells: n,
+            rows: c.rows.len() as u32,
+            keys: c.row_of.len() as u32,
+            base: c.from_cap,
+            slot_cap: self.slot_cap,
+            slots: self.slots,
+            ..ColourParams::default()
+        };
+        let params = filled(
+            gpu,
+            "life colour params",
+            bytemuck::bytes_of(&params),
+            wgpu::BufferUsages::UNIFORM,
+        )?;
+        let out = storage(gpu, "life resolved rows", u64::from(n) * 64, wgpu::BufferUsages::empty());
+        let entries = [
+            (0, &params),
+            (1, &self.cells),
+            (2, &self.cell_keys),
+            (3, &self.prev_keys),
+            (4, &self.instances),
+            (5, &c.row_of_buf),
+            (6, &c.rows_buf),
+            (7, &out),
+            (8, &self.offsets),
+        ];
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|&(binding, b)| wgpu::BindGroupEntry {
+                binding,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("life resolve"),
+            layout: &self.pipelines.resolve.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut encoder = gpu.encoder("life resolve");
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("life resolve"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipelines.resolve);
+            pass.set_bind_group(0, &group, &[]);
+            let (x, y) = grid(n, WG);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let words = read_words(gpu, &out, u64::from(n) * 64)?;
+        Ok(bytemuck::cast_slice::<u32, VoxelStyle>(&words).to_vec())
+    }
+}
+
+/// Whether two records have the same previous state (what a change starts from).
+fn same_previous(a: &GpuInstance, b: &GpuInstance) -> bool {
+    a.prev_shape == b.prev_shape
+        && a.prev_fill == b.prev_fill
+        && a.prev_accent == b.prev_accent
+        && (a.look >> 8) & 0xFF == (b.look >> 8) & 0xFF
+}
+
+/// A bind group of `pipeline`'s group 0 over these `(binding, buffer)` pairs.
+pub(super) fn bind(
+    gpu: &Gpu,
+    pipeline: &wgpu::ComputePipeline,
+    label: &str,
+    entries: &[(u32, &wgpu::Buffer)],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|&(binding, b)| wgpu::BindGroupEntry {
+            binding,
+            resource: b.as_entire_binding(),
+        })
+        .collect();
+    gpu.bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    })
+}
+
+/// `size` bytes of `buffer` read back (waits for the device).
+pub fn read_words(gpu: &Gpu, buffer: &wgpu::Buffer, size: u64) -> Result<Vec<u32>> {
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let read = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("life readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.encoder("life readback");
+    encoder.copy_buffer_to_buffer(buffer, 0, &read, 0, size);
+    let submission = gpu.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    gpu.wait(Some(submission), std::time::Duration::from_secs(10))?;
+    rx.recv_timeout(std::time::Duration::from_secs(10))??;
+    let words = bytemuck::cast_slice::<u8, u32>(&read.slice(..).get_mapped_range()?).to_vec();
+    read.unmap();
+    Ok(words)
+}
+
+#[path = "life_planes.rs"]
+mod planes;
+#[path = "life_draw.rs"]
+mod draw;
+pub use draw::{LifeDraw, LifeWind};
+pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
+
+#[cfg(test)]
+#[path = "life_feed_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "life_cycle_tests.rs"]
+mod cycle_tests;

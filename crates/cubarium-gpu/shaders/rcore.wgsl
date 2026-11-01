@@ -646,8 +646,9 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
 
 fn drawnCell(p: i32) -> bool { return isBlockPart(p) || p == SPROUT; }
 
-// A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag).
-fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && v.g == 0u && plantBlockPart(partOf(v)); }
+// A dry plant cell the plant pass draws (`plantHidden`'s rule, by the look's flag); under
+// FEED_LIFE every plant cell, wet or dry: the plant pass draws them all, under the water.
+fn rcPassed(v: vec4<u32>) -> bool { return PLANTS_PASSED && (v.g == 0u || FEED_LIFE) && plantBlockPart(partOf(v)); }
 
 // Whether the glyph draws this texel: `rcGlyphFace`'s hole tests alone, for the walk.
 fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
@@ -663,12 +664,12 @@ fn rcGlyphOpaque(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace) -> bool {
     } else if (n.y < 0) {
         q = glyphTexel(part, glyphOf(v), f.du, S - 1);
     } else {
-        q = cordGlyphTexel(v, f.du, f.dv);
+        q = ownGlyphTexel(v, f.du, f.dv);
     }
     if (i32(q >> 2u) == 63) { return false; }
-    let pigment = textureLoad(styleTex, vec2(i32(q & 3u), i32(v.a)), 0);
+    let pigment = stylePigment(i32(q & 3u), v);
     if (i32(q >> 2u) == TONE_EMIT || emitsWhole(pigment.a)) {
-        var e = styleEmit(i32(v.a));
+        var e = styleEmitOf(v);
         var on = 1.0;
         cellEmit(wrapX(c.x), c.y, wrapZ(c.z), &e, &on);
         if (any(e > vec3(0.0)) && on >= 1.0) { return true; }
@@ -700,17 +701,17 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
     } else if (n.y < 0) {
         q = glyphTexel(part, glyphOf(v), f.du, S - 1);
     } else {
-        q = cordGlyphTexel(v, f.du, f.dv);
+        q = ownGlyphTexel(v, f.du, f.dv);
     }
     let tone = i32(q >> 2u);
     if (tone == 63) { return false; }
-    let pigment = textureLoad(styleTex, vec2(i32(q & 3u), i32(v.a)), 0);
+    let pigment = stylePigment(i32(q & 3u), v);
     var base = pigment.rgb;
     let hz = rcHaze(rcHazeZ(f, n));
     var eAdd = vec3(0.0);
     var keep = 1.0;
     if (tone == TONE_EMIT || emitsWhole(pigment.a)) {
-        var e = styleEmit(i32(v.a));
+        var e = styleEmitOf(v);
         var on = 1.0;
         cellEmit(xw, c.y, zw, &e, &on);
         if (any(e > vec3(0.0))) {
@@ -754,7 +755,7 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
             if (tone == 1) {
                 base *= u.shadeB.x;
             } else if (tone == 4 || tone == 5) {
-                base = mix(base, styleAt(i32(v.a), 0), u.plantB.x);
+                base = mix(base, stylePigment(0, v).rgb, u.plantB.x);
                 if (tone == 5) { base *= mix(1.0, u.plantA.w, rcCrownEdge(c, f)); }
             } else if (tone >= 16 && tone <= 31) {
                 base *= 0.5 + f32(tone & 15) / 16.0;

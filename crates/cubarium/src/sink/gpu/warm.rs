@@ -464,7 +464,7 @@ pub(crate) enum CoreWarm {
 /// What one build is for: the world layout (shared by entries on a device), the effects,
 /// whether plants are drawn as models (the life passes' plant pipelines, WARM-LIFE), and
 /// whether the world wraps in z too (a torus, WRAP-RENDER: `WRAP_Z` set).
-type CoreKey = (wgpu::BindGroupLayout, [bool; 12], bool, bool);
+type CoreKey = (wgpu::BindGroupLayout, [bool; cubarium_gpu::wgpu_backend::shader::SPEC_IDS], bool, bool);
 
 struct CoreStore {
     ready: Vec<CorePipelines>,
@@ -688,7 +688,7 @@ use cubarium_gpu::wgpu_backend::render_core::LivePipelines;
 
 /// What one LIVE build is for: device, world layout, effect switches, wrap
 /// ([`LivePipelines::key`]).
-type LiveKey = (u64, wgpu::BindGroupLayout, [bool; 12], bool);
+type LiveKey = (u64, wgpu::BindGroupLayout, [bool; cubarium_gpu::wgpu_backend::shader::SPEC_IDS], bool);
 
 struct LiveStore {
     ready: Vec<LivePipelines>,

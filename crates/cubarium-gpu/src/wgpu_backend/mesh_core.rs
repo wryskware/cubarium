@@ -1188,7 +1188,7 @@ pub struct MeshPipelines {
     constants: Vec<(String, f64)>,
     /// The effect switches these were built with (FAR-512: the hardware plant shade's).
     #[cfg_attr(not(feature = "rtx"), allow(dead_code))]
-    pub(crate) spec: [bool; 12],
+    pub(crate) spec: [bool; super::shader::SPEC_IDS],
     /// WRAP-RENDER: built for a torus (`WRAP_Z` set in every pass; [`Self::wrap_z`]).
     wrap_z: bool,
     /// The shade passes' group 1: the render core's camera layout.
@@ -1240,7 +1240,7 @@ impl MeshPipelines {
     /// With `warm`, the passes [`Self::WARM_SAMPLES`] draws with are compiled now (the two
     /// shade passes side by side, each on a thread of its own as the core's are); otherwise
     /// they compile on first use.
-    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; 12], wrap_z: bool, warm: bool) -> Result<Self> {
+    pub fn build(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, cam_layout: &wgpu::BindGroupLayout, spec: [bool; super::shader::SPEC_IDS], wrap_z: bool, warm: bool) -> Result<Self> {
         use wgpu::ShaderStages as St;
         use wgpu::TextureFormat as F;
         let cs = St::COMPUTE;

@@ -1,0 +1,803 @@
+//! RF-LIFE checkpoint 2: the lifecycle of plant instances on the GPU. A change between a
+//! record's previous and current state makes exactly the cells only the current keeps
+//! arrive and exactly those only the previous kept leave (drawn, binned at priority 2), each
+//! timed by its grow rank after `t0`; a stand that leaves draws all its cells leaving and its
+//! slot is freed once the window has passed; a colour fade runs continuously from the old
+//! row to the new on an explicit clock and ends on the new row. Expectations come from the
+//! same feed's settled expansions of each state (whose exactness against the CPU stamp the
+//! `it` suite checks), not from pinned outputs. Skips with a printed reason without a GPU.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use crate::plants::{SETTLED, unpack_cell};
+
+fn open() -> Option<Gpu> {
+    match Gpu::open() {
+        Ok(gpu) => Some(gpu),
+        Err(e) => {
+            println!("skipped: no GPU device ({e:#})");
+            None
+        }
+    }
+}
+
+const DIMS: (u32, u32, u32) = (64, 32, 64);
+
+fn keys() -> KeyLayout {
+    KeyLayout {
+        materials: 24,
+        bands: 4,
+        wilt_levels: 5,
+        warm: 23,
+        lip_material: 22,
+    }
+}
+
+/// A trunk 3 tall, a 9×9 layer-0 crown at dy 3 and a 9×9 layer-1 crown at dy 4 (the second
+/// shifted by `shift` along x), each cell ranked by its height.
+fn tree(shift: i32) -> Vec<ShapeCell> {
+    let rank = |dy: i32| (dy * 65535 / 4) as u16;
+    let mut v: Vec<ShapeCell> = (0..3)
+        .map(|dy| ShapeCell {
+            offset: [0, dy, 0],
+            tag: 0x00,
+            material: 1,
+            rank: rank(dy),
+        })
+        .collect();
+    for (layer, dy, sx) in [(0u8, 3, 0), (1, 4, shift)] {
+        for dx in -4..=4 {
+            for dz in -4..=4 {
+                v.push(ShapeCell {
+                    offset: [dx + sx, dy, dz],
+                    tag: 0x10 | layer,
+                    material: 2 + layer,
+                    rank: rank(dy),
+                });
+            }
+        }
+    }
+    v
+}
+
+const SLOT: u32 = 5;
+const ANCHOR: (u32, u32, u32) = (20, 2, 30);
+
+fn record(shape: u32, fill: [f64; 2], wilt: u8) -> GpuInstance {
+    let f = [fill_q24(fill[0]), fill_q24(fill[1]), FULL, FULL];
+    let look = pack_look(wilt, 0, false, false);
+    GpuInstance {
+        slot: SLOT,
+        id: split_id(0x1234_5678_9ABC_DEF0),
+        anchor: pack_anchor(ANCHOR.0, ANCHOR.1, ANCHOR.2),
+        shape,
+        prev_shape: shape,
+        bits: BIT_ALIVE | 2 | 4 << SPECIES_SHIFT,
+        look: look | look << 8,
+        fill: f,
+        prev_fill: f,
+        ..GpuInstance::default()
+    }
+}
+
+/// `to` with `from`'s state as its previous one, changing from `t0`.
+fn changing(from: &GpuInstance, to: &GpuInstance, t0: f32) -> GpuInstance {
+    GpuInstance {
+        prev_shape: from.shape,
+        prev_fill: from.fill,
+        prev_accent: from.accent,
+        look: (to.look & 0xFF) | (from.look & 0xFF) << 8,
+        t0,
+        ..*to
+    }
+}
+
+fn feed(gpu: &Gpu, lib: &ShapeLib, timing: LifeTiming) -> LifeFeed {
+    let mut f = LifeFeed::new(gpu, DIMS, true, lib).unwrap();
+    f.set_timing(timing);
+    f
+}
+
+fn expand(gpu: &Gpu, feed: &mut LifeFeed) -> LifeRead {
+    let mut encoder = gpu.encoder("life cycle test");
+    feed.record_expand(gpu, &mut encoder, None).unwrap();
+    gpu.queue.submit([encoder.finish()]);
+    let out = feed.read(gpu).unwrap();
+    assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+    out
+}
+
+/// One drawn cell: whether it leaves, its time, its glyph, and its bin entry's priority and
+/// leaving bit.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    leaving: bool,
+    time: f32,
+    glyph: u32,
+    priority: u32,
+    bin_leaving: bool,
+    key: u32,
+    prev_key: u32,
+}
+
+fn cells(out: &LifeRead, slot: u32) -> BTreeMap<(u32, u32, u32), Seen> {
+    let mut bins = BTreeMap::new();
+    for e in &out.bin_cells {
+        bins.insert(e[2] as usize, *e);
+    }
+    let (a, b) = (out.offsets[slot as usize] as usize, out.offsets[slot as usize + 1] as usize);
+    let mut seen = BTreeMap::new();
+    for i in a..b {
+        let (xyz, plant, _, leaving, time) = unpack_cell(out.cells[i]);
+        assert_eq!(plant, slot);
+        let e = bins[&i];
+        let fresh = seen.insert(
+            (xyz[0], xyz[1], xyz[2]),
+            Seen {
+                leaving,
+                time,
+                glyph: (e[1] >> 3) & 7,
+                priority: (e[0] >> 9) & 7,
+                bin_leaving: e[1] >> 24 & 1 != 0,
+                key: out.keys[i],
+                prev_key: out.prev_keys[i],
+            },
+        );
+        assert!(fresh.is_none(), "cell {xyz:?} drawn once");
+    }
+    seen
+}
+
+fn set(m: &BTreeMap<(u32, u32, u32), Seen>) -> BTreeSet<(u32, u32, u32)> {
+    m.keys().copied().collect()
+}
+
+fn timing() -> LifeTiming {
+    LifeTiming {
+        fade_s: 2.0,
+        grow_s: 0.5,
+        jitter: 0.0,
+        colour_fade_s: 1.0,
+    }
+}
+
+/// A fill change (layer 0 up, layer 1 down) on one shape, and a shape change on another:
+/// exactly the dropped cells leave and the new ones arrive, the rest stand; leaving cells
+/// are binned at priority 2; with no jitter each cell's moment is its rank's place in the
+/// window (leaving in reverse); a crown cell keeps its edge toward a neighbour still
+/// arriving. Expiry then settles the record to its new state.
+#[test]
+fn a_change_makes_exactly_the_dropped_cells_leave_and_the_new_ones_arrive() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let b = lib.push(&tree(2), 4, None).unwrap();
+    let t = timing();
+    let window = t.fade_s - t.grow_s;
+    for (from, to) in [
+        (record(a, [0.3, 0.8], 1), record(a, [0.8, 0.3], 1)),
+        (record(a, [0.6, 0.6], 1), record(b, [0.6, 0.6], 1)),
+    ] {
+        let mut f = feed(&gpu, &lib, t);
+        f.upsert(&[from]);
+        let old = cells(&expand(&gpu, &mut f), SLOT);
+        f.upsert(&[to]);
+        let new = cells(&expand(&gpu, &mut f), SLOT);
+        assert!(old.values().chain(new.values()).all(|s| !s.leaving && s.time == SETTLED));
+        let (was, now) = (set(&old), set(&new));
+        let arriving: BTreeSet<_> = now.difference(&was).copied().collect();
+        let leaving: BTreeSet<_> = was.difference(&now).copied().collect();
+        assert!(!arriving.is_empty() && !leaving.is_empty(), "the case moves both ways");
+
+        let t0 = 7.0;
+        f.upsert(&[changing(&from, &to, t0)]);
+        let bound = f.cell_bound();
+        let out = expand(&gpu, &mut f);
+        let mid = cells(&out, SLOT);
+        assert!(u64::from(*out.offsets.last().unwrap()) <= bound, "within the bound");
+        assert_eq!(set(&mid), was.union(&now).copied().collect(), "old and new cells drawn");
+        for (xyz, s) in &mid {
+            let dy = xyz.1 as i32 - ANCHOR.1 as i32;
+            let rank = (dy * 65535 / 4) as f32 / 65535.0;
+            if leaving.contains(xyz) {
+                assert!(s.leaving && s.bin_leaving && s.priority == 2, "{xyz:?} leaves");
+                assert!((s.time - (t0 + window * (1.0 - rank))).abs() < 1e-4, "{xyz:?} at {}", s.time);
+                assert_eq!(s.glyph, old[xyz].glyph, "a leaving cell keeps its old edges");
+                assert_eq!(s.key, old[xyz].key, "drawn in its old colours");
+            } else if arriving.contains(xyz) {
+                assert!(!s.leaving && !s.bin_leaving && s.priority == 1, "{xyz:?} arrives");
+                assert!((s.time - (t0 + window * rank)).abs() < 1e-4, "{xyz:?} at {}", s.time);
+            } else {
+                assert!(!s.leaving && s.priority == 1 && s.time == SETTLED, "{xyz:?} stays");
+                assert_eq!(s.prev_key, old[xyz].key, "it fades from its old key");
+                assert_eq!(s.key, new[xyz].key, "to its new one");
+            }
+            // CELL-SHRINK: an edge toward an arriving neighbour of the same layer stays drawn.
+            if !leaving.contains(xyz) && dy >= 3 {
+                let (x, y, z) = *xyz;
+                for (bit, nx) in [(1, x - 1), (2, x + 1)] {
+                    let n = (nx, y, z);
+                    let joined = now.contains(&n) && !arriving.contains(&n);
+                    assert_eq!(s.glyph & bit != 0, !joined, "{xyz:?} toward x {nx}");
+                }
+            }
+        }
+
+        // Expiry settles it: what stands is the new state, nothing changing.
+        assert_eq!(f.expire(t0 + t.window() - 0.01), Vec::<u32>::new());
+        assert_eq!(f.changing(), 1);
+        assert_eq!(f.expire(t0 + t.window()), Vec::<u32>::new(), "a settle frees nothing");
+        assert_eq!(f.changing(), 0);
+        let after = cells(&expand(&gpu, &mut f), SLOT);
+        assert_eq!(set(&after), now);
+        assert!(after.values().all(|s| !s.leaving && s.time == SETTLED));
+    }
+}
+
+/// A stand that leaves draws every cell it showed leaving (priority 2 in the bins); its slot
+/// stays until the window has passed and is then freed and draws nothing.
+#[test]
+fn a_stand_that_leaves_fades_whole_and_its_slot_is_freed_after_the_window() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let mut f = feed(&gpu, &lib, t);
+    f.upsert(&[record(a, [0.7, 0.4], 2)]);
+    let before = cells(&expand(&gpu, &mut f), SLOT);
+    let t0 = 3.5;
+    f.leave(&[SLOT], t0);
+    let out = expand(&gpu, &mut f);
+    let gone = cells(&out, SLOT);
+    assert_eq!(set(&gone), set(&before), "every cell it showed");
+    for (xyz, s) in &gone {
+        assert!(s.leaving && s.bin_leaving && s.priority == 2, "{xyz:?} leaves");
+        assert!(s.time >= t0 && s.time <= t0 + t.fade_s - t.grow_s, "{xyz:?} at {}", s.time);
+        assert_eq!(s.key, before[xyz].key);
+    }
+    assert_eq!(f.expire(t0 + t.window() - 0.01), Vec::<u32>::new(), "not yet");
+    assert!(f.record(SLOT).alive());
+    assert_eq!(f.expire(t0 + t.window()), vec![SLOT], "freed after the window");
+    assert!(!f.record(SLOT).alive());
+    let out = expand(&gpu, &mut f);
+    assert!(cells(&out, SLOT).is_empty(), "a freed slot draws nothing");
+    assert_eq!(*out.bin_offsets.last().unwrap(), 0, "and bins nothing");
+}
+
+fn row(seed: u32) -> VoxelStyle {
+    let c = |k: u32| ((seed.wrapping_mul(2654435761).wrapping_add(k * 40503)) % 1000) as f32 / 1000.0;
+    VoxelStyle {
+        wood: [c(0), c(1), c(2), 3.0],
+        crown: [c(3), c(4), c(5), 0.0],
+        heart: [c(6), c(7), c(8), 0.0],
+        emit: [c(9), c(10), c(11), 0.0],
+    }
+}
+
+fn rgb(s: &VoxelStyle) -> [f32; 12] {
+    let mut o = [0.0; 12];
+    for (k, v) in [s.wood, s.crown, s.heart, s.emit].iter().enumerate() {
+        o[k * 3..k * 3 + 3].copy_from_slice(&v[..3]);
+    }
+    o
+}
+
+/// A colour state change (wilt 0 to 3): every standing cell's row runs in a straight,
+/// continuous line from its old key's row (before and at `t0`) to its new key's (from
+/// `t0 + colour_fade_s` on, exactly), on the clock the caller gives; its alphas are the new
+/// row's throughout.
+#[test]
+fn a_colour_fade_is_continuous_and_ends_on_the_new_row() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let mut f = feed(&gpu, &lib, t);
+    let (from, to) = (record(a, [1.0, 1.0], 0), record(a, [1.0, 1.0], 3));
+    f.upsert(&[from]);
+    let old = cells(&expand(&gpu, &mut f), SLOT);
+    let t0 = 100.0;
+    f.upsert(&[changing(&from, &to, t0)]);
+    let out = expand(&gpu, &mut f);
+    let mid = cells(&out, SLOT);
+    let keys: BTreeSet<u32> = mid.values().flat_map(|s| [s.key, s.prev_key]).collect();
+    // Old rows have alpha 3 in wood, new ones 5, so the alphas tell which row is shown.
+    let olds: BTreeSet<u32> = old.values().map(|s| s.key).collect();
+    f.colour_rows(
+        &keys
+            .iter()
+            .map(|&k| {
+                let mut r = row(k);
+                if !olds.contains(&k) {
+                    r.wood[3] = 5.0;
+                }
+                (k, r)
+            })
+            .collect::<Vec<_>>(),
+    );
+    expand(&gpu, &mut f);
+    let fading: Vec<usize> = (0..out.keys.len()).filter(|&i| out.keys[i] != out.prev_keys[i]).collect();
+    assert!(!fading.is_empty(), "the foliage fades");
+    let at = |now: f32| f.resolve_colours(&gpu, now).unwrap();
+    let start = at(t0);
+    let end = at(t0 + t.colour_fade_s);
+    let later = at(t0 + 50.0);
+    let before = at(t0 - 5.0);
+    for i in 0..out.keys.len() {
+        let (k, pk) = (out.keys[i], out.prev_keys[i]);
+        assert_eq!(end[i], f.row_of(k), "cell {i} ends on its new row exactly");
+        assert_eq!(later[i], f.row_of(k), "and stays there");
+        assert_eq!(rgb(&start[i]), rgb(&f.row_of(pk)), "cell {i} starts on its old colours");
+        assert_eq!(rgb(&before[i]), rgb(&f.row_of(pk)), "before t0 too");
+        assert_eq!(start[i].wood[3], f.row_of(k).wood[3], "alphas are the new row's");
+    }
+    // Continuous: 100 steps across the fade, each moving at most its share of the way.
+    const STEPS: usize = 100;
+    let mut last = start.clone();
+    for n in 1..=STEPS {
+        let now = t0 + t.colour_fade_s * n as f32 / STEPS as f32;
+        let here = at(now);
+        for &i in &fading {
+            let (a, b) = (rgb(&f.row_of(out.prev_keys[i])), rgb(&f.row_of(out.keys[i])));
+            let (p, q) = (rgb(&last[i]), rgb(&here[i]));
+            for c in 0..12 {
+                let step = (q[c] - p[c]).abs();
+                let share = (b[c] - a[c]).abs() / STEPS as f32;
+                assert!(step <= share * 1.01 + 1e-5, "cell {i} channel {c} jumps {step} at {now}");
+                let lo = a[c].min(b[c]) - 1e-5;
+                let hi = a[c].max(b[c]) + 1e-5;
+                assert!((lo..=hi).contains(&q[c]), "cell {i} channel {c} stays between its rows");
+            }
+        }
+        last = here;
+    }
+}
+
+// --- checkpoint 3: fades that never jump, the emitter table, the emissive bit ---------------
+
+/// Each drawn cell's index in an expansion, by its voxel.
+fn index_of(out: &LifeRead, slot: u32) -> BTreeMap<(u32, u32, u32), usize> {
+    let (a, b) = (out.offsets[slot as usize] as usize, out.offsets[slot as usize + 1] as usize);
+    (a..b)
+        .map(|i| {
+            let (xyz, ..) = unpack_cell(out.cells[i]);
+            ((xyz[0], xyz[1], xyz[2]), i)
+        })
+        .collect()
+}
+
+fn assert_close(a: [f32; 12], b: [f32; 12], what: &str) {
+    for c in 0..12 {
+        assert!((a[c] - b[c]).abs() <= 1e-5, "{what}: channel {c} {} against {}", a[c], b[c]);
+    }
+}
+
+/// The colour on screen is continuous at a retarget: every cell shown before it and after
+/// it (standing or now leaving) has the same colour at that moment, within float rounding.
+/// A cell arriving after it has no colour state to go on from (one that was leaving grows
+/// in again from nothing: the lifecycle's size, not its colour, checkpoint 2) and is not
+/// compared.
+/// Returns how many cells were compared and how many would have jumped had the new fade
+/// started from the previous state's row.
+fn continuous_at(
+    f: &LifeFeed,
+    before: (&LifeRead, &[VoxelStyle]),
+    after: (&LifeRead, &[VoxelStyle]),
+    what: &str,
+) -> (usize, usize) {
+    let (old, new) = (index_of(before.0, SLOT), index_of(after.0, SLOT));
+    let (mut compared, mut would_jump) = (0, 0);
+    for (xyz, &j) in &new {
+        let Some(&i) = old.get(xyz) else { continue };
+        let (_, _, _, leaving, time) = unpack_cell(after.0.cells[j]);
+        if !leaving && time != SETTLED {
+            continue;
+        }
+        assert_close(rgb(&before.1[i]), rgb(&after.1[j]), &format!("{what}, cell {xyz:?}"));
+        compared += 1;
+        // Without the capture the new fade would start from the row of the key it had.
+        let naive = rgb(&f.row_of(before.0.keys[i]));
+        if (0..12).any(|c| (naive[c] - rgb(&before.1[i])[c]).abs() > 0.01) {
+            would_jump += 1;
+        }
+    }
+    (compared, would_jump)
+}
+
+/// "Nothing pops": a colour change retargeted while its fade runs (at 30 %, 50 % and 90 %
+/// of it) to a state that also thins a layer, then retargeted again half way through the
+/// new fade. At each retarget every cell on screen before and after keeps its colour within
+/// float rounding (cells that start to leave too), where starting from the previous row
+/// would have jumped; each fade ends exactly on the newest row; expiry drops the captured
+/// starts.
+#[test]
+fn a_retarget_mid_fade_starts_from_the_colour_on_screen() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let fade = t.colour_fade_s;
+    let (sa, sb, sc) = (
+        record(a, [1.0, 1.0], 0),
+        record(a, [1.0, 1.0], 3),
+        record(a, [0.6, 1.0], 1),
+    );
+    for share in [0.3f32, 0.5, 0.9] {
+        let mut f = feed(&gpu, &lib, t);
+        let mut all = BTreeSet::new();
+        for s in [sc, sb, sa] {
+            f.upsert(&[s]);
+            all.extend(expand(&gpu, &mut f).keys);
+        }
+        f.colour_rows(&all.iter().map(|&k| (k, row(k))).collect::<Vec<_>>());
+        let t0 = 100.0;
+        f.upsert(&[changing(&sa, &sb, t0)]);
+        let first = expand(&gpu, &mut f);
+        let t1 = t0 + share * fade;
+        let shown = f.resolve_colours(&gpu, t1).unwrap();
+        f.upsert(&[changing(&sb, &sc, t1)]);
+        let second = expand(&gpu, &mut f);
+        assert_eq!(f.captured(), 1, "the retarget captured its starts");
+        assert!(second.cells.iter().any(|c| c[1] & 0x80000 != 0), "the thinned layer leaves");
+        let start = f.resolve_colours(&gpu, t1).unwrap();
+        let what = format!("retarget at {share}");
+        let (n, jumps) = continuous_at(&f, (&first, &shown), (&second, &start), &what);
+        assert!(n > 100 && jumps > 50, "{what}: {n} cells compared, {jumps} would have jumped");
+        let end = f.resolve_colours(&gpu, t1 + fade).unwrap();
+        for i in 0..second.keys.len() {
+            assert_eq!(end[i], f.row_of(second.keys[i]), "{what}: cell {i} ends on its row");
+        }
+        // Again, half way through the new fade: back to the first state.
+        let t2 = t1 + 0.5 * fade;
+        let mid = f.resolve_colours(&gpu, t2).unwrap();
+        f.upsert(&[changing(&sc, &sa, t2)]);
+        let third = expand(&gpu, &mut f);
+        let again = f.resolve_colours(&gpu, t2).unwrap();
+        let what = format!("second retarget after {share}");
+        let (n, jumps) = continuous_at(&f, (&second, &mid), (&third, &again), &what);
+        assert!(n > 100 && jumps > 50, "{what}: {n} cells compared, {jumps} would have jumped");
+        let end = f.resolve_colours(&gpu, t2 + fade).unwrap();
+        for i in 0..third.keys.len() {
+            assert_eq!(end[i], f.row_of(third.keys[i]), "{what}: cell {i} ends on its row");
+        }
+        f.expire(t2 + 10.0);
+        expand(&gpu, &mut f);
+        assert_eq!(f.captured(), 0, "expiry drops the captured starts");
+    }
+}
+
+/// The table entry `world.wgsl`'s `cellEntry` finds for texture index `cell`.
+fn entry(table: &[[u32; 4]], cap: u32, cell: u32) -> Option<[u32; 4]> {
+    let key = cell + 1;
+    let mut h = crate::voxel::emit_hash(key, cap) as usize;
+    for _ in 0..crate::voxel::EMIT_PROBE {
+        if table[h][0] == key {
+            return Some(table[h]);
+        }
+        if table[h][0] == 0 {
+            return None;
+        }
+        h = (h + 1) & (cap as usize - 1);
+    }
+    None
+}
+
+/// CELL-SHRINK on the GPU: a fill change on one stand and a shape change on another. At two
+/// moments of the change, `cellEntry` finds every arriving and leaving cell with its grow-in
+/// size, and each crown neighbour of the same key across x with the share of its edge
+/// toward it (one less the size, the arriving neighbour's fading in); the host's entry is
+/// there as `emit_table` packs it; a standing cell with no changing neighbour is not.
+#[test]
+fn every_arriving_and_leaving_cell_is_in_the_emitter_table() {
+    use crate::voxel::{EMIT_PLANTS, EmitCell, edge_share_of, plant_size_of};
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let b = lib.push(&tree(2), 4, None).unwrap();
+    let t = timing();
+    let mut f = feed(&gpu, &lib, t);
+    let (from, to) = (record(a, [1.0, 0.7], 0), record(a, [0.6, 1.0], 0));
+    let other = |shape: u32| GpuInstance {
+        slot: 9,
+        anchor: pack_anchor(50, 3, 2),
+        id: split_id(77),
+        ..record(shape, [1.0, 1.0], 0)
+    };
+    f.upsert(&[from, other(a)]);
+    expand(&gpu, &mut f);
+    let t0 = 10.0;
+    f.upsert(&[changing(&from, &to, t0), changing(&other(a), &other(b), t0)]);
+    let out = expand(&gpu, &mut f);
+    let (w, h) = (DIMS.0, DIMS.1);
+    let host = (5 * h + 20) * w + 9;
+    let host_cell = EmitCell::emitter(host, [0.2, 0.4, 0.6], 0.5);
+    f.vine_fades(&[host_cell]);
+    let part: BTreeMap<usize, u32> = out.bin_cells.iter().map(|e| (e[2] as usize, e[1] & 7)).collect();
+    for clock in [t0 + 0.6, t0 + 1.3] {
+        let mut encoder = gpu.encoder("emit table test");
+        let e = f.record_emit_table(&gpu, &mut encoder, clock).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let table = f.read_emit_table(&gpu, e.cap).unwrap();
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        assert!(e.cap.is_power_of_two() && e.view & EMIT_PLANTS != 0 && e.view & 0xFFFFF == e.cap);
+        let mut packed = Vec::new();
+        crate::voxel::emit_table(&[host_cell], &mut packed);
+        let want = packed.iter().find(|p| p[0] == host + 1).unwrap();
+        assert_eq!(entry(&table, e.cap, host), Some(*want), "the host's entry");
+        let (mut sized, mut edged) = (0, 0);
+        for slot in [SLOT, 9] {
+            let drawn = index_of(&out, slot);
+            for (&(x, y, z), &i) in &drawn {
+                let (_, _, _, leaving, time) = unpack_cell(out.cells[i]);
+                if time == SETTLED {
+                    continue;
+                }
+                let index = (z * h + y) * w + x;
+                let got = entry(&table, e.cap, index).unwrap_or_else(|| panic!("cell {:?} is in the table", (x, y, z)));
+                let size = crate::plants::cell_scale(clock, time, leaving, t.grow_s);
+                if size < 1.0 {
+                    assert!((plant_size_of(got[3]) - size).abs() <= 0.5 / 125.0 + 1e-4, "cell {:?} size", (x, y, z));
+                    sized += 1;
+                } else {
+                    assert_eq!(plant_size_of(got[3]), 1.0);
+                }
+                if !matches!(part[&i], 2 | 3) {
+                    continue;
+                }
+                let key = out.keys[i];
+                for (nx, side) in [((x + w - 1) % w, 1usize), ((x + 1) % w, 0)] {
+                    let Some(&n) = drawn.get(&(nx, y, z)) else { continue };
+                    let n_leaving = out.cells[n][1] & 0x80000 != 0;
+                    let continues = if leaving {
+                        (n_leaving && out.keys[n] == key) || (!n_leaving && out.prev_keys[n] == key)
+                    } else {
+                        !n_leaving && out.keys[n] == key
+                    };
+                    if !continues {
+                        continue;
+                    }
+                    let ne = entry(&table, e.cap, (z * h + y) * w + nx).expect("the neighbour is in the table");
+                    let share = edge_share_of(ne[3], side);
+                    assert!(
+                        (share - (1.0 - size)).abs() <= 0.5 / 254.0 + 1e-4,
+                        "neighbour {nx} of {:?}: edge {share} against {}",
+                        (x, y, z),
+                        1.0 - size
+                    );
+                    edged += 1;
+                }
+            }
+        }
+        assert!(sized > 20 && edged > 20, "{sized} sizes and {edged} edges checked at {clock}");
+        // A standing cell with no changing neighbour is not looked up as one.
+        let drawn = index_of(&out, SLOT);
+        let lone = drawn.iter().find(|&(&(x, y, z), &i)| {
+            let still = |c: [u32; 4]| f32::from_bits(c[2]) == SETTLED;
+            still(out.cells[i])
+                && [(x + w - 1) % w, (x + 1) % w]
+                    .iter()
+                    .all(|nx| drawn.get(&(*nx, y, z)).is_none_or(|&n| still(out.cells[n])))
+        });
+        let (&(x, y, z), _) = lone.expect("a settled cell away from the change");
+        assert_eq!(entry(&table, e.cap, (z * h + y) * w + x), None);
+    }
+}
+
+/// The emissive glyph bit in a binned crown cell's `r` follows its row's emission, and holds
+/// while the cell fades out of an emitting row, until the change settles.
+#[test]
+fn the_emissive_bit_follows_the_row_and_holds_while_fading_out() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let mut f = feed(&gpu, &lib, t);
+    let (lit, dark) = (record(a, [1.0, 1.0], 0), record(a, [1.0, 1.0], 2));
+    let keys_of = |s: GpuInstance, f: &mut LifeFeed| {
+        f.upsert(&[s]);
+        expand(&gpu, f).keys.into_iter().collect::<BTreeSet<u32>>()
+    };
+    let dark_keys = keys_of(dark, &mut f);
+    let lit_keys = keys_of(lit, &mut f);
+    let mut rows: Vec<(u32, VoxelStyle)> = Vec::new();
+    for &k in &lit_keys {
+        let mut r = row(k);
+        r.emit = [0.4, 0.2, 0.6, 0.0];
+        rows.push((k, r));
+    }
+    for &k in dark_keys.difference(&lit_keys) {
+        let mut r = row(k);
+        r.emit = [0.0; 4];
+        rows.push((k, r));
+    }
+    f.colour_rows(&rows);
+    let bits = |f: &mut LifeFeed| {
+        let mut encoder = gpu.encoder("emissive test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        f.record_canopy(&gpu, &mut encoder, 0.0, None).unwrap();
+        f.record_plant_bytes(&gpu, &mut encoder).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let out = f.read(&gpu).unwrap();
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        out.bin_cells
+            .iter()
+            .map(|e| (e[1] & 7, e[1] >> 5 & 1 == 1, out.keys[e[2] as usize]))
+            .collect::<Vec<_>>()
+    };
+    let crowns = |v: &[(u32, bool, u32)], on: bool| {
+        let c: Vec<_> = v.iter().filter(|e| matches!(e.0, 2 | 3)).collect();
+        assert!(!c.is_empty());
+        c.iter().all(|e| e.1 == on)
+    };
+    let now = bits(&mut f);
+    assert!(crowns(&now, true), "an emitting row lights its crown cells");
+    assert!(now.iter().filter(|e| e.0 == 1).all(|e| !e.1), "never a trunk");
+    f.upsert(&[changing(&lit, &dark, 50.0)]);
+    assert!(crowns(&bits(&mut f), true), "held while it fades out");
+    f.expire(60.0);
+    assert!(crowns(&bits(&mut f), false), "and gone once it has");
+}
+
+/// Each cell's size on screen at `t` (`plants::cell_scale`), 0 for a cell not drawn.
+fn sizes_at(out: &LifeRead, slot: u32, t: f32, grow: f32) -> BTreeMap<(u32, u32, u32), f32> {
+    cells(out, slot)
+        .into_iter()
+        .map(|(xyz, s)| (xyz, crate::plants::cell_scale(t, s.time, s.leaving, grow)))
+        .collect()
+}
+
+/// "Nothing pops", sizes: a thinning makes a layer leave; at 30 %, 50 % and 90 % of those
+/// cells' shrink the stand is retargeted back to full. Every cell's size is the same just
+/// before and just after the retarget (within one of the emitter table's 125 size steps):
+/// a cell part way out grows back from the size it had, not from nothing. Each then ends at
+/// full size.
+#[test]
+fn a_cell_that_leaves_and_arrives_again_grows_from_the_size_it_had() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let step = 1.0 / 125.0;
+    let (full, thin) = (record(a, [1.0, 1.0], 0), record(a, [0.4, 1.0], 0));
+    for share in [0.3f32, 0.5, 0.9] {
+        let mut f = feed(&gpu, &lib, t);
+        f.upsert(&[full]);
+        expand(&gpu, &mut f);
+        let t0 = 40.0;
+        f.upsert(&[changing(&full, &thin, t0)]);
+        let first = expand(&gpu, &mut f);
+        let leaving: Vec<f32> = cells(&first, SLOT).values().filter(|s| s.leaving).map(|s| s.time).collect();
+        assert!(leaving.len() > 10, "the thinning drops cells");
+        // No jitter and one height: every leaving cell starts its shrink together.
+        let start = leaving[0];
+        assert!(leaving.iter().all(|&m| m == start));
+        let t1 = start + share * t.grow_s;
+        let before = sizes_at(&first, SLOT, t1, t.grow_s);
+        f.upsert(&[changing(&thin, &full, t1)]);
+        let second = expand(&gpu, &mut f);
+        let after = sizes_at(&second, SLOT, t1, t.grow_s);
+        let mut mid = 0;
+        for xyz in before.keys().chain(after.keys()) {
+            let (b, a) = (before.get(xyz).copied().unwrap_or(0.0), after.get(xyz).copied().unwrap_or(0.0));
+            assert!((b - a).abs() <= step, "share {share}: cell {xyz:?} jumps from {b} to {a}");
+            if b > 1e-3 && b < 0.999 {
+                mid += 1;
+            }
+        }
+        assert!(mid > 10, "share {share}: {mid} cells were part way out");
+        let end = sizes_at(&second, SLOT, t1 + t.fade_s, t.grow_s);
+        assert_eq!(end.len(), before.len(), "share {share}: every cell of the full stand is back");
+        for (xyz, s) in &end {
+            assert!((s - 1.0).abs() < 1e-6, "share {share}: cell {xyz:?} ends at {s}, not full");
+        }
+        assert!(cells(&second, SLOT).values().all(|s| !s.leaving), "nothing leaves on the way back");
+    }
+}
+
+/// The canopy shade of a stand that leaves eases out: the transmission at its disc's column
+/// rises from the disc's own to clear without a step bigger than the ease allows, and the
+/// column holds no shade once the leave is over.
+#[test]
+fn a_leaving_stands_shade_eases_out_and_is_gone_at_its_end() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let t = timing();
+    let mut f = feed(&gpu, &lib, t);
+    let (x, z, cell, tq) = (ANCHOR.0, ANCHOR.2, 12u16, 256u16);
+    let mut r = record(a, [1.0, 1.0], 0);
+    r.site = x | z << 16;
+    r.discs[0] = pack_disc(cell, tq, 2, 4);
+    f.upsert(&[r]);
+    let shade = |f: &mut LifeFeed, clock: f32| -> f32 {
+        let mut encoder = gpu.encoder("canopy ease test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        f.record_canopy(&gpu, &mut encoder, clock, None).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let bytes = f.read_canopy(&gpu).unwrap();
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        let words: &[u32] = bytemuck::cast_slice(&bytes);
+        let w = words[((z * 2) * DIMS.0 + x) as usize * 2];
+        if w & 0xFFFF == 0 { 1.0 } else { (w >> 16) as f32 / 255.0 }
+    };
+    let own = f32::from(tq) / 1024.0;
+    let t0 = 10.0;
+    assert!((shade(&mut f, t0 - 1.0) - own).abs() <= 1.0 / 255.0, "a standing stand shades its column");
+    f.leave(&[SLOT], t0);
+    let n = 40;
+    let mut last = shade(&mut f, t0);
+    assert!((last - own).abs() <= 1.0 / 255.0, "the leave starts from the full shade");
+    // The smoothstep's steepest slope is 1.5 a fade; a sample's step is 1/n of it.
+    let most = (1.0 - own) * 1.5 / n as f32 + 2.0 / 255.0;
+    for k in 1..=n {
+        let now = shade(&mut f, t0 + t.fade_s * k as f32 / n as f32);
+        assert!(now >= last - 1.0 / 255.0, "step {k}: the shade only lightens ({last} to {now})");
+        assert!(now - last <= most, "step {k}: a jump from {last} to {now}");
+        last = now;
+    }
+    assert_eq!(shade(&mut f, t0 + t.fade_s + 0.5), 1.0, "no shade once the leave is over");
+}
+
+/// What the plant pass reads per slot (`LifeFeed::record_draw`): each slot's tip is
+/// `plants::tips_into`'s for its wind fields (within f32 rounding of the phases), its `t0`
+/// and its candle curve's gain are its record's; a dead slot does not sway. The draw's
+/// instance count is the expansion's total.
+#[test]
+fn the_slot_planes_carry_each_slots_tip_t0_and_gain() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let a = lib.push(&tree(0), 4, None).unwrap();
+    let mut f = feed(&gpu, &lib, timing());
+    let mut recs = Vec::new();
+    for (i, &(x, amp, lag, curve)) in [(3.0f32, 1.5f32, 0.0f32, 0u32), (21.5, -0.8, 1.25, 3), (60.0, 2.0, 7.5, 17), (40.0, 0.0, 0.0, 2)].iter().enumerate() {
+        let mut r = record(a, [1.0, 1.0], 0);
+        r.slot = i as u32 * 3;
+        r.id = split_id(0x1000 + i as u64);
+        r.wind = [x, amp, lag];
+        r.emit = curve;
+        r.t0 = 5.0 + i as f32;
+        recs.push(r);
+    }
+    f.upsert(&recs);
+    let mut gains = [1.0f32; 20];
+    for (i, g) in gains.iter_mut().enumerate() {
+        *g = 0.25 + 0.05 * i as f32;
+    }
+    let breeze = crate::plants::Breeze::default();
+    for seconds in [0.0f64, 3.7, 1234.56, 86_400.25] {
+        let wind = LifeWind { breeze, seconds, rain: [0.0, 0.5, 0.25] };
+        let mut encoder = gpu.encoder("slot planes test");
+        f.record_expand(&gpu, &mut encoder, None).unwrap();
+        let draw = f.record_draw(&gpu, &mut encoder, 9.0, &wind, &gains).unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        let cap = draw.out.slot_cap as usize;
+        let planes: Vec<f32> = bytemuck::cast_slice(&read_words(&gpu, &draw.slots, 16 * cap as u64).unwrap()).to_vec();
+        let args = read_words(&gpu, &draw.args, 16).unwrap();
+        let out = f.read(&gpu).unwrap();
+        assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
+        assert_eq!(args, vec![36, out.offsets[out.offsets.len() - 1], 0, 0], "every cell, 36 vertices each");
+        let plants: Vec<crate::plants::PlantRec> =
+            recs.iter().map(|r| crate::plants::PlantRec { x: r.wind[0], amp: r.wind[1], lag: r.wind[2] }).collect();
+        let mut want = Vec::new();
+        crate::plants::tips_into(&plants, &breeze, DIMS.0, seconds, wind.rain, &mut want);
+        for (r, tip) in recs.iter().zip(want) {
+            let s = r.slot as usize;
+            assert!((planes[s] - tip).abs() <= 1e-3 * (1.0 + tip.abs()), "slot {s} at {seconds}: tip {} vs {tip}", planes[s]);
+            assert_eq!(planes[cap + s], r.t0, "slot {s}: t0");
+            assert_eq!(planes[2 * cap + s], gains[r.emit as usize], "slot {s}: its curve's gain");
+            assert_eq!(planes[3 * cap + s].to_bits(), 0, "slot {s}: no captured starts");
+        }
+        assert_eq!(planes[1], 0.0, "an empty slot does not sway");
+    }
+}
+
+#[test]
+fn a_pick_names_the_slot_only_on_a_life_plant_pixel() {
+    let info = |kind: u32, slot: Option<u32>| 3 | 5 << 3 | kind << 11 | slot.map_or(0, |s| (s + 1) << PLANT_PICK_SHIFT);
+    assert_eq!(plant_pick_slot([0, info(2, Some(0)), 0, 0]), Some(0));
+    assert_eq!(plant_pick_slot([0, info(2, Some(149_386)), 0, 0]), Some(149_386));
+    assert_eq!(plant_pick_slot([0, info(2, None), 0, 0]), None, "a stamped plant cell");
+    assert_eq!(plant_pick_slot([0, info(1, None), 0, 0]), None, "terrain");
+    assert_eq!(plant_pick_slot([0, info(3, None), 0, 0]), None, "an animal");
+}
