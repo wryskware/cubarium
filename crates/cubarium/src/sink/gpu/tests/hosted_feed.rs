@@ -12,6 +12,9 @@ use super::*;
 use super::super::encode::tests::{Rig, assert_live, config, script};
 use cubarium_voxel::config::Topology;
 
+#[path = "rf_switch_independent.rs"]
+mod independent;
+
 /// A hosted renderer on a small lit presentation config of its own.
 fn host(name: &str) -> Hosted {
     host_lit(name, "")
