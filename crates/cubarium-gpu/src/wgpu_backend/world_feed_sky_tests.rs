@@ -441,8 +441,17 @@ fn a_dig_rebakes_only_the_cells_it_can_touch() {
             up.texture(e, &live, wgpu::Origin3d::ZERO, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d }, 1, &vec![POISON; (w * h * d) as usize])
                 .expect("poisoned")
         });
-        sky.bake_columns(&feed.take_columns().sky);
-        let cone = sky.region_groups() * 64;
+        let cols = feed.take_columns();
+        let SkyBoxes::Listed(boxes) = &cols.sky else { panic!("listed boxes") };
+        // The pit's cone: every row under its top, widened by the fan's reach.
+        let union = SkyBox {
+            x: boxes.iter().map(|b| b.x.start).min().expect("boxes")..boxes.iter().map(|b| b.x.end).max().expect("boxes"),
+            z: boxes.iter().map(|b| b.z.start).min().expect("boxes")..boxes.iter().map(|b| b.z.end).max().expect("boxes"),
+            top: boxes.iter().map(|b| b.top).max().expect("boxes"),
+            lo: boxes.iter().map(|b| b.lo).min().expect("boxes"),
+        };
+        let cone = sky.cone_cells(&union);
+        sky.bake_columns(&cols.sky);
         run(&gpu, &feed, &mut sky, &live, SKY_FRAME_STEPS);
         let got = sky.read_plane(&gpu, &feed, &live).expect("read");
         let mut rebaked = 0usize;
