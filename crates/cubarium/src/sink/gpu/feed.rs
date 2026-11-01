@@ -10,9 +10,12 @@
 //!   ([`super::PoreSeg`]), one list per column so a column whose layout moved replaces only
 //!   its own.
 //!
-//! A journal that cannot answer (the first post, another world, a history older than its
-//! ring, a reset) sends that channel **whole**: every cell's byte, from the fresh shadow.
-//! A dense answer is still a diff: every wet cell (or every column) is compared.
+//! A channel goes **whole** (every cell's byte, from a fresh shadow) only when there is no
+//! valid shadow: the first post, another world (another world id or other dims) or a
+//! [`FieldFeed::reset`]. A journal that cannot answer while the shadow is valid (a history
+//! older than its ring, a journal rebuilt under a new identity) is a **full compare**:
+//! every cell (or column) against the shadow, sending only the changed ones. A dense answer
+//! is a diff too: every wet cell (or every column) is compared.
 //!
 //! The pore lane carries the soil's byte for every row, whatever the cell's material: the
 //! compose gives a material with no pore space 0, as [`super::texel_of`] does. So an edit
@@ -110,8 +113,15 @@ impl FieldFeed {
     /// Forget what was sent: the next fill sends both channels whole (an install, a
     /// generation reset).
     pub fn reset(&mut self) {
-        self.water.key = None;
-        self.pore.key = None;
+        self.water.world = None;
+        self.pore.world = None;
+    }
+
+    /// [`FieldFeed::reset`], then a fill: both channels whole from `view` (a load or an
+    /// install, the plan's §4.6).
+    pub fn reset_from(&mut self, view: &VoxelView<'_>, out: &mut FieldDelta) {
+        self.reset();
+        self.fill(view, out);
     }
 
     /// **The post's records**: `out` cleared, then every cell whose water or pore byte moved
@@ -149,20 +159,24 @@ struct WaterShadow {
     /// Scratch: a bit per cell to compare this fill; the wet set.
     want: Vec<u64>,
     wet: Vec<usize>,
-    /// The journal's key at the last fill; `None`: send whole.
+    /// The journal's key at the last fill; `None`: compare every cell.
     key: Option<(u64, u64)>,
+    /// The world the shadow is of; `None`: no valid shadow, send whole.
+    world: Option<u64>,
 }
 
 impl WaterShadow {
     fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
         let (w, h, d) = dims(view);
         let n = w * h * d;
-        let changes = match self.key {
-            Some(k) if self.dims == (w, h, d) && self.bytes.len() == n => view.free_water_changes_since(k),
-            _ => None,
-        };
-        let Some(ch) = changes else {
+        if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.bytes.len() == n) {
             self.whole(view, out);
+            return;
+        }
+        let Some(ch) = self.key.and_then(|k| view.free_water_changes_since(k)) else {
+            // The journal cannot say: every cell against the shadow.
+            self.key = view.free_water_key();
+            self.compare(view, None, out);
             return;
         };
         self.key = Some(ch.key());
@@ -209,6 +223,7 @@ impl WaterShadow {
         let (w, h, d) = dims(view);
         let n = w * h * d;
         self.key = view.free_water_key();
+        self.world = world_of(view);
         self.dims = (w, h, d);
         self.bytes.clear();
         self.bytes.resize(n, 0);
@@ -297,6 +312,13 @@ fn set(bits: &mut [u64], i: usize) {
     bits[i / 64] |= 1 << (i % 64);
 }
 
+/// The world a view is of ([`VoxelView::terrain_cache_key`]'s identity); `None` for a
+/// terrain-only view, which never has a valid shadow.
+#[inline]
+fn world_of(view: &VoxelView<'_>) -> Option<u64> {
+    view.terrain_cache_key().map(|k| k.0)
+}
+
 /// The world index (`Config::index`, `y`-major) of texture cell `t`.
 #[inline]
 fn src_of(t: usize, w: usize, h: usize, d: usize) -> usize {
@@ -318,27 +340,31 @@ struct PoreShadow {
     cols: Vec<Vec<PoreSeg>>,
     /// Scratch: a bit per column to read this fill.
     want: Vec<u64>,
+    /// The journal's key at the last fill; `None`: compare every column.
     key: Option<(u64, u64)>,
+    /// The world the shadow is of; `None`: no valid shadow, send whole.
+    world: Option<u64>,
 }
 
 impl PoreShadow {
     fn fill(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
         let (w, h, d) = dims(view);
-        let changes = match self.key {
-            Some(k) if self.dims == (w, h, d) && self.cols.len() == w * d => view.soil_water_changes_since(k),
-            _ => None,
-        };
-        let Some(ch) = changes else {
+        if !(self.world.is_some() && self.world == world_of(view) && self.dims == (w, h, d) && self.cols.len() == w * d) {
             self.whole(view, out);
             return;
+        }
+        let changes = self.key.and_then(|k| view.soil_water_changes_since(k));
+        self.key = match &changes {
+            Some(ch) => Some(ch.key()),
+            None => view.soil_water_key(),
         };
-        self.key = Some(ch.key());
-        if ch.is_empty() {
+        if changes.as_ref().is_some_and(|ch| ch.is_empty()) {
             return;
         }
-        // The columns of the bricks the journal names; every column when it is dense.
-        let all = ch.is_dense();
-        if !all {
+        // The columns of the bricks the journal names; every column when it is dense or
+        // the journal cannot say.
+        let all = changes.as_ref().is_none_or(|ch| ch.is_dense());
+        if let Some(ch) = changes.as_ref().filter(|_| !all) {
             self.want.clear();
             self.want.resize((w * d).div_ceil(64), 0);
             let b = BRICK as usize;
@@ -393,6 +419,7 @@ impl PoreShadow {
     fn whole(&mut self, view: &VoxelView<'_>, out: &mut Lane) {
         let (w, h, d) = dims(view);
         self.key = view.soil_water_key();
+        self.world = world_of(view);
         self.dims = (w, h, d);
         self.cols.resize_with(w * d, Vec::new);
         self.cols.truncate(w * d);

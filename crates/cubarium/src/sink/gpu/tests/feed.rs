@@ -249,10 +249,11 @@ fn sparse_and_dense_journals_both_reach_the_copy() {
     assert!(!tap.delta.water.whole, "a dense journal is still a diff");
 }
 
-/// **An expired journal sends its channel whole**, as do another world and a reset; the
-/// copy still equals the live world.
+/// **An expired journal is a full compare against the shadow**: it sends only the changed
+/// cells (each one the receiver does not hold, so the list is exactly a fresh quantisation's
+/// diff). Another world and a reset send whole channels; the copy always equals the world.
 #[test]
-fn expired_journals_another_world_and_a_reset_send_whole_channels() {
+fn an_expired_journal_compares_in_full_and_another_world_or_a_reset_sends_whole() {
     let c = config(Topology::Ring, 0.0);
     let mut w = bed(&c);
     soak(&mut w, 3, 3);
@@ -268,12 +269,19 @@ fn expired_journals_another_world_and_a_reset_send_whole_channels() {
     }
     assert!(w.free_water_changes_since(free).is_none(), "fixture: the free journal's history expired");
     assert!(w.soil_water_changes_since(soil).is_none(), "fixture: the soil journal's history expired");
+    let before = tap.image.clone();
     tap.post(&w, "expired");
-    assert!(tap.delta.water.whole && tap.delta.pore.whole, "an expired journal sends whole");
+    assert!(!tap.delta.water.whole && !tap.delta.pore.whole, "an expired journal with a valid shadow sends a list");
+    let now = fresh(&w);
+    for (k, lane) in [&tap.delta.water, &tap.delta.pore].into_iter().enumerate() {
+        let diff: Vec<u32> = (0..now[k].len()).filter(|&i| before[k][i] != now[k][i]).map(|i| i as u32).collect();
+        assert_eq!(lane.cells, diff, "lane {k}: the list is the fresh quantisation's diff");
+        assert!(!diff.is_empty(), "fixture: lane {k} moved while its journal expired");
+    }
     assert!(!tap.mat.whole, "the edit log still reaches back");
 
     tap.post(&w, "after expiry");
-    assert!(tap.delta.is_empty(), "the whole send took the new keys");
+    assert!(tap.delta.is_empty(), "the full compare took the new keys");
 
     let mut other = World::load(&w.save()).unwrap();
     water::begin(&mut other);
