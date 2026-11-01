@@ -17,6 +17,7 @@ mod figure_pick_indep;
 mod foliage_states;
 mod gpu_figure_faces;
 mod gpu_figure_motion_live;
+mod gpu_life_expand;
 mod gpu_plant_models;
 mod gpu_voxel;
 mod gpu_voxel_light;
