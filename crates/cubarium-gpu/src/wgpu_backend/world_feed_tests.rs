@@ -279,3 +279,6 @@ fn a_material_code_packs_as_the_texel_does() {
     assert_eq!((wall.r, wall.a), (2, crate::voxel::BUILT_WALL));
     assert_eq!(terrain_word(3, 0x80, 0xFF), 0x00FF_8003);
 }
+
+#[path = "world_feed_independent_tests.rs"]
+mod independent_tests;
