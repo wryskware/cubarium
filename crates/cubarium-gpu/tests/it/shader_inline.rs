@@ -197,15 +197,34 @@ fn run(n: i32) -> i32 {
 }
 
 #[test]
-fn shader_inline_barriers_are_refused_even_in_kept_functions() {
+fn shader_inline_barriers_are_copied_not_dropped() {
+    // CORE-3070 round 2 (bc9f4f6e) copies control and memory barriers, which the mesh shade
+    // and water kernels use, instead of refusing them. None may be lost or duplicated.
     let source = parse(
-        "fn helper() { workgroupBarrier(); } @compute @workgroup_size(1) fn main() { helper(); }",
+        "fn helper() { workgroupBarrier(); storageBarrier(); } @compute @workgroup_size(1) fn main() { helper(); }",
     );
+    let barriers = |m: &Module| {
+        let mut n = 0;
+        let mut count = |s: &Statement| {
+            if matches!(s, Statement::ControlBarrier(_) | Statement::MemoryBarrier(_)) {
+                n += 1
+            }
+        };
+        for (_, f) in m.functions.iter() {
+            walk(&f.body, &mut count);
+        }
+        for e in &m.entry_points {
+            walk(&e.function.body, &mut count);
+        }
+        n
+    };
+    let want = barriers(&source);
+    assert!(want >= 2, "the source holds both barriers");
     for keep in [&[][..], &["helper"][..]] {
-        assert!(
-            inline_calls(&source, keep).is_err(),
-            "barrier with keep={keep:?}"
-        );
+        let (out, _, _) = inline_calls(&source, keep)
+            .unwrap_or_else(|e| panic!("barrier with keep={keep:?} refused: {e:?}"));
+        validate(&out);
+        assert_eq!(barriers(&out), want, "barriers with keep={keep:?}");
     }
 }
 
