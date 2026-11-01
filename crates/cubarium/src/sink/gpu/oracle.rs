@@ -281,6 +281,18 @@ impl PackOracle {
         self.full.light_pending() || self.delta.light_pending()
     }
 
+    /// P-32: wait up to `timeout` for both packs' sky planes, without packing: true once
+    /// every plane awaited has finished (the next [`PackOracle::tick`] takes them in), false
+    /// if one has not by then. A caller waiting for the light waits here instead of packing
+    /// the world over and over to poll, which on a large world (a CPU bake of minutes) only
+    /// takes the cores the bake needs.
+    pub fn wait_sky(&mut self, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        [&mut self.full, &mut self.delta]
+            .into_iter()
+            .all(|p| p.wait_sky(until.saturating_duration_since(Instant::now())))
+    }
+
     /// Pack one tick both ways, hold the change-only pack to the full one, and go on with
     /// the frame as `frame` says. The film marks ease on a clock of 50 ms a tick, the same
     /// for both packs.

@@ -2736,6 +2736,15 @@ impl Packer {
         self.light.as_ref().is_some_and(|l| !l.current)
     }
 
+    /// P-32: wait up to `timeout` for the sky plane being computed, without packing ([`VoxelGpuSink::wait_sky`]
+    /// for a bare packer): true once it has finished (the next pack takes it in) or when none is awaited.
+    fn wait_sky(&mut self, timeout: Duration) -> bool {
+        match self.light.as_mut() {
+            Some(l) if !l.current => l.worker.wait(timeout),
+            _ => true,
+        }
+    }
+
     /// Everything that is not a write into the staging buffer: the plant and animal
     /// grids, the roof if the terrain moved, and in the lit tier the canopy, the terrain
     /// handed to the sky's thread if it moved, the sky plane if one has arrived, and the

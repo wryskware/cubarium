@@ -12,6 +12,8 @@
 //! `--save DIR` loads an app save (`world-N.voxel`, the session store's names) the way the app
 //! does, as `pack_profile --save` does, and steps it with the app's sim settings.
 //! `--edit-every N` digs a pit and builds a stack every `N` ticks (`pack_profile`'s edits).
+//! `--sky-wait-s N` bounds the wait for both packs' sky planes before the first compared tick
+//! (default 1800: a CPU bake of a 512² world takes minutes); the wait packs nothing while it waits.
 //! `--clear` ends the save's rain event before the first tick (cloud rain is the world's).
 //! `--timing` packs the change-only side alone and checks nothing: a CPU timing of the pack.
 //! `--snapshot` (RB-PACK) packs the change-only side as the app does, through snapshots of the
@@ -49,6 +51,7 @@ fn main() -> Result<()> {
     let mut sweep: Option<u32> = None;
     let mut timing = false;
     let mut clear = false;
+    let mut sky_wait_s: u64 = 1800;
     let (mut seed, mut found_ticks, mut ticks, mut shower_at, mut px) = (1u64, 0u64, 1200u64, None, None);
     let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut it = std::env::args().skip(1);
@@ -64,6 +67,7 @@ fn main() -> Result<()> {
             "--sweep" => sweep = Some(v()?.parse()?),
             "--timing" => timing = true,
             "--clear" => clear = true,
+            "--sky-wait-s" => sky_wait_s = v()?.parse()?,
             "--seed" => seed = v()?.parse()?,
             "--found-ticks" => found_ticks = v()?.parse()?,
             "--ticks" => ticks = v()?.parse()?,
@@ -139,18 +143,39 @@ fn main() -> Result<()> {
     }
     let candle = |tick: u64| tick as f64 / f64::from(cubarium_voxel::TICK_HZ);
 
-    // Both packs' sky planes first, so the comparison is whole.
+    // Both packs' sky planes first, so the comparison is whole. P-32: the first tick is
+    // packed and checked, then the wait is on the bakes themselves, packing nothing until a
+    // plane has landed: on World 5 the CPU bake takes minutes, and packing the world every
+    // 5 ms to poll (the old loop) only took cores from it. Bounded by `--sky-wait-s`.
     let started = Instant::now();
-    while {
+    let mut sky_ticks = 0u32;
+    loop {
         let w = sim.world();
         o.tick(&w.view(), sim.flora().view(), sim.fauna().view(), candle(w.tick()), Frame::Now)
             .map_err(anyhow::Error::msg)?;
-        o.light_pending() && !timing
-    } {
-        if started.elapsed().as_secs() > 120 {
-            bail!("the sky planes never arrived");
+        sky_ticks += 1;
+        if timing || !o.light_pending() {
+            break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        loop {
+            let left = std::time::Duration::from_secs(sky_wait_s).saturating_sub(started.elapsed());
+            if left.is_zero() {
+                bail!(
+                    "the sky planes never arrived: still pending {:.0} s after the first tick (--sky-wait-s {sky_wait_s}), {sky_ticks} ticks packed",
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            if o.wait_sky(left.min(std::time::Duration::from_secs(30))) {
+                break;
+            }
+            eprintln!("pack_oracle: waiting for the sky planes, {:.0} s", started.elapsed().as_secs_f64());
+        }
+    }
+    if !timing {
+        eprintln!(
+            "pack_oracle: sky planes in {:.1} s after the first tick began ({sky_ticks} ticks packed)",
+            started.elapsed().as_secs_f64()
+        );
     }
     eprintln!(
         "pack_oracle: tick {} ({:.1} sim min), {} ticks to run",
