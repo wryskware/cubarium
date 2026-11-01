@@ -213,3 +213,87 @@ fn rf_switch_2_still() {
     }
     NO_FEED.with(|c| c.set(false));
 }
+
+/// RF-SWITCH 3: **a hosted pick through a real plant pixel names its stand.** RF-ENCODE's
+/// scripted ring world installed in the hosted app and moved a few versions (its stands
+/// drawn as GPU instances), seen through the free camera aimed at a live stand. A pixel the
+/// plant pass drew (the surface output's kind 2, with an instance slot) gets the pointer; the pick there carries that slot and names the stand the
+/// presenter's own image holds in that slot (the encoder's slot table, not the GPU world's).
+/// Rejects a pick that reads the packer's grid by cell, or a slot table out of step.
+#[test]
+fn a_hosted_pick_through_a_plant_pixel_names_its_stand() {
+    use cubarium_gpu::wgpu_backend::life_feed::plant_pick_slot;
+    let _queues = super::super::super::light::preview_queues();
+    if let Err(e) = crate::sink::gpu::open_device() {
+        eprintln!("skipped: no GPU device: {e:#}");
+        return;
+    }
+    let host = host("pick");
+    let mut hook = host.hook();
+    let mut r = Rig::new(&config(Topology::Ring));
+    hook.installed(&r.world, &r.flora, &r.fauna, clock(&r, 0));
+    let g = generation(&host);
+    for t in 0..4 {
+        let before = r.world.tick();
+        script(&mut r, t);
+        hook.period(&r.world, &r.flora, &r.fauna, true, clock(&r, r.world.tick() - before));
+        adopted(&host, g, r.world.tick(), &format!("version {t}"));
+    }
+    let (img, ..) = image(&host);
+    let (&slot0, rec) = img.instances.iter().filter(|(_, r)| r.alive() && !r.leaving()).max_by_key(|(_, r)| r.anchor >> 12 & 1023).expect("fixture: a live stand");
+    let a = rec.anchor;
+    let anchor = [(a & 4095) as f32 + 0.5, (a >> 12 & 1023) as f32 + 2.0, (a >> 22) as f32 + 0.5];
+    host.set_free(true);
+    host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::March);
+    host.free_set_focus(anchor);
+    // The newest free frame's surface, until a plant pixel sits inside a block of its slot.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (px, slot) = loop {
+        if let Some(e) = host.error() {
+            panic!("the renderer failed: {e}");
+        }
+        while host.take_frame().is_some() {}
+        let size = *host.shared.free_shown.lock().unwrap();
+        let found = {
+            let guard = host.shared.sink.lock().unwrap();
+            let st = guard.as_ref().expect("a world installed");
+            st.sink.core.as_ref().and_then(|(core, _)| {
+                let (w, h) = size.map(|s| s.1)?;
+                let surface = core.read_surface(&st.sink.gpu).ok()?;
+                if surface.len() != (w * h) as usize {
+                    return None;
+                }
+                let at = |x: u32, y: u32| plant_pick_slot(surface[(y * w + x) as usize]);
+                (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).find_map(|(x, y)| at(x, y).map(|s| ((x, y), s)))
+            })
+        };
+        if let Some(f) = found {
+            break f;
+        }
+        if Instant::now() >= deadline {
+            let guard = host.shared.sink.lock().unwrap();
+            let st = guard.as_ref().unwrap();
+            let (core, _) = st.sink.core.as_ref().unwrap();
+            let surface = core.read_surface(&st.sink.gpu).unwrap();
+            let kind2 = surface.iter().filter(|t| (t[1] >> 11) & 3 == 2).count();
+            let slots = surface.iter().filter(|t| plant_pick_slot(**t).is_some()).count();
+            panic!("no plant pixel with a slot on screen (stand slot {slot0}): size {size:?}, {} px, kind 2 {kind2}, slotted {slots}, feeds {} feeds_life {}", surface.len(), st.sink.feeds(), core.feeds_life());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let want = img.instances.get(&slot).map(|r| r.stand_id()).expect("the slot holds a stand in the presenter's image");
+    host.free_set_pointer(Some(px), 0.0);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let pick = loop {
+        while host.take_frame().is_some() {}
+        if let Some(p) = host.free_pick().filter(|p| p.at == px && p.hit.is_some()) {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "no pick at {px:?}: {:?}", host.free_pick());
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let hit = pick.hit.unwrap();
+    assert_eq!((hit.kind, hit.plant_slot), (2, Some(slot)), "the pick is the plant pixel's slot: {pick:?}");
+    assert_eq!(pick.stand, Some(want), "the pick names the stand in slot {slot}: {pick:?}");
+    host.set_free(false);
+}
