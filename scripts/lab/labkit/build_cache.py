@@ -119,6 +119,13 @@ def units(target, ours):
             # use the package name, which can differ from the lib/test/example target name.
             if any(name not in ours for _, name, _ in entries) and not programs:
                 continue
+            if programs:
+                # A hash shared with another crate's library (a collision): only the programs and
+                # their .d go. The fingerprint/build dirs could be either's, so they stay then.
+                shared = any(sub in ("deps", "examples") and path.name.startswith("lib")
+                             for sub, _, path in entries)
+                entries = [(sub, name, path) for sub, name, path in entries
+                           if (name in programs if sub in ("deps", "examples") else not shared)]
             name = programs[0] if programs else \
                 next((name for sub, name, _ in entries if sub in ("deps", "examples")), entries[0][1])
             paths = [path for _, _, path in entries]
