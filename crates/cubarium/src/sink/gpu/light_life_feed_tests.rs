@@ -295,3 +295,349 @@ fn the_gpu_glow_equals_the_cpu_glow() {
     // The wall's cells stay dark.
     assert_eq!(&cpu.at(3, 1, 1)[..], &[0, 0, 0]);
 }
+
+
+// Independent RF-LIFE properties. References below start with authored inputs and the
+// CPU rules; no expected cell set or light value is taken from a settled GPU expansion.
+#[test]
+fn rf_life_seeded_stamp_and_indirect_count() {
+    use crate::voxel::{
+        colours,
+        model::{self, ModelCell, Tag, stamp_plant_turned},
+        stand::Cell,
+    };
+    use cubarium_gpu::{
+        plants::{Breeze, unpack_cell},
+        wgpu_backend::life_feed::{BIT_SETTLED, LifeWind, fill_q24, read_words},
+    };
+    use cubarium_voxel::{Topology, World};
+    use std::collections::{BTreeMap, BTreeSet};
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing seeded CPU-stamp reference");
+    let mut seed = 0x17a9_9d63_1f04_a285u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    let mut authored = BTreeMap::new();
+    for _ in 0..70 {
+        let xyz = [
+            (next() % 7) as i32 - 3,
+            (next() % 10) as i32 - 1,
+            (next() % 7) as i32 - 3,
+        ];
+        let layer = (next() % 4) as u8;
+        let tag = match next() % 4 {
+            0 => Tag::Trunk,
+            1 => Tag::Drape(layer),
+            _ => Tag::Foliage(layer),
+        };
+        authored.insert(
+            xyz,
+            ModelCell {
+                offset: xyz,
+                material: 1 + layer,
+                tag,
+            },
+        );
+    }
+    let model: Vec<_> = authored.into_values().collect();
+    let top = model.iter().map(|c| c.offset[1]).max().unwrap();
+    let layout = KeyLayout {
+        materials: model::PALETTE.len() as u32,
+        bands: u32::from(colours::BANDS),
+        wilt_levels: u32::from(model::WILT_LEVELS),
+        warm: model::WARM,
+        lip_material: model::named_index("p2"),
+    };
+    let mut lib = ShapeLib::new(layout);
+    let shape = lib
+        .push(
+            &model
+                .iter()
+                .map(|c| ShapeCell {
+                    offset: c.offset,
+                    tag: c.tag.to_byte(),
+                    material: c.material,
+                    rank: 0,
+                })
+                .collect::<Vec<_>>(),
+            top,
+            None,
+        )
+        .unwrap();
+    let dims = (20, 12, 20);
+    for topology in [Topology::Torus, Topology::Ring] {
+        let world = World::empty(Config {
+            width: dims.0,
+            height: dims.1,
+            depth: dims.2,
+            topology,
+            ..Config::default()
+        });
+        let view = world.view();
+        let mut feed = LifeFeed::new(&gpu, dims, topology == Topology::Torus, &lib).unwrap();
+        let mut expected = BTreeMap::new();
+        let mut records = Vec::new();
+        for quarter in 0..4u8 {
+            for fill_index in 0..5 {
+                for at in [(0, 2, 0), (19, 3, 19), (1, 10, 19)] {
+                    let slot = records.len() as u32;
+                    let id = next() << 32 | next();
+                    // Binary fractions avoid a CPU/GPU threshold quantisation ambiguity.
+                    let fills = [
+                        fill_index as f64 / 4.0,
+                        (next() % 5) as f64 / 4.0,
+                        (next() % 5) as f64 / 4.0,
+                        (next() % 5) as f64 / 4.0,
+                    ];
+                    let fill = fills.map(fill_q24);
+                    let reference: BTreeSet<_> = stamp_plant_turned(
+                        &model,
+                        Cell {
+                            x: i64::from(at.0),
+                            y: at.1,
+                            z: at.2,
+                        },
+                        id,
+                        quarter,
+                        &fills,
+                        &view,
+                    )
+                    .into_iter()
+                    .map(|(c, m)| {
+                        (
+                            (c.x.rem_euclid(i64::from(dims.0)) as u32, c.y, c.z),
+                            colours::band(m.offset[1], top),
+                        )
+                    })
+                    .collect();
+                    expected.insert(slot, reference);
+                    records.push(GpuInstance {
+                        slot,
+                        id: split_id(id),
+                        anchor: pack_anchor(at.0, at.1, at.2),
+                        shape,
+                        prev_shape: shape,
+                        fill,
+                        prev_fill: fill,
+                        bits: BIT_ALIVE | BIT_SETTLED | u32::from(quarter),
+                        ..GpuInstance::default()
+                    });
+                }
+            }
+        }
+        feed.upsert(&records);
+        for removed in [false, true] {
+            if removed {
+                feed.remove(&[0, 7, 21]);
+                for s in [0, 7, 21] {
+                    expected.insert(s, BTreeSet::new());
+                }
+            }
+            let mut encoder = gpu.encoder("independent seeded expansion");
+            feed.record_expand(&gpu, &mut encoder, None).unwrap();
+            let draw = feed
+                .record_draw(
+                    &gpu,
+                    &mut encoder,
+                    50.0,
+                    &LifeWind {
+                        breeze: Breeze {
+                            period_s: 0.0,
+                            ..Default::default()
+                        },
+                        seconds: 0.0,
+                        rain: [0.0; 3],
+                    },
+                    &[1.0],
+                )
+                .unwrap();
+            gpu.queue.submit([encoder.finish()]);
+            let got = feed.read(&gpu).unwrap();
+            let mut actual: BTreeMap<u32, BTreeSet<_>> =
+                expected.keys().map(|&s| (s, BTreeSet::new())).collect();
+            for (i, &cell) in got.cells.iter().enumerate() {
+                let (xyz, slot, _, leaving, _) = unpack_cell(cell);
+                assert!(!leaving);
+                let band = ((got.keys[i] / (2 * 3 * 4 * layout.wilt_levels)) % layout.bands) as u8;
+                assert!(
+                    actual
+                        .get_mut(&slot)
+                        .unwrap()
+                        .insert(((xyz[0], xyz[1], xyz[2]), band)),
+                    "duplicate cell"
+                );
+            }
+            for (slot, want) in &expected {
+                let got = &actual[slot];
+                assert!(
+                    got == want,
+                    "CPU stamp slot {slot}, {topology:?}, removed={removed}: extra {:?}; missing {:?}",
+                    got.difference(want).take(5).collect::<Vec<_>>(),
+                    want.difference(got).take(5).collect::<Vec<_>>()
+                );
+            }
+            let total: usize = expected.values().map(BTreeSet::len).sum();
+            assert!(total > 0);
+            assert_eq!(
+                read_words(&gpu, &draw.args, 16).unwrap(),
+                [36, total as u32, 0, 0]
+            );
+            let mut seen = BTreeSet::new();
+            for (brick, limits) in got.bin_offsets.windows(2).enumerate() {
+                for entry in &got.bin_cells[limits[0] as usize..limits[1] as usize] {
+                    assert!(seen.insert(entry[2]));
+                    let (xyz, slot, ..) = unpack_cell(got.cells[entry[2] as usize]);
+                    assert_eq!(entry[0] >> 12, slot);
+                    assert_eq!(
+                        brick as u32,
+                        xyz[0] / 8
+                            + dims.0.div_ceil(8) * (xyz[1] / 8 + dims.1.div_ceil(8) * (xyz[2] / 8))
+                    );
+                }
+            }
+            assert_eq!(seen.len(), total);
+        }
+    }
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn rf_life_canopy_seams_merge_and_leaving_shade() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing CPU canopy reference");
+    let (w, h, d) = (24, 16, 24);
+    let lib = tree();
+    // Five distinct heights at one column force the CPU's four-step merge; another
+    // disc at the same height multiplies transmission. Both axes cross their seams.
+    let inputs = [
+        (0, 0, 3, 384),
+        (0, 0, 5, 768),
+        (0, 0, 7, 640),
+        (0, 0, 9, 512),
+        (0, 0, 11, 896),
+        (0, 0, 7, 512),
+        (23, 23, 6, 256),
+    ];
+    for wrap_z in [false, true] {
+        let mut f = LifeFeed::new(&gpu, (w, h, d), wrap_z, &lib).unwrap();
+        f.set_timing(LifeTiming {
+            fade_s: 2.5,
+            grow_s: 0.5,
+            jitter: 0.0,
+            colour_fade_s: 4.0,
+        });
+        let records: Vec<_> = inputs
+            .iter()
+            .enumerate()
+            .map(|(s, &(x, z, y, t))| stand(s as u32, (x, 1, z), &[(y, t, 3, 9)], 0))
+            .collect();
+        f.upsert(&records);
+        for share in [-1.0f32, 0.0, 0.19, 0.53, 0.87, 1.0] {
+            if share == 0.0 {
+                f.leave(&(0..records.len() as u32).collect::<Vec<_>>(), 20.0);
+            }
+            let mut enc = gpu.encoder("independent canopy reference");
+            f.record_expand(&gpu, &mut enc, None).unwrap();
+            f.record_canopy(&gpu, &mut enc, 20.0 + share * 2.5, None)
+                .unwrap();
+            gpu.queue.submit([enc.finish()]);
+            let got = f.read_canopy(&gpu).unwrap();
+            let q = share.clamp(0.0, 1.0);
+            let left = 1.0 - q * q * (3.0 - 2.0 * q);
+            let mut cpu = Canopy::new(w, d).wrapping_z(wrap_z);
+            if share < 1.0 {
+                for &(x, z, y, t) in &inputs {
+                    let disc = Disc {
+                        x: i64::from(x),
+                        z: i64::from(z),
+                        cell: i64::from(y),
+                        reach: 3,
+                        r2: 9.0,
+                        t: 1.0 - (1.0 - f32::from(t) / 1024.0) * left,
+                    };
+                    Canopy::each_column(w, d, wrap_z, &disc, |col| cpu.add(col, y, disc.t));
+                }
+            }
+            let mut expected = vec![0; (w * d) as usize * CANOPY_STEPS * 4];
+            cpu.write(&mut expected);
+            for (a, b) in got.chunks_exact(4).zip(expected.chunks_exact(4)) {
+                assert_eq!(
+                    &a[..2],
+                    &b[..2],
+                    "canopy height, share={share}, wrap={wrap_z}"
+                );
+                assert!(
+                    a[2].abs_diff(b[2]) <= 1,
+                    "transmission share={share}: {} vs {}",
+                    a[2],
+                    b[2]
+                );
+                assert_eq!(a[3], b[3]);
+            }
+        }
+    }
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn rf_life_glow_seams_barriers_and_zero_reach() {
+    let Some(gpu) = open() else { return };
+    println!("rf_life: GPU executing CPU glow reference");
+    let (w, h, d) = (24, 16, 24);
+    let lib = tree();
+    // Source pairs share one glow cell. The wall has one entirely solid cell and
+    // another with less than half air, so reception and propagation differ.
+    let solid = |x: u32, y: u32, z: u32| x == 12 || ((12..16).contains(&x) && z < 4 && y < 7);
+    let material: Vec<_> = (0..w * h * d)
+        .map(|i| {
+            if solid(i % w, i / (w * d), (i / w) % d) {
+                Material::Rock
+            } else {
+                Material::Air
+            }
+        })
+        .collect();
+    let sources = [
+        ([0, 5, 0], [0.12, 0.03, 0.04]),
+        ([1, 6, 1], [0.05, 0.13, 0.02]),
+        ([23, 9, 23], [0.02, 0.07, 0.19]),
+        ([10, 5, 1], [0.09, 0.03, 0.12]),
+    ];
+    for wrap_z in [false, true] {
+        let c = Config {
+            width: w,
+            height: h,
+            depth: d,
+            ..Config::default()
+        };
+        let mut f = LifeFeed::new(&gpu, (w, h, d), wrap_z, &lib).unwrap();
+        f.set_glow_terrain(&glow_terrain_counts((w, h, d), solid));
+        f.mark_emitters(&sources);
+        let mut cpu = Glow::new(w, h, d).wrapping_z(wrap_z);
+        cpu.set_terrain(&c, &material);
+        for reach in [0, 2] {
+            f.set_glow(GlowParams { gain: 0.7, reach });
+            let mut enc = gpu.encoder("independent glow reference");
+            f.record_expand(&gpu, &mut enc, None).unwrap();
+            f.record_glow(&gpu, &mut enc, 123.0, &[1.0]).unwrap();
+            gpu.queue.submit([enc.finish()]);
+            let got = f.read_glow(&gpu).unwrap();
+            cpu.build(
+                sources.iter().map(|&(p, rgb)| ((p[0], p[1], p[2]), rgb)),
+                0.7,
+                reach,
+            );
+            assert_eq!(got.len(), cpu.bytes.len());
+            assert!(cpu.bytes.chunks_exact(4).any(|v| v[..3] != [0; 3]));
+            for (i, (&a, &b)) in got.iter().zip(&cpu.bytes).enumerate() {
+                assert!(
+                    a.abs_diff(b) <= 1,
+                    "glow byte {i}: {a} vs {b}, reach={reach}, wrap={wrap_z}"
+                );
+            }
+        }
+    }
+    assert!(gpu.take_errors().is_empty());
+}
