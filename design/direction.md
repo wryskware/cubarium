@@ -470,6 +470,13 @@ ambient piece stays a mode.
   instances, animals as interpolated poses; then GPU budget). "just use opus for all this. astra can still
   be our independent code review, and we can use codex to write independent tests"; "lets go through all
   the changes for this round".
+- **GPU-resident world, fed by change lists** (2026-10-31; `design/7_Research/render-feed-2026-11-01.md`,
+  §6 and the measured counts in §9): after reading the render audit, "clearly the problem is the packing.
+  or copy+packing combined ... i would look into or research ways to replace the packing section of the
+  path completely"; then "i like the sound of this idea", and, on adopting it as the render plan with the
+  first stage (the sim sends the cells whose on-screen value changed; a compute pass writes them into the
+  GPU's world): "yeah lets do it". CPU-pack tuning stops once RB-PACK-3 merges; the old CPU compose stays
+  as the test reference and for the LED cube.
 
 ## Art and models
 
