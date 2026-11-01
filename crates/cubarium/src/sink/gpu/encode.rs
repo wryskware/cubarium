@@ -212,7 +212,7 @@ pub struct ShapeDef {
 }
 
 /// What a shape is of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ShapeKey {
     /// A baked model's step, variant and foliage state.
     Model { species: u8, step: u32, variant: u32, state: u32 },
@@ -222,6 +222,9 @@ enum ShapeKey {
     /// A plant beneath (`FaceLayer::Under`) at quarter `quarter`, its cells inside the trunk
     /// of the plant over it (`over` at `over_quarter`) moved in front of it.
     Under { base: u32, quarter: u8, over: u32, over_quarter: u8 },
+    /// RF-SWITCH: a dev glyph (a stand whose species has no model): its cells as
+    /// `stand::parts_of_in` places them, `(offset from the anchor, tag byte)`.
+    Glyph(Box<[([i32; 3], u8)]>),
 }
 
 /// **The shape library** (§5.2), as RF-LIFE's `ShapeLib` is pushed: [`ShapeLib::shapes`] in id
@@ -233,6 +236,8 @@ pub struct ShapeLib {
     pub shapes: Vec<ShapeDef>,
     index: FxHashMap<ShapeKey, u32>,
     order: GrowOrder,
+    /// The dev glyphs' shapes: their rows take the species' glyph colours.
+    glyphs: FxHashSet<u32>,
 }
 
 impl ShapeLib {
@@ -240,7 +245,7 @@ impl ShapeLib {
     /// state order; ranks by `order`. Fails if a cell lies past the GPU's packing (±511 in
     /// `x` and `z`, ±2047 in `y`).
     pub fn from_models(lib: &ModelLibrary, order: GrowOrder) -> Result<ShapeLib> {
-        let mut out = ShapeLib { keys: KeyLayout::current(), shapes: Vec::new(), index: FxHashMap::default(), order };
+        let mut out = ShapeLib { keys: KeyLayout::current(), shapes: Vec::new(), index: FxHashMap::default(), order, glyphs: FxHashSet::default() };
         for &species in Species::ALL.iter() {
             let Some(m) = lib.plant(species) else { continue };
             for (step, st) in m.steps.iter().enumerate() {
@@ -1562,6 +1567,7 @@ impl Encoder {
             match need {
                 Need::Dressed(base, draw) => self.dressed(base, draw).ok()?,
                 Need::Under { base, quarter, over, over_quarter } => self.under(base, quarter, over, over_quarter).ok()?,
+                Need::Glyph(cells) => self.glyph(cells).ok()?,
             };
         }
     }
@@ -1578,6 +1584,19 @@ impl Encoder {
         let top = self.shapes.shapes[base as usize].top;
         let def = shape_def(&dressed.cells, top, Some((dressed.base, dressed.top)), self.shapes.order);
         self.shapes.insert(key, def)
+    }
+
+    /// RF-SWITCH: the dev glyph of `cells` ([`glyph_cells`]), made on first use: ranked root
+    /// up by height, its rows in the species' glyph colours.
+    fn glyph(&mut self, cells: Vec<ModelCell>) -> Result<u32> {
+        let key = glyph_key(&cells);
+        if let Some(id) = self.shapes.get(&key) {
+            return Ok(id);
+        }
+        let def = shape_def(&cells, top_of(&cells), None, GrowOrder::RootUp);
+        let id = self.shapes.insert(key, def)?;
+        self.shapes.glyphs.insert(id);
+        Ok(id)
     }
 
     /// RENDER-UNDER (`stand::in_front_of_trunk`): shape `base` at `quarter`, beneath a plant
@@ -1644,6 +1663,7 @@ impl Encoder {
         let cured = look >> 6 & 1 != 0;
         let crop_ripe = look >> 7 & 1 != 0;
         let straw = flora.config.species(species).cured_srgb;
+        let glyph = self.shapes.glyphs.contains(&shape);
         let def = &self.shapes.shapes[shape as usize];
         let (top, fruit_ramp) = (def.top, def.fruit);
         let mut keys: Vec<ModelKey> = Vec::new();
@@ -1689,13 +1709,15 @@ impl Encoder {
                 continue;
             }
             self.rows_sent[i / 64] |= 1 << (i % 64);
-            let (style, glow) = stand::model_colours(key, (straw != 0).then_some(straw), self.emission);
-            let row: StyleKey = (
-                style,
-                role_of(Some(key.tag)),
-                self.faces.faces(species, key.tag),
-                glow.map(|g| emit_key(srgb_linear(g.rgb), g.whole)),
-            );
+            let row: StyleKey = if glyph {
+                // A dev glyph draws as the stamp drew its parts: one style, no role, no
+                // faces, no emission (`style_of` at a full crown, wilted by the key's tint).
+                let wilt = f32::from(key.wilt) / f32::from(model::WILT_LEVELS - 1);
+                (stand::glyph_style(species, wilt, (key.cured && straw != 0).then_some(straw)), role_of(None), [None; 2], None)
+            } else {
+                let (style, glow) = stand::model_colours(key, (straw != 0).then_some(straw), self.emission);
+                (style, role_of(Some(key.tag)), self.faces.faces(species, key.tag), glow.map(|g| emit_key(srgb_linear(g.rgb), g.whole)))
+            };
             out.push((i as u32, row));
         }
     }
@@ -1797,6 +1819,7 @@ pub const REBASE_S: f64 = 16_384.0;
 /// A shape [`Judge::want_of`] needs that the library lacks: made on first use, serially.
 enum Need {
     Dressed(u32, crate::voxel::fruit::FruitDraw),
+    Glyph(Vec<ModelCell>),
     Under { base: u32, quarter: u8, over: u32, over_quarter: u8 },
 }
 
@@ -1880,7 +1903,7 @@ impl Judge<'_> {
             stand::Drawn::Same => *stand,
             stand::Drawn::As(s) => s,
         };
-        let Some(m) = lib_has(self.lib, drawn.species) else { return Ok(None) };
+        let Some(m) = lib_has(self.lib, drawn.species) else { return self.glyph_want(view, flora, stand, &drawn) };
         let sc = flora.config.species(drawn.species);
         let Some((step, variant)) = m.pick_sized(sc.crown_height_m_at(drawn.wood), sc.crown_radius_m_at(drawn.wood), drawn.id) else { return Ok(None) };
         // The foliage state, switched at once (the plant pass grows the change in).
@@ -1960,6 +1983,42 @@ impl Judge<'_> {
         )))
     }
 
+    /// RF-SWITCH: a dev glyph's want (a species with no model): its `stand::parts_of_in`
+    /// cells as one shape, unturned, at full fills, in the look's wilt level.
+    #[allow(clippy::type_complexity)]
+    fn glyph_want(&self, view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand, drawn: &Stand) -> std::result::Result<Option<(Want, Option<(u64, u8)>)>, Need> {
+        let (anchor, cells) = glyph_cells(view, flora, drawn);
+        if cells.is_empty() {
+            return Ok(None);
+        }
+        let shape = self.shapes.get(&glyph_key(&cells)).ok_or(Need::Glyph(cells))?;
+        let sc = flora.config.species(drawn.species);
+        let height = f64::from(self.shapes.shapes[shape as usize].top.max(0));
+        let discs = match self.slots.get(stand.id).and_then(|s| self.live.get(&s)) {
+            Some(l) if l.stand == *stand => l.discs,
+            _ => discs_of(flora, stand),
+        };
+        let x = anchor[0];
+        Ok(Some((
+            Want {
+                anchor: pack_anchor(anchor[0], anchor[1], anchor[2]),
+                quarter: 0,
+                species: drawn.species.index() as u8,
+                shape,
+                look: pack_look(model::wilt_level(drawn.moisture), colours::Lip::None as u8, drawn.cured && sc.cured_srgb != 0, false),
+                fills: [1.0; LAYERS],
+                thinned: false,
+                ripe: 0.0,
+                fruit: false,
+                curve: 0,
+                site: stand.site.x | stand.site.z << 16,
+                wind: [x as f32, self.plants.tip_amplitude(height, drawn.species) as f32, (self.plants.lag_s_per_voxel * height) as f32],
+                discs,
+            },
+            None,
+        )))
+    }
+
     /// The full-state shape of the plant `top` (the plant over a plant beneath).
     fn over_shape(&self, flora: FloraView<'_>, top: &Stand) -> Option<u32> {
         let m = lib_has(self.lib, top.species)?;
@@ -1967,6 +2026,44 @@ impl Judge<'_> {
         let (step, variant) = m.pick_sized(sc.crown_height_m_at(top.wood), sc.crown_radius_m_at(top.wood), top.id)?;
         self.shapes.get(&ShapeKey::Model { species: top.species.index() as u8, step: step as u32, variant: variant as u32, state: 0 })
     }
+}
+
+/// RF-SWITCH: **a dev glyph's cells**: `stand::parts_of_in`'s for `stand` (in `view`'s
+/// world, wrapping in z on a torus), as offsets from its anchor (the site's x wrapped, one
+/// above its face, its z), tagged trunk, crown (`Foliage(0)`) or heart (`Accent`), in
+/// material 0. Returns the anchor and the cells.
+pub(super) fn glyph_cells(view: &VoxelView<'_>, flora: FloraView<'_>, stand: &Stand) -> ([u32; 3], Vec<ModelCell>) {
+    let c = view.config;
+    let depth = stand::torus_depth(view);
+    let site = stand.site;
+    let anchor = [site.x % c.width.max(1), site.y + 1, site.z];
+    let mut cells: Vec<ModelCell> = Vec::new();
+    for (cell, part) in stand::parts_of_in(flora, stand, 0, depth) {
+        let tag = match part {
+            Part::Trunk(_) => Tag::Trunk,
+            Part::Crown { heart: true, .. } => Tag::Accent,
+            Part::Crown { heart: false, .. } => Tag::Foliage(0),
+            _ => continue,
+        };
+        let mut dz = i64::from(cell.z) - i64::from(site.z);
+        if let Some(d) = depth.map(i64::from) {
+            // A row wrapped round the torus: its offset the short way.
+            dz = (dz + d / 2).rem_euclid(d) - d / 2;
+        }
+        let offset = [(cell.x - i64::from(site.x)) as i32, cell.y as i32 - anchor[1] as i32, dz as i32];
+        // One part a cell, as `Stands::place` keeps it: a trunk over a crown, else the later.
+        match cells.iter_mut().find(|m| m.offset == offset) {
+            Some(m) if m.tag == Tag::Trunk && tag != Tag::Trunk => {}
+            Some(m) => m.tag = tag,
+            None => cells.push(ModelCell { offset, material: 0, tag }),
+        }
+    }
+    (anchor, cells)
+}
+
+/// A dev glyph's shape key: its cells by content.
+fn glyph_key(cells: &[ModelCell]) -> ShapeKey {
+    ShapeKey::Glyph(cells.iter().map(|m| (m.offset, m.tag.to_byte())).collect())
 }
 
 /// The bands a stand drawing `want` keeps its cells within.

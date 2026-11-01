@@ -1922,6 +1922,20 @@ pub fn style_of(flora: FloraView<'_>, stand: &Stand) -> Style {
     }
 }
 
+/// RF-SWITCH: a dev glyph's colours on the GPU colour table ([`style_of`] at a full crown):
+/// the species' palette with the heart tinted at full fill, wilted by `wilt` (0 turgid, 1
+/// dry), or the crown in `cured`'s straw (heart a lighter straw, nothing wilted).
+pub(crate) fn glyph_style(species: Species, wilt: f32, cured: Option<u32>) -> Style {
+    let (wood, crown, heart) = palette(species);
+    let (wood, crown, heart) = (srgb_linear(wood), srgb_linear(crown), srgb_linear(heart));
+    if let Some(straw) = cured {
+        let straw = srgb_linear(straw);
+        return Style { wood, crown: straw, heart: mix(straw, [1.0, 1.0, 1.0], 0.25) };
+    }
+    let heart = mix(crown, heart, HEART_TINT);
+    Style { wood: wilted(wood, wilt), crown: wilted(crown, wilt), heart: wilted(heart, wilt) }
+}
+
 /// Desaturate toward the colour's own luminance and darken a little: the one change that
 /// reads as thirst at four pixels across without inventing a third hue.
 pub(crate) fn wilted(c: [f32; 3], wilt: f32) -> [f32; 3] {

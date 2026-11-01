@@ -938,3 +938,80 @@ fn mark_emitters_and_vine_swaps_ease_on_the_frame_clock() {
     let (_, cells) = glow.at(5.5);
     assert!(cells.iter().all(|c| c.cell != vine || c.vine.is_none()), "the swap is over");
 }
+
+/// **A dev glyph is an instance drawing `stand::parts_of_in`'s cells** (RF-SWITCH 4a): with
+/// no model in the library every stand is a dev glyph, and each instance's shape, placed at
+/// its anchor unturned (x wrapped round the ring, z round a torus), is exactly the cells
+/// and parts the stamp places, tagged trunk, crown or heart; its rows hold the species'
+/// glyph colours at the look's wilt level.
+#[test]
+fn a_dev_glyph_draws_the_stamps_cells() {
+    for topology in [Topology::Ring, Topology::Torus] {
+        let c = config(topology);
+        let (w, d) = (c.width, c.depth);
+        let cfg = voxel_cfg(&c);
+        let world = world(&c);
+        let mut flora = Flora::new(FloraConfig::default());
+        for &(x, z, sp) in &[(5i64, 1u32, Species::Umbrellafrond), (14, 0, Species::Bloomcrown), (i64::from(w) - 1, d - 1, Species::Vaulttree), (24, 3, Species::Glowcap)] {
+            seed(&mut flora, &world, x, z, sp, 1.0);
+        }
+        let fauna = Fauna::new(FaunaConfig::default());
+        let mut enc = Encoder::new(&cfg, Arc::new(ModelLibrary::default())).expect("an empty library");
+        let view = world.view();
+        let p = enc.whole(&view, flora.view(), fauna.view(), FieldDelta::default(), 0.0);
+        let mut image = FeedImage::default();
+        image.apply(&p);
+        assert_eq!(p.unmodelled, 0, "{topology:?}: every stand drawn");
+        assert_eq!(image.instances.len(), flora.view().stands.len(), "{topology:?}: one instance a stand");
+        let depth = stand::torus_depth(&view);
+        for r in image.instances.values() {
+            let st = *flora.view().stands.iter().find(|s| s.id == r.stand_id()).expect("its stand");
+            let shape = &image.shapes[r.shape as usize];
+            assert_eq!(r.bits & BIT_QUARTER, 0, "a glyph is never turned");
+            let (ax, ay, az) = (r.anchor & 4095, (r.anchor >> 12) & 1023, r.anchor >> 22);
+            let wrap = |x: i64, z: i64| (x.rem_euclid(i64::from(w)), if depth.is_some() { z.rem_euclid(i64::from(d)) } else { z });
+            let mut got: Vec<((i64, i64, i64), u8)> = shape
+                .cells
+                .iter()
+                .map(|c| {
+                    let (x, z) = wrap(i64::from(ax) + i64::from(c.offset[0]), i64::from(az) + i64::from(c.offset[2]));
+                    ((x, i64::from(ay) + i64::from(c.offset[1]), z), c.tag)
+                })
+                .collect();
+            // The stamp's placement: one part a cell, a trunk beating a crown, else the later.
+            let mut placed: std::collections::BTreeMap<(i64, i64, i64), Part> = std::collections::BTreeMap::new();
+            for (cell, part) in stand::parts_of_in(flora.view(), &st, 0, depth) {
+                let (x, z) = wrap(cell.x, i64::from(cell.z));
+                let at = placed.entry((x, i64::from(cell.y), z)).or_insert(part);
+                if !matches!(at, Part::Trunk(_)) {
+                    *at = part;
+                }
+            }
+            let mut want: Vec<((i64, i64, i64), u8)> = placed
+                .into_iter()
+                .map(|(cell, part)| {
+                    let tag = match part {
+                        Part::Trunk(_) => Tag::Trunk,
+                        Part::Crown { heart: true, .. } => Tag::Accent,
+                        Part::Crown { .. } => Tag::Foliage(0),
+                        other => panic!("a stand places only trunk and crown, not {other:?}"),
+                    };
+                    (cell, tag.to_byte())
+                })
+                .collect();
+            got.sort_unstable();
+            want.sort_unstable();
+            assert!(!want.is_empty());
+            assert_eq!(got, want, "{topology:?}: {:?}'s glyph", st.species);
+            assert!(r.fill.iter().all(|&f| f == FULL), "full fills");
+            // Its rows: the glyph's colours, a crown's at the look's wilt level (trunk and
+            // heart keys carry no tint).
+            let tint = (r.look & 15) as u8;
+            let has_row = |t: u8| image.rows.values().any(|row| row.1 == role_of(None) && row.0 == stand::glyph_style(st.species, f32::from(t) / f32::from(model::WILT_LEVELS - 1), None));
+            assert!(has_row(0), "{topology:?}: {:?}'s trunk row in its glyph colours", st.species);
+            if shape.cells.iter().any(|c| c.tag == Tag::Foliage(0).to_byte()) {
+                assert!(has_row(tint), "{topology:?}: {:?}'s crown row at the look's wilt", st.species);
+            }
+        }
+    }
+}
