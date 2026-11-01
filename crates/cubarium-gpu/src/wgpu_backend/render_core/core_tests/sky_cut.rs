@@ -210,6 +210,57 @@ fn until_whole(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView,
     panic!("the rebuild did not finish in 64 frames");
 }
 
+/// RF-VRAM: **the cells are made by the first cut.** Uncut frames bind a stand-in of a few
+/// bytes and make none; the first cut makes the world's cells (a new generation) and draws the
+/// per-pixel fan's picture exactly, on the ray and the mesh primary (so every pass that reads
+/// them binds the new cells). A rebuild of more than one frame holds its second buffer only
+/// until it is whole.
+#[test]
+fn the_cells_are_made_by_the_first_cut_and_the_second_buffer_goes_with_its_rebuild() {
+    let Some(mut rig) = rig() else { return };
+    let a = staged(lidded(true));
+    let views = slicer_views();
+    for (what, primary) in [("ray", Primary::Ray), ("mesh 4x", MESH_4X)] {
+        let look = CoreLook { primary, ..plain() };
+        rig.load(&a);
+        let mut core = rig.core();
+        for _ in 0..2 {
+            if matches!(primary, Primary::Mesh { .. }) {
+                core.sync_meshes(&rig.gpu, &rig.r, &a.cells).expect("sync meshes");
+            }
+            rig.shot(&mut core, &sliced(&views[1], None), look);
+        }
+        let (stand_in, before) = core.sky_cut().cells();
+        assert!(!core.sky_cut().cells_made(), "{what}: uncut frames made the cells");
+        assert!(stand_in.size() <= 16, "{what}: uncut, the cells are a stand-in ({} bytes)", stand_in.size());
+        let (d, _) = cached_vs_per_pixel(&rig, &mut core, &a, &sliced(&views[1], Some(5)), look);
+        let (cells, after) = core.sky_cut().cells();
+        assert!(core.sky_cut().cells_made() && after > before, "{what}: the first cut made the cells");
+        assert_eq!(cells.size(), 4 * u64::from(W * H * D), "{what}: an f32 a cell");
+        assert_eq!(d, 0, "{what}: the first cut's cached fan differs from the per-pixel fan at {d} pixels");
+
+        // A rebuild of about four frames: its second buffer, then none.
+        let budget = whole_steps(&core, 4, look) / 4 + 1;
+        core.sky_cut().set_cell_steps(budget);
+        let v4 = sliced(&views[1], Some(4));
+        let mut held = false;
+        for _ in 0..64 {
+            if matches!(primary, Primary::Mesh { .. }) {
+                core.sync_meshes(&rig.gpu, &rig.r, &a.cells).expect("sync meshes");
+            }
+            rig.shot(&mut core, &v4, look);
+            held |= core.sky_cut().holds_second_buffer();
+            if !core.sky_cut().last_rebuild_frames().1 {
+                break;
+            }
+        }
+        assert!(!core.sky_cut().last_rebuild_frames().1, "{what}: the rebuild did not finish in 64 frames");
+        assert!(core.sky_cut().last_rebuild_frames().0 >= 2 && held, "{what}: a bounded rebuild casts into its second buffer");
+        assert!(!core.sky_cut().holds_second_buffer(), "{what}: the second buffer outlived its rebuild");
+    }
+    rig.no_errors();
+}
+
 /// SKYCUT-BOUND: with a budget of about a quarter of a whole rebuild's steps, moving the cut
 /// down a level casts the new fan over several frames; every frame until the last draws the
 /// old level's picture exactly (the old cut and its fan, nothing half cast), and the last draws

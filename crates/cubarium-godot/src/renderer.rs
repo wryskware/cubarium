@@ -872,6 +872,7 @@ impl WorldRenderer {
             }
             d.set("feed_pass_n", s.feed_pass_n as i64);
             d.set("vram_mib", s.vram_bytes as f64 / (1u64 << 20) as f64);
+            d.set("vram_peak_mib", s.vram_peak_bytes as f64 / (1u64 << 20) as f64);
             if let Some(rss) = cubarium::render_meter::rss_bytes() {
                 d.set("rss_mib", rss as f64 / (1u64 << 20) as f64);
             }

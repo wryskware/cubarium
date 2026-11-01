@@ -472,6 +472,93 @@ fn the_cull_drops_only_cells_wholly_off_screen_and_the_picture_keeps_every_plant
     assert!(shots[0].rgba == shots[1].rgba, "the cull changes no colour");
 }
 
+/// RF-VRAM: **the cull's list has room for every cell once, and laps that see more draw every
+/// cell.** A grove over the whole floor seen from far enough out that every cell is on screen:
+/// on one lap it is listed; on 16 laps (more cells than the room) no list is written, each
+/// lap's head says so and its draw covers every cell. The core's own view of the ring (more
+/// cells over its laps than the room) draws the same picture with the cull as without it.
+#[test]
+fn laps_seeing_more_cells_than_the_list_holds_draw_every_cell() {
+    use crate::wgpu_backend::life_feed::{ALL_CELLS, CULL_LAPS, LifeCull, list_room, read_words};
+    let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: 2, feed_life: true, ..PlantMotion::default() }), ..params() };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let tree = lib.push(&shape(3), 3, None).unwrap();
+    let mut stands = Vec::new();
+    for x in (1..W - 1).step_by(3) {
+        for z in (1..D - 1).step_by(3) {
+            stands.push(instance(stands.len() as u32, tree, (x, 2, z)));
+        }
+    }
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.set_timing(LifeTiming::default());
+    feed.upsert(&stands);
+    let mut encoder = rig.gpu.encoder("cull room test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let out = feed.read(&rig.gpu).unwrap();
+    let keys: std::collections::BTreeSet<u32> = out.keys.iter().copied().collect();
+    let green = VoxelStyle::new([0.1, 0.8, 0.15], [0.2, 0.6, 0.1], [0.1, 0.8, 0.15]);
+    feed.colour_rows(&keys.iter().map(|&k| (k, green)).collect::<Vec<_>>());
+    let wind = LifeWind { breeze: crate::plants::Breeze::default(), seconds: 1.0, rain: [0.0; 3] };
+    let mut encoder = rig.gpu.encoder("cull room test");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let draw = feed.record_draw(&rig.gpu, &mut encoder, 30.0, &wind, &[1.0; 20]).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let cells = out.cells.len();
+    let room = list_room((draw.out.cells.size() / 16) as u32);
+    assert!(CULL_LAPS as u64 * cells as u64 > room, "fixture: 16 laps of {cells} cells pass the room {room}");
+    assert!((cells as u64) < room, "fixture: one lap fits");
+    // Far enough out that every cell is on screen.
+    let view = CoreCamera::perspective([W as f32 / 2.0, 3.0, D as f32 / 2.0], 20.0, 25.0, 40.0, 80.0).view(PIC);
+    let mut cull = LifeCull::new(&rig.gpu);
+    let mut culled = |laps: &[[f32; 3]]| -> (Vec<u32>, Vec<u32>) {
+        let mut encoder = rig.gpu.encoder("cull room test");
+        let c = cull.record(&rig.gpu, &mut encoder, &draw, view.view_proj, laps, 0.0, &[]).unwrap().expect("culled");
+        rig.gpu.queue.submit([encoder.finish()]);
+        (read_words(&rig.gpu, &c.list, c.list.size()).unwrap(), read_words(&rig.gpu, &c.args, c.args.size()).unwrap())
+    };
+    let (list, args) = culled(&[[0.0; 3]]);
+    assert_ne!(list[0], ALL_CELLS, "one lap fits: a list");
+    assert_eq!(args[1] as usize, cells, "fixture: every cell on screen");
+    let first = list[0] as usize;
+    assert_eq!(list[first..first + cells].to_vec(), (0..cells as u32).collect::<Vec<_>>(), "one lap lists every cell, in order");
+    let (list, args) = culled(&[[0.0; 3]; CULL_LAPS]);
+    for j in 0..CULL_LAPS {
+        assert_eq!(list[j], ALL_CELLS, "lap {j}: past the room, no list");
+        assert_eq!(args[j * 4], 36, "lap {j}: a cell's 36 vertices");
+        assert_eq!(args[j * 4 + 1] as usize, cells, "lap {j}: every cell drawn");
+    }
+
+    // The core's view along the ring, out where several laps see the whole grove: past the
+    // room, and the same picture with the cull as without.
+    let look = CoreLook { life: true, water: false, ..plain() };
+    let laps_of = |v: &CoreView| super::super::life::life_laps(v, (W, H, D), false, 8.0).len();
+    let ring = [100.0f32, 200.0, 400.0, 800.0, 1600.0]
+        .into_iter()
+        .map(|dist| CoreCamera::perspective([W as f32 / 2.0, 3.0, D as f32 / 2.0], 0.0, 30.0, 60.0, dist).view(PIC))
+        .find(|v| (2..=CULL_LAPS).contains(&laps_of(v)) && laps_of(v) as u64 * cells as u64 > room)
+        .expect("fixture: a view whose laps see more cells than the room");
+    let laps = laps_of(&ring);
+    let mut shots = Vec::new();
+    for on in [true, false] {
+        let mut core = rig.core();
+        core.set_cull_life(on);
+        core.set_life_draw(Some(draw.clone()));
+        shots.push(rig.shot(&mut core, &ring, look));
+        if on {
+            let listed = core.life.culled_cells(&rig.gpu).expect("the cull ran");
+            assert_eq!(listed, (laps * cells) as u64, "the core's laps fell back to every cell");
+        }
+    }
+    rig.no_errors();
+    let plants = shots[1].surface.iter().filter(|s| plant_pick_slot(**s).is_some()).count();
+    assert!(plants > 50, "the plants show ({plants} px)");
+    assert!(shots[0].surface == shots[1].surface, "the fallback changes no pixel's surface");
+    assert!(shots[0].rgba == shots[1].rgba, "the fallback changes no colour");
+}
+
 /// RF-SWITCH 4a: **a plant the fine pass draws is drawn once.** The cull given the slots the
 /// fine pass stands in for (a fine bloomcrown's) lists none of their cells on any lap, and
 /// every other cell exactly as without them.
@@ -1195,6 +1282,7 @@ fn mesh_sun_timestamps() {
         let arms: &[(SunPath, &str, Option<u64>)] = if feed_life {
             &[
                 (SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch, room 1 (before RF-PLANT-COST)", Some(1)),
+                (SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch, room 4 (before RF-VRAM)", Some(4)),
                 (SunPath::HardwarePlantMarch, "feed, HardwarePlantMarch (the switch)", None),
                 (SunPath::Hardware, "feed, Hardware (no plant shadows: the floor)", None),
             ]

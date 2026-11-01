@@ -240,6 +240,10 @@ var _last_took := false
 var _last_frame_path := ""
 var _frame_log: FileAccess
 var _frame_log_prev := {}
+## RF-VRAM: `--print-world-fps` ([method print_world_fps_asked]): the last line's stats and when.
+var _world_fps_on := print_world_fps_asked()
+var _world_fps_prev := {}
+var _world_fps_at := 0
 ## FRAME-HANDOFF: how a live world's frames reach the texture this view draws, chosen once
 ## when the renderer starts: "gpu" (the default where it can run: they come in images shared
 ## with the renderer's GPU device and are copied into the texture on the GPU, once the first
@@ -957,6 +961,8 @@ func _process(delta: float) -> void:
 	_process_ms = (Time.get_ticks_usec() - started) / 1000.0
 	if _frame_log != null:
 		_write_frame_log(delta)
+	if _world_fps_on and renderer != null and not _static:
+		_print_world_fps()
 
 
 ## Start the renderer (once, at this view's size) and hand it what to draw.
@@ -1009,6 +1015,42 @@ func _begin() -> void:
 				renderer.show_candidate(what[1], what[2])
 			else:
 				renderer.show_thumbnail(what[1], what[2])
+
+
+## RF-VRAM: whether the app was started with `--print-world-fps` (Godot's own arguments, as
+## `scripts/run-game.sh --print-world-fps` passes it, or after `--`).
+static func print_world_fps_asked() -> bool:
+	var flag := "--print-world-fps"
+	return flag in OS.get_cmdline_user_args() or flag in OS.get_cmdline_args()
+
+
+## RF-VRAM: one `--print-world-fps` line from the renderer's stats `s0` and `s1`, `seconds`
+## apart: the world's camera pictures a second (`free_frames`: what the view really shows;
+## Godot's own fps counts its loop, which runs whether a new picture came or not), world
+## versions a second (`adoptions`: world states shown) and the device's VRAM (sampled every
+## few pictures, with its largest sample). Development output only, on stdout.
+static func world_fps_line(s0: Dictionary, s1: Dictionary, seconds: float, godot_fps: float) -> String:
+	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
+	var dt := maxf(seconds, 0.001)
+	return "world fps: %.1f camera pictures/s, %.2f world versions/s, VRAM %.0f MiB (peak %.0f), Godot loop %.0f fps" % [
+		d.call("free_frames") / dt, d.call("adoptions") / dt,
+		float(s1.get("vram_mib", 0.0)), float(s1.get("vram_peak_mib", 0.0)), godot_fps]
+
+
+func _print_world_fps() -> void:
+	var now := Time.get_ticks_msec()
+	if _world_fps_prev.is_empty():
+		_world_fps_prev = renderer.stats()
+		_world_fps_at = now
+		return
+	if now - _world_fps_at < 1000:
+		return
+	var s: Dictionary = renderer.stats()
+	# A new renderer starts its counts again: this second has no line.
+	if float(s.get("free_frames", 0.0)) >= float(_world_fps_prev.get("free_frames", 0.0)):
+		print(world_fps_line(_world_fps_prev, s, (now - _world_fps_at) / 1000.0, Engine.get_frames_per_second()))
+	_world_fps_prev = s
+	_world_fps_at = now
 
 
 func _open_frame_log() -> void:

@@ -340,7 +340,11 @@ struct PlantJobBuffers {
 /// near (World 5's bench view: 15.4 M at 3840 x 2160) and close to 4 far, where a texel is
 /// under a pixel. With room for one, every pixel past it lit its texels in the full-screen
 /// shade itself, its warp waiting on its slowest pixel (11 of the plant pass's 16 ms near).
-pub(super) const PLANT_JOB_ROOM_MAX: u64 = 4;
+///
+/// RF-VRAM: two, not four. The room is one pool for the whole picture (`plantJobs.head`), so
+/// two a pixel (16.6 M at 3840 x 2160) holds the near forest's 15.4 M; past it a pixel lights
+/// its own texels in the shade, the same picture. Four took 506 MiB at 4K; two take 253.
+pub(super) const PLANT_JOB_ROOM_MAX: u64 = 2;
 /// A job's bytes (`rcore_plant.wgsl`'s `PlantJob`).
 const PLANT_JOB_BYTES: u64 = 16;
 
@@ -641,6 +645,12 @@ pub(super) struct Life {
     cord_reach: f32,
     life_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
+    /// RF-VRAM: what `cam_group` is made of, to make it again when the sky cut's cells are
+    /// made ([`Life::follow_sky_cut`]), and the cells' generation it holds.
+    cam_layout: wgpu::BindGroupLayout,
+    core_cam: wgpu::Buffer,
+    bricks: (wgpu::TextureView, wgpu::TextureView),
+    sky_cut_gen: u64,
     fig_layer: wgpu::RenderPipeline,
     fig_composite: wgpu::RenderPipeline,
     fig_images_layout: wgpu::BindGroupLayout,
@@ -994,6 +1004,35 @@ impl LifePipelines {
 }
 
 impl Life {
+    #[allow(clippy::too_many_arguments)]
+    fn cam_group_of(
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        core_cam: &wgpu::Buffer,
+        bricks: &(wgpu::TextureView, wgpu::TextureView),
+        life_buffer: &wgpu::Buffer,
+        cells: &wgpu::Buffer,
+        counts: &crate::wgpu_backend::work_count::WorkCounter,
+    ) -> wgpu::BindGroup {
+        group(gpu, "core life camera", layout, &[
+            (0, core_cam.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(&bricks.0)),
+            (2, wgpu::BindingResource::TextureView(&bricks.1)),
+            (3, life_buffer.as_entire_binding()),
+            (super::skycut::BINDING, cells.as_entire_binding()),
+            (5, counts.binding()),
+        ])
+    }
+
+    /// RF-VRAM: the camera group made again with the sky cut's cells of generation `generation`
+    /// when it holds an older one (the first cut makes them, [`super::skycut::SkyCut::cells`]).
+    pub(super) fn follow_sky_cut(&mut self, gpu: &Gpu, cells: &wgpu::Buffer, generation: u64) {
+        if generation != self.sky_cut_gen {
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts);
+            self.sky_cut_gen = generation;
+        }
+    }
+
     /// The passes for `renderer`'s world, over the core's camera block and bricks, with
     /// `pipes` compiled ahead ([`LifePipelines::build`]): only buffers and bind groups here.
     pub(super) fn new(
@@ -1018,14 +1057,9 @@ impl Life {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cam_group = group(gpu, "core life camera", &pipes.cam_layout, &[
-            (0, core_cam.as_entire_binding()),
-            (1, wgpu::BindingResource::TextureView(bricks.0)),
-            (2, wgpu::BindingResource::TextureView(bricks.1)),
-            (3, life_buffer.as_entire_binding()),
-            (super::skycut::BINDING, sky_cut.binding()),
-            (5, counts.binding()),
-        ]);
+        let (cells, sky_cut_gen) = sky_cut.cells();
+        let bricks = (bricks.0.clone(), bricks.1.clone());
+        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, core_cam, &bricks, &life_buffer, &cells, &counts);
         let sizes = [
             figures::MAX_TILES * 144,
             figures::MAX_FIGS * 48,
@@ -1061,6 +1095,10 @@ impl Life {
             cord_reach: p.drape_cords.reach(p.s),
             life_buffer,
             cam_group,
+            cam_layout: pipes.cam_layout.clone(),
+            core_cam: core_cam.clone(),
+            bricks,
+            sky_cut_gen,
             fig_layer: pipes.fig_layer.clone(),
             fig_composite: pipes.fig_composite.clone(),
             fig_images_layout: pipes.fig_images_layout.clone(),

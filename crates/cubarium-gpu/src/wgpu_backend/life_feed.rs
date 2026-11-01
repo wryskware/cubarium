@@ -1939,7 +1939,7 @@ mod planes;
 mod draw;
 #[path = "life_cull.rs"]
 mod cull;
-pub use cull::{CULL_LAPS, CULL_MARGIN, Culled, LifeCull};
+pub use cull::{ALL_CELLS, CULL_LAPS, CULL_MARGIN, Culled, LifeCull, list_room};
 pub use draw::{LifeDraw, LifeWind, ShownCell, probe_shown_cells};
 pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 
