@@ -10,7 +10,7 @@
 //   GLYPH_EMIT_BIT`, the texel's `r`): set while its row, or the row it fades from, emits,
 //   so a cell ramping out keeps its emitting texels to fade on (GLOW-EASE's hold);
 // - `glow_sources`: each emitting cell's eased emission × its candle curve's gain × the
-//   glow gain × its size as drawn (a claim loser's goes with it), added into its glow cell
+//   glow gain × its glow weight (claim losers crossfade as their winner grows), into its glow cell
 //   (`glow_build.wgsl` spreads it); none from a cell inside solid terrain.
 
 struct ColourParams {
@@ -65,12 +65,16 @@ struct GlowMask {
 }
 @group(0) @binding(13) var<uniform> glowMask: GlowMask;
 @group(0) @binding(14) var<storage, read> glowLane: array<u32>;
+// The claim bins' offsets; glowMask.w/h carry the world dimensions even without terrain.
+@group(0) @binding(15) var<storage, read> glowBins: array<u32>;
 
 // `glow_build.wgsl`'s fixed point.
 const GLOW_SCALE: f32 = 65536.0;
 const SETTLED_TIME: f32 = -1.0e30;
 // `appearance::GLYPH_EMIT_BIT` in a bin cell's `w1` (the glyph from bit 3).
 const EMIT_BIT: u32 = 32u;
+// `claim_voxels` marks exactly one bin entry per voxel.
+const WINNER_BIT: u32 = 64u;
 
 fn view() -> RowView {
     return RowView(cp.base, cp.rows, cp.keys, cp.fade);
@@ -154,6 +158,34 @@ fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
     return select(s, 1.0 - s, leaving);
 }
 
+// Draw coverage stays full until the winner is whole. Light instead hands over during
+// grow-in. Only a leaving emitter with nonzero size scans its brick; settled losers
+// return immediately. Ordinary departing winners keep their own fade unchanged.
+fn glowWeight(i: u32, c: vec4<u32>) -> f32 {
+    let leaving = (c.y & 0x80000u) != 0u;
+    let size = cellScale(cp.now, bitcast<f32>(c.z), leaving);
+    if (!leaving || size <= 0.0) {
+        return size;
+    }
+    let xyz = vec3<u32>(c.x & 4095u, (c.x >> 12u) & 1023u, c.x >> 22u);
+    let bw = (glowMask.w + 7u) >> 3u;
+    let bh = (glowMask.h + 7u) >> 3u;
+    let brick = (xyz.x >> 3u) + bw * ((xyz.y >> 3u) + bh * (xyz.z >> 3u));
+    let local = (xyz.x & 7u) | ((xyz.y & 7u) << 3u) | ((xyz.z & 7u) << 6u);
+    let end = min(glowBins[brick + 1u], arrayLength(&binCells));
+    for (var b = glowBins[brick]; b < end; b += 1u) {
+        let e = binCells[b];
+        if ((e.x & 511u) == local && (e.y & WINNER_BIT) != 0u) {
+            if (e.z == i) {
+                return size;
+            }
+            let winner = cells[e.z];
+            return size * (1.0 - cellScale(cp.now, bitcast<f32>(winner.z), (winner.y & 0x80000u) != 0u));
+        }
+    }
+    return size;
+}
+
 fn gainOf(curve: u32) -> f32 {
     if (curve >= 20u) {
         return 1.0;
@@ -181,7 +213,7 @@ fn glow_sources(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workg
     }
     let slot = c.y & 0x7FFFFu;
     let curve = instances[slot * 8u + 5u].w & 0xFFu;
-    let size = cellScale(cp.now, bitcast<f32>(c.z), (c.y & 0x80000u) != 0u);
+    let size = glowWeight(i, c);
     let v = max(e * (gainOf(curve) * cp.gain * size), vec3<f32>(0.0));
     if (max(v.x, max(v.y, v.z)) <= 0.0) {
         return;

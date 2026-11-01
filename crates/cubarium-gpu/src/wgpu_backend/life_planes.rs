@@ -754,9 +754,10 @@ impl LifeFeed {
             ..GlowUniform::default()
         };
         // RF-GLOW: no source inside solid terrain (the crown counts' mask and lane).
+        // Dimensions also locate claim bins when there is no terrain lane.
         let mask = match &pl.lane {
             Some((_, solid)) => CrownMask { on: 1, w: self.dims.0, h: self.dims.1, _pad: 0, solid: *solid },
-            None => CrownMask::default(),
+            None => CrownMask { w: self.dims.0, h: self.dims.1, ..CrownMask::default() },
         };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&colour), &pl.glow_colour);
@@ -787,9 +788,11 @@ impl LifeFeed {
                 (5, &self.colours.row_of_buf),
                 (6, &self.colours.rows_buf),
                 (8, &self.offsets),
+                (9, &self.bin_cells),
                 (10, &pl.glow_work),
                 (13, &pl.crown_mask),
                 (14, pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0)),
+                (15, &self.bins),
             ],
         );
         let glow_marks = bind(
