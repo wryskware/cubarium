@@ -477,6 +477,12 @@ ambient piece stays a mode.
   first stage (the sim sends the cells whose on-screen value changed; a compute pass writes them into the
   GPU's world): "yeah lets do it". CPU-pack tuning stops once RB-PACK-3 merges; the old CPU compose stays
   as the test reference and for the LED cube.
+  - **Straight to the end state, not pixel identical** (2026-10-31, on whether to tune the CPU compose
+    inside stage 1): "idk id say not waste effort on inbetween steps. its not going to take that long and
+    im not really that worried about the look. on the past youve stalled on 'correctness' when visually
+    theres no perceptible difference. i dont want to be in the same loop. pixel identical is not a
+    requirement". Plants and animals go to the GPU as part of the same push; a render change is judged by
+    what is visible (captures, the bench), and exact pack oracles are diagnostics, not merge gates.
 
 ## Art and models
 
