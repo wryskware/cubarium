@@ -4,6 +4,13 @@
 WRYSK_BUILD_KEEP (default 2) retains the newest K hashes per profile and target
 name, and independently per incremental name. Optional age cutoffs apply only
 to our units too. Sizes are apparent bytes, including reflink-shared data.
+
+Orphans go whatever their age or rank: a unit named for no target the workspace
+has now (a test renamed or merged into tests/it/ leaves its old binaries behind:
+2026-10-31, about 150 GB across labd's four slots). Only two kinds can be told
+from an external crate's units: a hash whose deps/ or examples/ entries include an
+executable (cargo builds tests, bins and examples for workspace members only) and
+an incremental dir (cargo builds incrementally for local packages only).
 """
 
 import argparse
@@ -69,6 +76,13 @@ class Unit:
     newest: int
     size: int
     incremental: bool = False
+    orphan: bool = False
+
+
+def executable(sub, path):
+    """A test, bin or example program: no lib prefix, no extension, a file."""
+    return (sub in ("deps", "examples") and not path.name.startswith("lib")
+            and "." not in path.name and path.is_file() and not path.is_symlink())
 
 
 def profile_dirs(target):
@@ -100,14 +114,17 @@ def units(target, ours):
                         name = name[3:]
                     hashes[key].append((sub, name, path))
         for key, entries in hashes.items():
+            programs = [name for sub, name, path in entries if executable(sub, path)]
             # Protect even a hash collision with an external unit. Fingerprints/build dirs
             # use the package name, which can differ from the lib/test/example target name.
-            if any(name not in ours for _, name, _ in entries):
+            if any(name not in ours for _, name, _ in entries) and not programs:
                 continue
-            name = next((name for sub, name, _ in entries if sub in ("deps", "examples")), entries[0][1])
+            name = programs[0] if programs else \
+                next((name for sub, name, _ in entries if sub in ("deps", "examples")), entries[0][1])
             paths = [path for _, _, path in entries]
             stats = [file_stats(path) for path in paths]
-            yield Unit(profile, name, key, paths, max(t for t, _ in stats), sum(s for _, s in stats))
+            yield Unit(profile, name, key, paths, max(t for t, _ in stats), sum(s for _, s in stats),
+                       orphan=name not in ours)
         incremental = profile / "incremental"
         if incremental.is_dir() and not incremental.is_symlink():
             for path in incremental.iterdir():
@@ -116,9 +133,8 @@ def units(target, ours):
                     continue
                 name, key = match.groups()
                 name = name.replace("-", "_")
-                if name in ours:
-                    newest, size = file_stats(path)
-                    yield Unit(profile, name, key, [path], newest, size, True)
+                newest, size = file_stats(path)
+                yield Unit(profile, name, key, [path], newest, size, True, orphan=name not in ours)
 
 
 def prune(target, ours, keep=None, *, dry_run=False, artifact_cutoff=None, incremental_cutoff=None):
@@ -134,7 +150,7 @@ def prune(target, ours, keep=None, *, dry_run=False, artifact_cutoff=None, incre
         group.sort(key=lambda unit: (unit.newest, unit.key), reverse=True)
         for rank, unit in enumerate(group):
             cutoff = incremental_cutoff if unit.incremental else artifact_cutoff
-            if rank >= keep or (cutoff is not None and unit.newest < cutoff * 10**9):
+            if unit.orphan or rank >= keep or (cutoff is not None and unit.newest < cutoff * 10**9):
                 doomed.append(unit)
     if not dry_run:
         for unit in doomed:
