@@ -63,6 +63,8 @@ fn stand(slot: u32, shape: u32, anchor: (u32, u32, u32), site: (u32, u32, u32), 
 fn expand(gpu: &Gpu, feed: &mut LifeFeed) -> LifeRead {
     let mut encoder = gpu.encoder("life claim test");
     feed.record_expand(gpu, &mut encoder, None).unwrap();
+    // RF-OUTLINE: the crown edges over the claimed world come with the plant bytes.
+    feed.record_plant_bytes(gpu, &mut encoder).unwrap();
     gpu.queue.submit([encoder.finish()]);
     let out = feed.read(gpu).unwrap();
     assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");

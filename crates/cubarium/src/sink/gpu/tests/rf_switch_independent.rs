@@ -1045,6 +1045,21 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
     // by the pass's own words, coloured through the table as the pass binds it.
     let probe = cubarium_gpu::wgpu_backend::life_feed::probe_shown_cells(&sink.gpu, &draw, count).unwrap();
     let (mut shade_cell, mut shade_wrong, mut shade_emit) = (0, 0, 0);
+    // RF-OUTLINE: each shown crown voxel's edge bits (bit 0 open toward -x, bit 1 toward +x)
+    // against the CPU encoder's (`encode.rs`: `plant_glyph` of `Stands::crown_continues` over
+    // the whole stamp), in the plant pass's cell word and in the bin entry the volume takes.
+    // A crown beside an `absent` voxel (the owner's shape has no cell there: another stand
+    // shows) is counted apart: its neighbour differs from the stamp, not its rule.
+    let (mut crowns, mut edge_cell, mut edge_bin, mut edge_absent) = (0, 0, 0, 0);
+    let mut edge_checks = Vec::new();
+    let mut absent_at = BTreeSet::new();
+    let bin_glyph: BTreeMap<u32, u32> = {
+        let b = &draw.out.bins;
+        let offs = read_words(&sink.gpu, &b.offsets, u64::from(b.bricks + 1) * 4).unwrap();
+        let total = offs[b.bricks as usize];
+        let bins = read_words(&sink.gpu, &b.cells, u64::from(total) * 16).unwrap();
+        bins.chunks_exact(4).map(|e| (e[2], (e[1] >> 3) & 3)).collect()
+    };
     for (p, v) in &shown {
         let (stand, i) = v[0];
         let owner = cpu.owner_id(p.0.into(), p.1, p.2);
@@ -1054,6 +1069,7 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
                 differ += 1;
             } else {
                 absent += 1;
+                absent_at.insert(*p);
             }
             if differ + absent <= 4 {
                 eprintln!(
@@ -1066,6 +1082,20 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
             continue;
         }
         let part = cpu.at(p.0.into(), p.1.into(), p.2);
+        if matches!(part, Part::Crown { .. }) {
+            let x = i64::from(p.0);
+            let want = u32::from(
+                crate::voxel::appearance::plant_glyph(
+                    part,
+                    !cpu.crown_continues(part, x - 1, p.1, p.2),
+                    !cpu.crown_continues(part, x + 1, p.1, p.2),
+                )
+                .0,
+            ) & 3;
+            let got = (cells[i as usize * 4 + 3] >> 27) & 3;
+            let bin = bin_glyph.get(&i).copied();
+            edge_checks.push((*p, got, bin, want));
+        }
         let style = cpu.style(part).unwrap();
         let row = feed.row_of_key(keys[i as usize]);
         let (c, g) = match part {
@@ -1094,12 +1124,32 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
         "step {step}: the plant pass shades {shade_cell} of them as another cell, {shade_wrong} in another colour than the stamp's, \
          {shade_emit} with another emission"
     );
+    let width = live.world.config().width;
+    for (p, got, bin, want) in edge_checks {
+        let beside = [(p.0 + width - 1) % width, (p.0 + 1) % width];
+        if beside.iter().any(|&x| absent_at.contains(&(x, p.1, p.2))) {
+            edge_absent += 1;
+            continue;
+        }
+        crowns += 1;
+        edge_cell += usize::from(got != want);
+        edge_bin += usize::from(bin != Some(want));
+        if got != want && edge_cell <= 3 {
+            eprintln!("step {step}: crown {p:?} edges {got:#04b}, the encoder's {want:#04b}");
+        }
+    }
+    eprintln!(
+        "step {step}: of {crowns} shown crown voxels, {edge_cell} draw other edges than the encoder's in the plant pass, \
+         {edge_bin} in the volume's bin entry ({edge_absent} beside an absent voxel not counted)"
+    );
     assert_eq!(differ, 0, "step {step}: each voxel shows the stamp's owner");
     assert_eq!(shade_cell, 0, "step {step}: the plant pass shades each shown cell as itself");
     assert_eq!(shade_wrong, 0, "step {step}: the plant pass shades each voxel in its stamp's colour");
     assert_eq!(shade_emit, 0, "step {step}: the plant pass shades each voxel with its stamp's emission");
     assert_eq!(wrong, 0, "step {step}: a stamp owner's cells draw its stamp's colours");
     assert_eq!(emit_wrong, 0, "step {step}: a stamp owner's cells emit its stamp's emissive colour");
+    assert_eq!(edge_cell, 0, "step {step}: each crown voxel's edges are the encoder's (plant pass)");
+    assert_eq!(edge_bin, 0, "step {step}: each crown voxel's edges are the encoder's (volume)");
     let slots: Vec<u64> = (0..draw.out.slots).filter_map(|s| feed.stand_of_slot(s)).collect();
     let distinct: BTreeSet<u64> = slots.iter().copied().collect();
     let living: BTreeSet<u64> = live.flora.view().stands.iter().map(|s| s.id).collect();

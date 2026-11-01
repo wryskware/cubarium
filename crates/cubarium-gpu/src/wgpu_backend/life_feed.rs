@@ -600,6 +600,8 @@ struct Pipelines {
     count: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     claim: wgpu::ComputePipeline,
+    crown_edges: wgpu::ComputePipeline,
+    crown_glyphs: wgpu::ComputePipeline,
     scan_blocks: wgpu::ComputePipeline,
     scan_sums: wgpu::ComputePipeline,
     scan_add: wgpu::ComputePipeline,
@@ -654,6 +656,9 @@ pub struct LifeFeed {
     cell_keys: wgpu::Buffer,
     prev_keys: wgpu::Buffer,
     bin_cells: wgpu::Buffer,
+    /// RF-OUTLINE: per cell, its crown edges over the claimed world and the neighbours whose
+    /// edge toward it it fades (`life_expand.wgsl`'s `crown_edges`, `emit_edges`).
+    cell_edges: wgpu::Buffer,
     cell_cap: u64,
     bins: wgpu::Buffer,
     brick_list: wgpu::Buffer,
@@ -891,6 +896,7 @@ impl LifeFeed {
             cell_keys: storage(gpu, "life cell keys", 4, wgpu::BufferUsages::VERTEX),
             prev_keys: storage(gpu, "life cell prev keys", 4, wgpu::BufferUsages::VERTEX),
             bin_cells: storage(gpu, "life bin cells", 16, wgpu::BufferUsages::empty()),
+            cell_edges: storage(gpu, "life cell edges", 4, wgpu::BufferUsages::empty()),
             cell_cap: 1,
             bins: storage(
                 gpu,
@@ -958,6 +964,8 @@ impl LifeFeed {
             count: make(&expand, "count"),
             write: make(&expand, "write"),
             claim: make(&expand, "claim_voxels"),
+            crown_edges: make(&expand, "crown_edges"),
+            crown_glyphs: make(&expand, "crown_glyphs"),
             scan_blocks: make(&scan, "scan_blocks"),
             scan_sums: make(&scan, "scan_sums"),
             scan_add: make(&scan, "scan_add"),
@@ -1203,7 +1211,9 @@ impl LifeFeed {
         if ys.is_empty() {
             return;
         }
-        let mut bxs: Vec<u32> = (ax - r..=ax + r)
+        // RF-OUTLINE: a column more each way along x, whose crown edges toward the box
+        // (`crown_edges`) change with it.
+        let mut bxs: Vec<u32> = (ax - r - 1..=ax + r + 1)
             .map(|x| x.rem_euclid(i64::from(w)) as u32 / BRICK)
             .collect();
         bxs.sort_unstable();
@@ -1276,6 +1286,7 @@ impl LifeFeed {
             self.cell_keys = storage(gpu, "life cell keys", cap * 4, wgpu::BufferUsages::VERTEX);
             self.prev_keys = storage(gpu, "life cell prev keys", cap * 4, wgpu::BufferUsages::VERTEX);
             self.bin_cells = storage(gpu, "life bin cells", cap * 16, wgpu::BufferUsages::empty());
+            self.cell_edges = storage(gpu, "life cell edges", cap * 4, wgpu::BufferUsages::empty());
             self.cell_cap = cap;
             moved = true;
         }
@@ -1432,6 +1443,7 @@ impl LifeFeed {
                 "life claim",
                 &[(0, &self.params), (5, &self.cells), (7, &self.bins), (8, &self.bin_cells)],
             ),
+
             scan_slots: scan(&self.scan_slots, &self.offsets, "life slot scan"),
             scan_bins: scan(&self.scan_bins, &self.bins, "life brick scan"),
         }
@@ -1611,6 +1623,7 @@ impl LifeFeed {
                 pass.set_pipeline(&p.claim);
                 pass.set_bind_group(0, &groups.claim, &[]);
                 pass.dispatch_workgroups(bx, by, 1);
+                // The crown edges over the claimed world follow in `record_plant_bytes`.
             }
         }
         Ok(self.out())
@@ -1937,6 +1950,10 @@ mod tests;
 #[cfg(test)]
 #[path = "life_claim_tests.rs"]
 mod claim_tests;
+
+#[cfg(test)]
+#[path = "life_outline_tests.rs"]
+mod outline_tests;
 
 #[cfg(test)]
 #[path = "life_cycle_tests.rs"]

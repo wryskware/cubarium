@@ -103,6 +103,8 @@ fn feed(gpu: &Gpu, lib: &ShapeLib, timing: LifeTiming) -> LifeFeed {
 fn expand(gpu: &Gpu, feed: &mut LifeFeed) -> LifeRead {
     let mut encoder = gpu.encoder("life cycle test");
     feed.record_expand(gpu, &mut encoder, None).unwrap();
+    // RF-OUTLINE: the crown edges over the claimed world come with the plant bytes.
+    feed.record_plant_bytes(gpu, &mut encoder).unwrap();
     gpu.queue.submit([encoder.finish()]);
     let out = feed.read(gpu).unwrap();
     assert_eq!(gpu.take_errors(), Vec::<String>::new(), "no validation errors");
@@ -488,7 +490,7 @@ fn entry(table: &[[u32; 4]], cap: u32, cell: u32) -> Option<[u32; 4]> {
 
 /// CELL-SHRINK on the GPU: a fill change on one stand and a shape change on another. At two
 /// moments of the change, `cellEntry` finds every arriving and leaving cell with its grow-in
-/// size, and each crown neighbour of the same key across x with the share of its edge
+/// size, and each live crown neighbour of the same key across x with the share of its edge
 /// toward it (one less the size, the arriving neighbour's fading in); the host's entry is
 /// there as `emit_table` packs it; a standing cell with no changing neighbour is not.
 #[test]
@@ -551,15 +553,14 @@ fn every_arriving_and_leaving_cell_is_in_the_emitter_table() {
                 let key = out.keys[i];
                 for (nx, side) in [((x + w - 1) % w, 1usize), ((x + 1) % w, 0)] {
                     let Some(&n) = drawn.get(&(nx, y, z)) else { continue };
+                    // RF-OUTLINE: a live neighbour of its key keeps its edge toward a changing
+                    // cell open (a leaving one keeps its old edges), drawn at one less its size.
                     let n_leaving = out.cells[n][1] & 0x80000 != 0;
-                    let continues = if leaving {
-                        (n_leaving && out.keys[n] == key) || (!n_leaving && out.prev_keys[n] == key)
-                    } else {
-                        !n_leaving && out.keys[n] == key
-                    };
-                    if !continues {
+                    if n_leaving || out.keys[n] != key {
                         continue;
                     }
+                    let open = (out.cells[n][3] >> 27) & if side == 1 { 2 } else { 1 };
+                    assert_ne!(open, 0, "neighbour {nx} of {:?}: open toward it", (x, y, z));
                     let ne = entry(&table, e.cap, (z * h + y) * w + nx).expect("the neighbour is in the table");
                     let share = edge_share_of(ne[3], side);
                     assert!(
@@ -1155,8 +1156,13 @@ fn rf_life_random_fill_reversals_keep_size_and_emit_entries() {
                 arrivals += 1;
             }
             let packed = (xyz.2 * DIMS.1 + xyz.1) * DIMS.0 + xyz.0;
-            let entry = entry(&entries, table.cap, packed)
-                .unwrap_or_else(|| panic!("missing emitter at {xyz:?}"));
+            // A cell drawn whole needs no entry (`cellEntry` finds none: whole). RF-OUTLINE: a
+            // whole leaving cell beside its own leaving neighbour no longer gets one as that
+            // neighbour's edge (a leaving cell keeps its old edges, closed toward it).
+            let Some(entry) = entry(&entries, table.cap, packed) else {
+                assert!(after[&xyz] >= 1.0 - 1.0 / 125.0, "missing emitter at {xyz:?}");
+                continue;
+            };
             // emit_table's low seven bits: 0 means full, otherwise 1+round(125*s).
             let decoded = crate::voxel::plant_size_of(entry[3]);
             assert!(

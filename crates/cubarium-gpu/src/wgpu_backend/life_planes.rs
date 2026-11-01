@@ -176,6 +176,7 @@ struct Pipes {
     glow_spread: wgpu::ComputePipeline,
     glow_write: wgpu::ComputePipeline,
     emit_plants: wgpu::ComputePipeline,
+    emit_edges: wgpu::ComputePipeline,
     emit_extras: wgpu::ComputePipeline,
     emit_finish: wgpu::ComputePipeline,
     glow_terrain: wgpu::ComputePipeline,
@@ -323,6 +324,7 @@ impl Planes {
                 glow_spread: make(&glow, "glow_spread"),
                 glow_write: make(&glow, "glow_write"),
                 emit_plants: make(&expand, "emit_plants"),
+                emit_edges: make(&expand, "emit_edges"),
                 emit_extras: make(&expand, "emit_extras"),
                 emit_finish: make(&expand, "emit_finish"),
                 glow_terrain: make(&terrain, "glow_terrain"),
@@ -551,7 +553,9 @@ impl LifeFeed {
 
     /// **The plant bytes** (`Canopy::plant_byte`, §2.4) and the **emissive bits**: every
     /// binned life cell's `b` and its emissive glyph bit, after an expansion, a canopy
-    /// rebuild or a colour change (else nothing). Record after both.
+    /// rebuild or a colour change (else nothing). Record after both. First, RF-OUTLINE: every
+    /// crown cell's edges over the claimed world (`life_expand.wgsl`'s `crown_edges`), the
+    /// terrain lane's solid voxels holding no neighbour.
     pub fn record_plant_bytes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
         if !self.planes.bytes_stale || self.slots == 0 {
             return Ok(());
@@ -630,6 +634,9 @@ impl LifeFeed {
                 (9, &self.bin_cells),
             ],
         );
+        // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
+        // emissive bit write the same bin words.
+        self.record_crown_edges(gpu, encoder);
         let mut cp = pass(encoder, "plant bytes");
         for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
             cp.set_pipeline(pipe);
@@ -637,6 +644,53 @@ impl LifeFeed {
             per_item(&mut cp, n);
         }
         Ok(())
+    }
+
+    /// **The crown edges** (RF-OUTLINE, `life_expand.wgsl`'s `crown_edges` then
+    /// `crown_glyphs`): every crown cell's outline over the claimed world, from any stand,
+    /// into its cell word, its bin entry and the emitter table's edge links. Recorded by
+    /// [`LifeFeed::record_plant_bytes`] (after an expansion or a terrain lane change); public
+    /// for the timing bench.
+    pub fn record_crown_edges(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        let pl = &self.planes;
+        let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
+        let lp = &self.pipelines;
+        let crown_edges = bind(
+            gpu,
+            &lp.crown_edges,
+            "life crown edges",
+            &[
+                (0, &self.params),
+                (5, &self.cells),
+                (6, &self.cell_keys),
+                (7, &self.bins),
+                (8, &self.bin_cells),
+                (20, &self.cell_edges),
+                (21, &pl.crown_mask),
+                (22, lane),
+            ],
+        );
+        let crown_glyphs = bind(
+            gpu,
+            &lp.crown_glyphs,
+            "life crown glyphs",
+            &[
+                (0, &self.params),
+                (5, &self.cells),
+                (7, &self.bins),
+                (8, &self.bin_cells),
+                (20, &self.cell_edges),
+            ],
+        );
+        let n = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
+        let mut cp = pass(encoder, "crown edges");
+        let (bx, by) = grid(self.bricks(), 1);
+        cp.set_pipeline(&lp.crown_edges);
+        cp.set_bind_group(0, &crown_edges, &[]);
+        cp.dispatch_workgroups(bx, by, 1);
+        cp.set_pipeline(&lp.crown_glyphs);
+        cp.set_bind_group(0, &crown_glyphs, &[]);
+        per_item(&mut cp, n);
     }
 
     /// `life_colour.wgsl`'s parameters at clock `now`.
@@ -785,9 +839,10 @@ impl LifeFeed {
     }
 
     /// **The emitter table** at frame-clock `clock`: every arriving and leaving cell of a
-    /// changing instance with its size (`plants::cell_scale`) when under whole, every crown
-    /// neighbour of the same key across world x with the share of its edge toward it drawn
-    /// (one less the size, the least where two meet), and the [`LifeFeed::vine_fades`]
+    /// changing instance with its size (`plants::cell_scale`) when under whole, every live
+    /// crown winner across world x whose edge faces a changing crown cell of its key (from any
+    /// stand: `life_expand.wgsl`'s `crown_edges`) with the share of that edge drawn (one less
+    /// the cell's size, the least where two meet), and the [`LifeFeed::vine_fades`]
     /// entries, laid out as `voxel::emit_table` lays them for `cellEntry`. Sized to twice
     /// the entries it may hold (at most [`MAX_EMIT_TABLE`]); a cell that finds no entry
     /// within the probe is drawn whole.
@@ -854,6 +909,20 @@ impl LifeFeed {
                 (19, &self.colours.rows_buf),
             ],
         );
+        let edges = bind(
+            gpu,
+            &p.emit_edges,
+            "emit edges",
+            &[
+                (0, &self.params),
+                (4, &self.offsets),
+                (5, &self.cells),
+                (12, &pl.emit_params),
+                (15, &pl.table),
+                (16, &pl.side),
+                (20, &self.cell_edges),
+            ],
+        );
         let host = bind(
             gpu,
             &p.emit_extras,
@@ -884,6 +953,10 @@ impl LifeFeed {
                 cp.set_bind_group(0, &plants, &[]);
                 let (x, y) = grid(jobs.len() as u32, 1);
                 cp.dispatch_workgroups(x, y, 1);
+                // RF-OUTLINE: the edges facing changing crown cells, from any stand.
+                cp.set_pipeline(&p.emit_edges);
+                cp.set_bind_group(0, &edges, &[]);
+                per_item(&mut cp, self.cell_cap.min(u64::from(u32::MAX)) as u32);
             }
             cp.set_pipeline(&p.emit_finish);
             cp.set_bind_group(0, &finish, &[]);

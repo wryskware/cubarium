@@ -187,6 +187,8 @@ fn one_claim_a_voxel(out: &LifeRead) {
 fn expand(gpu: &Gpu, feed: &mut LifeFeed, dirty: Option<&wgpu::Buffer>) -> LifeRead {
     let mut encoder = gpu.encoder("life test");
     feed.record_expand(gpu, &mut encoder, dirty).unwrap();
+    // RF-OUTLINE: the crown edges over the claimed world come with the plant bytes.
+    feed.record_plant_bytes(gpu, &mut encoder).unwrap();
     gpu.queue.submit([encoder.finish()]);
     let out = feed.read(gpu).unwrap();
     assert_eq!(
@@ -365,7 +367,10 @@ fn a_cell_bands_by_its_height_in_the_model() {
 }
 
 /// A full crown's edges: a crown cell is open toward world −x (glyph bit 0) or +x (bit 1)
-/// exactly where the disc has no cell beside it, at every quarter turn.
+/// exactly where the disc has no cell beside it, at every quarter turn (four trees apart, so
+/// each disc's world neighbours are its own; RF-OUTLINE's world rule across stands is
+/// `cubarium-gpu`'s `outline_tests`). The plant pass's cell word and the volume's bin entry
+/// carry the same edges.
 #[test]
 fn a_crown_cell_is_edged_where_the_crown_ends_along_x() {
     let Some(gpu) = open() else { return };
@@ -387,7 +392,9 @@ fn a_crown_cell_is_edged_where_the_crown_ends_along_x() {
     let out = expand(&gpu, &mut feed, None);
     let mut glyph = BTreeMap::new();
     for e in &out.bin_cells {
-        let (xyz, ..) = unpack_cell(out.cells[e[2] as usize]);
+        let cell = out.cells[e[2] as usize];
+        let (xyz, ..) = unpack_cell(cell);
+        assert_eq!((cell[3] >> 27) & 3, (e[1] >> 3) & 3, "{xyz:?}: the cell word's edges are the bin entry's");
         glyph.insert((xyz[0], xyz[1], xyz[2]), (e[1] >> 3) & 7);
     }
     for c in &cases {

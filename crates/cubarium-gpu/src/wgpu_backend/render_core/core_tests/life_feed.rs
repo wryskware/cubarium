@@ -647,6 +647,10 @@ fn life_timestamps() {
         times.entry("canopy".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_plant_bytes(gpu, e).unwrap());
         times.entry("plant bytes".into()).or_default().push(ms);
+        // RF-OUTLINE: the crown edges over the claimed world alone (the plant bytes above
+        // include them).
+        let (ms, _) = timed(gpu, |e| feed.record_crown_edges(gpu, e));
+        times.entry("crown edges (of the plant bytes)".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_glow(gpu, e, clock, &gains).unwrap());
         times.entry("glow".into()).or_default().push(ms);
         let (ms, _) = timed(gpu, |e| feed.record_emit_table(gpu, e, clock).unwrap());
