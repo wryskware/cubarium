@@ -1,0 +1,517 @@
+# WEB-SOLVE: the food web's rates as an optimisation problem (Wrysk, 2026-11-02, design/direction.md
+# "Ecology targets and balance"). Read by `cargo run -p cubarium-webmodel --example web_solve`.
+#
+# Variables: [[gene]] in the genome's own format (crates/cubarium-voxel/src/genome.rs): each a multiplier
+# on the paths it names, boxed by the registry rows' search intervals unless it gives `range`. The tie
+# `motor_follows_upkeep` holds: a body's walking cost follows its upkeep.
+# stay: weight of the stay-near-base term, stay * sum (ln multiplier)^2: rates no yardstick needs stay put.
+# Yardsticks: [[yardstick]] name, metric (src/solve/budget.rs for the static ones, src/solve/web.rs for
+# the closed loop's), species ("*" = every founded lineage not in [solve] exclude; "world"; or names),
+# food (where the metric reads one), range [lo, hi], weight, source. Loss: weight * (d + d^2) with d the log
+# distance outside the range (src/solve/problem.rs).
+#
+# The pack predator is the Veilhound; `chorister` below is only its code id.
+#
+# LEFT OUT, and why:
+# - lifespans (`core.lifespan_median_s`): Wrysk's call, "2 days irl is probably about the right lifespan
+#   to cap at" (direction.md); time to adult is judged against the lifespan as it is.
+# - `growth_reserve_floor`: Wrysk's call (juveniles grow only above about half a reserve, 2026-10-26).
+# - the reserve floors of nursing and provisioning, and `heal_reserve_floor`: CARE-COSTS's rules
+#   (the budget reads no floor).
+# - the shared `predation.heal_cost`: every lineage has its own heal gene (WEB-SOLVE-B); one shared
+#   cost had forced upkeep moves of x0.4-4.4 to meet the per-lineage healing rows.
+# - `growth_max_per_s`: the Food Book found growth gut-limited (the growth law allows 46x what a full
+#   stomach supplies), so it does not move the yardstick it would touch.
+# - `fuel_cap`, `sleep_upkeep`, digestion times, every behaviour knob: no yardstick reads them beyond
+#   what the gut size and upkeep already set; `sleep_upkeep` is a recorded decision.
+# - colony and colonist: no measured intake, no yardstick; plants: the closed loop builds the plant
+#   half once, so no plant knob moves.
+
+[solve]
+seed = 1
+evals = 40000
+sigma0 = 0.2
+growth_dt = 5.0
+tolerance = 0.05
+stay = 0.05
+solo_evals = 3000
+exclude = ["colony", "colonist"]
+
+[web]
+on = true
+save = "runs/checkpoints/library/terrarium-wide/eco-health-2026-10-25-colony_on-1ed12445/s1/m000243"
+days = 3.0
+wseed = 1
+evals = 150
+
+[[gene]]
+name = "upkeep@littershredder"
+path = "fauna.founders.littershredder.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@littershredder"
+path = ["fauna.founders.littershredder.gut.stomach_k", "fauna.founders.littershredder.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@littershredder"
+path = "fauna.founders.littershredder.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@littershredder"
+path = "fauna.founders.littershredder.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@frondgrazer"
+path = "fauna.founders.frondgrazer.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@frondgrazer"
+path = ["fauna.founders.frondgrazer.gut.stomach_k", "fauna.founders.frondgrazer.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@frondgrazer"
+path = "fauna.founders.frondgrazer.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@frondgrazer"
+path = "fauna.founders.frondgrazer.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@lanternjaw"
+path = "fauna.founders.lanternjaw.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@lanternjaw"
+path = ["fauna.founders.lanternjaw.gut.stomach_k", "fauna.founders.lanternjaw.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@lanternjaw"
+path = "fauna.founders.lanternjaw.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@lanternjaw"
+path = "fauna.founders.lanternjaw.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@capgnawer"
+path = "fauna.founders.capgnawer.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@capgnawer"
+path = ["fauna.founders.capgnawer.gut.stomach_k", "fauna.founders.capgnawer.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@capgnawer"
+path = "fauna.founders.capgnawer.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@capgnawer"
+path = "fauna.founders.capgnawer.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@loftstrider"
+path = "fauna.founders.loftstrider.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@loftstrider"
+path = ["fauna.founders.loftstrider.gut.stomach_k", "fauna.founders.loftstrider.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@loftstrider"
+path = "fauna.founders.loftstrider.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@loftstrider"
+path = "fauna.founders.loftstrider.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@ripple-snail"
+path = "fauna.founders.ripple-snail.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@ripple-snail"
+path = ["fauna.founders.ripple-snail.gut.stomach_k", "fauna.founders.ripple-snail.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@ripple-snail"
+path = "fauna.founders.ripple-snail.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@ripple-snail"
+path = "fauna.founders.ripple-snail.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@bellwing"
+path = "fauna.founders.bellwing.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@bellwing"
+path = ["fauna.founders.bellwing.gut.stomach_k", "fauna.founders.bellwing.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@bellwing"
+path = "fauna.founders.bellwing.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@bellwing"
+path = "fauna.founders.bellwing.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@seedporter"
+path = "fauna.founders.seedporter.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@seedporter"
+path = ["fauna.founders.seedporter.gut.stomach_k", "fauna.founders.seedporter.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@seedporter"
+path = "fauna.founders.seedporter.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@seedporter"
+path = "fauna.founders.seedporter.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "upkeep@chorister"
+path = "fauna.founders.chorister.core.maintenance_per_s"
+what = "basal upkeep (walking follows it)"
+
+[[gene]]
+name = "gut@chorister"
+path = ["fauna.founders.chorister.gut.stomach_k", "fauna.founders.chorister.gut.bite_per_body_s"]
+what = "gut size: stomach and bite together"
+
+[[gene]]
+name = "young_appetite@chorister"
+path = "fauna.founders.chorister.gut.mass_exponent"
+what = "how intake scales with body: lower, the young eat more for their size"
+
+[[gene]]
+name = "reserve@chorister"
+path = "fauna.founders.chorister.core.reserve_cap"
+what = "reserve capacity, fraction of body"
+
+[[gene]]
+name = "yield_carrion@littershredder"
+path = "fauna.founders.littershredder.yield_by_food.carrion"
+what = "assimilation of carrion"
+
+[[gene]]
+name = "yield_carrion@lanternjaw"
+path = "fauna.founders.lanternjaw.yield_by_food.carrion"
+what = "assimilation of carrion"
+
+[[gene]]
+name = "yield_carrion@seedporter"
+path = "fauna.founders.seedporter.yield_by_food.carrion"
+what = "assimilation of carrion"
+
+[[gene]]
+name = "yield_larva@seedporter"
+path = "fauna.founders.seedporter.yield_by_food.larva"
+what = "assimilation of larva"
+
+[[gene]]
+name = "yield_carrion@chorister"
+path = "fauna.founders.chorister.yield_by_food.carrion"
+what = "assimilation of carrion"
+
+# Nursing, provisioning and healing speed carry CARE-COSTS's biology-based values (2026-11-02,
+# runs/care-costs-2026-11-02/prediction.md): genes still, but with their own `stay` = 1.0 against the
+# solve's 0.05, so a ×2 move costs 0.48 (about a row missed by 40 %) and they move only when a row needs it.
+
+[[gene]]
+name = "milk@seedporter"
+path = "fauna.founders.seedporter.nursing.nurse_rate_per_s"
+range = [0.1, 10.0]
+stay = 1.0
+what = "nursing transfer rate (CARE-COSTS's value; the registry row has no search interval: this box is the spec's)"
+
+[[gene]]
+name = "milk@loftstrider"
+path = "fauna.founders.loftstrider.nursing.nurse_rate_per_s"
+range = [0.1, 10.0]
+stay = 1.0
+what = "nursing transfer rate (CARE-COSTS's value; spec's box)"
+
+[[gene]]
+name = "provision@chorister"
+path = "fauna.founders.chorister.pack.provision_rate_per_s"
+range = [0.1, 10.0]
+stay = 1.0
+what = "pup provisioning transfer rate (CARE-COSTS's value; spec's box)"
+
+[[gene]]
+name = "heal_rate"
+path = "fauna.predation.wound_heal_per_s"
+range = [0.75, 1.5]
+stay = 1.0
+what = "how fast a wound heals (box: a half wound in 1-2 game days, Wrysk 2026-11-02)"
+
+# Healing's cost per lineage (CARE-COSTS's `founders.<f>.heal_cost` overrides; a lineage without one
+# inherits the shared 0.072, which web_solve writes in so the gene has a number to scale). One cost per
+# lineage meets each lineage's healing row on its own, so no upkeep bends to meet it.
+
+[[gene]]
+name = "heal_cost@littershredder"
+path = "fauna.founders.littershredder.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@frondgrazer"
+path = "fauna.founders.frondgrazer.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@lanternjaw"
+path = "fauna.founders.lanternjaw.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@capgnawer"
+path = "fauna.founders.capgnawer.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@loftstrider"
+path = "fauna.founders.loftstrider.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@ripple-snail"
+path = "fauna.founders.ripple-snail.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@bellwing"
+path = "fauna.founders.bellwing.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@seedporter"
+path = "fauna.founders.seedporter.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+[[gene]]
+name = "heal_cost@chorister"
+path = "fauna.founders.chorister.heal_cost"
+range = [0.05, 20.0]
+what = "organic per unit wound per unit body, this lineage's own (the override has no search interval: the box is the spec's)"
+
+# ---------------------------------------------------------------------------------------------------
+# Yardsticks (runs/food-book-2026-10-29/yardsticks.json; all approximate, general knowledge, unchecked).
+
+[[yardstick]]
+name = "gut ceiling / awake upkeep"
+metric = "scope"
+species = "*"
+range = [3.0, 7.0]
+weight = 1.0
+source = "Wrysk 2026-10-09 'a real 3-7x upkeep gut'; sustained scope 1.5-5x, ceiling ~7 (Peterson, Nagy & Diamond 1990; Hammond & Diamond 1997)"
+
+[[yardstick]]
+name = "days on a full reserve"
+metric = "fast_days"
+species = "bellwing"
+range = [1.0, 2.0]
+source = "small bird 1-2 days (Lindstedt & Boyce 1985)"
+
+[[yardstick]]
+name = "days on a full reserve"
+metric = "fast_days"
+species = "capgnawer"
+range = [2.0, 5.0]
+source = "small rodent 2-5 days (Lindstedt & Boyce 1985)"
+
+[[yardstick]]
+name = "days on a full reserve"
+metric = "fast_days"
+species = "chorister"
+range = [10.0, 20.0]
+source = "wolf-sized carnivore 10-20 days"
+
+[[yardstick]]
+name = "reserve share of body mass"
+metric = "fat_share"
+species = ["bellwing", "capgnawer", "chorister"]
+range = [0.05, 0.15]
+weight = 0.5
+source = "lean wild mammals 5-15 % fat (Pond 1978); 30-50 % only before hibernation or migration"
+
+[[yardstick]]
+name = "assimilation of meat"
+metric = "yield"
+food = "carrion"
+species = "*"
+range = [0.8, 0.9]
+source = "carnivores 80-90 % of meat (Humphreys 1979; Karasov & Martinez del Rio 2007)"
+
+[[yardstick]]
+name = "assimilation of larvae"
+metric = "yield"
+food = "larva"
+species = "*"
+range = [0.8, 0.9]
+source = "insect larvae as meat, 80-90 % (an assumption: the yardstick names meat, not larvae)"
+
+[[yardstick]]
+name = "assimilation of foliage"
+metric = "yield"
+food = "foliage"
+species = "*"
+range = [0.3, 0.6]
+source = "herbivores on leaves 30-60 %"
+
+[[yardstick]]
+name = "assimilation of nectar"
+metric = "yield"
+food = "nectar"
+species = "*"
+range = [0.95, 0.99]
+source = "nectarivores 95-99 % of sugars"
+
+[[yardstick]]
+name = "assimilation of fungus"
+metric = "yield"
+food = "cap_tissue"
+species = "*"
+range = [0.5, 0.8]
+source = "fungus 50-80 %"
+
+[[yardstick]]
+name = "nursing intake / non-breeding intake"
+metric = "lactation_scope"
+species = ["seedporter", "loftstrider"]
+range = [2.0, 4.0]
+source = "peak lactation intake 2-4x non-breeding (Hammond & Diamond 1997); here 1 + milk / typical-day costs"
+
+[[yardstick]]
+name = "milk / what the mother can earn"
+metric = "lactation_over_gain"
+species = ["seedporter", "loftstrider"]
+range = [0.0, 1.0]
+source = "Wrysk 2026-11-02: transfers at about the giver's surplus; milk funded by extra intake, not by draining her"
+
+[[yardstick]]
+name = "provisioning intake / non-breeding intake"
+metric = "provision_scope"
+species = ["chorister"]
+range = [2.0, 4.0]
+source = "as lactation (Hammond & Diamond 1997)"
+
+[[yardstick]]
+name = "provisioning / what the giver can earn"
+metric = "provision_over_gain"
+species = ["chorister"]
+range = [0.0, 1.0]
+source = "Wrysk 2026-11-02: transfers at about the giver's surplus"
+
+[[yardstick]]
+name = "healing raise over resting upkeep"
+metric = "heal_raise"
+species = "*"
+range = [0.1, 0.5]
+source = "injury raises resting expenditure 10-50 % (Long et al. 1979); Wrysk 2026-11-02 '+10-50 % of upkeep'"
+
+[[yardstick]]
+name = "cost of healing a half wound, share of body"
+metric = "heal_half_wound"
+species = ["chorister"]
+range = [0.01, 0.1]
+weight = 0.5
+source = "repair consumes a few per cent of body protein, not a body's worth (Long et al. 1979); the Veilhound's own heal cost"
+
+[[yardstick]]
+name = "time to adult / median life"
+metric = "growth_over_life"
+species = ["capgnawer"]
+range = [0.05, 0.15]
+source = "small mammals: adult mass in 2-3 months of a 1-2 year wild life"
+
+[[yardstick]]
+name = "time to adult / median life"
+metric = "growth_over_life"
+species = ["chorister"]
+range = [0.1, 0.2]
+source = "wolves: adult in about 1 year of 5-8"
+
+# --- The goal, on the closed loop (3 game days from the save) ---------------------------------------
+
+[[yardstick]]
+name = "count at the end / start (coexists)"
+metric = "pop_ratio"
+species = "*"
+range = [0.67, 1.5]
+weight = 2.0
+source = "goal: every species coexists at steady state (Wrysk 2026-11-02; 'every lineage persists' 2026-10-09)"
+
+[[yardstick]]
+name = "lowest count / start (never near empty)"
+metric = "pop_min_ratio"
+species = "*"
+range = [0.5, 1000.0]
+weight = 2.0
+source = "goal: none sits near empty"
+
+[[yardstick]]
+name = "adults' fullness, last day"
+metric = "adult_fullness"
+species = "*"
+range = [0.3, 1.0]
+source = "goal: none sits near empty (the Food Book: bellwing adults at 11-12 %)"
+
+[[yardstick]]
+name = "leaf eaten / leaf grown"
+metric = "leaf_share"
+species = "world"
+range = [0.1, 0.3]
+source = "Wrysk 2026-10-09: leaf eaters take 10-30 % of leaf growth"
+
+[[yardstick]]
+name = "living tissue eaten / fixation"
+metric = "consumed_share"
+species = "world"
+range = [0.02, 0.6]
+weight = 0.5
+source = "herbivores remove a median ~10 % of NPP, forests 2-10 %, grazed grassland 30-60 % (Cyr & Pace 1993)"

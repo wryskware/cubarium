@@ -12,3 +12,4 @@ mod meadow_levers;
 mod meadow_round2;
 mod wmsync_laws;
 mod wmsync_state;
+mod web_solve_indep;

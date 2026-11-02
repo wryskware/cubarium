@@ -9,6 +9,7 @@
 pub mod exchange;
 pub mod fauna;
 pub mod flora;
+pub mod solve;
 pub mod web;
 
 pub use exchange::{Returns, Supply, Take};
