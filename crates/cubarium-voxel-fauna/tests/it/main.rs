@@ -17,6 +17,7 @@ mod feed_gate;
 mod founder_step;
 mod founder_tick;
 mod grazing;
+mod heal_floor;
 mod independent_rules;
 mod ladder_growth;
 mod lifespan;
