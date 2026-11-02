@@ -302,6 +302,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## Ecology targets and balance
 
+- **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
+  Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
+  for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
+  Transfers at about the giver's surplus (real lactation: intake 2–4× non-breeding), healing at about +10–50 %
+  of upkeep over game days, healing stopping at a reserve floor. He finds the Food Book's numbers impossible
+  to read ("theres so mnay numbers in the book") and asked whether the web model could be solved as an
+  optimisation problem.
+
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
   throughout the day". Slowing plants was rejected ("i dont want to watch it like its a house
