@@ -33,6 +33,7 @@
 //! that passes the gates, with probability [`SpeciesConfig::clonal_share`]) or **one
 //! seed**, landed by the species' [`Dispersal`] mode ([`landing`]).
 
+use crate::spread::Active;
 use cubarium_voxel::{DT, VoxelView, World};
 use rustc_hash::FxHashSet;
 
@@ -337,19 +338,28 @@ pub(crate) fn schedule(flora: &mut Flora, site: Site) {
 /// A plant step of `span` ticks ([`FloraConfig::step_every`]) runs the checks of every
 /// tick inside it, each on its own tick, so every banked site is still checked once per
 /// period; the shower's end is read once per step.
-pub(crate) fn seed_bank(flora: &mut Flora, world: &World, span: u64) {
+///
+/// A spread step (PLANT-SPREAD, [`crate::spread`]) checks only its slice's sites, each
+/// still on its own tick of the window; the shower's end is the one the clock noted
+/// ([`Flora::shower_end`]) when it falls inside this slice's window.
+pub(crate) fn seed_bank(flora: &mut Flora, world: &World, span: u64, act: &Active) {
     let last = flora.tick;
-    let view = world.view();
-    let raining = view.is_raining();
-    let flush = flora.was_raining && !raining;
-    flora.was_raining = raining;
+    let flush = if act.is_all() {
+        let view = world.view();
+        let raining = view.is_raining();
+        let flush = flora.was_raining && !raining;
+        flora.was_raining = raining;
+        flush
+    } else {
+        flora.shower_end.is_some_and(|t| t + span > last && t <= last)
+    };
     for t in last.saturating_sub(span) + 1..=last {
-        seed_bank_at(flora, world, t, flush && t == last);
+        seed_bank_at(flora, world, t, flush && t == last, act);
     }
 }
 
 /// [`seed_bank`]'s checks due on tick `tick`, and every bank's lottery on `flush`.
-fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
+fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &Active) {
     ensure_wheel(flora);
     let view = world.view();
 
@@ -376,6 +386,12 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
     // the wheel here, and its arm with it: an arm is a seed's, and a seed landing later
     // must win its own draw.
     let mut due_sites = std::mem::take(&mut bank_wheel[slot]);
+    // Another slice's sites wait in the bucket for their own slice's step.
+    if !act.is_all() {
+        let (mine, theirs): (Vec<Site>, Vec<Site>) = due_sites.into_iter().partition(|s| act.has(*s));
+        due_sites = mine;
+        bank_wheel[slot] = theirs;
+    }
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
@@ -391,7 +407,10 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
     }
 
     if flush {
-        let every: Vec<usize> = (0..ground.len())
+        let every: Vec<usize> = act
+            .ground(ground)
+            .into_iter()
+            .map(|gi| gi as usize)
             .filter(|&gi| !ground[gi].seeds.is_empty())
             .collect();
         germinate(
@@ -701,9 +720,10 @@ fn germinate(
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
+    let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
     crate::step::insert_sorted(config, stands, born);
     // A recruit taller than its cover at birth (a short mat) holds the face at once.
-    crate::step::settle_places(config, stands, ledger);
+    crate::step::settle_places_at(config, stands, ledger, &sites);
 }
 
 /// The one-check arming delay, for one tested site with no stand on it — or one a ground
@@ -1031,6 +1051,7 @@ fn plan_propagation(
     view: &VoxelView<'_>,
     ground: &[Ground],
     stands: &[Stand],
+    donors: &[u32],
     sky: &[(Site, f64)],
     tick: u64,
     dt: f64,
@@ -1038,13 +1059,13 @@ fn plan_propagation(
     threads: usize,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
     crate::step::for_chunks(
-        stands.len(),
+        donors.len(),
         threads,
         &mut Vec::new(),
         Vec::new,
         |range, scratch| {
             let mut plans = Vec::new();
-            for si in range {
+            for si in range.map(|m| donors[m] as usize) {
                 let donor = &stands[si];
                 if donor.cured {
                     continue;
@@ -1211,7 +1232,10 @@ fn pick_runner(
 ///
 /// A mode that finds no site at all this step (a void column under a wind seed) leaves
 /// the package in the parcel for the next plant step.
-pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize) {
+///
+/// A spread step (PLANT-SPREAD) sends only its slice's donors' packages; they land wherever
+/// they fall.
+pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize, act: &Active) {
     ensure_wheel(flora);
     let Flora {
         config,
@@ -1232,12 +1256,13 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
     let daylight = world.life_daylight();
     let mut daughters: Vec<Daughter> = Vec::new();
     let mut claimed = FxHashSet::default();
+    let donors = act.stands(stands);
     let plans = plan_propagation(
-        config, &view, ground, stands, sky, tick, dt, daylight, threads,
+        config, &view, ground, stands, &donors, sky, tick, dt, daylight, threads,
     );
     let mut plans = plans.iter().flatten().peekable();
 
-    for si in 0..stands.len() {
+    for si in donors.iter().map(|&si| si as usize) {
         let plan = plans.next_if(|(i, _)| *i == si).map(|(_, plan)| plan);
         let donor = stands[si];
         let sc = config.species(donor.species);
@@ -1466,8 +1491,9 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
             via: Via::Runner,
         });
     }
+    let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
     crate::step::insert_sorted(config, stands, born);
-    crate::step::settle_places(config, stands, ledger);
+    crate::step::settle_places_at(config, stands, ledger, &sites);
 }
 
 /// Whether a runner of `species` may root on a face `cover` holds: the species roots
@@ -3414,7 +3440,7 @@ mod torus_tests {
             flora.ledger.seeded_energy_in += stock * flora.config.bloomcrown.energy_density;
             for tick in 0..128 {
                 flora.tick = tick;
-                propagate(&mut flora, &world, 1.0, 1);
+                propagate(&mut flora, &world, 1.0, 1, &crate::spread::Active::all());
                 let v = flora.view();
                 assert!((v.organic() - v.ledger.expected_organic()).abs() < 1e-9, "{mode:?} tick {tick}: organic");
                 assert!((v.mineral() - v.ledger.expected_mineral()).abs() < 1e-9, "{mode:?} tick {tick}: mineral");

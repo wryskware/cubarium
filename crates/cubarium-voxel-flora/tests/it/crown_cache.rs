@@ -338,6 +338,8 @@ fn a_worldless_decode_waits_for_the_scheduled_plant_step() {
     let mut world = plain(0.25);
     let mut config = FloraConfig::for_voxel_size(0.25);
     config.step_every = 4;
+    // The whole step's clock: spread (PLANT-SPREAD), every tick is some slice's plant step.
+    config.plant_slices = 1;
     let mut flora = Flora::new(config);
     assert!(seed(&mut flora, &world, 0, Species::Vaulttree, 0.4));
     let mut loaded = cubarium_voxel_flora::snapshot::decode(

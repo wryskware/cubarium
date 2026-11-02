@@ -107,11 +107,13 @@ pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
 pub mod keys;
+mod spread;
 mod step;
 #[doc(hidden)]
 pub mod study;
 mod touched;
 pub use touched::{TouchCursor, Touched, TouchedSince};
+pub use spread::SliceCensus;
 #[cfg(test)]
 mod touched_tests;
 #[cfg(test)]
@@ -3692,6 +3694,18 @@ pub struct FloraConfig {
     /// under 2 % of it; a paired 8-seed, 2 h check against 4 kept every population, with
     /// standing foliage about 2 % lower.
     pub step_every: u32,
+    /// **The plant step spread** (PLANT-SPREAD, [`spread`]): the world's columns are split
+    /// into this many slices and each tick of the plant clock steps one of them, with the
+    /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
+    /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
+    /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
+    /// **40**: one slice per tick of the default clock. A scheduling numeric, not ecology.
+    pub plant_slices: u32,
+    /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
+    /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
+    /// unrelated ticks (Wrysk, 2026-11-02: "lets do random tiles"); `0` into contiguous
+    /// bands of `x`. **16**. A scheduling numeric.
+    pub plant_slice_tile: u32,
     /// **Whether a passing bank waits one check before it sprouts**: `true`,
     /// the shipped rule — the check that finds the gates passing draws the lottery and
     /// **arms** the site ([`Ground::sprouting`], what the D5 seed mark reads as "about to
@@ -3939,6 +3953,8 @@ impl Default for FloraConfig {
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
             step_every: 40,
+            plant_slices: 40,
+            plant_slice_tile: 16,
             sprout_after_arming: true,
             upkeep_q10: 2.0,
             wind_tries: 4,
@@ -6264,6 +6280,18 @@ pub struct Flora {
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
     #[serde(default)]
     pub(crate) since_step: u32,
+    /// PLANT-SPREAD ([`spread`]): per slice, world ticks since it last stepped; empty while
+    /// the layer steps whole ([`FloraConfig::plant_slices`] `= 1`), and seeded from
+    /// `since_step` when a save from before the spread loads, so every slice's `dt` stays exact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slice_since: Vec<u32>,
+    /// PLANT-SPREAD: the plant tick a shower last ended on, noted by the clock every tick
+    /// while the step is spread, so each slice's seed bank flushes once for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shower_end: Option<u64>,
+    /// PLANT-SPREAD: the slices' map for the world last stepped. Derived, not saved.
+    #[serde(skip)]
+    pub(crate) spread_map: Option<spread::SliceMap>,
     /// **The ground-cover field** ([`groundcover`]): empty unless
     /// [`FloraConfig::groundcover_field`] is on.
     #[serde(default)]
@@ -6366,6 +6394,9 @@ impl Flora {
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
+            slice_since: Vec::new(),
+            shower_end: None,
+            spread_map: None,
             field: GroundCover::default(),
         }
     }

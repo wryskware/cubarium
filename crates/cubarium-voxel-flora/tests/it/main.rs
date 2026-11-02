@@ -34,6 +34,7 @@ mod night_upkeep;
 mod nut_crop;
 mod organism_budget;
 mod plant_clock;
+mod plant_spread;
 mod plant_clock_rates;
 mod plant_water;
 mod registry;

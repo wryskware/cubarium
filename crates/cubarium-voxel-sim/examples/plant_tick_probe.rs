@@ -9,7 +9,7 @@
 //! `PROBE_ALL=1` prints every phase over 0.1 ms instead of the plant phases.
 //!
 //! cargo run --release -p cubarium-voxel-sim --features profile --example plant_tick_probe --
-//!   <ckpt dir> [ticks] [threads] [step_every=N] [churn]
+//!   <ckpt dir> [ticks] [threads] [step_every=N] [slices=N] [tile=N] [churn]
 use std::time::Instant;
 
 use cubarium_voxel::profile::{self, Phase};
@@ -44,7 +44,32 @@ fn main() {
         config.step_every = every.parse().expect("step_every");
         saved.flora.replace_config(config).expect("config");
     }
+    // PLANT-SPREAD: `slices=N` / `tile=N` set the step's spread (1 = whole).
+    for (key, set) in [
+        ("slices=", (|c: &mut cubarium_voxel_flora::FloraConfig, n: u32| c.plant_slices = n) as fn(&mut _, u32)),
+        ("tile=", |c, n| c.plant_slice_tile = n),
+    ] {
+        if let Some(n) = args.iter().find_map(|a| a.strip_prefix(key)) {
+            let mut config = saved.flora.config().clone();
+            set(&mut config, n.parse().expect("a count"));
+            saved.flora.replace_config(config).expect("config");
+        }
+    }
     let load_s = load.elapsed().as_secs_f64();
+    if args.iter().any(|a| a == "census") {
+        let (census, secs) = saved.flora.spread_census(&saved.world);
+        let (s, sr, g, gr): (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>) = (
+            census.iter().map(|c| c.stands).collect(),
+            census.iter().map(|c| c.stand_runs).collect(),
+            census.iter().map(|c| c.ground).collect(),
+            census.iter().map(|c| c.ground_runs).collect(),
+        );
+        let stat = |v: &[usize]| (v.iter().min().copied().unwrap_or(0), v.iter().sum::<usize>() / v.len().max(1), v.iter().max().copied().unwrap_or(0));
+        println!(
+            "{{\"kind\":\"census\",\"slices\":{},\"stands\":{:?},\"stand_runs\":{:?},\"ground\":{:?},\"ground_runs\":{:?},\"ground_total\":{},\"scan_ms_per_slice\":{:.3}}}",
+            census.len(), stat(&s), stat(&sr), stat(&g), stat(&gr), saved.flora.view().ground.len(), secs * 1e3 / census.len().max(1) as f64
+        );
+    }
     let mut sim = Sim::ambient(saved.world, saved.flora, saved.fauna, SimConfig::with_threads(threads));
     let stands = sim.flora().view().stands.len();
     println!(

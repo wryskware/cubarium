@@ -28,6 +28,7 @@ spec. Add to it whenever a new knob lands.
 
 | knob | where it lives today | live or restart | notes |
 | --- | --- | --- | --- |
+| plant step spread `flora.plant_slices` (ships 40; 1 = the whole step on one tick) and `flora.plant_slice_tile` (ships 16 columns; 0 = bands of x) | FloraConfig fields (`[flora]`, saved in the plant layer's config doc) | live (a changed count reseeds the slices' clocks) | PLANT-SPREAD 2026-11-02: each tick of the plant clock steps one slice of the world's columns, so the 0.45 s plant tick is gone. |
 | foliage shoulder `CUBARIUM_FOLIAGE_FULL` (0.5..=1.0, ships 0.85; 0.95 recommended by G, on the cube since 2026-09-16) | env var, read once at first presenter build (`art_present/habitat.rs`) | restart | 1.0 vetoed (bare wood on ungrazed stands). Logged at startup when overridden; not in `/status`. |
 | world config TOML `--config <toml>` (every `WorldConfig` field: plant, producer, organism, drives, detritus, weather, founders, capacity, seed) | `cubarium run --config`; selected ecologies under `runs/ecology-v1-calibration/selected/` (`baseline.toml`, `fast-leaf.toml`) | restart, fresh world only (never migrate) | Policy files are refused by name against a different ecology. |
 | `--seed <n>` | CLI, overrides `config.seed` on a fresh world | restart | |

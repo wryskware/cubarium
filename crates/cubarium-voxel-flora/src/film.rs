@@ -205,18 +205,25 @@ pub fn land_census(flora: &Flora, world: &World) -> (f64, usize, usize) {
 
 /// Every site holding film, in site order: the receivers the light phase computes sky and
 /// canopy transmission for on a film tick.
-pub(crate) fn receivers(flora: &Flora) -> Vec<Site> {
+pub(crate) fn receivers(flora: &Flora, act: &crate::spread::Active) -> Vec<Site> {
     flora
         .ground
         .iter()
-        .filter(|g| g.film > 0.0)
+        .filter(|g| g.film > 0.0 && act.has(g.site))
         .map(|g| g.site)
         .collect()
 }
 
 /// One film step. `open` is each [`receivers`] site's sky × canopy transmission, in the
 /// same (site) order; `daylight` the day's share of light the plants use.
-pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], daylight: f64, steps: u64) {
+pub(crate) fn step(
+    flora: &mut Flora,
+    world: &World,
+    open: &[(Site, f64)],
+    daylight: f64,
+    steps: u64,
+    act: &crate::spread::Active,
+) {
     let view = world.view();
     let dt = (steps * FILM_EVERY) as f64 * DT;
     let Flora {
@@ -238,7 +245,8 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
     let mut k = 0;
     for g in ground.iter_mut() {
         let f = g.film;
-        if !(f > 0.0) {
+        // A spread step (PLANT-SPREAD) steps its own slice's film.
+        if !(f > 0.0) || !act.has(g.site) {
             continue;
         }
         let s = g.site;
@@ -374,9 +382,14 @@ pub(crate) fn step(flora: &mut Flora, world: &World, open: &[(Site, f64)], dayli
                 (FilmWet::Land, k) => k * area,
                 (FilmWet::Dry, _) => continue,
             };
-            let there = before
-                .binary_search_by_key(&to, |e| e.0)
-                .map_or(0.0, |i| before[i].1);
+            // Outside a spread step's slice, nothing has moved the film yet this step.
+            let there = match before.binary_search_by_key(&to, |e| e.0) {
+                Ok(i) => before[i].1,
+                Err(_) if !act.is_all() => {
+                    ground.binary_search_by_key(&to, |g| g.site).map_or(0.0, |i| ground[i].film)
+                }
+                Err(_) => 0.0,
+            };
             if there < f && there < room {
                 let amount = (rate * f).min(0.5 * (f - there)).min(room - there);
                 if amount > 0.0 {
