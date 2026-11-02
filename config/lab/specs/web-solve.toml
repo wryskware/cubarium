@@ -1,0 +1,25 @@
+# WEB-SOLVE (Wrysk 2026-11-02): the food web's rates solved against real-biology yardsticks with the
+# closed loop's coexistence goal (3 game days from the Food Book's tip save). One process, candidates on
+# 12 threads. Outputs {out}/solve/result.md, result.json, proposed.toml; DONE last.
+#   scripts/lab/lab submit config/lab/specs/web-solve.toml
+# Rerun on new config (after CARE-COSTS): change params= (a resolved params.toml or a scenario file).
+name = "web-solve"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/web-solve", commit = "f78a8f23", name = "web_solve", package = "cubarium-webmodel", example = "web_solve" }
+argv = [
+  "{bin}",
+  "spec=/home/wrysk/wryskware/cubarium/.claude/worktrees/web-solve/crates/cubarium-webmodel/specs/web-solve.toml",
+  "params=/home/wrysk/wryskware/cubarium/runs/lab/1029-041712-fork-bw-starve-fix-9fbc/tip/fork/1a240.params.toml",
+  "runs=/home/wrysk/wryskware/cubarium/runs/food-book-2026-10-29/runs.json",
+  "save=/home/wrysk/wryskware/cubarium/runs/lab/1029-041712-fork-bw-starve-fix-9fbc/continuation/tip/s1a240/run/ckpt/m000251",
+  "out={out}/solve",
+  "threads=12",
+]
+cwd = "/home/wrysk/wryskware/cubarium"
+local_only = true
+threads = 12
+mem_gb = 12
+est_h = 0.75
+timeout_h = 3
+liveness = { stall_min = 60, paths = ["solve/status"] }
+done_marker = "solve/DONE"
