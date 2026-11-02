@@ -2230,11 +2230,10 @@ impl RenderCore {
         self.life.cull_life = on;
     }
 
-    /// RF-PLANT-COST: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
-    /// sample, up to 4); `Some(1)` is the room before RF-PLANT-COST, for the bench's
-    /// before-and-after. The targets are made again.
-    #[cfg(test)]
-    pub(crate) fn set_plant_job_room(&mut self, room: Option<u64>) {
+    /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
+    /// sample, up to four). The free camera uses two on allocation failure: overflow texels
+    /// shade in the full-screen pass, keeping the same picture. A change drops the plant targets.
+    pub fn set_plant_job_room(&mut self, room: Option<u64>) {
         if self.life.job_room != room {
             self.life.job_room = room;
             self.life.release_targets();

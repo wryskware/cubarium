@@ -773,9 +773,9 @@ impl<M> FreeFlight<M> {
 /// side times this; the app stretches the picture over the view).
 pub const FIT_SCALES: [f32; 4] = [0.75, 0.5, 1.0 / 3.0, 0.25];
 
-/// The steps of [`FreeFit`]: full settings, the plants without supersampling, each of
-/// [`FIT_SCALES`] (plants without supersampling too), then nothing.
-const FIT_STEPS: usize = 2 + FIT_SCALES.len() + 1;
+/// The steps of [`FreeFit`]: full settings, the plants' job room halved, plants without
+/// supersampling, each of [`FIT_SCALES`] (plants without supersampling too), then nothing.
+const FIT_STEPS: usize = 3 + FIT_SCALES.len() + 1;
 
 /// **FREE-CAM-OOM: how the free camera fits the device's memory.** A frame whose allocations
 /// fail (out of memory, or anything else its recording raised) is not submitted: the
@@ -783,11 +783,13 @@ const FIT_STEPS: usize = 2 + FIT_SCALES.len() + 1;
 /// pixels, and the next frame tries the next step:
 ///
 /// 1. the configured settings at the asked size (the normal case: the picture unchanged);
-/// 2. the plants' visibility without supersampling (their edges stepped at the picture's
+/// 2. the plants' job room halved (two jobs a pixel, same picture and supersampling,
+///    slower where dense plants overflow the pool);
+/// 3. the plants' visibility without supersampling (their edges stepped at the picture's
 ///    pixels instead of antialiased 2x2);
-/// 3. the picture drawn at 3/4, 1/2, 1/3, then 1/4 of each side, plants as in 2 (softer:
+/// 4. the picture drawn at 3/4, 1/2, 1/3, then 1/4 of each side, plants as in 3 (softer:
 ///    the app stretches it over the view);
-/// 4. nothing: no frame is drawn and the last one shown stays.
+/// 5. nothing: no frame is drawn and the last one shown stays.
 ///
 /// A step that draws is kept for that size. A new size starts again at step 1, skipping the
 /// steps already known to fail at as many pixels or fewer, so a window dragged through
@@ -804,16 +806,17 @@ pub struct FreeFit {
     logged: u32,
 }
 
-/// What a [`FreeFit`] step draws: the picture's size and the plants' supersample cap.
+/// What a [`FreeFit`] step draws: size, plant supersample cap and job room (None: configured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FitStep {
     pub size: (u32, u32),
     pub plant_cap: Option<u32>,
+    pub plant_room: Option<u64>,
 }
 
 impl FreeFit {
     fn scale_of(step: usize) -> f32 {
-        if step < 2 { 1.0 } else { FIT_SCALES[step - 2] }
+        if step < 3 { 1.0 } else { FIT_SCALES[step - 3] }
     }
 
     fn step_size(asked: (u32, u32), step: usize) -> (u32, u32) {
@@ -822,8 +825,8 @@ impl FreeFit {
     }
 
     fn known_failing(&self, asked: (u32, u32), step: usize, plants_full: u32) -> bool {
-        // Step 2 is step 1 again when the plants are not supersampled.
-        if step == 1 && plants_full <= 1 {
+        // Neither a smaller job room nor removing supersampling helps single-sample plants.
+        if (step == 1 || step == 2) && plants_full <= 1 {
             return true;
         }
         let (w, h) = Self::step_size(asked, step);
@@ -842,7 +845,8 @@ impl FreeFit {
         }
         (self.step < FIT_STEPS - 1).then(|| FitStep {
             size: Self::step_size(asked, self.step),
-            plant_cap: (self.step > 0).then_some(1),
+            plant_cap: self.plant_cap(),
+            plant_room: self.plant_room(),
         })
     }
 
@@ -856,7 +860,8 @@ impl FreeFit {
         let failed = self.step;
         self.step = (self.step + 1).min(FIT_STEPS - 1);
         let next = match self.step {
-            1 => "the plants without supersampling".to_string(),
+            1 => "the plants' job room halved (same picture, slower where plants are dense)".to_string(),
+            2 => "the plants without supersampling".to_string(),
             s if s < FIT_STEPS - 1 => {
                 let (w, h) = self.asked.map_or(drawn, |a| Self::step_size(a, s));
                 format!("the picture at {w}x{h}, stretched over the view")
@@ -876,7 +881,12 @@ impl FreeFit {
 
     /// The plants' supersample cap of the step in use (`None`: as configured).
     pub fn plant_cap(&self) -> Option<u32> {
-        (self.step > 0).then_some(1)
+        (self.step > 1).then_some(1)
+    }
+
+    /// The plants' job room in use (`None`: one job per sample, up to four).
+    pub fn plant_room(&self) -> Option<u64> {
+        (self.step == 1).then_some(2)
     }
 
     /// Allocation faults so far.
@@ -1267,8 +1277,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let (core, _) = self.core.as_mut().unwrap();
         let now = self.presenter_now.unwrap_or(record_at);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
-        // FREE-CAM-OOM: the plants' supersample this flight's fit allows.
+        // RF-ROOM-FIT: this flight's plant supersample and shared job pool.
         core.cap_plant_supersample(flight.fit.plant_cap());
+        core.set_plant_job_room(flight.fit.plant_room());
         // FREE-CAM-OOM: the frame is recorded in a fault scope, closed before anything is
         // submitted: a failed allocation (or anything else it raised) leaves the frame
         // unsubmitted instead of handing invalid objects on (`free_fault`).
@@ -1529,13 +1540,13 @@ mod tests {
         cubarium_gpu::wgpu_backend::memory::GpuFault::OutOfMemory("Out of Memory".into())
     }
 
-    /// FREE-CAM-OOM: each failure steps down once, in order (plants without supersampling,
-    /// then each smaller picture, aspect kept), and the last step draws nothing.
+    /// FREE-CAM-OOM: each failure steps down once: halved plant room, plants without
+    /// supersampling, then smaller pictures with aspect kept, and finally nothing.
     #[test]
     fn the_fit_steps_down_once_a_failure_and_ends_drawing_nothing() {
         let mut fit = FreeFit::default();
         let asked = (1000, 600);
-        let full = FitStep { size: asked, plant_cap: None };
+        let full = FitStep { size: asked, plant_cap: None, plant_room: None };
         assert_eq!(fit.plan(asked, 2), Some(full), "nothing failed: as configured");
         assert_eq!(fit.plan(asked, 2), Some(full), "a step that draws is kept");
         let mut seen = vec![];
@@ -1546,10 +1557,12 @@ mod tests {
             drawn = fit.plan(asked, 2).map_or(drawn, |s| s.size);
         }
         let want: Vec<FitStep> = std::iter::once(full)
-            .chain(std::iter::once(FitStep { size: asked, plant_cap: Some(1) }))
+            .chain(std::iter::once(FitStep { size: asked, plant_cap: None, plant_room: Some(2) }))
+            .chain(std::iter::once(FitStep { size: asked, plant_cap: Some(1), plant_room: None }))
             .chain(FIT_SCALES.iter().map(|k| FitStep {
                 size: (((1000.0 * k) as f32).round() as u32, ((600.0 * k) as f32).round() as u32),
                 plant_cap: Some(1),
+                plant_room: None,
             }))
             .collect();
         assert_eq!(seen, want);
@@ -1564,16 +1577,68 @@ mod tests {
         let mut fit = FreeFit::default();
         fit.plan((1000, 1000), 2);
         fit.failed((1000, 1000), &oom());
-        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_cap), Some(Some(1)));
+        assert_eq!(fit.plan((1000, 1000), 2).map(|s| s.plant_room), Some(Some(2)));
         let bigger = fit.plan((1200, 1000), 2).unwrap();
-        assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: Some(1) }, "full failed at fewer pixels: skipped");
+        assert_eq!(bigger, FitStep { size: (1200, 1000), plant_cap: None, plant_room: Some(2) }, "full failed at fewer pixels: skipped");
         let smaller = fit.plan((800, 600), 2).unwrap();
-        assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None }, "full may fit a smaller picture");
+        assert_eq!(smaller, FitStep { size: (800, 600), plant_cap: None, plant_room: None }, "full may fit a smaller picture");
         fit.plan((1000, 1000), 2);
         fit.reset();
         assert_eq!(fit.plan((1000, 1000), 2).unwrap().plant_cap, None, "a reset forgets what failed");
         fit.failed((1000, 1000), &oom());
-        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1) }, "no supersampled plants: their step is skipped");
+        assert_eq!(fit.plan((1000, 1000), 1).unwrap(), FitStep { size: (750, 750), plant_cap: Some(1), plant_room: None }, "no supersampled plants: their step is skipped");
+    }
+
+    #[test]
+    fn free_fit_first_fault_keeps_full_size_and_supersampled_plants() {
+        let mut fit = FreeFit::default();
+        let asked = (320, 200);
+        fit.plan(asked, 2).unwrap();
+        let line = fit.failed(asked, &oom()).unwrap();
+        let step = fit.plan(asked, 2).unwrap();
+        assert_eq!(step.size, asked);
+        assert_eq!(step.plant_cap, None, "halving the room keeps plant supersampling");
+        assert_eq!(step.plant_room, Some(2));
+        assert!(line.contains("job room halved"));
+        assert_eq!(fit.plan(asked, 2), Some(step), "a successful step is kept");
+    }
+
+    #[test]
+    fn free_fit_second_fault_removes_plant_supersampling_at_full_size() {
+        let mut fit = FreeFit::default();
+        let asked = (320, 200);
+        for _ in 0..2 {
+            let step = fit.plan(asked, 2).unwrap();
+            fit.failed(step.size, &oom());
+        }
+        let step = fit.plan(asked, 2).unwrap();
+        assert_eq!(step.size, asked);
+        assert_eq!(step.plant_cap, Some(1));
+        assert_eq!(step.plant_room, None, "single-sample plants use their normal one-job pool");
+    }
+
+    #[test]
+    fn free_fit_failed_rooms_are_skipped_at_equal_or_more_pixels_and_retried_below() {
+        let mut fit = FreeFit::default();
+        let asked = (320, 200);
+        for _ in 0..2 {
+            let step = fit.plan(asked, 2).unwrap();
+            fit.failed(step.size, &oom());
+        }
+        for size in [(400, 200), (200, 320)] {
+            let step = fit.plan(size, 2).unwrap();
+            assert_eq!(step.size, size, "both failed rooms are skipped");
+            assert_eq!(step.plant_cap, Some(1));
+        }
+        let smaller = (160, 200);
+        assert_eq!(fit.plan(smaller, 2).unwrap().plant_cap, None);
+        fit.failed(smaller, &oom());
+        let retried = fit.plan(smaller, 2).unwrap();
+        assert_eq!(retried.size, smaller);
+        assert_eq!(retried.plant_cap, None, "the halved room is retried below its failure threshold");
+        assert_eq!(retried.plant_room, Some(2));
+        fit.reset();
+        assert_eq!(fit.plan(asked, 2), Some(FitStep { size: asked, plant_cap: None, plant_room: None }));
     }
 
     /// The first fall to each step is logged, later ones are not.
@@ -1581,7 +1646,7 @@ mod tests {
     fn each_step_logs_its_first_fall_only() {
         let mut fit = FreeFit::default();
         fit.plan((100, 100), 2);
-        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("without supersampling")));
+        assert!(fit.failed((100, 100), &oom()).is_some_and(|l| l.contains("100x100") && l.contains("job room halved")));
         fit.reset();
         fit.plan((100, 100), 2);
         assert!(fit.failed((100, 100), &oom()).is_none(), "step 1's fall was logged already");

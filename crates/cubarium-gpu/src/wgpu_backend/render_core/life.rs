@@ -341,10 +341,10 @@ struct PlantJobBuffers {
 /// under a pixel. With room for one, every pixel past it lit its texels in the full-screen
 /// shade itself, its warp waiting on its slowest pixel (11 of the plant pass's 16 ms near).
 ///
-/// RF-VRAM: two, not four. The room is one pool for the whole picture (`plantJobs.head`), so
-/// two a pixel (16.6 M at 3840 x 2160) holds the near forest's 15.4 M; past it a pixel lights
-/// its own texels in the shade, the same picture. Four took 506 MiB at 4K; two take 253.
-pub(super) const PLANT_JOB_ROOM_MAX: u64 = 2;
+/// RF-ROOM-FIT: keep room for four by default. On allocation failure the free camera can
+/// halve the shared pool, keeping the same picture but shading overflow texels in the
+/// full-screen pass. Four take 506 MiB at 4K; two take 253.
+pub(super) const PLANT_JOB_ROOM_MAX: u64 = 4;
 /// A job's bytes (`rcore_plant.wgsl`'s `PlantJob`).
 const PLANT_JOB_BYTES: u64 = 16;
 
@@ -639,8 +639,8 @@ pub(super) struct Life {
     /// FREE-CAM-OOM: the plants' supersample as configured (`plant_aa` is at most this, lower
     /// only while [`Life::cap_plant_aa`] holds it down).
     plant_aa_full: u32,
-    /// RF-PLANT-COST: the split shade's room in jobs a pixel, where a bench or test pins it
-    /// (`None`: [`plant_job_room`]).
+    /// RF-ROOM-FIT: the split shade's room in jobs a pixel, pinned by the free camera's
+    /// memory fit, a bench or a test (`None`: [`plant_job_room`]).
     pub(super) job_room: Option<u64>,
     cord_reach: f32,
     life_buffer: wgpu::Buffer,

@@ -102,6 +102,65 @@ fn the_plant_pass_draws_the_expansion_and_its_pixels_name_their_slots() {
     assert!(floor_rgb[1] < 2.0 * floor_rgb[0], "the floor is not: {floor_rgb:?}");
 }
 
+/// RF-ROOM-FIT: a smaller job pool keeps the same supersampled plant picture.
+#[test]
+fn halved_plant_job_room_allocates_less_and_draws_the_same_picture() {
+    use std::sync::{Arc, Mutex};
+    let samples = 2;
+    let p = VoxelParams { s: 8, plants: Some(PlantMotion { supersample: samples, feed_life: true, ..PlantMotion::default() }), ..params() };
+    let Some(mut rig) = rig_with_params(p) else { return };
+    rig.load(&Scene::empty().floor());
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let tree = lib.push(&shape(3), 3, None).unwrap();
+    let mut stands = Vec::new();
+    for x in (1..W - 1).step_by(3) {
+        for z in (1..D - 1).step_by(3) {
+            stands.push(instance(stands.len() as u32, tree, (x, 2, z)));
+        }
+    }
+    let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    feed.set_timing(LifeTiming::default());
+    feed.upsert(&stands);
+    let mut encoder = rig.gpu.encoder("plant room fixture");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let keys: std::collections::BTreeSet<u32> = feed.read(&rig.gpu).unwrap().keys.into_iter().collect();
+    let green = VoxelStyle::new([0.1, 0.8, 0.15], [0.2, 0.6, 0.1], [0.1, 0.8, 0.15]);
+    feed.colour_rows(&keys.iter().map(|&k| (k, green)).collect::<Vec<_>>());
+    let wind = LifeWind { breeze: crate::plants::Breeze { period_s: 0.0, ..Default::default() }, seconds: 0.0, rain: [0.0; 3] };
+    let mut encoder = rig.gpu.encoder("plant room fixture");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let draw = feed.record_draw(&rig.gpu, &mut encoder, 0.0, &wind, &[1.0; 20]).unwrap();
+    rig.gpu.queue.submit([encoder.finish()]);
+    let mut core = rig.core();
+    core.set_life_draw(Some(draw));
+    let view = CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC);
+    let look = CoreLook { life: true, water: false, ..plain() };
+    let allocations = Arc::new(Mutex::new(Vec::new()));
+    let seen = allocations.clone();
+    rig.gpu.set_fail_hook(Some(Arc::new(move |_, label, bytes| {
+        if label == "core plant jobs" { seen.lock().unwrap().push(bytes); }
+        false
+    })));
+    let full = rig.shot(&mut core, &view, look);
+    let room = u64::from(samples * samples);
+    core.set_plant_job_room(Some(room / 2));
+    let half = rig.shot(&mut core, &view, look);
+    core.set_plant_job_room(None);
+    let restored = rig.shot(&mut core, &view, look);
+    rig.gpu.set_fail_hook(None);
+    let px = u64::from(PIC.0) * u64::from(PIC.1);
+    // The WGSL job pool has a 16-byte head and 16-byte jobs.
+    assert_eq!(*allocations.lock().unwrap(), vec![16 + 16 * px * room, 16 + 16 * px * (room / 2), 16 + 16 * px * room]);
+    assert_eq!(core.plant_supersample(), (samples, samples));
+    assert!(full.surface.iter().any(|s| plant_pick_slot(*s).is_some()), "fixture shows plants");
+    assert_eq!(full.surface, half.surface);
+    assert!(full.rgba.iter().zip(&half.rgba).all(|(a, b)| a.abs_diff(*b) <= 2), "halved room changes colour by more than 2/255");
+    assert_eq!(full.rgba, restored.rgba);
+    eprintln!("plant room comparison ran on {}", rig.gpu.name);
+    rig.no_errors();
+}
+
 /// RF-W5-COLOUR: a cell past the 2^21st of the expansion is shaded as itself. World 5's
 /// expansion holds 2.63M cells (a voxel's claim losers included), and the visibility sample
 /// kept 21 bits of the cell's index: past 2^21 - 2 it wrapped, and the shade lit and coloured

@@ -1029,8 +1029,9 @@ static func print_world_fps_asked() -> bool:
 ## Godot's own fps counts its loop, which runs whether a new picture came or not), world
 ## versions a second (`adoptions`: world states shown) and the device's VRAM (sampled every
 ## few pictures, with its largest sample). Development output only, on stdout. Once a free
-## frame's allocations have failed (FREE-CAM-OOM), the line also names the fit's step: 1 is
-## the plants without supersampling, 2 and on a smaller picture stretched over the view.
+## frame's allocations have failed (FREE-CAM-OOM), the line also names the fit's step:
+## full settings, halved plant job room (same picture), plants without supersampling,
+## smaller pictures stretched over the view, then nothing drawn.
 static func world_fps_line(s0: Dictionary, s1: Dictionary, seconds: float, godot_fps: float) -> String:
 	var d := func(k: String) -> float: return float(s1.get(k, 0.0)) - float(s0.get(k, 0.0))
 	var dt := maxf(seconds, 0.001)
