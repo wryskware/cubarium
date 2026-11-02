@@ -38,9 +38,11 @@ use rustc_hash::FxHashSet;
 
 use crate::step::{
     DOMAIN_ATTRITION, DOMAIN_BURR, DOMAIN_BURR_HOLD, DOMAIN_CLONAL, DOMAIN_DISPERSAL, DOMAIN_GERMINATION,
-    DOMAIN_FIELD_LANDING, DOMAIN_OVERTOP, DOMAIN_RUNNER, DOMAIN_SPORES, DOMAIN_WATER, DOMAIN_WIND, Establish, Rng, add_litter_cap, die, establishes,
+    DOMAIN_FIELD_LANDING, DOMAIN_OVERTOP, DOMAIN_RUNNER, DOMAIN_SPORES, DOMAIN_WATER, DOMAIN_WIND, Establish, Rng, add_litter_cap, die,
     establishment_gates_with_sky, mix, provisioned_slot, pull_mineral, standing_water_beside, substrate_pools_in_box,
 };
+#[cfg(test)]
+use crate::step::establishes;
 use crate::{
     Burr, Carrier, CarrierMark, DeathCause, DeathRecord, DeliveryReceipt, Dispersal, FaceLayer, Flora,
     FloraConfig, FloraLedger, Gates, Ground, SeedCohort, Site, Species, SpeciesConfig, Stage, Stand, Via,
@@ -337,19 +339,36 @@ pub(crate) fn schedule(flora: &mut Flora, site: Site) {
 /// A plant step of `span` ticks ([`FloraConfig::step_every`]) runs the checks of every
 /// tick inside it, each on its own tick, so every banked site is still checked once per
 /// period; the shower's end is read once per step.
-pub(crate) fn seed_bank(flora: &mut Flora, world: &World, span: u64) {
+pub(crate) fn seed_bank(
+    flora: &mut Flora,
+    world: &World,
+    span: u64,
+    mut cols: Option<&mut crate::columns::StandColumns>,
+) {
     let last = flora.tick;
     let view = world.view();
     let raining = view.is_raining();
     let flush = flora.was_raining && !raining;
     flora.was_raining = raining;
     for t in last.saturating_sub(span) + 1..=last {
-        seed_bank_at(flora, world, t, flush && t == last);
+        seed_bank_at_with(flora, world, t, flush && t == last, cols.as_deref_mut());
     }
 }
 
 /// [`seed_bank`]'s checks due on tick `tick`, and every bank's lottery on `flush`.
+#[cfg(test)]
 fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
+    seed_bank_at_with(flora, world, tick, flush, None);
+}
+
+/// [`seed_bank_at`] through the step's column index, when there is one.
+fn seed_bank_at_with(
+    flora: &mut Flora,
+    world: &World,
+    tick: u64,
+    flush: bool,
+    mut cols: Option<&mut crate::columns::StandColumns>,
+) {
     ensure_wheel(flora);
     let view = world.view();
 
@@ -396,12 +415,12 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
             .collect();
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
-            attempts.as_deref_mut(), death_log, field,
+            attempts.as_deref_mut(), death_log, field, cols.as_deref_mut(),
         );
     } else {
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
-            attempts.as_deref_mut(), death_log, field,
+            attempts.as_deref_mut(), death_log, field, cols.as_deref_mut(),
         );
     }
     for &gi in &due {
@@ -480,7 +499,9 @@ fn germinate(
     mut trace: Option<&mut AttemptTrace>,
     death_log: &mut Vec<DeathRecord>,
     field: &crate::GroundCover,
+    mut cols: Option<&mut crate::columns::StandColumns>,
 ) {
+    use crate::columns::find as find_in;
     let traced = trace.as_ref().map(|t| t.species);
     // (site, winner, the ground cover it comes up through, whether that cover is the
     // ground-cover field's)
@@ -496,11 +517,13 @@ fn germinate(
         // arm across checks — that is an overtopping arm; any other stand holds its place,
         // and a place that has gained such a stand clears its arm.
         // A face holding two plants (CONTEST, `FaceLayer::Under`) takes no third.
-        if place == FaceLayer::Plant && find_stand(config, stands, site, FaceLayer::Under).is_ok() {
+        let ro = cols.as_deref();
+        if place == FaceLayer::Plant && find_in(ro, config, stands, site, FaceLayer::Under).is_some() {
             *ground[gi].arm_mut(place) = None;
             continue;
         }
-        let cover = match find_stand(config, stands, site, place) {
+        let held_here = find_in(ro, config, stands, site, place);
+        let cover = match held_here.ok_or(()) {
             // **The ground-cover field in the cover's role** (GROUNDCOVER-2, plan 3.3.8): a
             // plant seed on a field cell lies under a species' cover with probability that
             // cover (one keyed draw per check), and is then held to today's rule for coming
@@ -523,7 +546,7 @@ fn germinate(
                 continue;
             }
         };
-        let field_cover = cover.is_some() && find_stand(config, stands, site, place).is_err();
+        let field_cover = cover.is_some() && held_here.is_none();
         let under_cover = cover.is_some();
         let mut counts = [0u64; Species::COUNT];
         for c in &ground[gi].seeds {
@@ -550,7 +573,7 @@ fn germinate(
                 rec.cover_forbidden += u32::from(mine);
                 continue;
             }
-            let verdict = establishes(view, sky, ground, stands, config, site, species, daylight);
+            let verdict = crate::step::establishes_with(view, sky, ground, stands, config, site, species, daylight, ro);
             if verdict == Establish::Canopy {
                 // Every other gate passed; the light through the taller foliage cannot pay
                 // the newborn's upkeep. The seeds stay banked for a gap.
@@ -640,6 +663,8 @@ fn germinate(
     // own (a face's plant and fungus are two places), so no two births share one. A
     // ground cover a winner comes up through leaves `stands` first.
     let mut born: Vec<Stand> = Vec::with_capacity(winners.len());
+    // Column index: the faces this tick's births and overtoppings touch.
+    let mut touched: Vec<Site> = Vec::new();
     for (site, species, cover, field_cover) in winners {
         let sc = config.species(species);
         let Ok(gi) = ground.binary_search_by_key(&site, |g| g.site) else {
@@ -675,6 +700,7 @@ fn germinate(
             && !recruit
         {
             let cover = stands.remove(si);
+            touched.push(cover.site);
             die(config, view, &cover, ground, ledger, DeathCause::Overtopped, death_log);
             ledger.overtopped[cover.species.index()] += 1;
             ledger.overtop_pairs[cover.species.index()][species.index()] += 1;
@@ -697,13 +723,27 @@ fn germinate(
         } else if field_cover {
             ledger.recruits[species.index()] += 1;
         }
+        touched.push(b.site);
         born.push(b);
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
     crate::step::insert_sorted(config, stands, born);
     // A recruit taller than its cover at birth (a short mat) holds the face at once.
-    crate::step::settle_places(config, stands, ledger);
+    match cols.as_deref_mut() {
+        // In `settle` mode: after the step's first full pass, only the touched faces can need
+        // settling (nothing else on the list moved or grew since).
+        Some(c) if c.settle_touched && c.settled => crate::step::settle_places_at(config, stands, ledger, &mut touched),
+        Some(c) => {
+            crate::step::settle_places(config, stands, ledger);
+            c.settled = true;
+        }
+        None => crate::step::settle_places(config, stands, ledger),
+    }
+    if let Some(c) = cols {
+        let mut xs: Vec<u32> = touched.iter().map(|s| s.x).collect();
+        c.repair(stands, &mut xs);
+    }
 }
 
 /// The one-check arming delay, for one tested site with no stand on it — or one a ground
@@ -1026,6 +1066,7 @@ enum PropagationPlan {
 /// Only packages that can leave need target work. Funding here is a read-only preview;
 /// the ordered sweep below still pays and books each donor exactly once.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn plan_propagation(
     config: &FloraConfig,
     view: &VoxelView<'_>,
@@ -1036,6 +1077,23 @@ fn plan_propagation(
     dt: f64,
     daylight: f64,
     threads: usize,
+) -> Vec<Vec<(usize, PropagationPlan)>> {
+    plan_propagation_with(config, view, ground, stands, sky, tick, dt, daylight, threads, None)
+}
+
+/// [`plan_propagation`] through the step's column index, when there is one.
+#[allow(clippy::too_many_arguments)]
+fn plan_propagation_with(
+    config: &FloraConfig,
+    view: &VoxelView<'_>,
+    ground: &[Ground],
+    stands: &[Stand],
+    sky: &[(Site, f64)],
+    tick: u64,
+    dt: f64,
+    daylight: f64,
+    threads: usize,
+    cols: Option<&crate::columns::StandColumns>,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
     crate::step::for_chunks(
         stands.len(),
@@ -1076,7 +1134,7 @@ fn plan_propagation(
                         < sc.clonal_share;
                 let plan = if runner && sc.trophic == crate::Trophic::Photo {
                     PropagationPlan::Runner(plan_runner(
-                        view, config, sky, scratch, ground, stands, donor, daylight,
+                        view, config, sky, scratch, ground, stands, donor, daylight, cols,
                     ))
                 } else if runner || sc.dispersal == Dispersal::Spores {
                     PropagationPlan::Serial
@@ -1113,7 +1171,9 @@ fn plan_runner(
     stands: &[Stand],
     donor: &Stand,
     daylight: f64,
+    cols: Option<&crate::columns::StandColumns>,
 ) -> Vec<(Site, Establish)> {
+    use crate::columns::find as find_in;
     let mut candidates = Vec::new();
     if daylight <= 0.0 {
         return candidates;
@@ -1130,11 +1190,9 @@ fn plan_runner(
             let Some(site) = support_near(view, i64::from(home.x) + dx, z as u32, home.y) else {
                 continue;
             };
-            let held = find_stand(config, stands, site, place)
-                .ok()
-                .map(|i| stands[i].species);
+            let held = find_in(cols, config, stands, site, place).map(|i| stands[i].species);
             let full = place == FaceLayer::Plant
-                && find_stand(config, stands, site, FaceLayer::Under).is_ok();
+                && find_in(cols, config, stands, site, FaceLayer::Under).is_some();
             if site == home
                 || full
                 || held.is_some_and(|cover| !runner_may_take(config, donor.species, cover))
@@ -1152,7 +1210,7 @@ fn plan_runner(
                 );
             scratch.clear();
             scratch.push((site, visibility));
-            let verdict = establishes(
+            let verdict = crate::step::establishes_with(
                 view,
                 scratch,
                 ground,
@@ -1161,6 +1219,7 @@ fn plan_runner(
                 site,
                 donor.species,
                 daylight,
+                cols,
             );
             candidates.push((site, verdict));
         }
@@ -1211,7 +1270,19 @@ fn pick_runner(
 ///
 /// A mode that finds no site at all this step (a void column under a wind seed) leaves
 /// the package in the parcel for the next plant step.
+#[cfg(test)]
 pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize) {
+    propagate_with(flora, world, dt, threads, None);
+}
+
+/// [`propagate`] through the step's column index, when there is one.
+pub(crate) fn propagate_with(
+    flora: &mut Flora,
+    world: &World,
+    dt: f64,
+    threads: usize,
+    cols: Option<&crate::columns::StandColumns>,
+) {
     ensure_wheel(flora);
     let Flora {
         config,
@@ -1232,8 +1303,8 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
     let daylight = world.life_daylight();
     let mut daughters: Vec<Daughter> = Vec::new();
     let mut claimed = FxHashSet::default();
-    let plans = plan_propagation(
-        config, &view, ground, stands, sky, tick, dt, daylight, threads,
+    let plans = plan_propagation_with(
+        config, &view, ground, stands, sky, tick, dt, daylight, threads, cols,
     );
     let mut plans = plans.iter().flatten().peekable();
 
@@ -1296,7 +1367,7 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
                     &mut refused,
                 )
             } else {
-                runner_target(
+                runner_target_with(
                     &view,
                     config,
                     sky,
@@ -1309,6 +1380,7 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
                     tick,
                     daylight,
                     &mut refused,
+                    cols,
                 )
             };
             ledger.runner_canopy_refused[slot] += refused;
@@ -1489,7 +1561,9 @@ pub(crate) fn runner_may_take(config: &FloraConfig, species: Species, cover: Spe
 /// passing the species' predicate. Drawn uniformly from the parent's own stream; `None`
 /// when there is no such face.
 #[allow(clippy::too_many_arguments)]
-fn runner_target(
+/// The runner's target face, through the step's column index when there is one.
+#[allow(clippy::too_many_arguments)]
+fn runner_target_with(
     view: &VoxelView<'_>,
     config: &FloraConfig,
     sky: &mut Vec<(Site, f64)>,
@@ -1502,7 +1576,9 @@ fn runner_target(
     tick: u64,
     daylight: f64,
     canopy_refused: &mut u64,
+    cols: Option<&crate::columns::StandColumns>,
 ) -> Option<Site> {
+    use crate::columns::find as find_in;
     let sc = config.species(species);
     let c = view.config;
     let mut free: Vec<Site> = Vec::new();
@@ -1518,11 +1594,9 @@ fn runner_target(
             };
             // Only the runner's own place on the face: a turf runner roots beside a glowcap.
             let place = config.face_layer(species);
-            let held = find_stand(config, stands, site, place)
-                .ok()
-                .map(|si| stands[si].species);
+            let held = find_in(cols, config, stands, site, place).map(|si| stands[si].species);
             // A face holding two plants (CONTEST) takes no runner.
-            let full = place == FaceLayer::Plant && find_stand(config, stands, site, FaceLayer::Under).is_ok();
+            let full = place == FaceLayer::Plant && find_in(cols, config, stands, site, FaceLayer::Under).is_some();
             if site == home
                 || full
                 || free.contains(&site)
@@ -1533,7 +1607,7 @@ fn runner_target(
             }
             // The face's gates, then the canopy gate: a runner is not sent where the light
             // through the taller foliage (its parent's included) cannot pay its upkeep.
-            match establishes(view, sky, ground, stands, config, site, species, daylight) {
+            match crate::step::establishes_with(view, sky, ground, stands, config, site, species, daylight, cols) {
                 Establish::Yes => {}
                 Establish::Canopy => {
                     *canopy_refused += 1;
@@ -2427,6 +2501,74 @@ mod tests {
             .view()
             .ground_at(site)
             .map_or(0.0, |g| g.seed_organic(species) / package)
+    }
+
+    #[test]
+    fn plant_steps_match_with_column_index_off_and_settle_after_births_and_deaths() {
+        use crate::{ColumnIndex, FaceLayer};
+
+        // Explicit clocks and permissive germination gates: three plant steps,
+        // each spanning four seed-bank ticks, on hand-built wet soil.
+        let mut config = FloraConfig::for_voxel_size(1.0);
+        config.step_every = 4;
+        config.seed_check_s = DT;
+        // Arm on the first bank tick and sprout on the second, exercising a
+        // touched-face update after the initial full settling pass.
+        config.sprout_after_arming = true;
+        config.groundcover_field = false;
+        let sc = &mut config.bloomcrown;
+        sc.seed_attrition_per_s = 0.0;
+        sc.establish_water_min = 0.0;
+        sc.establish_light_min = 0.0;
+        sc.establish_saturated_max = 1.0;
+        sc.maintenance = 0.0;
+        sc.senescence = 0.0;
+        let birth = Site { x: 0, y: 2, z: 0 };
+        let death = Site { x: 1, y: 2, z: 1 };
+        let contest = Site { x: 2, y: 2, z: 0 };
+        let setup = |mode| {
+            let mut cfg = config.clone();
+            cfg.column_index = mode;
+            let mut flora = Flora::new(cfg);
+            inject(&mut flora, birth, Species::Bloomcrown, 1);
+            let mut dead = newborn_stand(&flora.config, death, Species::Bloomcrown);
+            dead.wood = 0.0;
+            dead.foliage = 0.0;
+            dead.reserve = 0.0;
+            let mut under = newborn_stand(&flora.config, death, Species::Bloomcrown);
+            under.place = FaceLayer::Under;
+            under.wood = 0.2;
+            let mut top = newborn_stand(&flora.config, contest, Species::Bloomcrown);
+            top.wood = 0.1;
+            let mut taller = top.clone();
+            taller.place = FaceLayer::Under;
+            taller.wood = 0.3;
+            flora.stands = vec![dead, under, top, taller];
+            for stand in &mut flora.stands {
+                stand.id = flora.ledger.births;
+                flora.ledger.births += 1;
+            }
+            flora.stands.sort_by_key(|s| flora.config.stand_key(s));
+            flora
+        };
+        let (mut off, mut settle) = (setup(ColumnIndex::Off), setup(ColumnIndex::Settle));
+        let (mut off_world, mut settle_world) = (slab(4, 3, 0.6), slab(4, 3, 0.6));
+        let mut deaths = 0;
+        for tick in 1..=12 {
+            off.step_clocked(&mut off_world, 1);
+            settle.step_clocked(&mut settle_world, 1);
+            deaths += off.death_log().len();
+            // Stand equality covers sites, places, list order, IDs and every stock/size.
+            assert_eq!(off.stands, settle.stands, "tick {tick}");
+            assert_eq!(off.ledger, settle.ledger, "ledger at tick {tick}");
+            assert_eq!(off.ground, settle.ground, "ground at tick {tick}");
+        }
+        assert!(deaths > 0, "the dead top plant must leave the list");
+        assert_eq!(off.ledger.establishments, 1, "the injected seed must sprout");
+        assert!(off.stands.iter().any(|s| s.site == birth));
+        assert!(off.stands.iter().any(|s| s.site == death && s.place == FaceLayer::Plant));
+        assert!(off.ledger.escapes[Species::Bloomcrown.index()] > 0,
+            "the taller plant beneath its cover must overtake it");
     }
 
     /// Test 1. A lone seed on a site whose gates fail **waits**: it is refused at its

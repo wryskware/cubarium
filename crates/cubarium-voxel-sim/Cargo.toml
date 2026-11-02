@@ -57,3 +57,7 @@ required-features = ["profile"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "column_probe"
+required-features = ["profile"]
