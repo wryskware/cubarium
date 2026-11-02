@@ -2373,8 +2373,8 @@ impl World {
         self.water_every <= 1 || self.tick.is_multiple_of(u64::from(self.water_every))
     }
 
-    /// Whether this tick runs the slow water phases — drainage, the water table and the
-    /// outlet ([`Config::slow_water_every`]): a water step ([`World::water_due`]) that is
+    /// Whether this tick runs the slow water phases — drainage and the water table
+    /// ([`Config::slow_water_every`]): a water step ([`World::water_due`]) that is
     /// one in `slow_water_every` of them. Every water step when the knob is 1.
     pub fn slow_water_due(&self) -> bool {
         let every = self.config.slow_water_every.max(1);

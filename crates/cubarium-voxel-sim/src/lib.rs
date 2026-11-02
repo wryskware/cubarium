@@ -544,8 +544,8 @@ impl Sim {
         // A training world may coarsen the lateral and groundwater phases
         // ([`cubarium_voxel::World::set_water_every`]): they then run on one tick in
         // `every`, and the vertical ones every tick as always. The run condition is the
-        // world's own, so a live world pays one test per coarse phase. Drainage, the water
-        // table and the outlet run on the slow water clock on top of that
+        // world's own, so a live world pays one test per coarse phase. Drainage and the water
+        // table run on the slow water clock on top of that
         // (`Config::slow_water_every`, [`cubarium_voxel::water::slow_phases`]).
         tick.add_systems(sys_begin.in_set(TickPhase::Begin));
         tick.add_systems(
@@ -556,7 +556,7 @@ impl Sim {
                 sys_drain.run_if(slow_water_due),
                 sys_water_table.run_if(slow_water_due),
                 sys_spring.run_if(water_due),
-                sys_outlet.run_if(slow_water_due),
+                sys_outlet.run_if(water_due),
             )
                 .chain()
                 .in_set(TickPhase::Water),
@@ -1266,8 +1266,7 @@ fn sys_spring(mut w: ResMut<VoxelWorld>) {
 }
 
 fn sys_outlet(mut w: ResMut<VoxelWorld>) {
-    let n = w.0.slow_water_steps();
-    water::outlet_over(&mut w.0, n);
+    water::outlet(&mut w.0);
 }
 
 fn sys_flora(mut w: ResMut<VoxelWorld>, mut flora: ResMut<FloraLayer>, config: Res<SimConfig>) {
@@ -1466,7 +1465,7 @@ fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize) {
         }
     }
     if due {
-        // Drainage, the water table and the outlet on the slow water clock; the spring
+        // Drainage and the water table on the slow water clock; the spring and outlet
         // every water step (`water::slow_phases`, `Config::slow_water_every`).
         water::slow_phases(w, threads);
     }
