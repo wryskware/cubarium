@@ -1,33 +1,19 @@
-//! **COLUMN-INDEX spike** (measurement only, behind `CUBARIUM_COLUMN_INDEX`): a dense
-//! per-column index of the stands, for the plant step's neighbour lookups on today's x-major
-//! `(site, place)`-sorted list.
+//! A dense per-column stand index for the plant step's neighbour lookups on the
+//! x-major `(site, place)`-sorted list, controlled by `flora.column_index`.
 //!
-//! - `CUBARIUM_COLUMN_INDEX=1`: the seed bank and propagation find a stand on a face
-//!   ([`StandColumns::find`], for `find_stand`) and a newcomer's shaders
-//!   ([`StandColumns::gather`], for `step::canopy_light`'s x-slab scans) through the index.
-//! - `CUBARIUM_COLUMN_INDEX=2`: the same, and the seed bank's per-tick `settle_places` reads
-//!   only the faces that tick's births and deaths touched, once the step's first full pass has
-//!   settled the rest.
-//! - unset (or anything else): today's binary searches and scans.
+//! - `index`: seed-bank and propagation stand lookups and newcomer canopy-light
+//!   scans use the index.
+//! - `settle` (default): also settle only faces touched by births and deaths after
+//!   the seed bank's first full settling pass in each plant step.
+//! - `off`: binary searches and slab scans, with a full settle on every bank tick.
 //!
-//! The index is built once per plant step, before the seed bank, and repaired slab by slab
-//! after each tick's births and overtoppings. Each slab (one `x`) keeps its stands' offsets
-//! from the slab's start, filed by `z`, so an insertion shifts only its own slab's offsets.
-//! Every lookup returns the stands the binary search or scan would find, in stand order.
+//! Built once per plant step before the seed bank, the index is repaired slab by
+//! slab after births and overtoppings. Each slab (one `x`) keeps stand offsets
+//! from its start, filed by `z`, so an insertion shifts only that slab's offsets.
+//! Lookups return the same stands in the same order as the searches and scans.
 use std::ops::Range;
-use std::sync::OnceLock;
 
-use crate::{FaceLayer, FloraConfig, Site, Stand};
-
-/// The process's mode: 0 off, 1 the index, 2 the index and the touched-only settle.
-pub(crate) fn mode() -> u8 {
-    static MODE: OnceLock<u8> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("CUBARIUM_COLUMN_INDEX").as_deref() {
-        Ok("1") => 1,
-        Ok("2") => 2,
-        _ => 0,
-    })
-}
+use crate::{ColumnIndex, FaceLayer, FloraConfig, Site, Stand};
 
 /// One `x`: its stands' offsets from the slab's first, ascending within each `z`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,20 +51,19 @@ pub(crate) struct StandColumns {
     /// `width + 1`: the index of each slab's first stand.
     start: Vec<u32>,
     slabs: Vec<Slab>,
-    /// Mode 2: the step's first full `settle_places` pass has run.
+    /// In `settle` mode: the step's first full `settle_places` pass has run.
     pub(crate) settled: bool,
     pub(crate) settle_touched: bool,
 }
 
 impl StandColumns {
     /// The step's index when the mode asks for one.
-    pub(crate) fn for_step(stands: &[Stand], width: u32, depth: u32) -> Option<StandColumns> {
-        let m = mode();
-        if m == 0 {
+    pub(crate) fn for_step(mode: ColumnIndex, stands: &[Stand], width: u32, depth: u32) -> Option<StandColumns> {
+        if mode == ColumnIndex::Off {
             return None;
         }
         let mut c = StandColumns::build(stands, width, depth)?;
-        c.settle_touched = m == 2;
+        c.settle_touched = mode == ColumnIndex::Settle;
         Some(c)
     }
 

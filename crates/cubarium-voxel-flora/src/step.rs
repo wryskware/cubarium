@@ -478,11 +478,11 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             crate::film::step(flora, world, &open, climate.daylight, film_steps)
         });
     }
-    // COLUMN-INDEX spike: the step's column index (off unless `CUBARIUM_COLUMN_INDEX`), built
-    // here, inside the seed bank's time, and kept through propagation's reads.
+    // Build the configured column index inside the seed bank's time and keep it
+    // through propagation's reads. `off` retains searches, scans and full settling.
     let cols = cubarium_voxel::voxel_phase!(SeedBank, {
         let c = world.config();
-        let mut cols = crate::columns::StandColumns::for_step(&flora.stands, c.width, c.depth);
+        let mut cols = crate::columns::StandColumns::for_step(flora.config.column_index, &flora.stands, c.width, c.depth);
         crate::seeds::seed_bank(flora, world, span, cols.as_mut());
         cols
     });
@@ -923,7 +923,7 @@ pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: 
     }
 }
 
-/// COLUMN-INDEX=2: [`settle_places`] on the faces `sites` alone, for a list whose every other
+/// In `settle` mode: [`settle_places`] on the faces `sites` alone, for a list whose every other
 /// face is already settled: the same rule per face, and each moved face's run re-sorted in
 /// place (the global stable sort moves nothing else).
 pub(crate) fn settle_places_at(config: &FloraConfig, stands: &mut [Stand], ledger: &mut FloraLedger, sites: &mut Vec<Site>) {
@@ -4523,7 +4523,7 @@ pub(crate) fn establishes(
 }
 
 /// [`establishes`], reading the shaders through the step's column index when there is one
-/// (COLUMN-INDEX spike, [`crate::columns`]).
+/// ([`crate::columns`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn establishes_with(
     view: &VoxelView<'_>,
@@ -4755,7 +4755,7 @@ pub(crate) fn canopy_light(
 }
 
 /// [`canopy_light`], with each x-slab's stands in the window's rows read through the column
-/// index when there is one (COLUMN-INDEX spike): the same stands in the same order, so the
+/// index when enabled: the same stands in the same order, so the
 /// same sum.
 pub(crate) fn canopy_light_with(
     config: &FloraConfig,
@@ -4817,7 +4817,7 @@ pub(crate) fn canopy_light_with(
             }
         }
     };
-    // COLUMN-INDEX: the rows the dz filter can pass (every row, when the window wraps onto
+    // Column index: the rows the dz filter can pass (every row, when the window wraps onto
     // itself); a slab's stands in them, ascending, are the scan's survivors in its order.
     let rows: Option<Vec<u32>> = cols.and_then(|c| {
         let d = i64::from(c.depth());

@@ -361,7 +361,7 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
     seed_bank_at_with(flora, world, tick, flush, None);
 }
 
-/// [`seed_bank_at`] through the step's column index, when there is one (COLUMN-INDEX).
+/// [`seed_bank_at`] through the step's column index, when there is one.
 fn seed_bank_at_with(
     flora: &mut Flora,
     world: &World,
@@ -663,7 +663,7 @@ fn germinate(
     // own (a face's plant and fungus are two places), so no two births share one. A
     // ground cover a winner comes up through leaves `stands` first.
     let mut born: Vec<Stand> = Vec::with_capacity(winners.len());
-    // COLUMN-INDEX: the faces this tick's births and overtoppings touch.
+    // Column index: the faces this tick's births and overtoppings touch.
     let mut touched: Vec<Site> = Vec::new();
     for (site, species, cover, field_cover) in winners {
         let sc = config.species(species);
@@ -731,7 +731,7 @@ fn germinate(
     crate::step::insert_sorted(config, stands, born);
     // A recruit taller than its cover at birth (a short mat) holds the face at once.
     match cols.as_deref_mut() {
-        // COLUMN-INDEX=2: after the step's first full pass, only the touched faces can need
+        // In `settle` mode: after the step's first full pass, only the touched faces can need
         // settling (nothing else on the list moved or grew since).
         Some(c) if c.settle_touched && c.settled => crate::step::settle_places_at(config, stands, ledger, &mut touched),
         Some(c) => {
@@ -1081,7 +1081,7 @@ fn plan_propagation(
     plan_propagation_with(config, view, ground, stands, sky, tick, dt, daylight, threads, None)
 }
 
-/// [`plan_propagation`] through the step's column index, when there is one (COLUMN-INDEX).
+/// [`plan_propagation`] through the step's column index, when there is one.
 #[allow(clippy::too_many_arguments)]
 fn plan_propagation_with(
     config: &FloraConfig,
@@ -1275,7 +1275,7 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
     propagate_with(flora, world, dt, threads, None);
 }
 
-/// [`propagate`] through the step's column index, when there is one (COLUMN-INDEX).
+/// [`propagate`] through the step's column index, when there is one.
 pub(crate) fn propagate_with(
     flora: &mut Flora,
     world: &World,
@@ -1561,7 +1561,7 @@ pub(crate) fn runner_may_take(config: &FloraConfig, species: Species, cover: Spe
 /// passing the species' predicate. Drawn uniformly from the parent's own stream; `None`
 /// when there is no such face.
 #[allow(clippy::too_many_arguments)]
-/// The runner's target face, through the step's column index when there is one (COLUMN-INDEX).
+/// The runner's target face, through the step's column index when there is one.
 #[allow(clippy::too_many_arguments)]
 fn runner_target_with(
     view: &VoxelView<'_>,
@@ -2501,6 +2501,74 @@ mod tests {
             .view()
             .ground_at(site)
             .map_or(0.0, |g| g.seed_organic(species) / package)
+    }
+
+    #[test]
+    fn plant_steps_match_with_column_index_off_and_settle_after_births_and_deaths() {
+        use crate::{ColumnIndex, FaceLayer};
+
+        // Explicit clocks and permissive germination gates: three plant steps,
+        // each spanning four seed-bank ticks, on hand-built wet soil.
+        let mut config = FloraConfig::for_voxel_size(1.0);
+        config.step_every = 4;
+        config.seed_check_s = DT;
+        // Arm on the first bank tick and sprout on the second, exercising a
+        // touched-face update after the initial full settling pass.
+        config.sprout_after_arming = true;
+        config.groundcover_field = false;
+        let sc = &mut config.bloomcrown;
+        sc.seed_attrition_per_s = 0.0;
+        sc.establish_water_min = 0.0;
+        sc.establish_light_min = 0.0;
+        sc.establish_saturated_max = 1.0;
+        sc.maintenance = 0.0;
+        sc.senescence = 0.0;
+        let birth = Site { x: 0, y: 2, z: 0 };
+        let death = Site { x: 1, y: 2, z: 1 };
+        let contest = Site { x: 2, y: 2, z: 0 };
+        let setup = |mode| {
+            let mut cfg = config.clone();
+            cfg.column_index = mode;
+            let mut flora = Flora::new(cfg);
+            inject(&mut flora, birth, Species::Bloomcrown, 1);
+            let mut dead = newborn_stand(&flora.config, death, Species::Bloomcrown);
+            dead.wood = 0.0;
+            dead.foliage = 0.0;
+            dead.reserve = 0.0;
+            let mut under = newborn_stand(&flora.config, death, Species::Bloomcrown);
+            under.place = FaceLayer::Under;
+            under.wood = 0.2;
+            let mut top = newborn_stand(&flora.config, contest, Species::Bloomcrown);
+            top.wood = 0.1;
+            let mut taller = top.clone();
+            taller.place = FaceLayer::Under;
+            taller.wood = 0.3;
+            flora.stands = vec![dead, under, top, taller];
+            for stand in &mut flora.stands {
+                stand.id = flora.ledger.births;
+                flora.ledger.births += 1;
+            }
+            flora.stands.sort_by_key(|s| flora.config.stand_key(s));
+            flora
+        };
+        let (mut off, mut settle) = (setup(ColumnIndex::Off), setup(ColumnIndex::Settle));
+        let (mut off_world, mut settle_world) = (slab(4, 3, 0.6), slab(4, 3, 0.6));
+        let mut deaths = 0;
+        for tick in 1..=12 {
+            off.step_clocked(&mut off_world, 1);
+            settle.step_clocked(&mut settle_world, 1);
+            deaths += off.death_log().len();
+            // Stand equality covers sites, places, list order, IDs and every stock/size.
+            assert_eq!(off.stands, settle.stands, "tick {tick}");
+            assert_eq!(off.ledger, settle.ledger, "ledger at tick {tick}");
+            assert_eq!(off.ground, settle.ground, "ground at tick {tick}");
+        }
+        assert!(deaths > 0, "the dead top plant must leave the list");
+        assert_eq!(off.ledger.establishments, 1, "the injected seed must sprout");
+        assert!(off.stands.iter().any(|s| s.site == birth));
+        assert!(off.stands.iter().any(|s| s.site == death && s.place == FaceLayer::Plant));
+        assert!(off.ledger.escapes[Species::Bloomcrown.index()] > 0,
+            "the taller plant beneath its cover must overtake it");
     }
 
     /// Test 1. A lone seed on a site whose gates fail **waits**: it is refused at its

@@ -1,14 +1,10 @@
-//! COLUMN-INDEX probe (LAYOUT-SPIKE's layout_probe, f93bcbc7): the per-tick cost of the plant
-//! and animal layers on a grown save under this process's `CUBARIUM_COLUMN_INDEX` (read by the
-//! flora layer; unset = today's binary searches and slab scans, 1 = the column index, 2 = the
-//! index and the touched-only settle). Loads a save dir (`world.bin` or `world.voxel`,
-//! `flora.bin`, `fauna.bin`), steps `ticks` world ticks one at a time and prints one JSON line
-//! per tick (wall, the plant phases, Settle, FaunaStep), an order-free end digest, and a summary:
-//! every phase's mean over the plant ticks (the flora clock's ticks) and over the other ticks,
-//! plus the layout facts (bytes per stand and ground entry, entries per column).
+//! Column-index timing probe: the per-tick plant and animal cost on a grown save.
+//! The optional final argument overrides `flora.column_index` with off, index, or
+//! settle; otherwise the saved config applies. Prints layout facts, per-tick phase
+//! timings, an order-free end digest, and phase means for plant and other ticks.
 //!
 //! cargo run --release -p cubarium-voxel-sim --features profile --example column_probe --
-//!   <save dir> [ticks] [threads] [warm]
+//!   <save dir> [ticks] [threads] [warm] [off|index|settle]
 use std::time::Instant;
 
 use cubarium_voxel::profile::{self, Phase};
@@ -39,9 +35,24 @@ fn main() {
     let threads: usize = args.get(3).map_or(8, |a| a.parse().expect("threads"));
     let warm: u64 = args.get(4).map_or(2, |a| a.parse().expect("warm"));
     cubarium_voxel::set_thread_override(threads);
-    let mode = std::env::var("CUBARIUM_COLUMN_INDEX").unwrap_or_default();
     let load = Instant::now();
-    let saved = cubarium_voxel_sim::saved::load(dir, &[]).expect("load");
+    let mut saved = cubarium_voxel_sim::saved::load(dir, &[]).expect("load");
+    if let Some(mode) = args.get(5) {
+        use cubarium_voxel_flora::ColumnIndex;
+        let mut config = saved.flora.config().clone();
+        config.column_index = match mode.as_str() {
+            "off" => ColumnIndex::Off,
+            "index" => ColumnIndex::Index,
+            "settle" => ColumnIndex::Settle,
+            _ => panic!("column_index: expected off, index, or settle"),
+        };
+        saved.flora.replace_config(config).expect("column_index override");
+    }
+    let mode = match saved.flora.config().column_index {
+        cubarium_voxel_flora::ColumnIndex::Off => "off",
+        cubarium_voxel_flora::ColumnIndex::Index => "index",
+        cubarium_voxel_flora::ColumnIndex::Settle => "settle",
+    };
     let load_s = load.elapsed().as_secs_f64();
     let mut sim = Sim::ambient(saved.world, saved.flora, saved.fauna, SimConfig::with_threads(threads));
     let (stands, ground) = (sim.flora().view().stands.len(), sim.flora().view().ground.len());

@@ -3,8 +3,8 @@
 
   run.py OUT BIN
 
-BIN is column_probe, built by labd from the pinned column-index commit (the spec's binary). Arms, in order, twice: base (CUBARIUM_COLUMN_INDEX unset: today's searches), index (=1),
-settle (=2: the index and the touched-only settle), base_end. Each arm runs every save. Then perf
+BIN is column_probe, built by labd from the pinned column-index commit (the spec's binary). Arms, in order, twice: base (flora.column_index=off), index (index),
+settle (settle: indexed lookups and touched-face settling), base_end (off). Each arm runs every save. Then perf
 stat on s1m723 and World 5 for base, index, settle at ticks=T and ticks=0 (the difference is the
 ticks alone). Writes OUT/<pass>/<arm>/<save>.jsonl, OUT/table.tsv, OUT/perf.tsv, OUT/host.txt,
 OUT/report.txt and the marker OUT/COLUMN-DONE (OUT/COLUMN-FAILED on error). OUT is labd's task
@@ -19,24 +19,16 @@ LIB = Path("/home/wrysk/wryskware/cubarium/runs/checkpoints/library/terrarium-wi
 SAVES = {f"s{k}m723": (LIB / f"s{k}/m000723", 400) for k in (1, 2, 3)}
 SAVES["world5"] = (Path("/home/wrysk/wryskware/cubarium/runs/layout-spike-2026-11-02/saves/world5"), 160)
 THREADS = "8"
-ARMS = [("base", None), ("index", "1"), ("settle", "2"), ("base_end", None)]
+ARMS = [("base", "off"), ("index", "index"), ("settle", "settle"), ("base_end", "off")]
 PHASES = ["FloraStep", "Prune", "SkyCache", "Drown", "Light", "Drink", "Feed", "Grow", "Cover",
           "Decompose", "SeedBank", "Propagate", "Crowns", "Settle", "FaunaStep"]
 
 
-def env_for(mode):
-    env = dict(os.environ)
-    env.pop("CUBARIUM_COLUMN_INDEX", None)
-    if mode is not None:
-        env["CUBARIUM_COLUMN_INDEX"] = mode
-    return env
-
-
 def probe(save, ticks, mode, log):
-    cmd = [str(BIN), str(save), str(ticks), THREADS, "2"]
+    cmd = [str(BIN), str(save), str(ticks), THREADS, "2", mode]
     t = time.time()
     with open(log, "w") as f:
-        subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env_for(mode), check=True, timeout=1800)
+        subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=True, timeout=1800)
     return time.time() - t
 
 
@@ -115,8 +107,8 @@ def main():
                 out = OUT / "perf" / f"{name}-{arm}-t{t}.csv"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 cmd = ["perf", "stat", "-x", ",", "-o", str(out), "-e", events, "--",
-                       str(BIN), str(save), str(t), THREADS, "2"]
-                r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, env=env_for(mode), timeout=1800)
+                       str(BIN), str(save), str(t), THREADS, "2", mode]
+                r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=1800)
                 vals = {}
                 if r.returncode == 0 and out.exists():
                     for line in out.read_text().splitlines():
