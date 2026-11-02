@@ -300,6 +300,8 @@ pub(crate) struct LiveGrid {
     touch: Option<(TouchCursor, usize)>,
     /// Patches that read only the change list's entries.
     pub(crate) touched: u64,
+    /// PLANT-SPREAD C: discs no record points at any more (a spliced run's), until compacted.
+    stale_discs: usize,
 }
 
 /// One stand's comparison with its record: `None` when the list changed shape there (another
@@ -559,6 +561,7 @@ impl LiveGrid {
             .collect();
         self.stands.clear();
         self.discs.clear();
+        self.stale_discs = 0;
         for part in crate::par::run(threads, jobs) {
             self.append(part);
         }
@@ -626,17 +629,31 @@ impl LiveGrid {
         // and its change list names every entry they touched; what it does not name is, to the
         // bit, what the grid last read. A plant step, a command, a terrain edit or any change
         // the list cannot name begins it afresh, and the grid compares everything, as before.
+        // PLANT-SPREAD C: a spread plant step's splices are in the list too; its ground moves
+        // are not (`ground_all`), nor is a ground list read at another address: the ground is
+        // then compared whole.
+        let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize);
         let touched = if plant_clock {
-            self.touch.filter(|t| t.1 == fv.ground.as_ptr() as usize).and_then(|t| fv.touched_since(t.0))
+            self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
         } else {
             None
         };
-        // The stands: only the listed ones; else in place when the list kept its shape (the
-        // usual stage: bites and a plant step's growth), else re-recorded whole. Either way
-        // the records are the new ones from here, and a `false` below rebuilds them all again.
-        let listed = touched.and_then(|t| self.diff_touched(fv, t.stands));
+        let ground_listed = touched.as_ref().is_some_and(|t| same_ground && !t.ground_all);
+        // The stands: only the listed ones (after the splices' runs); else in place when the
+        // list kept its shape (the usual stage: bites and a plant step's growth), else
+        // re-recorded whole. Either way the records are the new ones from here, and a `false`
+        // below rebuilds them all again.
+        // The splices' boxes are kept whatever follows: the records already describe the
+        // list after them, so a fallback below compares against those.
+        let mut spliced: Vec<(i64, i64, i64)> = Vec::new();
+        let listed = touched.as_ref().and_then(|t| {
+            if let Some(sp) = &t.splices {
+                spliced = self.diff_spliced(fv, sp)?;
+            }
+            self.diff_touched(fv, &t.stands)
+        });
         let by_list = listed.is_some();
-        let boxes = match listed {
+        let mut boxes = match listed {
             Some(boxes) => {
                 self.touched += 1;
                 boxes
@@ -649,6 +666,7 @@ impl LiveGrid {
                 None => self.diff_general(fv, threads),
             },
         };
+        boxes.append(&mut spliced);
         // The dirty columns.
         self.mask.resize(plane, false);
         let mut dirty: Vec<usize> = Vec::new();
@@ -728,7 +746,7 @@ impl LiveGrid {
         // Ground: the pools' tops in place while no pool's cells moved (only the listed
         // entries when the stands were), else the runs re-indexed and the columns whose runs
         // moved re-laid.
-        let in_place = match touched.filter(|_| by_list) {
+        let in_place = match touched.as_ref().filter(|_| by_list && ground_listed) {
             Some(t) => self.ground_touched(view, fv, density, t.ground),
             None => self.ground_in_place(view, fv, density, threads),
         };
@@ -897,6 +915,48 @@ impl LiveGrid {
         Some(self.commit_changed(changed))
     }
 
+    /// **PLANT-SPREAD C: the records after the stand list's `splices`**: each replaced run's
+    /// old records against its new stands as [`LiveGrid::diff_general`] compares them (a stand
+    /// that kept its key, wood and stocks keeps its discs; one whose discs moved, came or went
+    /// gives its boxes), the rest moved. The new runs' discs go at the end of the disc list;
+    /// the replaced ones' stay behind unread until the list is compacted. `None`, nothing
+    /// touched, when the records are not the list the splices start from.
+    fn diff_spliced(&mut self, fv: &FloraView<'_>, splices: &cubarium_voxel_flora::Splices) -> Option<Vec<(i64, i64, i64)>> {
+        if self.stands.len() != splices.from_len as usize || fv.stands.len() != splices.to_len as usize {
+            return None;
+        }
+        let mut boxes = Vec::new();
+        let mut discs = std::mem::take(&mut self.discs);
+        let mut stale = 0usize;
+        let stands = splices.apply(&self.stands, |old, new, out| {
+            stale += old.iter().map(|l| l.discs.len()).sum::<usize>();
+            let part = diff_chunk(fv, new, old, &discs);
+            boxes.extend(part.boxes);
+            let base = discs.len() as u32;
+            discs.extend(part.discs);
+            out.extend(part.laid.into_iter().map(|mut l| {
+                l.discs = l.discs.start + base..l.discs.end + base;
+                l
+            }));
+        });
+        self.stands = stands;
+        self.stale_discs += stale;
+        // Compacted once the replaced discs outnumber the live ones.
+        if self.stale_discs > discs.len() / 2 + 4096 {
+            self.stale_discs = 0;
+            let live: usize = self.stands.iter().map(|l| l.discs.len()).sum();
+            let mut packed = Vec::with_capacity(live);
+            for l in &mut self.stands {
+                let from = packed.len() as u32;
+                packed.extend_from_slice(&discs[l.discs.start as usize..l.discs.end as usize]);
+                l.discs = from..packed.len() as u32;
+            }
+            discs = packed;
+        }
+        self.discs = discs;
+        Some(boxes)
+    }
+
     /// Overwrite the changed stands' records and discs where they lie; the boxes whose columns
     /// moved.
     fn commit_changed(&mut self, changed: impl IntoIterator<Item = (usize, Laid, Vec<LayerDisc>)>) -> Vec<(i64, i64, i64)> {
@@ -954,6 +1014,7 @@ impl LiveGrid {
         };
         self.stands.clear();
         self.discs.clear();
+        self.stale_discs = 0;
         let mut boxes = Vec::new();
         for mut part in parts {
             boxes.append(&mut part.boxes);

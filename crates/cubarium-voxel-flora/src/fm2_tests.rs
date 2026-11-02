@@ -81,7 +81,7 @@ impl Read {
         let delta = v
             .touched_since(cursor)
             .expect("a listed operation preserves the reader's cursor");
-        for &i in delta.stands {
+        for &i in delta.stands.iter() {
             self.stands[i as usize] = v.stands[i as usize];
         }
         for &site in delta.ground {

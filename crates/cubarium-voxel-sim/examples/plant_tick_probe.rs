@@ -70,6 +70,10 @@ fn main() {
             census.len(), stat(&s), stat(&sr), stat(&g), stat(&gr), saved.flora.view().ground.len(), secs * 1e3 / census.len().max(1) as f64
         );
     }
+    // `oracle`: every patched cache checked against a rebuild each tick (slow), the rows
+    // printed at the end.
+    let oracle = args.iter().any(|a| a == "oracle");
+    profile::oracle::set(oracle);
     let mut sim = Sim::ambient(saved.world, saved.flora, saved.fauna, SimConfig::with_threads(threads));
     let stands = sim.flora().view().stands.len();
     println!(
@@ -109,6 +113,16 @@ fn main() {
         wall_sum += wall;
         wall_max = wall_max.max(wall);
         println!("{{\"kind\":\"tick\",\"tick\":{tick},\"wall_ms\":{wall:.3},\"churn_ms\":{churn_ms:.3},{}}}", parts.join(","));
+    }
+    if oracle {
+        let rows: Vec<String> = profile::oracle::Check::ALL
+            .iter()
+            .map(|&c| {
+                let [n, d] = profile::oracle::read(c);
+                format!("\"{}\":[{n},{d}]", c.name())
+            })
+            .collect();
+        println!("{{\"kind\":\"oracle\",{}}}", rows.join(","));
     }
     let n = ticks.max(1) as f64;
     println!(

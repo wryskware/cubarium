@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 
+use crate::splice::Splices;
 use crate::{FloraConfig, Ground, Site, Stand};
 
 /// The world's columns split into slices ([`SliceMap::slice_of`]).
@@ -213,6 +214,123 @@ impl Active {
             }
             Some(_) => (0..n).filter(|&i| self.has(site(i))).map(|i| i as u32).collect(),
         }
+    }
+}
+
+/// **A spread step's structural edits of the stand list** (PLANT-SPREAD C): the edit from the
+/// list the crown cache last described ([`Splices`]) and the slice's stands now. Every pass
+/// that removes, inserts or rewrites a stand outside its own slice reports it here, so the
+/// step's end hands the crowns (and through them every derived cache) the runs that moved,
+/// and every phase reads the slice's stands without a pass over the whole list.
+#[derive(Clone, Debug)]
+pub(crate) struct StandEdits {
+    pub(crate) splices: Splices,
+    /// The slice's stands now, ascending.
+    pub(crate) mine: Vec<u32>,
+    act: Active,
+}
+
+impl StandEdits {
+    /// The edits of a step of `act` over `stands` as they are now (one pass to find its own).
+    pub(crate) fn new(act: &Active, stands: &[Stand]) -> StandEdits {
+        StandEdits { splices: Splices::identity(stands.len()), mine: act.stands(stands), act: act.clone() }
+    }
+
+    /// The stands at `gone` (ascending, distinct) were removed.
+    pub(crate) fn removed(&mut self, gone: &[usize]) {
+        if gone.is_empty() {
+            return;
+        }
+        let n = self.splices.to_len as usize;
+        self.splices = self.splices.then(&Splices::removing(n, gone));
+        let mut k = 0;
+        let mut out = Vec::with_capacity(self.mine.len());
+        for &m in &self.mine {
+            while k < gone.len() && gone[k] < m as usize {
+                k += 1;
+            }
+            if k < gone.len() && gone[k] == m as usize {
+                continue;
+            }
+            out.push(m - k as u32);
+        }
+        self.mine = out;
+    }
+
+    /// Stands were inserted, landing at `at` (ascending positions in `stands`, which now
+    /// holds them).
+    pub(crate) fn inserted(&mut self, stands: &[Stand], at: &[usize]) {
+        if at.is_empty() {
+            return;
+        }
+        self.splices = self.splices.then(&Splices::inserting(stands.len(), at));
+        // An old position `m` moves up by the insertions landing at or before it.
+        let mut k = 0;
+        let mut out = Vec::with_capacity(self.mine.len() + at.len());
+        let mut born = at.iter().filter(|&&p| self.act.has(stands[p].site)).peekable();
+        for &m in &self.mine {
+            while k < at.len() && at[k] - k <= m as usize {
+                k += 1;
+            }
+            let now = m + k as u32;
+            while let Some(&&p) = born.peek().filter(|&&&p| (p as u32) < now) {
+                out.push(p as u32);
+                born.next();
+            }
+            out.push(now);
+        }
+        out.extend(born.map(|&p| p as u32));
+        self.mine = out;
+    }
+
+    /// The stands in `runs` (ascending positions now) were rewritten in place: a reader
+    /// reads them afresh.
+    pub(crate) fn reread(&mut self, runs: impl IntoIterator<Item = std::ops::Range<usize>>) {
+        let n = self.splices.to_len as usize;
+        let mut runs: Vec<std::ops::Range<usize>> = runs.into_iter().filter(|r| !r.is_empty()).collect();
+        if runs.is_empty() {
+            return;
+        }
+        runs.sort_unstable_by_key(|r| r.start);
+        self.splices = self.splices.then(&Splices::rereading(n, runs));
+    }
+
+    /// The edit so far, and a fresh one from the list now.
+    pub(crate) fn take(&mut self) -> Splices {
+        let n = self.splices.to_len as usize;
+        std::mem::replace(&mut self.splices, Splices::identity(n))
+    }
+}
+
+/// [`StandEdits::removed`] when a spread step is tracking.
+pub(crate) fn removed(edits: &mut Option<StandEdits>, gone: &[usize]) {
+    if let Some(e) = edits {
+        e.removed(gone);
+    }
+}
+
+/// [`StandEdits::inserted`] when a spread step is tracking.
+pub(crate) fn inserted(edits: &mut Option<StandEdits>, stands: &[Stand], at: &[usize]) {
+    if let Some(e) = edits {
+        e.inserted(stands, at);
+    }
+}
+
+/// [`StandEdits::reread`] when a spread step is tracking.
+pub(crate) fn reread(edits: &mut Option<StandEdits>, runs: impl IntoIterator<Item = std::ops::Range<usize>>) {
+    if let Some(e) = edits {
+        e.reread(runs);
+    }
+}
+
+/// The stands a step of `act` covers: the tracked list when there is one, else one pass.
+pub(crate) fn mine(act: &Active, edits: &Option<StandEdits>, stands: &[Stand]) -> Vec<u32> {
+    match edits {
+        Some(e) if !act.is_all() => {
+            debug_assert_eq!(e.splices.to_len as usize, stands.len(), "every edit tracked");
+            e.mine.clone()
+        }
+        _ => act.stands(stands),
     }
 }
 

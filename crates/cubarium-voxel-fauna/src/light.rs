@@ -446,7 +446,14 @@ struct BeaconNode {
 }
 
 impl BeaconNode {
-    fn build(list: &[Beacon], scent: &[f64], mut entries: Vec<usize>) -> Option<Self> {
+    fn build(list: &[Beacon], scent: &[f64], entries: Vec<usize>) -> Option<Self> {
+        Self::build_split(list, scent, entries, None)
+    }
+
+    /// [`BeaconNode::build`] of a node its parent split on `axis`. PLANT-SPREAD C: each split
+    /// selects its median instead of sorting the whole node (the halves are the same sets),
+    /// and a leaf sorts its few entries as the sorted split left them: the same tree.
+    fn build_split(list: &[Beacon], scent: &[f64], mut entries: Vec<usize>, parent: Option<usize>) -> Option<Self> {
         if entries.is_empty() {
             return None;
         }
@@ -467,20 +474,23 @@ impl BeaconNode {
                 sum_share += share;
             }
         }
+        let order = |axis: usize| move |a: &usize, b: &usize| point(*a)[axis].total_cmp(&point(*b)[axis]).then(a.cmp(b));
         let children = if entries.len() > 8 {
             let axis = (0..3)
                 .max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b])))
                 .unwrap();
-            entries.sort_unstable_by(|&a, &b| {
-                point(a)[axis].total_cmp(&point(b)[axis]).then(a.cmp(&b))
-            });
-            let right = entries.split_off(entries.len() / 2);
+            let mid = entries.len() / 2;
+            entries.select_nth_unstable_by(mid, order(axis));
+            let right = entries.split_off(mid);
             let left = std::mem::take(&mut entries);
             Some(Box::new([
-                Self::build(list, scent, left).unwrap(),
-                Self::build(list, scent, right).unwrap(),
+                Self::build_split(list, scent, left, Some(axis)).unwrap(),
+                Self::build_split(list, scent, right, Some(axis)).unwrap(),
             ]))
         } else {
+            if let Some(axis) = parent {
+                entries.sort_unstable_by(order(axis));
+            }
             None
         };
         Some(Self {
@@ -612,13 +622,37 @@ impl Beacons {
         let key = BuildKey::of(view, fv, nectar_full);
         // The cover read last, too: a view built by hand over another is read whole.
         let cover_at = fv.cover as *const cubarium_voxel_flora::Cover as usize;
-        let listed = if plant_clock && self.key == Some(key) {
-            self.touch.filter(|t| t.1 == cover_at).and_then(|t| fv.touched_since(t.0))
+        // PLANT-SPREAD C: a spread plant step keeps the generation and edits the stand list by
+        // splices, which the change list carries: the build holds but for the stand count.
+        let held = self.key.is_some_and(|k| BuildKey { stands: key.stands, ..k } == key);
+        let listed = if plant_clock && held {
+            self.touch
+                .filter(|t| t.1 == cover_at)
+                .and_then(|t| fv.touched_since(t.0))
+                .filter(|l| l.splices.is_some() || self.key == Some(key))
         } else {
             None
         };
         let touch = Some((fv.touch_cursor(), cover_at));
         if let Some(listed) = listed {
+            // PLANT-SPREAD C oracle `beacons_splice`: after splices, a fresh build's list and
+            // shares against the patched ones.
+            if listed.splices.is_some() {
+                let ok = self.patch_listed(view, fv, nectar_full, &listed);
+                if ok && crate::maps::clock_oracle_on() {
+                    let (list, scent, _, _) = Beacons::build_sourced(view, fv, nectar_full);
+                    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                    let same = list == self.list && bits(&scent) == bits(&self.scent);
+                    crate::maps::clock_book(crate::maps::ClockOracle::BeaconsSplice, same);
+                }
+                if ok {
+                    self.listed += 1;
+                    self.key = Some(key);
+                    self.touch = touch;
+                    return;
+                }
+                // Built afresh below.
+            } else {
             // FAUNA-MAPS-2 oracle `beacons_patch`: today's whole live read on a copy, against
             // the listed one.
             let whole = crate::maps::clock_oracle_on().then(|| {
@@ -626,7 +660,7 @@ impl Beacons {
                 let ok = copy.live_update(fv, nectar_full);
                 (ok, copy)
             });
-            let ok = self.patch_listed(fv, nectar_full, listed);
+            let ok = self.patch_listed(view, fv, nectar_full, &listed);
             if let Some((was_ok, copy)) = whole {
                 let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                 let same = ok == was_ok
@@ -642,6 +676,7 @@ impl Beacons {
                 self.listed += 1;
                 self.touch = touch;
                 return;
+            }
             }
         } else if self.key == Some(key) && self.live_update(fv, nectar_full) {
             self.whole += 1;
@@ -686,19 +721,24 @@ impl Beacons {
     /// FAUNA-MAPS M2: [`Beacons::live_update`] over the built entries whose stand or vine
     /// faces `listed` names (the change list since the last read); every other entry is the
     /// last read's. `false` (the caller builds afresh) as there.
-    fn patch_listed(&mut self, fv: &FloraView<'_>, nectar_full: f64, listed: cubarium_voxel_flora::TouchedSince<'_>) -> bool {
+    fn patch_listed(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, listed: &cubarium_voxel_flora::TouchedSince<'_>) -> bool {
+        if let Some(splices) = &listed.splices
+            && !self.patch_spliced(view, fv, nectar_full, splices)
+        {
+            return false;
+        }
         let at_of = |s: &Source| match *s {
             Source::Stand { at, .. } => at,
             _ => u32::MAX,
         };
         let stands = &self.sources[..self.stand_sources];
         let mut entries: Vec<u32> = Vec::new();
-        for &si in listed.stands {
+        for &si in listed.stands.iter() {
             if let Ok(k) = stands.binary_search_by_key(&si, at_of) {
                 entries.push(k as u32);
             }
         }
-        for &slot in listed.faces {
+        for &slot in listed.faces.iter() {
             let from = self.by_slot.partition_point(|&(s, _)| s < slot);
             entries.extend(self.by_slot[from..].iter().take_while(|&&(s, _)| s == slot).map(|&(_, i)| i));
         }
@@ -731,6 +771,79 @@ impl Beacons {
                 self.scent[k] = self.built_scent[i];
             }
         }
+        true
+    }
+
+    /// **The built entries after the stand list's `splices`** (PLANT-SPREAD C): the stand
+    /// entries of the replaced runs dropped, the new runs' stands read as a full build reads
+    /// them, every other entry moved with its stand (or kept, a vine bloom), and the tree
+    /// built again. A full build of the layer now gives the same `list` and shares, as long
+    /// as nothing moved what the build reads outside the runs but by the takes the list names.
+    /// `false` (the caller builds afresh) for a hand-placed list.
+    fn patch_spliced(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, splices: &cubarium_voxel_flora::Splices) -> bool {
+        if self.key.is_none() || self.sources.iter().any(|s| matches!(s, Source::Fixed)) {
+            return false;
+        }
+        let n = self.built.len();
+        let old_stand = self.stand_sources;
+        let mut built = Vec::with_capacity(n + 16);
+        let mut scent = Vec::with_capacity(n + 16);
+        let mut sources = Vec::with_capacity(n + 16);
+        let mut live = Vec::with_capacity(n + 16);
+        let mut k = 0usize;
+        let at = |s: &Source| match *s {
+            Source::Stand { at, .. } => at,
+            _ => unreachable!("stand sources lead"),
+        };
+        let keep = |k: usize, shift: i64, built: &mut Vec<Beacon>, scent: &mut Vec<f64>, sources: &mut Vec<Source>, live: &mut Vec<u32>| {
+            let mut src = self.sources[k];
+            if let Source::Stand { at, .. } = &mut src {
+                *at = (i64::from(*at) + shift) as u32;
+            }
+            built.push(self.built[k]);
+            scent.push(self.built_scent[k]);
+            sources.push(src);
+            live.push(self.live[k]);
+        };
+        let mut shift = 0i64;
+        for sp in splices.list() {
+            while k < old_stand && at(&self.sources[k]) < sp.old {
+                keep(k, shift, &mut built, &mut scent, &mut sources, &mut live);
+                k += 1;
+            }
+            while k < old_stand && (at(&self.sources[k]) as usize) < sp.old_range().end {
+                k += 1;
+            }
+            for i in sp.new_range() {
+                if let Some((b, q, src)) = Beacons::stand_beacon(view, fv, nectar_full, i) {
+                    built.push(b);
+                    scent.push(q);
+                    sources.push(src);
+                    live.push(0);
+                }
+            }
+            shift = i64::from(sp.new) + i64::from(sp.new_len) - i64::from(sp.old) - i64::from(sp.old_len);
+        }
+        while k < old_stand {
+            keep(k, shift, &mut built, &mut scent, &mut sources, &mut live);
+            k += 1;
+        }
+        let new_stand = built.len();
+        for k in old_stand..n {
+            keep(k, 0, &mut built, &mut scent, &mut sources, &mut live);
+        }
+        // The vine blooms' entries moved by the change in stand entries.
+        let moved = new_stand as i64 - old_stand as i64;
+        for e in &mut self.by_slot {
+            e.1 = (i64::from(e.1) + moved) as u32;
+        }
+        self.built = built;
+        self.built_scent = scent;
+        self.sources = sources;
+        self.live = live;
+        self.stand_sources = new_stand;
+        self.relist();
+        self.reindex();
         true
     }
 
@@ -954,6 +1067,40 @@ impl Beacons {
         Self::build_sourced_with_flowers(view, fv, nectar_full, fv.cover.flower_phase_in_slots())
     }
 
+    /// Stand `at`'s beacon, as a full build reads it: a flower holding nectar or a glowcap
+    /// with caps, with its scent share and its source; `None` for any other stand.
+    fn stand_beacon(view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, at: usize) -> Option<(Beacon, f64, Source)> {
+        let c = view.config;
+        let v = c.voxel_m;
+        let full = nectar_full;
+        let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
+        let st = &fv.stands[at];
+        let kind = if st.nectar > 0.0 {
+            BeaconKind::Flower
+        } else if st.species == Species::Glowcap && st.foliage > 0.0 {
+            BeaconKind::Glowcap
+        } else {
+            return None;
+        };
+        let (row, y_m) = match top_layer(fv, st) {
+            Some(l) => (l.cell.max(0) as u32, (l.cell + 1) as f64 * v),
+            None => (st.site.y, crate::surface_m(st.site.y, v)),
+        };
+        let sky = view.sky_visibility(i64::from(st.site.x), row.min(c.height.saturating_sub(1)), st.site.z);
+        let beacon = Beacon {
+            kind,
+            x: (f64::from(st.site.x) + 0.5) * v,
+            z: (f64::from(st.site.z) + 0.5) * v,
+            y_m,
+            sky,
+            power: if kind == BeaconKind::Flower { share(st.nectar).min(1.0) } else { 1.0 },
+            moving: false,
+            body: 0,
+        };
+        let q = if kind == BeaconKind::Flower { share(st.nectar) } else { 0.0 };
+        Some((beacon, q, Source::Stand { at: at as u32, site: st.site, species: st.species, wood_bits: st.wood.to_bits() }))
+    }
+
     fn build_sourced_with_flowers<'a>(
         view: &VoxelView<'_>,
         fv: &FloraView<'_>,
@@ -967,31 +1114,12 @@ impl Beacons {
         let mut sources = Vec::new();
         let full = nectar_full;
         let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
-        for (at, st) in fv.stands.iter().enumerate() {
-            let kind = if st.nectar > 0.0 {
-                BeaconKind::Flower
-            } else if st.species == Species::Glowcap && st.foliage > 0.0 {
-                BeaconKind::Glowcap
-            } else {
-                continue;
-            };
-            let (row, y_m) = match top_layer(fv, st) {
-                Some(l) => (l.cell.max(0) as u32, (l.cell + 1) as f64 * v),
-                None => (st.site.y, crate::surface_m(st.site.y, v)),
-            };
-            let sky = view.sky_visibility(i64::from(st.site.x), row.min(c.height.saturating_sub(1)), st.site.z);
-            scent.push(if kind == BeaconKind::Flower { share(st.nectar) } else { 0.0 });
-            sources.push(Source::Stand { at: at as u32, site: st.site, species: st.species, wood_bits: st.wood.to_bits() });
-            out.push(Beacon {
-                kind,
-                x: (f64::from(st.site.x) + 0.5) * v,
-                z: (f64::from(st.site.z) + 0.5) * v,
-                y_m,
-                sky,
-                power: if kind == BeaconKind::Flower { share(st.nectar).min(1.0) } else { 1.0 },
-                moving: false,
-                body: 0,
-            });
+        for at in 0..fv.stands.len() {
+            if let Some((b, q, src)) = Beacons::stand_beacon(view, fv, nectar_full, at) {
+                out.push(b);
+                scent.push(q);
+                sources.push(src);
+            }
         }
         // POLLINATION (Wrysk 2026-10-22): a latticevine bloom — one face, or the faces of one
         // cluster (`VineConfig::faces_per_bloom`, `Cover::bloom_of`) — is one flower: one beacon holding the nectar of

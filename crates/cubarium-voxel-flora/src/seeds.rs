@@ -373,6 +373,7 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &
         attempts,
         death_log,
         field,
+        spread_edits,
         ..
     } = flora;
     let field = &*field;
@@ -415,12 +416,12 @@ fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &
             .collect();
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
-            attempts.as_deref_mut(), death_log, field,
+            attempts.as_deref_mut(), death_log, field, spread_edits,
         );
     } else {
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
-            attempts.as_deref_mut(), death_log, field,
+            attempts.as_deref_mut(), death_log, field, spread_edits,
         );
     }
     for &gi in &due {
@@ -499,6 +500,7 @@ fn germinate(
     mut trace: Option<&mut AttemptTrace>,
     death_log: &mut Vec<DeathRecord>,
     field: &crate::GroundCover,
+    edits: &mut Option<crate::spread::StandEdits>,
 ) {
     let traced = trace.as_ref().map(|t| t.species);
     // (site, winner, the ground cover it comes up through, whether that cover is the
@@ -694,6 +696,7 @@ fn germinate(
             && !recruit
         {
             let cover = stands.remove(si);
+            crate::spread::removed(edits, &[si]);
             die(config, view, &cover, ground, ledger, DeathCause::Overtopped, death_log);
             ledger.overtopped[cover.species.index()] += 1;
             ledger.overtop_pairs[cover.species.index()][species.index()] += 1;
@@ -721,9 +724,10 @@ fn germinate(
         ledger.seeds_germinated[species.index()] += 1;
     }
     let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
-    crate::step::insert_sorted(config, stands, born);
+    let at = crate::step::insert_sorted_at(config, stands, born);
+    crate::spread::inserted(edits, stands, &at);
     // A recruit taller than its cover at birth (a short mat) holds the face at once.
-    crate::step::settle_places_at(config, stands, ledger, &sites);
+    crate::step::settle_places_at(config, stands, ledger, &sites, edits);
 }
 
 /// The one-check arming delay, for one tested site with no stand on it — or one a ground
@@ -1247,6 +1251,7 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
         sky,
         bank_wheel,
         death_log,
+        spread_edits,
         ..
     } = flora;
     let tick = *tick;
@@ -1256,7 +1261,7 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
     let daylight = world.life_daylight();
     let mut daughters: Vec<Daughter> = Vec::new();
     let mut claimed = FxHashSet::default();
-    let donors = act.stands(stands);
+    let donors = crate::spread::mine(act, spread_edits, stands);
     let plans = plan_propagation(
         config, &view, ground, stands, &donors, sky, tick, dt, daylight, threads,
     );
@@ -1425,6 +1430,7 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
                 || find_stand(config, stands, d.site, FaceLayer::Under).is_err())
         {
             let cover = stands.remove(si);
+            crate::spread::removed(spread_edits, &[si]);
             die(
                 config,
                 &view,
@@ -1492,8 +1498,9 @@ pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usiz
         });
     }
     let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
-    crate::step::insert_sorted(config, stands, born);
-    crate::step::settle_places_at(config, stands, ledger, &sites);
+    let at = crate::step::insert_sorted_at(config, stands, born);
+    crate::spread::inserted(spread_edits, stands, &at);
+    crate::step::settle_places_at(config, stands, ledger, &sites, spread_edits);
 }
 
 /// Whether a runner of `species` may root on a face `cover` holds: the species roots

@@ -843,6 +843,11 @@ pub mod oracle {
         // design: up to `route_water_every_s` plus a tick a lineage old) against a fresh read
         // and resolve; a difference is a mask a fresh read would change.
         WadeMaskAge => "wade_mask_age",
+        // PLANT-SPREAD C: what a spread plant step's splices patched, against a full rebuild:
+        // the crowns and their reach index, the beacons, the forage index's plant kinds.
+        CrownsSplice => "crowns_splice",
+        BeaconsSplice => "beacons_splice",
+        ForageSplice => "forage_splice",
     }
 
     impl Check {
