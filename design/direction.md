@@ -141,9 +141,14 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
   second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
   could have a big payout, even in game".
+- **Plant neighbour lookups, 2026-11-02:** after the block-layout test came out slower at every size, he asked about
+  per-plant neighbour lists ("since theyre not really going to move"); shown they would cost ~100 MB and that a
+  per-column index (~1–2 MB) plus stable plant ids avoids rebuilds on add/remove, he approved a spike of the
+  column index on the slow phases first: "yeah sounds worth trying".
 - **Full GPU water, 2026-11-02:** shown CPU fixes at 38 ms dry / 76 ms downpour (tick 57 / 96 ms vs the 50 ms real
   time needs) and the spike's 0.3 ms vs 5.7 ms, he chose to build the full substep loop on the GPU now, AMD compile
-  check first, CPU water kept as the fallback: "yes do it."
+  check first, CPU water kept as the fallback: "yes do it." The AMD check is a data point, not a gate: "if it doesnt work i dont
+  necessarily want to stop the effort ... we might need to go back later to support older hardware."
 - **Sim speed, 2026-11-02.** Plants: spread the 2 s plant step over its 40 ticks ("yeah do 1"), with
   dependent updates incremental: "do the other dependent updates incrementally with the plant updates
   rather than having sections of the world that are out of sync with eachother"; slices are "random tiles
@@ -154,6 +159,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   like a bellwing swarm". GPU water: a spike first ("yeah do 2"); "i dont mind if we use CUDA first. we
   could also do that thing where we write rust transpiled gpu code". Snails pick water by walk distance
   ("use (1) for the snails").
+- **Ripple-snail water choice** (2026-11-02): "use (1) for the snails" on shared-maps
+  §7: choose standing water by walking distance, so a thirsty snail takes the pond it can
+  reach soonest rather than the straight-line nearer pond across a ridge. Implemented in
+  WATER-FIELDS (M5); the film facts refresh on their own timer, independent of plant slices.
 - **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
   "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
   tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young

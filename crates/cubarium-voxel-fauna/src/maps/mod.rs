@@ -16,6 +16,7 @@
 //! [`MapsConfig::bloom_block_m`].
 
 pub(crate) mod forage;
+pub(crate) mod water;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +25,8 @@ use cubarium_voxel_flora::FloraView;
 
 use crate::{FaunaCore, Founder};
 
-/// **The shared maps' knobs** (`fauna.maps.*`). Scheduling and cache shapes, not ecology: no
-/// number here changes what a body chooses.
+/// **The shared maps' knobs** (`fauna.maps.*`). Scheduling and cache shapes; M5 also selects
+/// the authorized walk-distance rule for ripple-snails.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 // A knob a saved or authored config lacks takes its default (SAVE-EXTENSIBLE).
 #[serde(default)]
@@ -55,6 +56,12 @@ pub struct MapsConfig {
     /// ray's hit tests only the blooms whose head reaches its block (oracle row `bloom_hit`).
     /// 1 m: eight columns at 0.125 m.
     pub bloom_block_m: f64,
+    /// M5: ripple-snails choose standing water and wet-bank fallback by walking distance.
+    /// Off uses the former straight-line candidate scan. A switch: no registry row.
+    pub water_fields: bool,
+    /// Seconds between edible-film fact refreshes, independent of the plant clock.
+    /// Water and moisture use the route-water period, capped at one second.
+    pub water_film_every_s: f64,
 }
 
 impl Default for MapsConfig {
@@ -65,6 +72,8 @@ impl Default for MapsConfig {
             forage_safety_refresh_s: 10.0,
             plant_clock: true,
             bloom_block_m: 1.0,
+            water_fields: true,
+            water_film_every_s: 2.0,
         }
     }
 }
@@ -112,11 +121,12 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
 #[derive(Clone, Default)]
 pub(crate) struct Maps {
     pub(crate) forage: forage::ForageIndex,
+    pub(crate) water: water::WaterFields,
 }
 
 impl std::fmt::Debug for Maps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Maps").field("forage", &self.forage).finish()
+        f.debug_struct("Maps").field("forage", &self.forage).field("water", &self.water).finish()
     }
 }
 
@@ -124,6 +134,9 @@ impl std::fmt::Debug for Maps {
 /// ledges): the forage index when a glider is due (`seen`, by founder index) and the index is
 /// on. Everything it reads is the frozen layer's and the stage's views.
 pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'_>, seen: &[bool]) {
+    if seen[Founder::RippleSnail.index()] {
+        water::warm(fauna, view, fv);
+    }
     let cfg = fauna.config.maps;
     if !cfg.forage {
         return;

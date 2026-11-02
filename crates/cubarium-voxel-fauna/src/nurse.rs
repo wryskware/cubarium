@@ -120,11 +120,14 @@ impl Nursing {
 /// knob (`fauna.founders.<lineage>.nursing.*`):
 /// - `weaning_age_s` 7,200 s, 0.2 of the 10 h year: a common marmoset weans at about 2–3
 ///   months of its year;
-/// - `nurse_rate_per_s` 2e-4 per unit of her body: a lactating marmoset's milk, about 2 % of
-///   her dry mass a day for twins (≈ 100 kJ/day of milk against a ≈ 300 kJ/day field
-///   metabolism at 0.4 kg), with a real day ≈ 96 world seconds (75 days to the 7,200 s
-///   weaning age). Far above what fruit's nitrogen lets her store, so in practice her income
-///   above the floor, not this, sets the milk;
+/// - `nurse_rate_per_s` 2.2e-5 per unit of her body (0.079 body/h), CARE-COSTS (Wrysk
+///   2026-11-02, option 2: about 1–2× the giver's best surplus): 1.7× her best reserve gain on
+///   fruit, 80 % of her diet (0.047 body/h at a full stomach; carrion's 0.19 is rare), and 2×
+///   her awake upkeep (0.040 body/h). Real mammals fund lactation by eating 2–4× their
+///   non-breeding intake (Hammond & Diamond 1997), so milk runs at about 1–3× upkeep and is
+///   paid from extra intake, not by draining her. Before, 2e-4 (a marmoset's milk per real day
+///   mapped onto 96 world seconds) ran 15× her fruit income, so she drained to the floor within
+///   minutes;
 /// - `nurse_reserve_floor` 0.25 of her reserve cap: a mother in poor condition cuts milk, and
 ///   she keeps a quarter of a full reserve for herself, clear of the emergency at hunger 0.9;
 /// - `nurse_efficiency` 0.8: mammary milk synthesis is about 80 % efficient;
@@ -137,7 +140,8 @@ impl Nursing {
 /// - `mother_memory_s` 120: a separated infant searches where it lost its mother for
 ///   minutes (twice the troop's one-minute memory: its mother is its whole food supply).
 ///
-/// **Budget** (SP-NEWBORN's measured numbers, before these were set): a mother conceives only
+/// **Budget** (SP-NEWBORN's measured numbers, before these were set; the 0.51/h rate below is
+/// the old 2e-4): a mother conceives only
 /// full grown (a growing adult's reserve sits near 5 % of its cap, under the surplus floor), so
 /// she is 0.71 with a 0.36 cap and a 0.09 floor. Fruit at 0.36–0.48 body/h, a fifth of it
 /// nitrogen-funded, stores 0.05–0.07 organic/h: far under the 0.51/h rate, so she drains to
@@ -153,7 +157,7 @@ pub fn nursing_of(founder: Founder) -> Nursing {
         Founder::Seedporter => Nursing {
             weaning_age_s: 0.2 * YEAR_S,
             nurse_radius_m: 0.5,
-            nurse_rate_per_s: 2.0e-4,
+            nurse_rate_per_s: 2.2e-5,
             nurse_reserve_floor: 0.25,
             nurse_efficiency: 0.8,
             follow_m: 0.4,

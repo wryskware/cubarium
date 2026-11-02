@@ -34,6 +34,7 @@ mod torus_indep;
 mod torus_terrain;
 mod torus_terrain_contract;
 mod water_air_skip;
+mod water_cpu_indep;
 mod water_film;
 mod water_journal;
 mod water_lake_sleep;

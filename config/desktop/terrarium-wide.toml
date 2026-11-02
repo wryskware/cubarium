@@ -134,7 +134,7 @@ capgnawer_stay_worth = 0.25
 # nurse lightly"): about 1 simulated hour of nursing at about half the seedporter's milk rate, the calf
 # at its mother's side meanwhile ("not on the level or length that seedporters do").
 nursing.weaning_age_s = 3600.0 # LS-NURSE: about 1 simulated hour (the seedporter's 7200 s halved)
-nursing.nurse_rate_per_s = 0.0001 # LS-NURSE: half the seedporter's 2e-4 of her body per second
+nursing.nurse_rate_per_s = 2.0e-5 # CARE-COSTS: 1.0x her best reserve gain on foliage (0.073 body/h), 3.6x her awake upkeep
 nursing.nurse_efficiency = 0.8 # LS-NURSE: the seedporter's (milk synthesis ~80 %)
 nursing.nurse_reserve_floor = 0.25 # LS-NURSE: the seedporter's; a fraction of her own cap, so no body scaling
 nursing.nurse_radius_m = 2.2 # LS-NURSE: contact is one adult length (the seedporter's 0.5 m is its own length)
@@ -591,7 +591,7 @@ starter_litter_organic = 0.13232116851858008
 # (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
 egg_upkeep_per_s = 3.5e-6
 egg_viability_median_s = 52700.0
-wound_heal_per_s = 0.00045544584368506117
+wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)
 
 
 [fauna.frondgrazer]

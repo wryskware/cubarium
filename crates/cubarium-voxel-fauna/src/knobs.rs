@@ -76,10 +76,22 @@ pub struct PredationConfig {
     pub egg_viability_median_s: f64,
     /// The viability draw's multiplicative spread each way, a factor of at least one.
     pub egg_viability_spread: f64,
-    /// §2.4: the rate a wound heals, wound units per second (0.5 per half hour).
+    /// §2.4: the rate a wound heals, wound units per second. CARE-COSTS (Wrysk 2026-11-02,
+    /// "match more realistic numbers from biology"): a half-depth wound (0.5) closes in 1.5
+    /// game days (10,800 s), so 0.5 / 10,800.
     pub wound_heal_per_s: f64,
-    /// §2.4: organic matter a unit of wound costs to heal, per unit of body.
+    /// §2.4: organic matter a unit of wound costs to heal, per unit of body; a lineage's
+    /// [`crate::FounderPhysiology::heal_cost`] overrides it. CARE-COSTS: real injury raises
+    /// resting metabolism by about 10–50 % (Long et al. 1979), so healing at full speed costs
+    /// +30 % of awake upkeep: `0.3 × upkeep per body / wound_heal_per_s`, 0.072 for the
+    /// Veilhound and seedporter (upkeep 1.11e-5 per body per second); a half wound then costs
+    /// 3.6 % of a body, "a few per cent of body protein".
     pub heal_cost: f64,
+    /// §2.4, CARE-COSTS: a body heals only while its reserve stands above this fraction of its
+    /// reserve cap (`reserve_cap · body`), and never pays itself below it; healing resumes once
+    /// the reserve rises past it again. Nursing's `nurse_reserve_floor` is the same rule: a
+    /// starving animal suppresses repair. 0: heals down to an empty reserve (before CARE-COSTS).
+    pub heal_reserve_floor: f64,
     /// §2.13: what a dormant egg respires, per unit of its own organic matter per second.
     pub egg_upkeep_per_s: f64,
     /// How long a hit keeps its prey awake, seconds.
@@ -146,8 +158,9 @@ impl Default for PredationConfig {
             egg_footfall_max: 10,
             egg_viability_median_s: 12.0 * 3600.0,
             egg_viability_spread: 2.0,
-            wound_heal_per_s: 0.5 / 1800.0,
-            heal_cost: 1.0,
+            wound_heal_per_s: 0.5 / 10_800.0,
+            heal_cost: 0.072,
+            heal_reserve_floor: 0.25,
             egg_upkeep_per_s: 5.0e-6,
             alert_s: 60.0,
             wound_slow: 0.5,
