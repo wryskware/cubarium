@@ -7,8 +7,9 @@
 //! ```
 //!
 //! - `spec=`: the problem (`crates/cubarium-webmodel/specs/web-solve.toml`).
-//! - `params=`: a resolved parameter set (`params.toml`) or a scenario file; read through the
-//!   sim's own registry (`fauna::config::load`).
+//! - `params=`: a resolved parameter set (`params.toml`) or a scenario/desktop config file
+//!   (`config/desktop/terrarium-wide.toml`, its chain resolved); read through the sim's own
+//!   registry (`fauna::config::load`). Every lineage's inherited `heal_cost` is written in.
 //! - `runs=`: the Food Book's `runs.json`; `budget_inputs` give each lineage's typical day.
 //! - `out=`: writes `result.json`, `result.md` and `proposed.toml` (the `set=` lines).
 //!
@@ -85,7 +86,17 @@ fn setup(args: &[String], want_web: bool) -> Setup {
         spec.web.days = s.parse().expect("days=D");
     }
     let params_path = PathBuf::from(arg(args, "params=").expect("params=FILE"));
-    let base: Params = config::load(&params_path, &[]).unwrap_or_else(|e| panic!("{}: {e}", params_path.display()));
+    let mut base: Params = config::load(&params_path, &[]).unwrap_or_else(|e| panic!("{}: {e}", params_path.display()));
+    // CARE-COSTS: a lineage without its own `heal_cost` inherits the shared one. Write the
+    // inherited value in, so a per-lineage heal gene has a number to scale; the sim reads
+    // the same cost either way (`step/maintenance.rs`).
+    let shared_heal = base.fauna.predation.heal_cost;
+    for f in Founder::ALL {
+        let h = &mut base.fauna.founders[f.index()].heal_cost;
+        if h.is_none() {
+            *h = Some(shared_heal);
+        }
+    }
     let runs_path = PathBuf::from(arg(args, "runs=").expect("runs=runs.json"));
     let runs: Value = serde_json::from_str(&std::fs::read_to_string(&runs_path).expect("runs.json")).expect("runs.json parses");
     let start = if want_web && spec.web.on {

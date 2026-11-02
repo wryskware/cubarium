@@ -86,6 +86,8 @@ fn food_book_params() -> Params {
     // Founded, so the genome gives it genes (an unfounded lineage has none).
     sets.push(("fauna.founders.capgnawer.founding_count".to_string(), toml::Value::Integer(4)));
     cubarium_voxel_fauna::registry().apply(&mut p.fauna, &sets).expect("the Food Book's numbers are in range");
+    // The Food Book predates CARE-COSTS's per-lineage heal cost: the capgnawer inherits the shared one.
+    p.fauna.founders[Founder::Capgnawer.index()].heal_cost = None;
     p
 }
 
@@ -115,6 +117,17 @@ fn the_budget_lines_match_the_food_books_hand_worked_numbers() {
     // The capgnawer does not nurse or provision: those rows do not apply.
     assert_eq!(b.lactation_scope, None);
     assert_eq!(b.provision_scope, None);
+}
+
+#[test]
+fn a_lineages_own_heal_cost_replaces_the_shared_one_in_the_healing_rows() {
+    let mut p = food_book_params();
+    p.fauna.founders[Founder::Capgnawer.index()].heal_cost = Some(0.1);
+    let m = budget::minerals(&p).expect("minerals");
+    let b = budget::species_budget(&p, Founder::Capgnawer, CAPGNAWER_DAY, &m, 5.0);
+    // 0.1 · 4.5545e-4 / 4.1667e-6 = 10.93 (a tenth of the shared 1.0's 109.307); half wound 0.05.
+    assert!((b.heal_raise - 10.93070024844147).abs() < 1e-9, "heal raise {}", b.heal_raise);
+    assert!((b.heal_half_wound - 0.05).abs() < 1e-12);
 }
 
 #[test]
@@ -223,4 +236,64 @@ fn threads_do_not_change_the_answer() {
     let four = minimize(bowl, &[0.5; 6], Settings { max_evals: 400, seed: 5, threads: 4, ..Settings::default() });
     assert_eq!(one.x, four.x);
     assert_eq!(one.f.to_bits(), four.f.to_bits());
+}
+
+#[test]
+fn a_genes_own_stay_weighs_its_pull_to_base() {
+    // Two upkeep-like genes; `gut` carries its own stay 2.0, `upkeep` the solve's 0.1.
+    let spec = Spec::parse(
+        r#"
+[solve]
+stay = 0.1
+[[gene]]
+name = "upkeep"
+path = "fauna.founders.capgnawer.core.maintenance_per_s"
+[[gene]]
+name = "gut"
+path = "fauna.founders.capgnawer.gut.stomach_k"
+range = [0.25, 4.0]
+stay = 2.0
+[[yardstick]]
+name = "fat"
+metric = "fat_share"
+species = ["capgnawer"]
+range = [0.05, 0.15]
+"#,
+    )
+    .expect("parses, `stay` taken out of the genome file");
+    assert_eq!(spec.gene_stay.get("gut"), Some(&2.0));
+    let p = food_book_params();
+    let mut typ = [None; Founder::COUNT];
+    typ[Founder::Capgnawer.index()] = Some(CAPGNAWER_DAY);
+    let pr = Problem::new(&spec, p, typ, None).expect("poses");
+    assert_eq!(pr.stay_weights, vec![0.1, 2.0]);
+    let mut x = pr.x_base();
+    assert!(pr.stay_at(&x).abs() < 1e-12, "no pull at base");
+    // gut at its box's top (x4): 2.0 · ln(4)^2.
+    x[1] = 1.0;
+    let want = 2.0 * 4f64.ln().powi(2);
+    assert!((pr.stay_at(&x) - want).abs() < 1e-9, "{} vs {want}", pr.stay_at(&x));
+}
+
+#[test]
+fn a_stay_on_no_gene_is_refused() {
+    let spec = Spec::parse(
+        r#"
+[[gene]]
+name = "upkeep"
+path = "fauna.founders.capgnawer.core.maintenance_per_s"
+stay = 1.0
+[[yardstick]]
+name = "fat"
+metric = "fat_share"
+species = ["capgnawer"]
+range = [0.05, 0.15]
+"#,
+    )
+    .expect("parses");
+    let mut spec = spec;
+    spec.gene_stay.insert("nope".into(), 1.0);
+    let mut typ = [None; Founder::COUNT];
+    typ[Founder::Capgnawer.index()] = Some(CAPGNAWER_DAY);
+    assert!(Problem::new(&spec, food_book_params(), typ, None).is_err());
 }

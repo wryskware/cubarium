@@ -210,9 +210,11 @@ pub fn species_budget(p: &Params, f: Founder, t: Typical, minerals: &[f64; Food:
         out.provision_scope = Some(1.0 + give / costs);
         out.provision_over_gain = Some(give / best_gain);
     }
+    // CARE-COSTS: a lineage's own `heal_cost` override, else the shared one (the sim's rule).
     let pred = &p.fauna.predation;
-    out.heal_raise = pred.heal_cost * body * pred.wound_heal_per_s / up_awake;
-    out.heal_half_wound = 0.5 * pred.heal_cost;
+    let heal_cost = ph.heal_cost.unwrap_or(pred.heal_cost);
+    out.heal_raise = heal_cost * body * pred.wound_heal_per_s / up_awake;
+    out.heal_half_wound = 0.5 * heal_cost;
     if ph.larva.is_none() && sc.lifespan_median_s > 0.0 {
         // The food growth is judged on: the best reserve gain at birth size (the Food Book's).
         let b0 = sc.body_min;

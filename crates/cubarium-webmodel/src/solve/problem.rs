@@ -101,6 +101,9 @@ pub struct Spec {
     pub web: WebSettings,
     /// The `[[gene]]` part, as a genome search file.
     pub genes: String,
+    /// A gene's own `stay` weight (its key is stripped from the genome file), by gene name:
+    /// a stronger pull to base for a rate set from biology rather than left free.
+    pub gene_stay: BTreeMap<String, f64>,
     /// `species = "*"` and lists, unresolved (resolved against a parameter set).
     pub yardsticks: Vec<(Yardstick, Option<Vec<String>>)>,
 }
@@ -171,6 +174,16 @@ impl Spec {
                 g.insert(k.into(), v.clone());
             }
         }
+        let mut gene_stay = BTreeMap::new();
+        if let Some(toml::Value::Array(genes)) = g.get_mut("gene") {
+            for gene in genes.iter_mut().filter_map(|v| v.as_table_mut()) {
+                if let Some(v) = gene.remove("stay") {
+                    let name = text(gene, "name").ok_or("a [[gene]] with `stay` needs a name")?;
+                    let w = v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).filter(|w| *w >= 0.0).ok_or_else(|| format!("{name}: stay is a number >= 0"))?;
+                    gene_stay.insert(name, w);
+                }
+            }
+        }
         let genes = toml::to_string(&g).map_err(|e| e.to_string())?;
         let mut yardsticks = Vec::new();
         for y in doc.get("yardstick").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]) {
@@ -202,7 +215,7 @@ impl Spec {
                 species,
             ));
         }
-        Ok(Spec { solve, web, genes, yardsticks })
+        Ok(Spec { solve, web, genes, gene_stay, yardsticks })
     }
 }
 
@@ -258,6 +271,8 @@ pub struct Problem {
     pub leaves: Option<Vec<Leaf>>,
     /// Why [`Problem::leaves`] is `None`.
     pub slow_path: Option<String>,
+    /// Each gene's stay weight ([`Problem::stay_at`]): its own `stay`, else `[solve] stay`.
+    pub stay_weights: Vec<f64>,
 }
 
 /// One animal leaf the genes reach: its path, base value, and (gene, exponent) pairs.
@@ -361,7 +376,13 @@ impl Problem {
             Ok(l) => (Some(l), None),
             Err(why) => (None, Some(why)),
         };
-        Ok(Problem { base, genome, bounds, yardsticks, settings: spec.solve.clone(), web_settings: spec.web.clone(), typical, minerals, web, leaves, slow_path })
+        for name in spec.gene_stay.keys() {
+            if !genome.genes.iter().any(|g| &g.name == name) {
+                return Err(format!("stay names gene `{name}`, which the genome does not have"));
+            }
+        }
+        let stay_weights = genome.genes.iter().map(|g| spec.gene_stay.get(&g.name).copied().unwrap_or(spec.solve.stay)).collect();
+        Ok(Problem { base, genome, bounds, yardsticks, settings: spec.solve.clone(), web_settings: spec.web.clone(), typical, minerals, web, leaves, slow_path, stay_weights })
     }
 
     /// The search's dimension.
@@ -463,13 +484,13 @@ impl Problem {
         Ok(e)
     }
 
-    /// The stay-near-base term at unit point `x`: `stay · Σ (ln multiplier)²` over the
-    /// multiplier genes. Without it nothing anchors a rate no yardstick reads directly (the
+    /// The stay-near-base term at unit point `x`: `Σ stay_g · (ln multiplier_g)²` over the
+    /// multiplier genes (`stay_g` a gene's own `stay`, else `[solve] stay`). Without it nothing anchors a rate no yardstick reads directly (the
     /// upkeep), and the search would move it as far as any one yardstick likes.
     pub fn stay_at(&self, x: &[f64]) -> f64 {
         use cubarium_voxel::genome::Mode;
         let g = self.genome_at(x);
-        self.settings.stay * g.genes.iter().filter(|g| g.mode == Mode::Scale && !g.frozen).map(|g| g.value.ln().powi(2)).sum::<f64>()
+        g.genes.iter().zip(&self.stay_weights).filter(|(g, _)| g.mode == Mode::Scale && !g.frozen).map(|(g, w)| w * g.value.ln().powi(2)).sum::<f64>()
     }
 
     /// The evaluation at unit point `x`, its total with the stay term.
