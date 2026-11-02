@@ -308,7 +308,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   Transfers at about the giver's surplus (real lactation: intake 2–4× non-breeding), healing at about +10–50 %
   of upkeep over game days, healing stopping at a reserve floor. He finds the Food Book's numbers impossible
   to read ("theres so mnay numbers in the book") and asked whether the web model could be solved as an
-  optimisation problem.
+  optimisation problem; shown the plan (rates only, inside their ranges; biology yardsticks as limits;
+  coexistence as the goal; a derivative-free search; a short table of changes plus the yardsticks no numbers
+  can meet, which point at rules), he said "go ahead".
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
