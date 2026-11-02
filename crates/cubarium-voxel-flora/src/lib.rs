@@ -62,6 +62,8 @@ mod seed_marks_tests;
 #[cfg(test)]
 mod overtop_covers_tests;
 #[cfg(test)]
+mod column_index_tests;
+#[cfg(test)]
 mod carrion_tests;
 #[cfg(test)]
 mod spread_tests;
