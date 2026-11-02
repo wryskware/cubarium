@@ -103,6 +103,8 @@ mod film_tests;
 #[cfg(test)]
 mod fragment_index_tests;
 mod seeds;
+/// COLUMN-INDEX spike: the stands filed by column (`CUBARIUM_COLUMN_INDEX`).
+mod columns;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
