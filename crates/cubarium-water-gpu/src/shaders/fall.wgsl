@@ -1,4 +1,4 @@
-// GPU-WATER-SPIKE: **fall**, one thread a column (`cubarium_rules::water::column::fall`
+// GPU-WATER-D (from GPU-WATER-SPIKE): **fall**, one thread a column (`cubarium_rules::water::column::fall`
 // through `host::fall_free`, sleep dropped).
 //
 // Every wet cell of the column's snapshot (its wet rows at the start of the call, lowest

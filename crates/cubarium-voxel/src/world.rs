@@ -1302,6 +1302,10 @@ pub struct World {
     /// version 0 under a fresh identity.
     #[serde(skip)]
     pub(crate) solid_log: crate::edit_log::SolidLog,
+    /// **A cache, not state** (GPU-WATER-D): while the GPU water backend runs the tick's rain,
+    /// what the weather reserved for it ([`crate::water::gpu::SkyCapture`]); `None` otherwise.
+    #[serde(skip)]
+    pub(crate) sky_capture: Option<crate::water::gpu::SkyCapture>,
 }
 
 /// The value of an empty [`SkyMemo`] slot: no visibility (a fraction of weights in
@@ -1813,6 +1817,7 @@ impl World {
             lake_datum_y: None,
             pipe_flow: crate::water::PipeFlow::default(),
             spring_tick_m3: 0.0,
+            sky_capture: None,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -1976,6 +1981,7 @@ impl World {
             lake_datum_y: None,
             pipe_flow: crate::water::PipeFlow::default(),
             spring_tick_m3: 0.0,
+            sky_capture: None,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -2351,6 +2357,13 @@ impl World {
     /// probe or a side-by-side capture flips on one of two clones.
     pub fn set_water_sleep(&mut self, sleep: crate::WaterSleep) {
         self.config.water_sleep = sleep;
+        self.water_sleep.state.reset();
+    }
+
+    /// GPU-WATER-D: which backend steps the water's substeps (`Config::water_backend`) on a
+    /// built world. A numerics switch like the sleep's: the state is the same either way.
+    pub fn set_water_backend(&mut self, backend: crate::WaterBackend) {
+        self.config.water_backend = backend;
         self.water_sleep.state.reset();
     }
 

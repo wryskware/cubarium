@@ -1,4 +1,4 @@
-//! The spike's WGSL parses, validates with 64-bit integers (the only capability it asks a
+//! The water's WGSL parses, validates with 64-bit integers (the only capability it asks a
 //! device for beyond the defaults), and compiles to SPIR-V — no device needed.
 
 #[test]
