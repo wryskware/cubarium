@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """COLUMN-INDEX timing batch (one labd job, one host, one L3 group; LAYOUT-SPIKE's runner).
 
-  run.py OUT TREE
+  run.py OUT BIN
 
-TREE/target/release/examples/column_probe is built by the job's prebuild from the column-index
-branch. Arms, in order, twice: base (CUBARIUM_COLUMN_INDEX unset: today's searches), index (=1),
+BIN is column_probe, built by labd from the pinned column-index commit (the spec's binary). Arms, in order, twice: base (CUBARIUM_COLUMN_INDEX unset: today's searches), index (=1),
 settle (=2: the index and the touched-only settle), base_end. Each arm runs every save. Then perf
 stat on s1m723 and World 5 for base, index, settle at ticks=T and ticks=0 (the difference is the
 ticks alone). Writes OUT/<pass>/<arm>/<save>.jsonl, OUT/table.tsv, OUT/perf.tsv, OUT/host.txt,
@@ -15,8 +14,7 @@ import json, os, subprocess, sys, time, traceback
 from pathlib import Path
 
 OUT = Path(sys.argv[1])
-TREE = Path(sys.argv[2])
-BIN = TREE / "target/release/examples/column_probe"
+BIN = Path(sys.argv[2])
 LIB = Path("/home/wrysk/wryskware/cubarium/runs/checkpoints/library/terrarium-wide/eco-health-2026-10-25-colony_on-1ed12445")
 SAVES = {f"s{k}m723": (LIB / f"s{k}/m000723", 400) for k in (1, 2, 3)}
 SAVES["world5"] = (Path("/home/wrysk/wryskware/cubarium/runs/layout-spike-2026-11-02/saves/world5"), 160)
