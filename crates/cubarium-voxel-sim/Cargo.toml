@@ -48,6 +48,10 @@ name = "bench"
 required-features = ["profile"]
 
 [[example]]
+name = "plant_tick_probe"
+required-features = ["profile"]
+
+[[example]]
 name = "terrain_edit_cost"
 required-features = ["profile"]
 
