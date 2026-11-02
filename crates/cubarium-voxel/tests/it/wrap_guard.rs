@@ -53,6 +53,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-fauna/src/step/controllers.rs", 1),
     ("crates/cubarium-voxel-fauna/src/vigil.rs", 1),
     ("crates/cubarium-voxel-flora/src/bloom.rs", 1),
+    // Input validation only: the column index refuses (build) or falls back to the search
+    // (find) for a stand whose `z: u32` lies off the world, before it indexes.
+    ("crates/cubarium-voxel-flora/src/columns.rs", 2),
     ("crates/cubarium-voxel-flora/src/cover.rs", 4),
     ("crates/cubarium-voxel-flora/src/edit.rs", 1),
     ("crates/cubarium-voxel-flora/src/film.rs", 1),
