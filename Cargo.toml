@@ -15,6 +15,7 @@ members = [
     "crates/cubarium-voxel-colony",
     "crates/cubarium-voxel-sim",
     "crates/cubarium-rules",
+    "crates/cubarium-water-gpu",
     "crates/cubarium-webmodel",
     "crates/cubarium-observatory",
     "crates/cubarium-session",

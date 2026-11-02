@@ -141,6 +141,19 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
   second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
   could have a big payout, even in game".
+- **Full GPU water, 2026-11-02:** shown CPU fixes at 38 ms dry / 76 ms downpour (tick 57 / 96 ms vs the 50 ms real
+  time needs) and the spike's 0.3 ms vs 5.7 ms, he chose to build the full substep loop on the GPU now, AMD compile
+  check first, CPU water kept as the fallback: "yes do it."
+- **Sim speed, 2026-11-02.** Plants: spread the 2 s plant step over its 40 ticks ("yeah do 1"), with
+  dependent updates incremental: "do the other dependent updates incrementally with the plant updates
+  rather than having sections of the world that are out of sync with eachother"; slices are "random tiles
+  and try to optimize for memory", plants stored in sized blocks (block size from a spike, predicted from
+  L2+L3). Animals: "sorting animals into blocks might not be worth the extra work, especially since they
+  move. but we should probably be storing like 'whos in this block' by ID like minecraft does". Bellwings
+  stay at 0.05 s: "k drop bellwing. maybe keep an eye on it in future profile runs. especially if theres
+  like a bellwing swarm". GPU water: a spike first ("yeah do 2"); "i dont mind if we use CUDA first. we
+  could also do that thing where we write rust transpiled gpu code". Snails pick water by walk distance
+  ("use (1) for the snails").
 - **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
   "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
   tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young
@@ -291,6 +304,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   random; the whole body moves; no idle reads as feeding.
 
 ## Ecology targets and balance
+
+- **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
+  Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
+  for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
+  Transfers at about the giver's surplus (real lactation: intake 2–4× non-breeding), healing at about +10–50 %
+  of upkeep over game days, healing stopping at a reserve floor. He finds the Food Book's numbers impossible
+  to read ("theres so mnay numbers in the book") and asked whether the web model could be solved as an
+  optimisation problem; shown the plan (rates only, inside their ranges; biology yardsticks as limits;
+  coexistence as the goal; a derivative-free search; a short table of changes plus the yardsticks no numbers
+  can meet, which point at rules), he said "go ahead".
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it

@@ -1085,6 +1085,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cubarium-water-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "cubarium-rules",
+ "cubarium-voxel",
+ "naga",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "cubarium-webmodel"
 version = "0.1.0"
 dependencies = [
