@@ -1975,3 +1975,7 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
 #[cfg(test)]
 #[path = "reflex_independent_tests.rs"]
 mod reflex_independent_tests;
+
+#[cfg(test)]
+#[path = "water_fields_indep_tests.rs"]
+mod water_fields_indep_tests;
