@@ -141,6 +141,16 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
   second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
   could have a big payout, even in game".
+- **Sim speed, 2026-11-02.** Plants: spread the 2 s plant step over its 40 ticks ("yeah do 1"), with
+  dependent updates incremental: "do the other dependent updates incrementally with the plant updates
+  rather than having sections of the world that are out of sync with eachother"; slices are "random tiles
+  and try to optimize for memory", plants stored in sized blocks (block size from a spike, predicted from
+  L2+L3). Animals: "sorting animals into blocks might not be worth the extra work, especially since they
+  move. but we should probably be storing like 'whos in this block' by ID like minecraft does". Bellwings
+  stay at 0.05 s: "k drop bellwing. maybe keep an eye on it in future profile runs. especially if theres
+  like a bellwing swarm". GPU water: a spike first ("yeah do 2"); "i dont mind if we use CUDA first. we
+  could also do that thing where we write rust transpiled gpu code". Snails pick water by walk distance
+  ("use (1) for the snails").
 - **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
   "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
   tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young
