@@ -4,7 +4,7 @@
 
 Every number of the voxel world's `Config`, the plants' `FloraConfig` and the animals' `FaunaConfig`, one row per path, at the code defaults (`design/ecology-parameter-registry-2026-09-28.md`, package R1). Set them in a config TOML's `[world]` / `[flora]` / `[fauna]` tables or with `--set PATH=VALUE`; a run writes its resolved set as `params.toml` beside its output.
 
-**`world.*`** (785 rows)
+**`world.*`** (786 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -61,6 +61,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `world.spring_depth_fraction` | 0.5 | fraction of the depth | [0, 1] | 0.2–0.8 | - | design | where the spring stands in depth (mid-depth) |
 | `world.standing_support_fill` | 0.5 | fraction of a cell | [0, 1] | 0.3–0.7 | - | placeholder (design/backlog.md section 1 row 84) | a cell holds the water above it up as standing water at this fill or more |
 | `world.outlet_weir_per_tick` | 0.05 | fraction of a brim-full cell per tick | [0, 1] | 0.01–0.2 log | C | tuned:T6 'a weir, not a straw' | the outlet weir's share of a brim-full sill cell passed per tick (head^1.5) |
+| `world.slow_water_every` | 20 | water steps | [1, inf) |  | N | numerics | the slow water clock: drainage, the water table and the outlet (with the lake's floor drain) run on one water step in this many, each covering that many steps' time (1: every step) |
 | `world.day.length_min` | 120.0 | min of sim time | (0, inf) |  | C | decision | one day and night (cycle); the 'day' the climate counts in |
 | `world.day.daylight` | 0.67 | fraction of the cycle | [0.05, 0.95] | 0.4–0.7 | B | decision | the share of the cycle the sun is up |
 | `world.day.start_hour` | 8.0 | h on the day's 24 h clock | [0, 24) |  | - | decision | where a fresh world starts |
@@ -2062,7 +2063,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6165 rows)
+**`fauna.*`** (6166 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |

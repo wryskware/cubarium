@@ -178,11 +178,14 @@ fn seepage_stops_exactly_at_the_head() {
         );
     }
 
-    // One transfer of the seeping material, expressed as metres of head.
+    // One transfer of the seeping material, expressed as metres of head. The water table
+    // runs on the slow water clock (`Config::slow_water_every`): one transfer covers that
+    // many ticks.
     let soil = Material::Soil;
     let one_transfer_m = cubarium_voxel::Materials::DEFAULT.conductivity_m_per_s(soil)
         * w.config().cell_area()
         * cubarium_voxel::DT
+        * f64::from(w.config().slow_water_every.max(1))
         / (w.config().width as f64 * w.config().depth as f64 * w.config().cell_area() * 1000.0);
     let level = w.aquifer_head_m() - 2.0;
     let free = w.view().free_at(0, 2, 0);

@@ -2373,6 +2373,20 @@ impl World {
         self.water_every <= 1 || self.tick.is_multiple_of(u64::from(self.water_every))
     }
 
+    /// Whether this tick runs the slow water phases — drainage, the water table and the
+    /// outlet ([`Config::slow_water_every`]): a water step ([`World::water_due`]) that is
+    /// one in `slow_water_every` of them. Every water step when the knob is 1.
+    pub fn slow_water_due(&self) -> bool {
+        let every = self.config.slow_water_every.max(1);
+        self.water_due() && (every == 1 || (self.tick / u64::from(self.water_every.max(1))).is_multiple_of(u64::from(every)))
+    }
+
+    /// How many water steps one run of the slow water phases covers
+    /// ([`Config::slow_water_every`], at least 1).
+    pub fn slow_water_steps(&self) -> u32 {
+        self.config.slow_water_every.max(1)
+    }
+
     /// The seconds one coarse water step covers: [`crate::DT`] exactly in a live world.
     pub fn water_dt(&self) -> f64 {
         if self.water_every <= 1 {
