@@ -265,8 +265,14 @@ export function lifespanSurvival(inp, medianS, ageS) {
   return (0.5 * (fhi - cdf(x))) / fmax(fhi - 0.5, 1e-300);
 }
 
-/** Healing one tick (step/maintenance.rs:1346-1349): [healed, paid]. */
+/** The healing floor (CARE-COSTS), organic: `heal_reserve_floor` x the reserve cap; 0 when
+ * the input is absent (a book made before the knob). */
+export const healFloor = (inp, cap) => (inp.heal_reserve_floor !== undefined ? g(inp, "heal_reserve_floor") : 0) * cap;
+
+/** Healing one tick (step/maintenance.rs `heal`): [healed, paid]. `reserve` is what stands
+ * above the healing floor. */
 export function healTick(inp, body, reserve, wound) {
+  if (!(reserve > 0)) return [0, 0];
   const unit = g(inp, "heal_cost") * body;
   let healed = fmin(wound, g(inp, "wound_heal_per_s") * DT);
   if (unit > 0 && healed * unit > reserve) healed = reserve / unit;
@@ -340,7 +346,7 @@ export function budget(inp, species, body, label = "custom") {
   const nursing = nursingOn(inp) ? g(inp, "nursing.nurse_rate_per_s") * body : 0;
   const provision = hasPack(inp) ? g(inp, "pack.provision_rate_per_s") * body : 0;
   const provisionEff = hasPack(inp) ? g(inp, "pack.provision_efficiency") : 0;
-  const [, healPaid] = healTick(inp, body, cap, 1.0);
+  const [, healPaid] = healTick(inp, body, cap - healFloor(inp, cap), 1.0);
   const healRate = healPaid / DT;
   const share = (cost, surplus) => (cost > 0 ? num(cost / surplus) : 0.0);
   const clutch = fullClutch(inp, cap);
@@ -387,6 +393,7 @@ export function budget(inp, species, body, label = "custom") {
     healing: {
       cost_per_wound: healCost * body,
       cost_per_wound_share_of_full_reserve: num((healCost * body) / cap),
+      reserve_floor: healFloor(inp, cap),
       heal_rate_wound: rate(healPerS, day),
       cost_at_full_speed: rate(healRate, day),
       hours_to_heal_half_wound: num(0.5 / healPerS / 3600.0),
@@ -577,6 +584,6 @@ export function probes(inp) {
     bite_into_full_stomach: biteRoom,
     respire_overdraw: [paid, fromBody, r.body, r.reserve, r.fuel, r.brood],
     heal_low_reserve: healTick(inp, adult, 0.25 * unitTick, 0.5),
-    heal_small_wound: healTick(inp, adult, cap, 1e-7),
+    heal_small_wound: healTick(inp, adult, cap - healFloor(inp, cap), 1e-7),
   };
 }

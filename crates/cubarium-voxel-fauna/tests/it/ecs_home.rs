@@ -111,6 +111,12 @@ fn heal_config(rate: f64, cost: f64) -> FaunaConfig {
     let mut c = FaunaConfig::placeholder();
     c.predation.wound_heal_per_s = rate;
     c.predation.heal_cost = cost;
+    // These folds are the shared cost's, down to an empty reserve: no lineage override and no
+    // healing floor (CARE-COSTS's, tested in heal_floor.rs).
+    c.predation.heal_reserve_floor = 0.0;
+    for f in &mut c.founders {
+        f.heal_cost = None;
+    }
     c
 }
 
