@@ -285,6 +285,9 @@ fn a_well_fed_pack_raises_its_whole_litter() {
             p.regurgitate_reserve_fraction = 0.5;
             p.pup_starves_on_empty = true;
             p.independence_age_s = independence_s;
+            // Dependence squeezed into a minute: an ample ration, per unit of giver body a
+            // second, so the floors and the meal, not the rate, decide.
+            p.provision_rate_per_s = 0.01;
         }));
         fauna.set_births_enabled(false);
         let (pack, adults) = pack_at_den(&mut fauna, &world, 4);

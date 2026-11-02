@@ -525,7 +525,7 @@ starter_litter_organic = 0.13232116851858008
 # (design/7_Research/lanternjaw-hatch-2026-10-27/budget.md section 4).
 egg_upkeep_per_s = 3.5e-6
 egg_viability_median_s = 52700.0
-wound_heal_per_s = 0.00045544584368506117
+wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.5 game days (0.5 / 10,800 s)
 
 
 [fauna.cue]

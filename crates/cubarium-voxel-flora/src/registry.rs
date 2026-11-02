@@ -410,6 +410,9 @@ fn rows() -> Vec<Row> {
     let positive = Range::positive();
     let fraction = Range::fraction();
     rows.extend([
+        r("flora.column_index", "off / index / settle", Range::any(),
+            "equivalent plant-step strategies: searches and full settling, indexed lookups, or indexed lookups and touched-face settling")
+            .grade("N").prov("numerics"),
         r("flora.light_extinction_k", "dimensionless", nonneg,
             "k_ext: Beer-Lambert light extinction, exp(-k_ext (1-porosity) LAI) per foliage layer")
             .search(0.3, 0.9).grade("A").prov("literature: Monsi & Saeki 1953; Jones 1992; Campbell & Norman 1998 (broadleaf 0.5-0.7)"),

@@ -209,6 +209,7 @@ fn founder_rows() -> Vec<Row> {
     vec![
         r("fruit_bite_half_stock", "org-units at the mouth", nonneg, "fruit-only K override; absent uses core.bite_half_stock, other foods retain core K").optional().prov("derived"),
         r("give_up_fraction", "fraction of the fill rate", nonneg, "lineage override of teachers.give_up_fraction; absent inherits, zero disables giving up").optional().prov("derived"),
+        r("heal_cost", "organic per wound per body", nonneg, "CARE-COSTS: lineage override of predation.heal_cost (absent inherits); +30 % of its own awake upkeep at full healing speed").optional().prov("derived"),
         r("give_up_vs_memory", "factor", nonneg, "LS-ROAM: a still-feeding body also gives the patch up when its trailing offer falls under this times its own remembered intake while foraging (1: the marginal value theorem's rule; 0 off)"),
         r("foliage_handling", "fraction of the gut's full bite", fraction, "LS-BROWSE: share of gut.bite_per_body_s its mouth picks of a stand's foliage (leaves are picked, not gulped): eating takes longer, the gut's k, tau, yield and so the daily offtake stay (1: the gut's own bite; the loftstrider presets set it)")
             .search(0.1, 1.0),
@@ -414,7 +415,7 @@ fn founder_rows() -> Vec<Row> {
         // SP-NURSE (`Nursing`).
         r("nursing.weaning_age_s", "s", nonneg, "SP-NURSE: a young is nursed and follows its mother while younger than this (0: off); a marmoset weans at 2-3 months, 0.2 of the 10 h year"),
         r("nursing.nurse_radius_m", "m", nonneg, "SP-NURSE: a young within this of its mother (3D) is nursed; contact, about one adult length"),
-        r("nursing.nurse_rate_per_s", "1/s", nonneg, "SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); marmoset milk ~2 % of dry mass a real day (~96 world s) for twins"),
+        r("nursing.nurse_rate_per_s", "1/s", nonneg, "SP-NURSE: the most a mother passes, organic per unit of her body per second, split by her young's room (0: off); CARE-COSTS: about 1-2x her best reserve gain on her own diet (seedporter 2.2e-5 = 0.079 body/h, 1.7x fruit's 0.047, 2x upkeep; loftstrider 2e-5 = 0.072 body/h, 1.0x foliage's, 3.6x upkeep): lactation is paid from 2-4x intake, not by draining her").prov("derived"),
         r("nursing.nurse_reserve_floor", "fraction", fraction, "SP-NURSE: she never nurses below this fraction of her reserve cap; a mother in poor condition cuts milk"),
         r("nursing.nurse_efficiency", "fraction", fraction, "SP-NURSE: the share of what she passes the young receives, the rest respired; milk synthesis is ~80 % efficient"),
         r("nursing.follow_m", "m", nonneg, "SP-NURSE: a dependent young sensing its mother beyond this drifts back toward her instead of the troop (0: troop only); inside the contact radius"),
@@ -615,7 +616,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.litter_interval_s", "s", nonneg, "the breeder's litters are at least this far apart").optional().prov("decision"),
         r("pack.independence_age_s", "s", nonneg, "a pup cannot strike until this age").optional().prov("decision"),
         r("pack.provision_reserve_fraction", "fraction of reserve cap", fraction, "an adult at the den provisions a pup while its reserve is above this").optional().prov("decision"),
-        r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer").optional(),
+        r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS: 2x the giver's best reserve gain (Veilhound 1.6e-4 = 0.58 body/h against 0.29 on carrion), the top of option 2's 1-2x because regurgitation shares it").optional().prov("derived"),
         r("pack.provision_efficiency", "fraction", fraction, "share of a transfer the pup receives; the rest is respired").optional().prov("decision"),
         r("pack.territory_radius_m", "m", nonneg, "a pack never paths within this of another pack's den").optional().prov("decision"),
         r("pack.flank_offset_m", "m", nonneg, "flankers go this far either side of the target").optional(),
@@ -1025,8 +1026,9 @@ fn knob_rows() -> Vec<Row> {
         p("egg_footfall_max", "distinct prey", nonneg, "highest footfall threshold a dormant egg draws").search(4.0, 20.0),
         p("egg_viability_median_s", "s", pos, "median viability of a dormant egg").search(3600.0, 172800.0).log(),
         p("egg_viability_spread", "factor", Range::at_least(1.0), "the viability draw's multiplicative spread each way").search(1.0, 4.0),
-        p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals (0.5 per half hour)").search(1e-5, 1e-2).log().prov("decision"),
-        p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body").search(0.0, 5.0),
+        p("wound_heal_per_s", "wound/s", nonneg, "the rate a wound heals; CARE-COSTS (Wrysk 2026-11-02): a half wound closes in 1.5 game days, 0.5 / 10,800 s").search(1e-6, 1e-2).log().prov("decision"),
+        p("heal_cost", "organic per wound per body", nonneg, "organic matter a unit of wound costs to heal, per unit of body; CARE-COSTS: +30 % of the Veilhound's awake upkeep at full speed (injury raises metabolism 10-50 %), a half wound 3.6 % of a body").search(0.0, 1.0).prov("derived"),
+        p("heal_reserve_floor", "fraction", fraction, "CARE-COSTS: a body heals only from reserve above this fraction of its reserve cap, like nursing's floor (0: down to empty)").prov("decision"),
         p("egg_upkeep_per_s", "per s", nonneg, "what a dormant egg respires per unit of its own organic matter").search(1e-7, 1e-4).log(),
         p("alert_s", "s", nonneg, "how long a hit keeps its prey awake").search(0.0, 600.0),
         p("wound_slow", "per wound", fraction, "speed is multiplied by 1 - this x wound").search(0.0, 1.0).prov("decision"),
@@ -1248,13 +1250,14 @@ fn knob_rows() -> Vec<Row> {
     ]);
 
     // `fauna.maps.*`: the shared maps behind the searches (FAUNA-MAPS; `fauna.maps.forage` and
-    // `fauna.maps.plant_clock` are switches: no row). Cache shapes and clocks: no answer depends on them.
+    // `fauna.maps.plant_clock` and `fauna.maps.water_fields` are switches: no row).
     let mk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.maps.{path}"), unit, range, what)
     };
     rows.extend([
         mk("forage_block_m", "m", pos, "FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps").search(0.25, 4.0).log(),
         mk("forage_safety_refresh_s", "s", nonneg, "FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read)").search(1.0, 120.0).log(),
+        mk("water_film_every_s", "s", nonneg, "FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second").search(0.0, 2.0),
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 

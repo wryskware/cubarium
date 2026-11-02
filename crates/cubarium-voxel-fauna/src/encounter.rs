@@ -1970,6 +1970,39 @@ impl RouteGraph {
         out
     }
 
+    /// M5: dense bounded distance to any source. The route graph's walk edges are
+    /// reciprocal, including stacked faces and doors. Masked sources are ignored.
+    /// `u16::MAX` means outside the field (and is never a finite distance).
+    pub(crate) fn distances_multi(&self, sources: impl IntoIterator<Item = usize>, max_steps: u32) -> Vec<u16> {
+        let mut dist = vec![u16::MAX; self.faces.len()];
+        let mut queue = Vec::new();
+        for i in sources {
+            if self.is_node(i) && dist[i] != 0 {
+                dist[i] = 0;
+                queue.push(i);
+            }
+        }
+        let limit = max_steps.min(u32::from(u16::MAX - 1));
+        let mut head = 0;
+        while let Some(&i) = queue.get(head) {
+            head += 1;
+            if u32::from(dist[i]) >= limit { continue }
+            for j in self.row(i) {
+                if dist[j] == u16::MAX {
+                    dist[j] = dist[i] + 1;
+                    queue.push(j);
+                }
+            }
+        }
+        dist
+    }
+
+    /// Highest live route node in a column under the local scan's ceiling (M5).
+    pub(crate) fn highest_node_in(&self, x: u32, z: u32, top: u32) -> Option<usize> {
+        self.index.column(x, z).filter(|&i| self.is_node(i) && self.faces[i].y <= top)
+            .max_by_key(|&i| self.faces[i].y)
+    }
+
     /// **PATH-S7's oracle**: [`RouteGraph::distances`] as it was before PATH-S7, on a hash
     /// map. Kept for the equality checks (debug builds, the `route_query_cost` probe).
     #[doc(hidden)]

@@ -2229,6 +2229,8 @@ impl PhaseWindow {
                 line.push_str(&format!(" {}={n}/{d}", c.name()));
             }
             eprintln!("{line}");
+            let [pairs, gap, old_only, new_only] = cubarium_voxel::profile::oracle::water_walk_gap();
+            eprintln!("oracle-water: min={minute} different_pairs={pairs} old_minus_new_steps={gap} old_only={old_only} new_only={new_only}");
         }
         self.nanos = now;
     }

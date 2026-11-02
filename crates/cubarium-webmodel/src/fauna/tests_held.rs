@@ -555,6 +555,9 @@ fn pup_night(scramble: bool, excess: f64) -> (f64, Vec<(u32, f64)>, f64) {
         let t = p.fauna.founders[vh.index()].pack.as_mut().unwrap();
         t.provision_scramble = scramble;
         t.pup_starves_on_empty = true;
+        // An ample rate (per unit of giver body a second): the night's food, the excess, not
+        // the rate, decides who lives.
+        t.provision_rate_per_s = 0.01;
     }
     // The on/off rhythm, so the night has the adults asleep (RHYTHMS-CADENCE leans them).
     p.fauna.founders[vh.index()].active = cubarium_voxel_fauna::Activity::Diurnal;
