@@ -412,3 +412,72 @@ dry, 10 threads, loaded desktop).
   - Realistically C reaches about 30–38 ms dry on World 5, close to the post-maps bio leg
     (about 37–42 ms). So at 512² C is roughly enough. GPU water (D) remains the route for 1024²,
     or for freeing the game's cores.
+
+## 10. Update, 2026-11-02: GPU-WATER-SPIKE, fall and pipes in wgpu
+
+Wrysk, 2026-11-02, choosing the GPU spike alongside the CPU fixes: "yeah do 2". This answers
+§8.2. Branch `gpu-water-spike`, crate `crates/cubarium-water-gpu` (nothing in the game or the
+sim calls it).
+
+**What was built.**
+- WGSL ports of fall and the pipes (`src/shaders/fall.wgsl`, `pipes.wgsl`), from
+  `cubarium_rules::water::column::fall` and `cubarium_rules::water::pipes`. The CPU rules are
+  unchanged, and the pipes read the CPU's own `PipeParams`.
+- Fall is one thread a column, walking the wet-row snapshot bottom-up as `host::fall_free`
+  does. The rule is sequential up a column and independent across columns, so it ports
+  exactly.
+- The pipes are already four barrier-separated column passes (scan, faces, limiter, apply)
+  with no order dependence. Each pass is one dispatch.
+- Sleep and LAKE-SLEEP's pools are dropped, as §1 proposed.
+- The bench is `examples/gpu_water_spike.rs`. It runs fixtures, then World 5 on the GPU against
+  the CPU rules' own drivers (`host::fall_free`, `pipes::step`, f64, sleep off, 10 threads) from
+  the same start, then the timing table.
+
+**Numerics (§3's option, with one change).**
+- Fills are u32, 2^30 units to the cell.
+- One change from §3: a face's step volume and a column's stack are **u64**, so the device needs
+  `SHADER_INT64`. One pipe step can move a whole stack over a sill, and at 2^30 a cell u32
+  overflows past 4 cells.
+- Heads are exact integer differences of (row, fill) pairs, then f32. Discharges `q` are f32.
+- The limiter floors each outflow to whole units and trims the column's total to its water over
+  retention. The upstream column writes the one integer both sides read, so the ledger closes
+  exactly, and a take can never come up short.
+- `cubarium-gpu`'s shared device doesn't request `SHADER_INT64` today. For D it's a one-line
+  addition there.
+
+**No sync inside the tick.**
+- Each substep's step count is planned on the GPU (`plan`), from atomic maxima: the first scan's
+  deepest column and the last call's fastest face.
+- Steps 1–15 are indirect dispatches. The ones past the count get zero workgroups.
+- That costs dispatches. Dense mode records 266 a tick, and list mode (which gathers the columns
+  that can move water each step) records 394. Most are empty at World 5's 1–2 steps a substep.
+  The timing table measures what the empty ones cost (`dense-rec4` against `dense`).
+
+**The one readback.**
+- At the tick's end, every cell the tick wrote is compacted on the GPU into (cell, fill) pairs.
+- That list is copied back and scattered into a CPU mirror.
+- The agreement check verifies the mirror equals the GPU state at every checkpoint.
+
+**Measured: pending** labd job `1102-022320-gpu-water-spike-7b65`.
+- Read `runs/gpu-water-spike-2026-11-02/run/report.txt` (tables in `selftest.txt`, `agree.txt`,
+  `agree-list.txt`, `time.txt` beside it).
+- To fill in here: GPU ms a tick (dense and list), by kernel; readback ms and bytes; the CPU's
+  fall + pipes at 10 threads for scale; and the agreement (standing volume, wet, pooled and
+  falling cells, lake level, per-column head error max and RMS, ledger residual).
+- Read them against §6's estimate for D (2–5 ms GPU a tick for the whole substep loop, on the
+  5090).
+
+**What's left for the full D.**
+- Infiltration needs the top soil bucket's room uploaded once a tick.
+- The local rule's displacement needs a u32 `atomicAdd` into a neighbour's run. That fits:
+  fills sit at or under 2^30, with headroom to 4 cells.
+- Also to port: confined head (`HEAD_PASSES`), the spring's share, and rain and evaporation
+  with their reductions.
+- The CPU's writes (the drink, edits, the console) come in as a delta list applied first thing
+  each tick.
+- The spill of water a full column couldn't take (`spill_to_nearest_void`) stays on the CPU,
+  fed from the readback's unplaced count.
+- Journal marks for the renderer, and §5's second build (the picture reads water on the GPU).
+- If the empty dispatches show in the timing, the step plan needs a cheaper form.
+- A compile check on a non-NVIDIA driver (eidolon's Navi 10, RADV) is worth one run before
+  D, because of `SHADER_INT64` and the u64 arithmetic.
