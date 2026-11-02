@@ -29,3 +29,10 @@ read the snail's intake as the grazing role's response before tuning rate knobs.
 
 Markers: WATER-FIELDS-TIMING-DONE and WATER-FIELDS-ORACLE-DONE under the command
 jobs' run dirs. WATER-FIELDS-ECOLOGY-DONE aliases the ab job's ordinary DONE marker.
+
+`run.py ecology REPO OUT BASE TIP` is the submission launcher. It builds both
+pinned voxel_census binaries with two Cargo jobs, then submits a real labd `ab`
+with supplied binaries (avoiding the daemon-wide automatic build job count).
+`OUT/ecology-job.txt` records the fork job ID; the launcher never waits on it.
+The fork uses seeds 1–2, ages 240/720, two simulated hours, and normal staged
+liveness. Its out dir is the launcher's sibling `ecology/`.

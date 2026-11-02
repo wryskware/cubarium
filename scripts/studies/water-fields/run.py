@@ -104,10 +104,34 @@ def oracle(repo,out,_base,tip):
     (out/'WATER-FIELDS-ORACLE-DONE').write_text('Read oracle.json water_choice and water_walk_gap: differences expected; positive old_minus_new_steps means a shorter new walk.\n')
 
 
+def submit_fork(repo,out,base,tip):
+    """Avoid ab's implicit builds (daemon-wide job count): supply two exact -j2 binaries."""
+    out.mkdir(parents=True,exist_ok=True)
+    bins = {a:build(repo,out,a,c,'voxel_census') for a,c in [('base',base),('tip',tip)]}
+    fork_out = out.parent.parent/'ecology'
+    fork_out.mkdir(parents=True,exist_ok=True)
+    marker = fork_out/'WATER-FIELDS-ECOLOGY-DONE'
+    if not marker.is_symlink():
+        marker.symlink_to('DONE')
+    spec = dict(kind='ab',name='water-fields-ecology',config_path='config/desktop/terrarium-wide.toml',
+        hours=2,threads=3,seeds='1-2',segment_min=20,est_h=2.5,early_read=False,
+        expect=['fauna.maps.water_fields','fauna.maps.water_film_every_s'],
+        expect_metric=['eggs_laid_ripple-snail','founders_ripple-snail'],
+        start_library=dict(ages=[240,720]),out=str(fork_out),
+        arms={a:dict(tree=str(repo),commit=c,bin=str(bins[a])) for a,c in [('base',base),('tip',tip)]})
+    path = out/'ecology.json'
+    path.write_text(json.dumps(spec,indent=2)+'\n')
+    # Submit only. The daemon owns the fork, staged liveness and final marker.
+    result = subprocess.run([str(repo/'scripts/lab/lab'),'submit',str(path)],check=True,text=True,capture_output=True)
+    (out/'ecology-job.txt').write_text(result.stdout+result.stderr)
+    (out/'WATER-FIELDS-ECOLOGY-SUBMITTED').write_text(result.stdout)
+    print(result.stdout,flush=True)
+
+
 if __name__=='__main__':
     mode,repo,out,base,tip = sys.argv[1:]
     try:
-        {'timing':timing,'oracle':oracle}[mode](Path(repo),Path(out),base,tip)
+        {'timing':timing,'oracle':oracle,'ecology':submit_fork}[mode](Path(repo),Path(out),base,tip)
     except Exception as error:
         Path(out).mkdir(parents=True,exist_ok=True)
         (Path(out)/f'WATER-FIELDS-{mode.upper()}-FAILED').write_text(repr(error)+'\n')
