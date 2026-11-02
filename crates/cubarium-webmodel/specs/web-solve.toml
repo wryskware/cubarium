@@ -4,9 +4,10 @@
 # Variables: [[gene]] in the genome's own format (crates/cubarium-voxel/src/genome.rs): each a multiplier
 # on the paths it names, boxed by the registry rows' search intervals unless it gives `range`. The tie
 # `motor_follows_upkeep` holds: a body's walking cost follows its upkeep.
+# stay: weight of the stay-near-base term, stay * sum (ln multiplier)^2: rates no yardstick needs stay put.
 # Yardsticks: [[yardstick]] name, metric (src/solve/budget.rs for the static ones, src/solve/web.rs for
 # the closed loop's), species ("*" = every founded lineage not in [solve] exclude; "world"; or names),
-# food (where the metric reads one), range [lo, hi], weight, source. Loss: weight * d^2 with d the log
+# food (where the metric reads one), range [lo, hi], weight, source. Loss: weight * (d + d^2) with d the log
 # distance outside the range (src/solve/problem.rs).
 #
 # The pack predator is the Veilhound; `chorister` below is only its code id.
@@ -26,11 +27,12 @@
 
 [solve]
 seed = 1
-evals = 12000
+evals = 40000
 sigma0 = 0.2
 growth_dt = 5.0
 tolerance = 0.05
-solo_evals = 1500
+stay = 0.05
+solo_evals = 3000
 exclude = ["colony", "colonist"]
 
 [web]

@@ -167,7 +167,7 @@ range = [0.05, 0.15]
     let e = pr.evaluate(&q, false, None).expect("evaluates");
     assert_eq!(e.rows.len(), 1);
     let d = distance(0.5 / 1.7, 0.05, 0.15);
-    assert!((e.rows[0].d - d).abs() < 1e-12 && (e.total - d * d).abs() < 1e-12);
+    assert!((e.rows[0].d - d).abs() < 1e-12 && (e.total - (d + d * d)).abs() < 1e-12);
 }
 
 #[test]

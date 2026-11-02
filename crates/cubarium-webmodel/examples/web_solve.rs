@@ -206,6 +206,24 @@ fn status(out: &Path, what: &str) {
     let _ = std::fs::write(out.join("status"), format!("{what}\n"));
 }
 
+/// Rows met in `a` and not in `b`, by (yardstick, lineage) keys.
+fn lost(p: &Problem, a: &Evaluation, b: &Evaluation) -> Vec<String> {
+    let tol = p.settings.tolerance;
+    a.rows
+        .iter()
+        .filter(|r| r.d <= tol && b.rows.iter().any(|q| q.yardstick == r.yardstick && q.species == r.species && q.d > tol))
+        .map(|r| {
+            let (y, s) = key(p, r);
+            format!("{y} ({s})")
+        })
+        .collect()
+}
+
+/// A gene's leaves, old → new, from the two dumps.
+fn gene_leaves(g: &cubarium_voxel::genome::Gene, ch: &[(String, String, String)]) -> Vec<(String, String, String)> {
+    ch.iter().filter(|(k, _, _)| g.paths.iter().any(|gp| gp == k) || k.ends_with("motor_respiration_per_s") && g.paths.iter().any(|gp| gp.ends_with("core.maintenance_per_s") && gp.split('.').nth(2) == k.split('.').nth(2))).cloned().collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("probe") {
@@ -219,11 +237,12 @@ fn main() {
     let s = setup(&args, use_web);
     let p = &s.problem;
     let with_web = p.web.is_some();
-    eprintln!("setup {:.1} s; {} genes; {} yardsticks; closed loop {}", s.setup_s, p.dim(), p.yardsticks.len(), if with_web { "on" } else { "off" });
+    let tol = p.settings.tolerance;
+    eprintln!("setup {:.1} s; {} genes; {} yardsticks; closed loop {}; stay {}", s.setup_s, p.dim(), p.yardsticks.len(), if with_web { "on" } else { "off" }, p.settings.stay);
     let x0 = p.x_base();
     let t_all = Instant::now();
     status(&out, "base");
-    let base_eval = p.evaluate(&p.base, with_web, None).expect("base evaluates");
+    let base_eval = p.eval_at(&x0, with_web, None).expect("base evaluates");
     eprintln!("base:");
     print_eval(p, &base_eval);
 
@@ -247,21 +266,21 @@ fn main() {
     } else {
         (b1.x.clone(), None)
     };
+
     // Prune: put back every gene the answer does not need, so the table lists only what
     // matters. Each moved gene is reset alone (in parallel); those costing at most 0.2 % of
     // the joint loss are reset together, and while the set costs over 1 % the costliest is
     // moved again.
     let t = Instant::now();
     let joint = p.loss_at(&best, with_web, None);
+    let names: Vec<String> = p.genome.genes.iter().filter(|g| !g.frozen).map(|g| g.name.clone()).collect();
+    let reset_one = |x: &[f64], i: usize| {
+        let mut y = x.to_vec();
+        y[i] = x0[i];
+        y
+    };
     let moved: Vec<usize> = (0..best.len()).filter(|&i| best[i] != x0[i]).collect();
-    let singles: Vec<Vec<f64>> = moved
-        .iter()
-        .map(|&i| {
-            let mut y = best.clone();
-            y[i] = x0[i];
-            y
-        })
-        .collect();
+    let singles: Vec<Vec<f64>> = moved.iter().map(|&i| reset_one(&best, i)).collect();
     let single_loss = cma::map_par(&|x: &[f64]| p.loss_at(x, with_web, None), &singles, threads);
     let mut cands: Vec<(usize, f64)> = moved.iter().zip(&single_loss).map(|(&i, &l)| (i, l)).filter(|&(_, l)| l <= joint * 1.002 + 1e-9).collect();
     cands.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -277,44 +296,48 @@ fn main() {
         cands.pop();
         pruned = reset(&cands);
     }
-    let names: Vec<String> = p.genome.genes.iter().filter(|g| !g.frozen).map(|g| g.name.clone()).collect();
     let kept_back: Vec<String> = cands.iter().map(|&(i, _)| names[i].clone()).collect();
     let best = pruned;
-    let prune_s = t.elapsed().as_secs_f64();
-    eprintln!("prune: {} genes back at their base value, {:.1} s", kept_back.len(), prune_s);
-    status(&out, "prune done");
+    eprintln!("prune: {} genes back at their base value", kept_back.len());
     let solved = p.params_at(&best).expect("the best set validates");
-    let final_eval = p.evaluate(&solved, with_web, None).expect("final evaluates");
+    let final_eval = p.eval_at(&best, with_web, None).expect("final evaluates");
     eprintln!("solved:");
     print_eval(p, &final_eval);
+    // What each remaining gene buys: the rows its own reset loses.
+    let still: Vec<usize> = (0..best.len()).filter(|&i| best[i] != x0[i]).collect();
+    let resets: Vec<Vec<f64>> = still.iter().map(|&i| reset_one(&best, i)).collect();
+    let reset_evals: Vec<Option<Evaluation>> = {
+        let ev = |x: &[f64]| p.eval_at(x, with_web, None).ok();
+        let chunk = resets.len().div_ceil(threads.max(1)).max(1);
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = resets.chunks(chunk).map(|part| sc.spawn(move || part.iter().map(|x| ev(x)).collect::<Vec<_>>())).collect();
+            hs.into_iter().flat_map(|h| h.join().expect("an evaluation panicked")).collect()
+        })
+    };
+    let buys: Vec<(usize, Vec<String>)> = still.iter().zip(&reset_evals).map(|(&i, e)| (i, e.as_ref().map_or(Vec::new(), |e| lost(p, &final_eval, e)))).collect();
+    let prune_s = t.elapsed().as_secs_f64();
+    status(&out, "prune done");
 
-    // Phase 3: every unmet static row searched alone.
-    let tol = p.settings.tolerance;
+    // Phase 3: every unmet static row searched with it put first (its loss ×100, the rest as
+    // they are): met that way, it was traded against the rows it then breaks; unmet even so,
+    // no in-range numbers meet it and it points at a rule.
     let mut solo = Vec::new();
     if do_solo {
         for r in final_eval.rows.iter().filter(|r| r.d > tol && !p.yardsticks[r.yardstick].is_web()) {
-            let only = Some((r.yardstick, r.species));
-            let st3 = Settings { sigma0: 0.3, max_evals: p.settings.solo_evals, seed: p.settings.seed ^ ((r.yardstick as u64 + 1) << 8), stall: 30, threads, ..Settings::default() };
-            let b = cma::minimize(|x| p.loss_at(x, false, only), &best, st3);
-            let ps = p.params_at(&b.x).expect("solo set validates");
-            let alone = p.evaluate(&ps, false, None).expect("solo evaluates");
-            let mine = alone.rows.iter().find(|q| q.yardstick == r.yardstick && q.species == r.species).map_or(f64::NAN, |q| q.d);
-            let mine_v = alone.rows.iter().find(|q| q.yardstick == r.yardstick && q.species == r.species).map_or(f64::NAN, |q| q.value);
-            // Which other rows its solo optimum breaks (met in the joint answer, unmet alone).
-            let broken: Vec<String> = alone
-                .rows
-                .iter()
-                .filter(|q| q.d > tol && final_eval.rows.iter().any(|j| j.yardstick == q.yardstick && j.species == q.species && j.d <= tol))
-                .map(|q| {
-                    let (a, b) = key(p, q);
-                    format!("{a} ({b})")
-                })
-                .collect();
+            let focus = Some((r.yardstick, r.species));
+            let st3 = Settings { sigma0: 0.08, max_evals: p.settings.solo_evals, seed: p.settings.seed ^ ((r.yardstick as u64 + 1) << 8), stall: 30, threads, ..Settings::default() };
+            let b = cma::minimize(|x| p.loss_at(x, false, focus), &best, st3);
+            let first = p.eval_at(&b.x, false, None).expect("solo evaluates");
+            let mine = first.rows.iter().find(|q| q.yardstick == r.yardstick && q.species == r.species);
+            let (mine_d, mine_v) = mine.map_or((f64::NAN, f64::NAN), |q| (q.d, q.value));
+            let static_final = p.eval_at(&best, false, None).expect("static evaluates");
+            let broken = lost(p, &static_final, &first);
             let (yn, sp) = key(p, r);
-            eprintln!("solo {yn} ({sp}): d {:.3} -> {:.3}{}", r.d, mine, if broken.is_empty() { String::new() } else { format!(", breaks {}", broken.join("; ")) });
+            eprintln!("first {yn} ({sp}): d {:.3} -> {:.3}{}", r.d, mine_d, if broken.is_empty() { String::new() } else { format!(", breaks {}", broken.join("; ")) });
             solo.push(json!({
                 "yardstick": yn, "species": sp, "joint_d": r.d, "joint_value": r.value,
-                "alone_d": mine, "alone_value": mine_v, "meetable_alone": mine <= tol, "breaks": broken,
+                "first_d": mine_d, "first_value": mine_v, "meetable": mine_d <= tol, "breaks": broken,
+                "first_stay": first.stay,
             }));
         }
     }
@@ -323,11 +346,15 @@ fn main() {
     // Outputs.
     std::fs::create_dir_all(&out).expect("out dir");
     let ch = changes(&p.base, &solved);
-    let genes: Vec<Value> = p
-        .genome_at(&best)
+    let solved_genome = p.genome_at(&best);
+    let genes: Vec<Value> = solved_genome
         .genes
         .iter()
-        .map(|g| json!({ "name": g.name, "multiplier_or_value": g.value, "range": [g.range.0, g.range.1], "paths": g.paths }))
+        .enumerate()
+        .map(|(i, g)| json!({
+            "name": g.name, "multiplier": g.value, "range": [g.range.0, g.range.1], "paths": g.paths,
+            "moved": best[i] != x0[i], "meets": buys.iter().find(|b| b.0 == i).map(|b| b.1.clone()),
+        }))
         .collect();
     let doc = json!({
         "what": "WEB-SOLVE: the food web's rates solved against real-biology yardsticks (crates/cubarium-webmodel/src/solve, examples/web_solve.rs).",
@@ -336,15 +363,16 @@ fn main() {
         "seed": p.settings.seed,
         "closed_loop": with_web,
         "tolerance": tol,
+        "stay": p.settings.stay,
         "timing_s": { "setup": s.setup_s, "phase1": phase1_s, "phase2": phase2.as_ref().map(|x| x.1), "prune": prune_s, "all": total_s },
-        "pruned_back_to_base": kept_back,
         "phase1": { "loss": b1.f, "evals": b1.evals, "stop": b1.stop },
         "phase2": phase2.as_ref().map(|(b, _)| json!({ "loss": b.f, "evals": b.evals, "stop": b.stop })),
+        "pruned_back_to_base": kept_back,
         "base": { "loss": base_eval.total, "rows": row_json(p, &base_eval), "web": base_eval.web.as_ref().map(|w| format!("{w:?}")) },
-        "solved": { "loss": final_eval.total, "rows": row_json(p, &final_eval), "web": final_eval.web.as_ref().map(|w| format!("{w:?}")) },
+        "solved": { "loss": final_eval.total, "stay": final_eval.stay, "rows": row_json(p, &final_eval), "web": final_eval.web.as_ref().map(|w| format!("{w:?}")) },
         "genes": genes,
         "changes": ch.iter().map(|(k, a, b)| json!({ "path": k, "old": a, "new": b })).collect::<Vec<_>>(),
-        "leftovers_solo": solo,
+        "leftovers": solo,
     });
     std::fs::write(out.join("result.json"), serde_json::to_string_pretty(&doc).unwrap()).expect("result.json");
     let mut toml = String::from("# WEB-SOLVE proposed set: the registry leaves the solve changed, as set= lines a labd fork arm\n# can take. A budget, not behaviour: a sim fork A/B must confirm it. No config default changed.\n");
@@ -355,41 +383,52 @@ fn main() {
     toml.push_str("]\n");
     std::fs::write(out.join("proposed.toml"), toml).expect("proposed.toml");
 
-    // result.md: the short table.
+    // result.md: the short table, the leftovers, then every row.
     let mut md = String::new();
     md.push_str("# WEB-SOLVE result\n\n");
-    md.push_str(&format!("Params `{}`; seed {}; closed loop {}; {:.0} s.\n\n", s.params_path.display(), p.settings.seed, if with_web { "on" } else { "off" }, total_s));
-    md.push_str("## Settings changed\n\n| setting | old → new | yardsticks it now meets |\n| --- | --- | --- |\n");
-    let met_now: Vec<(String, String)> = final_eval
-        .rows
-        .iter()
-        .filter(|r| r.d <= tol && base_eval.rows.iter().any(|b| b.yardstick == r.yardstick && b.species == r.species && b.d > tol))
-        .map(|r| key(p, r))
-        .collect();
-    for (k, a, b) in &ch {
-        let sp = k.split('.').nth(2).unwrap_or("");
-        let who = Founder::ALL.iter().find(|f| f.name() == sp).map(|&f| display(f));
-        let meets: Vec<String> = met_now.iter().filter(|(_, s)| who.as_deref().is_none_or(|w| w == s)).map(|(y, s)| format!("{y} ({s})")).collect();
-        let shown = k.replace("chorister", "[Veilhound]");
-        let (a, b) = (a.parse::<f64>().map(fmt).unwrap_or(a.clone()), b.parse::<f64>().map(fmt).unwrap_or(b.clone()));
-        md.push_str(&format!("| `{shown}` | {a} → {b} | {} |\n", if meets.is_empty() { "–".into() } else { meets.join("; ") }));
+    md.push_str(&format!(
+        "Params `{}`; seed {}; closed loop {}; {:.0} s. A budget, not behaviour: a sim fork A/B must confirm it.\n\n",
+        s.params_path.display(), p.settings.seed, if with_web { "on" } else { "off" }, total_s
+    ));
+    md.push_str("## Settings changed\n\n| setting | old → new | yardsticks it meets (lost if it alone went back) |\n| --- | --- | --- |\n");
+    for (i, meets) in &buys {
+        let g = &solved_genome.genes[*i];
+        let sp = g.name.split('@').nth(1).and_then(|n| Founder::ALL.iter().find(|f| f.name() == n)).map_or("all".to_string(), |&f| display(f));
+        let leaves = gene_leaves(g, &ch);
+        let vals: Vec<String> = leaves
+            .iter()
+            .map(|(k, a, b)| {
+                let leaf = k.rsplit('.').next().unwrap_or(k);
+                let (a, b) = (a.parse::<f64>().map(fmt).unwrap_or(a.clone()), b.parse::<f64>().map(fmt).unwrap_or(b.clone()));
+                format!("{leaf} {a} → {b}")
+            })
+            .collect();
+        md.push_str(&format!(
+            "| {sp}: {} | ×{} ({}) | {} |\n",
+            g.what, fmt(g.value), vals.join("; "), if meets.is_empty() { "– (supports the rest)".into() } else { meets.join("; ") }
+        ));
+    }
+    md.push_str("\n## Leftovers: rows the joint answer does not meet\n\n");
+    for r in final_eval.rows.iter().filter(|r| r.d > tol) {
+        let (yn, sp) = key(p, r);
+        let y = &p.yardsticks[r.yardstick];
+        let v = solo.iter().find(|v| v["yardstick"] == yn && v["species"] == sp);
+        let verdict = match v {
+            None => "closed-loop row: read with the model's limits (below)".to_string(),
+            Some(v) if v["meetable"].as_bool() == Some(true) => format!(
+                "meetable when put first ({}), but then it breaks: {}",
+                fmt(v["first_value"].as_f64().unwrap_or(f64::NAN)),
+                v["breaks"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "nothing (only the stay-near-base term holds it back)".into())
+            ),
+            Some(v) => format!("no in-range numbers meet it (best {}): points at a rule", fmt(v["first_value"].as_f64().unwrap_or(f64::NAN))),
+        };
+        md.push_str(&format!("- **{yn} ({sp})**: {} against {}–{}. {verdict}.\n", fmt(r.value), fmt(y.lo), fmt(y.hi)));
     }
     md.push_str("\n## Every yardstick, before and after\n\n| yardstick | animal | range | before | after | met |\n| --- | --- | --- | --- | --- | --- |\n");
     for r in &final_eval.rows {
         let y = &p.yardsticks[r.yardstick];
         let before = base_eval.rows.iter().find(|b| b.yardstick == r.yardstick && b.species == r.species).map_or("–".into(), |b| fmt(b.value));
         md.push_str(&format!("| {} | {} | {}–{} | {} | {} | {} |\n", y.name, r.species.map_or("world".into(), display), fmt(y.lo), fmt(y.hi), before, fmt(r.value), if r.d <= tol { "yes" } else { "no" }));
-    }
-    md.push_str("\n## Leftovers (unmet in the joint answer)\n\n");
-    for v in &solo {
-        md.push_str(&format!(
-            "- {} ({}): joint {}, alone {} → {}\n",
-            v["yardstick"].as_str().unwrap_or(""),
-            v["species"].as_str().unwrap_or(""),
-            fmt(v["joint_value"].as_f64().unwrap_or(f64::NAN)),
-            fmt(v["alone_value"].as_f64().unwrap_or(f64::NAN)),
-            if v["meetable_alone"].as_bool() == Some(true) { format!("meetable alone, conflicts with: {}", v["breaks"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default()) } else { "no in-range numbers meet it: points at a rule".into() }
-        ));
     }
     std::fs::write(out.join("result.md"), md).expect("result.md");
     std::fs::write(out.join("DONE"), "done\n").expect("DONE");

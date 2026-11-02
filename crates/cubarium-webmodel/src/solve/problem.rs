@@ -17,11 +17,15 @@
 //!
 //! **Loss.** A yardstick row (one yardstick on one species) with value `x` and range
 //! `[lo, hi]` is `d = max(0, ln(lo/x), ln(x/hi))` outside its range (a ratio off, both
-//! sides alike; `lo = 0` bounds only above) and `weight · d²` in the loss. A value that is
+//! sides alike; `lo = 0` bounds only above) and `weight · (d + d²)` in the loss: the linear
+//! part is an exact penalty (a row that can be met is met, not left just outside to save a
+//! move), the square part pulls hardest on the rows furthest off. A value that is
 //! not a positive finite number is `d =` [`D_MAX`]. A row that does not apply (a lineage
 //! that does not nurse) is left out. The total is the sum: a penalty method, no hard
 //! constraint, so the search always has a gradient of improvement to follow and the
-//! leftovers show as rows with `d > 0` at the optimum.
+//! leftovers show as rows with `d > 0` at the optimum. A small stay-near-base term,
+//! `stay · Σ (ln multiplier)²`, keeps every rate no yardstick needs moved where it is
+//! ([`Problem::stay_at`]).
 
 use std::collections::BTreeMap;
 
@@ -37,6 +41,8 @@ use super::web::{self, WebOutcome, WebStart};
 pub const D_MAX: f64 = 5.0;
 /// The loss of a parameter set the sim's own validation refuses (a cross-field rule).
 pub const INVALID_LOSS: f64 = 1e6;
+/// How many times a focused row's loss counts ([`Problem::evaluate`]).
+pub const FOCUS_WEIGHT: f64 = 100.0;
 
 /// The metrics the closed loop answers, per lineage or for the world (`species = "world"`).
 pub const WEB_METRICS: [&str; 5] = ["pop_ratio", "pop_min_ratio", "adult_fullness", "leaf_share", "consumed_share"];
@@ -72,6 +78,8 @@ pub struct SolveSettings {
     pub tolerance: f64,
     /// Evaluations for each leftover's solo search.
     pub solo_evals: usize,
+    /// The weight of the stay-near-base term ([`Problem::stay_at`]).
+    pub stay: f64,
     /// Lineages a `species = "*"` leaves out.
     pub exclude: Vec<Founder>,
 }
@@ -146,6 +154,7 @@ impl Spec {
             growth_dt: num(s, "growth_dt", 5.0)?,
             tolerance: num(s, "tolerance", 0.05)?,
             solo_evals: num(s, "solo_evals", 800.0)? as usize,
+            stay: num(s, "stay", 0.0)?,
             exclude,
         };
         let w = doc.get("web").and_then(|v| v.as_table()).unwrap_or(&empty);
@@ -225,6 +234,8 @@ pub struct Evaluation {
     pub total: f64,
     pub web: Option<WebOutcome>,
     pub budgets: BTreeMap<String, SpeciesBudget>,
+    /// The stay-near-base term in `total` ([`Problem::stay_at`]; 0 from [`Problem::evaluate`]).
+    pub stay: f64,
 }
 
 /// **The problem**: the base set, the genome over it, the yardsticks resolved to lineages,
@@ -413,9 +424,9 @@ impl Problem {
     }
 
     /// **Score `p`**: every static row, and the closed-loop rows when `with_web` (and a save
-    /// is loaded). `only` keeps just the rows it names (yardstick index, lineage): a leftover's
-    /// solo search.
-    pub fn evaluate(&self, p: &Params, with_web: bool, only: Option<(usize, Option<Founder>)>) -> Result<Evaluation, String> {
+    /// is loaded). `focus` names one row (yardstick index, lineage) whose loss counts
+    /// [`FOCUS_WEIGHT`] times: a leftover's search with it put first.
+    pub fn evaluate(&self, p: &Params, with_web: bool, focus: Option<(usize, Option<Founder>)>) -> Result<Evaluation, String> {
         let budgets = self.budgets(p);
         let outcome = match (&self.web, with_web) {
             (Some(s), true) if self.yardsticks.iter().any(Yardstick::is_web) => Some(web::run(p, s, self.web_settings.days)),
@@ -423,18 +434,8 @@ impl Problem {
         };
         let mut e = Evaluation::default();
         for (i, y) in self.yardsticks.iter().enumerate() {
-            if let Some((oi, _)) = only {
-                if oi != i {
-                    continue;
-                }
-            }
             let targets: Vec<Option<Founder>> = if y.species.is_empty() { vec![None] } else { y.species.iter().map(|&f| Some(f)).collect() };
             for f in targets {
-                if let Some((_, of)) = only {
-                    if of != f {
-                        continue;
-                    }
-                }
                 let value = if y.is_web() {
                     let Some(o) = &outcome else { continue };
                     match (y.metric.as_str(), f) {
@@ -452,8 +453,8 @@ impl Problem {
                 };
                 let Some(value) = value else { continue };
                 let d = distance(value, y.lo, y.hi);
-                let loss = y.weight * d * d;
-                e.total += loss;
+                let loss = y.weight * (d + d * d);
+                e.total += if focus == Some((i, f)) { FOCUS_WEIGHT * loss } else { loss };
                 e.rows.push(Row { yardstick: i, species: f, value, d, loss });
             }
         }
@@ -462,9 +463,26 @@ impl Problem {
         Ok(e)
     }
 
+    /// The stay-near-base term at unit point `x`: `stay · Σ (ln multiplier)²` over the
+    /// multiplier genes. Without it nothing anchors a rate no yardstick reads directly (the
+    /// upkeep), and the search would move it as far as any one yardstick likes.
+    pub fn stay_at(&self, x: &[f64]) -> f64 {
+        use cubarium_voxel::genome::Mode;
+        let g = self.genome_at(x);
+        self.settings.stay * g.genes.iter().filter(|g| g.mode == Mode::Scale && !g.frozen).map(|g| g.value.ln().powi(2)).sum::<f64>()
+    }
+
+    /// The evaluation at unit point `x`, its total with the stay term.
+    pub fn eval_at(&self, x: &[f64], with_web: bool, focus: Option<(usize, Option<Founder>)>) -> Result<Evaluation, String> {
+        let mut e = self.params_at(x).and_then(|p| self.evaluate(&p, with_web, focus))?;
+        e.stay = self.stay_at(x);
+        e.total += e.stay;
+        Ok(e)
+    }
+
     /// The loss at unit point `x` ([`INVALID_LOSS`] for a set the sim refuses).
-    pub fn loss_at(&self, x: &[f64], with_web: bool, only: Option<(usize, Option<Founder>)>) -> f64 {
-        match self.params_at(x).and_then(|p| self.evaluate(&p, with_web, only)) {
+    pub fn loss_at(&self, x: &[f64], with_web: bool, focus: Option<(usize, Option<Founder>)>) -> f64 {
+        match self.eval_at(x, with_web, focus) {
             Ok(e) => e.total,
             Err(_) => INVALID_LOSS,
         }
