@@ -8209,6 +8209,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.light.loom_tau_s` | 1.0 | s | [0, inf) | 0.2–3 | - | placeholder | S3b: a moving body looms only while it would reach the eye within this (distance / closing speed; 0: any moving body) |
 | `fauna.maps.forage_block_m` | 1.0 | m | (0, inf) | 0.25–4 log | - | placeholder | FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps |
 | `fauna.maps.forage_safety_refresh_s` | 10.0 | s | [0, inf) | 1–120 log | - | placeholder | FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read) |
+| `fauna.maps.water_film_every_s` | 2.0 | s | [0, inf) | 0–2 | - | placeholder | FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second |
 | `fauna.maps.bloom_block_m` | 1.0 | m | (0, inf) | 0.25–4 log | - | placeholder | FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block |
 | `fauna.founding.arrival_body` | 1.0 | fraction of adult body | [0, 1] | 0.3–1 | - | decision | a seeded founder arrives at this fraction of its adult body |
 | `fauna.founding.arrival_reserve` | 1.0 | fraction of reserve cap | [0, 1] | 0–1 | - | decision | a seeded founder arrives with this fraction of its reserve cap |

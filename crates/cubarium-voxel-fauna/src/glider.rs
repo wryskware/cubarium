@@ -3024,7 +3024,7 @@ fn stands_in_columns<'a>(
 }
 
 /// The nodes ahead on a route a walk's waypoint looks along: a cost bound, not a knob.
-const ROUTE_LOOKAHEAD: usize = 12;
+pub(crate) const ROUTE_LOOKAHEAD: usize = 12;
 
 /// The headings a body off its route graph tries for a glide off its ledge
 /// ([`off_graph_exit`]): a resolution, not a knob.

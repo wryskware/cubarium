@@ -1248,13 +1248,14 @@ fn knob_rows() -> Vec<Row> {
     ]);
 
     // `fauna.maps.*`: the shared maps behind the searches (FAUNA-MAPS; `fauna.maps.forage` and
-    // `fauna.maps.plant_clock` are switches: no row). Cache shapes and clocks: no answer depends on them.
+    // `fauna.maps.plant_clock` and `fauna.maps.water_fields` are switches: no row).
     let mk = |path: &str, unit: &'static str, range: Range, what: &'static str| {
         r(&format!("fauna.maps.{path}"), unit, range, what)
     };
     rows.extend([
         mk("forage_block_m", "m", pos, "FAUNA-MAPS M1: the forage index's block side, rounded to whole columns (at least one); the glider searches read the blocks their reach overlaps").search(0.25, 4.0).log(),
         mk("forage_safety_refresh_s", "s", nonneg, "FAUNA-MAPS M1: the forage index is rebuilt at least this often whatever its keys say (the plants' crown generation, stand and face counts, the ledge read)").search(1.0, 120.0).log(),
+        mk("water_film_every_s", "s", nonneg, "FAUNA-MAPS M5: seconds between edible-film fact refreshes, independent of plant scheduling; water and moisture use the route-water period capped at one second").search(0.0, 2.0),
         mk("bloom_block_m", "m", pos, "FAUNA-MAPS M2: the flower fan's bloom blocks' side, rounded to whole columns (at least one); a ray's hit tests only the blooms whose head reaches its block").search(0.25, 4.0).log(),
     ]);
 

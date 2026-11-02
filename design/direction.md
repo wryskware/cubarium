@@ -141,6 +141,10 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
   second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
   could have a big payout, even in game".
+- **Ripple-snail water choice** (2026-11-02): "use (1) for the snails" on shared-maps
+  §7: choose standing water by walking distance, so a thirsty snail takes the pond it can
+  reach soonest rather than the straight-line nearer pond across a ridge. Implemented in
+  WATER-FIELDS (M5); the film facts refresh on their own timer, independent of plant slices.
 - **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
   "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
   tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young
