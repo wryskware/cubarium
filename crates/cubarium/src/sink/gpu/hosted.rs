@@ -784,11 +784,72 @@ pub struct HostedStats {
     pub feed_pass_n: u64,
     pub scrub_fixed_texels: u64,
     pub plant_cells: u64,
-    /// The device allocator's live bytes (VRAM), sampled about every 60 free frames
+    /// The device allocator's live bytes (VRAM), sampled every [`VRAM_EVERY`] free frames
     /// (`vram_frame`: the free frame it was last sampled at); 0 where the backend keeps no
-    /// report.
+    /// report. RF-VRAM: the largest sample (`vram_peak_bytes`).
     pub vram_bytes: u64,
     pub vram_frame: u64,
+    pub vram_peak_bytes: u64,
+}
+
+/// RF-VRAM: free frames between the VRAM samples ([`HostedStats::vram_bytes`]): about a
+/// second at the app's slowest pictures.
+pub const VRAM_EVERY: u64 = 8;
+
+/// RF-VRAM: `CUBARIUM_VRAM_LABELS=1` prints the allocator's largest labels to stderr whenever
+/// a sample has moved this far from the last one printed (development output only).
+const VRAM_LABELS_STEP: u64 = 64 << 20;
+
+/// The total last printed by [`vram_labels`].
+static VRAM_PRINTED: AtomicU64 = AtomicU64::new(0);
+
+/// RF-VRAM: whether a VRAM sample is due at free frame `frames`, last taken at `last` (none
+/// yet when `bytes` is 0).
+fn vram_due(bytes: u64, last: u64, frames: u64) -> bool {
+    bytes == 0 || frames >= last + VRAM_EVERY
+}
+
+/// RF-VRAM: the allocator's labels by bytes, largest first, to stderr, when
+/// `CUBARIUM_VRAM_LABELS` is set and the total moved [`VRAM_LABELS_STEP`] since the last print.
+fn vram_labels(report: &wgpu::AllocatorReport) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("CUBARIUM_VRAM_LABELS").is_some_and(|v| v != "0" && !v.is_empty())) {
+        return;
+    }
+    let total = report.total_allocated_bytes;
+    if total.abs_diff(VRAM_PRINTED.load(Ordering::Relaxed)) < VRAM_LABELS_STEP {
+        return;
+    }
+    VRAM_PRINTED.store(total, Ordering::Relaxed);
+    let mut by: std::collections::HashMap<&str, (u64, u64)> = std::collections::HashMap::new();
+    for a in &report.allocations {
+        let e = by.entry(a.name.as_str()).or_default();
+        e.0 += 1;
+        e.1 += a.size;
+    }
+    let mut rows: Vec<_> = by.into_iter().collect();
+    rows.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    let mib = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let mut line = format!("cubarium vram: {:.0} MiB live, {:.0} MiB reserved:", mib(total), mib(report.total_reserved_bytes));
+    for (name, (n, bytes)) in rows.iter().take(16) {
+        line.push_str(&format!(" {name} {:.0}{}", mib(*bytes), if *n > 1 { format!("x{n}") } else { String::new() }));
+        line.push(';');
+    }
+    eprintln!("{line}");
+}
+
+#[cfg(test)]
+mod vram_tests {
+    use super::{VRAM_EVERY, vram_due};
+
+    /// RF-VRAM: the first sample comes at once, then one every [`VRAM_EVERY`] free frames.
+    #[test]
+    fn a_vram_sample_is_due_at_first_then_every_few_free_frames() {
+        assert!(vram_due(0, 0, 0), "none taken yet");
+        assert!(vram_due(0, 40, 41), "none taken yet (a backend with no report)");
+        assert!(!vram_due(1 << 30, 40, 40 + VRAM_EVERY - 1), "too soon");
+        assert!(vram_due(1 << 30, 40, 40 + VRAM_EVERY), "due");
+    }
 }
 
 /// RF-SWITCH 4c: [`Hosted::read_volume`]'s answer: dimensions, the tick last adopted,
@@ -2179,9 +2240,14 @@ impl Shared {
                     s.scrub_fixed_texels = u64::from(t.scrub_fixed_texels);
                     s.plant_cells = u64::from(t.plant_cells);
                 }
-                if s.vram_bytes == 0 || s.free_frames >= s.vram_frame + 60 {
+                if vram_due(s.vram_bytes, s.vram_frame, s.free_frames) {
                     s.vram_frame = s.free_frames;
-                    s.vram_bytes = st.sink.gpu.device.generate_allocator_report().map_or(0, |r| r.total_allocated_bytes);
+                    let report = st.sink.gpu.device.generate_allocator_report();
+                    s.vram_bytes = report.as_ref().map_or(0, |r| r.total_allocated_bytes);
+                    s.vram_peak_bytes = s.vram_peak_bytes.max(s.vram_bytes);
+                    if let Some(r) = &report {
+                        vram_labels(r);
+                    }
                 }
             }
             // RB-UNTANGLE-4: a withheld frame's upload went up all the same.

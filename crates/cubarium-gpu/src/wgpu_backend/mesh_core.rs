@@ -675,6 +675,10 @@ pub struct MeshCore {
     volume: wgpu::Texture,
     cam_buffer: wgpu::Buffer,
     cam_group: wgpu::BindGroup,
+    /// RF-VRAM: the bricks `cam_group` binds, and the sky cut's cells' generation it holds
+    /// (made again when the first cut makes the cells, [`SkyCut::cells`]).
+    cam_bricks: (wgpu::TextureView, wgpu::TextureView),
+    sky_cut_gen: u64,
     /// SKY-CUT: the slicer's sky fan, kept current here when drawn on its own (the core
     /// keeps it current when this draws into the core's targets).
     sky_cut: SkyCut,
@@ -1715,6 +1719,16 @@ impl MeshCore {
         .with_wrap_z(p.wrap_z))
     }
 
+    /// The shade's camera group: the camera block, the bricks, the sky cut's cells.
+    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: &(wgpu::TextureView, wgpu::TextureView), cells: &wgpu::Buffer) -> wgpu::BindGroup {
+        group(gpu, "mesh shade camera", layout, &[
+            (0, cam.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(&bricks.0)),
+            (2, wgpu::BindingResource::TextureView(&bricks.1)),
+            (super::render_core::skycut::BINDING, cells.as_entire_binding()),
+        ])
+    }
+
     /// A mesh core of `solid`'s classes, its pool not laid out yet.
     fn from_solid(
         gpu: &Gpu,
@@ -1735,12 +1749,9 @@ impl MeshCore {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let cam_group = group(gpu, "mesh shade camera", &pipes.cam_layout, &[
-            (0, cam_buffer.as_entire_binding()),
-            (1, wgpu::BindingResource::TextureView(bricks.0)),
-            (2, wgpu::BindingResource::TextureView(bricks.1)),
-            (super::render_core::skycut::BINDING, sky_cut.binding()),
-        ]);
+        let bricks = (bricks.0.clone(), bricks.1.clone());
+        let (cells, sky_cut_gen) = sky_cut.cells();
+        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells);
 
         let resolve_layout = layout(gpu, "mesh resolve", &[entry(
             0,
@@ -1826,6 +1837,8 @@ impl MeshCore {
             }),
             cam_buffer,
             cam_group,
+            cam_bricks: bricks,
+            sky_cut_gen,
             sky_cut: sky_cut.clone(),
             resolve,
             resolve_layout,
@@ -3082,6 +3095,11 @@ impl MeshCore {
         // SKYCUT-BOUND: the cut whose sky fan is whole drawn (the asked one once it is).
         let asked = view.visible_top(self.world[1]) as u32;
         let top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
+        let (cells, generation) = self.sky_cut.cells();
+        if generation != self.sky_cut_gen {
+            self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells);
+            self.sky_cut_gen = generation;
+        }
         let shown;
         let view = if top == asked {
             view

@@ -16,6 +16,8 @@
 //   lap's first place into the list's head and its draw's arguments.
 
 const CULL_LAPS: u32 = 16u;
+// RF-VRAM: a lap head meaning "no list: every cell" (`life_cull::ALL_CELLS`).
+const ALL_CELLS: u32 = 0xFFFFFFFFu;
 
 struct CullParams {
     viewProj: mat4x4<f32>,
@@ -30,7 +32,8 @@ struct CullParams {
     grow: f32,
     // RF-SWITCH 4a: how many slots `hidden` lists.
     hiddenN: u32,
-    _pad0: u32,
+    // RF-VRAM: the list's room in cells, after its head.
+    listCap: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -157,21 +160,22 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
 @compute @workgroup_size(256)
 fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let b = wg.x;
+    // The scan put the grand total at `counts[nLaps * blocks]`: lap j's cells end where lap
+    // j + 1's begin. RF-VRAM: past the list's room, no list: every lap draws every cell.
+    let fits = counts[cp.nLaps * cp.blocks] <= cp.listCap;
     var c: vec4<u32>;
     let live = cellOf(b, li, &c);
     for (var j = 0u; j < cp.nLaps; j++) {
         let v = u32(live && seen(c, j));
         let at = inclusive(li, v) - v;
-        if (v != 0u) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = b * 256u + li; }
+        if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = b * 256u + li; }
     }
-    // The scan put the grand total at `counts[nLaps * blocks]`: lap j's cells end where lap
-    // j + 1's begin.
     if (b == 0u && li < cp.nLaps) {
         let first = counts[li * cp.blocks];
         let end = counts[(li + 1u) * cp.blocks];
-        list[li] = CULL_LAPS + first;
+        list[li] = select(ALL_CELLS, CULL_LAPS + first, fits);
         args[li * 4u] = 36u;
-        args[li * 4u + 1u] = end - first;
+        args[li * 4u + 1u] = select(offsets[cp.slots], end - first, fits);
         args[li * 4u + 2u] = 0u;
         args[li * 4u + 3u] = 0u;
     }

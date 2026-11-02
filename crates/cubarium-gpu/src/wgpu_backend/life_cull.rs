@@ -10,6 +10,15 @@
 //! outside one clip plane (its box, as [`super::super::render_core::plant_cull`] bounds it:
 //! the sway from this frame's own tip, a drape cord's reach, a voxel of margin), or when it
 //! is drawn at size 0 (not yet arriving, or gone).
+//!
+//! **RF-VRAM: the list's room.** The list has room for every cell once (the cells' capacity
+//! and a quarter), not once a lap: World 5's orbit sees 11 laps, and room for every cell on
+//! every one took 187 MiB, where a view lists under a million cells (4 MiB). A view whose
+//! laps together see more cells than the room has (`cull_write` reads the scan's total)
+//! writes no list: each lap's head is [`ALL_CELLS`] and its draw covers every cell, which
+//! `lifeCellOf` reads as no cull. The plant pass's clip and size test then drop what the
+//! cull would have, so the picture is the same; only a plant the fine pass draws instead
+//! (`hidden`) is drawn by both there, as with no cull at all.
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -18,12 +27,22 @@ use super::{Gpu, LifeDraw, ScanParams, Staging, bind, storage, uniform};
 
 /// The most laps one cull lists; a view with more draws every cell on each lap.
 pub const CULL_LAPS: usize = 16;
+/// RF-VRAM: a lap head meaning "no list: every cell" (`life_cull.wgsl`'s `ALL_CELLS`), written
+/// when the laps see more cells than the list has room for.
+pub const ALL_CELLS: u32 = u32::MAX;
 /// World voxels added to every side of a cell's box (`plant_cull::MARGIN`'s reason).
 pub const CULL_MARGIN: f32 = 1.0;
 /// Cells a block (the shader's workgroup).
 const BLOCK: u32 = 256;
 /// `life_scan.wgsl`'s block of values.
 const SCAN_BLOCK: u32 = 1024;
+
+/// RF-VRAM: the list's room, in cells, for an expansion with room for `cells` cells: every
+/// cell once and a quarter more (laps share it; past it the cull draws every cell).
+pub fn list_room(cells: u32) -> u64 {
+    let cells = u64::from(cells);
+    cells + cells / 4
+}
 
 /// `life_cull.wgsl`'s `CullParams`.
 #[repr(C)]
@@ -40,7 +59,9 @@ struct CullParams {
     clock: f32,
     grow: f32,
     hidden_n: u32,
-    _pad: [u32; 3],
+    /// RF-VRAM: the list's room in cells, after its head.
+    list_cap: u32,
+    _pad: [u32; 2],
 }
 
 /// What one [`LifeCull::record`] gives the plant pass: the list (its head, one first place a
@@ -151,9 +172,10 @@ impl LifeCull {
             self.counts = storage(gpu, "life cull counts", u64::from(self.counts_cap) * 4, wgpu::BufferUsages::empty());
             self.sums = storage(gpu, "life cull sums", u64::from(self.counts_cap.div_ceil(SCAN_BLOCK).max(1)) * 4, wgpu::BufferUsages::empty());
         }
-        let want = laps.len() as u64 * u64::from(cap);
+        // RF-VRAM: room for every cell once, whatever the laps (the module header).
+        let want = list_room(cap);
         if want > self.list_cap {
-            self.list_cap = want + want / 4;
+            self.list_cap = want;
             self.list = storage(gpu, "life cull list", (CULL_LAPS as u64 + self.list_cap) * 4, wgpu::BufferUsages::empty());
         }
         let mut lap_rows = [[0.0f32; 4]; CULL_LAPS];
@@ -172,7 +194,8 @@ impl LifeCull {
             clock: draw.clock,
             grow: draw.grow_s,
             hidden_n: hidden.len() as u32,
-            _pad: [0; 3],
+            list_cap: self.list_cap.min(u64::from(u32::MAX)) as u32,
+            _pad: [0; 2],
         };
         if hidden.len() as u64 > self.hidden_cap {
             self.hidden_cap = (hidden.len() as u64).next_power_of_two();

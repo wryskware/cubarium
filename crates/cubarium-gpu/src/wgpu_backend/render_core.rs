@@ -616,6 +616,10 @@ pub struct RenderCore {
     region_buffer: wgpu::Buffer,
     region_group: wgpu::BindGroup,
     cam_group: wgpu::BindGroup,
+    /// RF-VRAM: `cam_group`'s layout, to make it again when the sky cut's cells are made, and
+    /// the cells' generation it holds ([`skycut::SkyCut::cells`]).
+    cam_layout: wgpu::BindGroupLayout,
+    sky_cut_gen: u64,
     bricks: Bricks,
     life: life::Life,
     /// FINE-VOXEL trial: the fine models' pass, when a scene is set ([`RenderCore::set_fine`]).
@@ -1278,6 +1282,29 @@ pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> R
 }
 
 impl RenderCore {
+    /// The camera group (`rcore.wgsl`'s group 1): the camera block, the bricks, the sky cut's
+    /// cells.
+    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: (&wgpu::TextureView, &wgpu::TextureView), cells: &wgpu::Buffer) -> wgpu::BindGroup {
+        group(gpu, "core camera", layout, &[
+            (0, cam.as_entire_binding()),
+            (1, wgpu::BindingResource::TextureView(bricks.0)),
+            (2, wgpu::BindingResource::TextureView(bricks.1)),
+            (skycut::BINDING, cells.as_entire_binding()),
+        ])
+    }
+
+    /// RF-VRAM: the camera groups (the core's and the plant pass's) made again with the sky
+    /// cut's cells when they hold an older generation: the first cut makes the cells
+    /// ([`skycut::SkyCut::ensure`]), before the passes that read them.
+    fn follow_sky_cut(&mut self, gpu: &Gpu) {
+        let (cells, generation) = self.sky_cut.cells();
+        if generation != self.sky_cut_gen {
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells);
+            self.sky_cut_gen = generation;
+        }
+        self.life.follow_sky_cut(gpu, &cells, generation);
+    }
+
     /// The core for `renderer`'s world, which must have finished a frame (the world
     /// inputs' layout and its effect switches). Builds the bricks.
     pub fn new(gpu: &Gpu, renderer: &VoxelRenderer) -> Result<Self> {
@@ -1362,12 +1389,8 @@ impl RenderCore {
             }),
         )]);
         let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, p.wrap_z, (&l1.view, &l2.view))?;
-        let cam_group = group(gpu, "core camera", &cam_layout, &[
-            (0, cam_buffer.as_entire_binding()),
-            (1, wgpu::BindingResource::TextureView(&l1.view)),
-            (2, wgpu::BindingResource::TextureView(&l2.view)),
-            (skycut::BINDING, sky_cut.binding()),
-        ]);
+        let (cells, sky_cut_gen) = sky_cut.cells();
+        let cam_group = Self::cam_group_of(gpu, &cam_layout, &cam_buffer, (&l1.view, &l2.view), &cells);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
             size: 16,
@@ -1396,6 +1419,8 @@ impl RenderCore {
             region_buffer,
             region_group,
             cam_group,
+            cam_layout,
+            sky_cut_gen,
             bricks: Bricks {
                 l1,
                 l2,
@@ -2205,11 +2230,10 @@ impl RenderCore {
         self.life.cull_life = on;
     }
 
-    /// RF-PLANT-COST: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
-    /// sample, up to 4); `Some(1)` is the room before RF-PLANT-COST, for the bench's
-    /// before-and-after. The targets are made again.
-    #[cfg(test)]
-    pub(crate) fn set_plant_job_room(&mut self, room: Option<u64>) {
+    /// RF-ROOM-FIT: pin the split plant shade's room to `room` jobs a pixel (`None`: one a
+    /// sample, up to four). The free camera uses two on allocation failure: overflow texels
+    /// shade in the full-screen pass, keeping the same picture. A change drops the plant targets.
+    pub fn set_plant_job_room(&mut self, room: Option<u64>) {
         if self.life.job_room != room {
             self.life.job_room = room;
             self.life.release_targets();
@@ -2473,6 +2497,7 @@ impl RenderCore {
         // passes, and the cut its cells are whole for drawn: the asked one once they are.
         let asked = view.visible_top(self.world_size.1) as u32;
         let shown_top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
+        self.follow_sky_cut(gpu);
         let shown;
         let view = if shown_top == asked {
             view

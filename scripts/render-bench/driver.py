@@ -146,10 +146,12 @@ def main():
             if not (ROOT / 'game/bin/libcubarium_godot.so').exists():
                 raise RuntimeError('worktree extension missing')
             return
+        # RF-VRAM: RENDER_BENCH_ARGS, more arguments for the app (e.g. --print-world-fps).
+        extra = os.environ.get('RENDER_BENCH_ARGS', '').split()
         with (out / 'game.log').open('w') as log:
             subprocess.run(['timeout', '--kill-after=10', '600', 'scripts/run-study.py', '--slot', '0', '--',
                             'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', size,
-                            '--script', 'res://tests/render_meter.gd'], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+                            '--script', 'res://tests/render_meter.gd', *extra], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         summary(out)
         (out / 'DONE').write_text('PASS\n')
     except Exception as error:
