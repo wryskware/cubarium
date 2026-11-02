@@ -161,6 +161,8 @@ class Dashboard:
         except OSError:
             fields = {}
         minute, end, speed = (number(fields.get(key)) for key in ('minute', 'end', 'speed'))
+        if start is None:   # a fork: the stage starts `total` before the end its status names
+            start = end - total if end is not None and total is not None else minute or 0
         if total is None and end is not None:
             total = max(0, end - start)
         if minute is None and state not in ('done', 'pending', 'queued'):
@@ -232,10 +234,16 @@ class Dashboard:
         if job['kind'] == 'ab':
             job_spec = json.loads(job['spec'])
             stage = spec.get('meta', {}).get('stage')
-            early = job_spec.get('early_read', True) and bool(job_spec.get('expect_metric'))
+            # ab.py's horizons(): a fork from a library save always runs the early stage.
+            early = (job_spec.get('early_read', True) and bool(job_spec.get('expect_metric'))
+                     or job_spec.get('start_library') is not None)
             start = job_spec.get('early_minute', 20) if stage == 'continuation' else 0
             total = (job_spec.get('early_minute', 20) if stage == 'early' and early
                      else job_spec['hours'] * 60 - start)
+            # A fork's status counts minutes from its save's minute (243, 723, ...), not 0:
+            # its stage starts at its end minus the stage's length.
+            if job_spec.get('start_library') is not None:
+                start = None
             return self.sim(root, start, total, row['state'], now)
         est = number(spec.get('est_h'))
         learned = self.learned(row)

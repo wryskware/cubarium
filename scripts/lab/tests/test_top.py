@@ -79,6 +79,22 @@ class TopTests(unittest.TestCase):
         self.assertEqual(combined.done, 110)
         self.assertEqual(combined.eta, 370 * 60)
 
+    def test_library_fork_counts_from_its_save_minute(self):
+        # Forked from a save at minute 723: early runs 723→728, continuation 728→843.
+        job = self.job(spec=dict(hours=2, early_minute=5, early_read=False, expect_metric=['count'],
+                                 start_library={'saves': {}}, seed_list=['1a720'], arms={'a': {}, 'b': {}}))
+        early = self.task(job, 'early-a-s1a720', status='minute=726 end=728 speed=1x')
+        progress = self.dashboard.task(job, early, 100)
+        self.assertEqual((progress.done, progress.total), (3, 5))
+        rows = [self.task(job, f'early-{arm}-s1a720x', state='done') for arm in ('a', 'b')]
+        rows += [self.task(job, f'continuation-{arm}-s1a720', stage='continuation',
+                           status='minute=810 end=843 speed=1x') for arm in ('a', 'b')]
+        progress = self.dashboard.task(job, rows[2], 100)
+        self.assertEqual((progress.done, progress.total), (82, 115))
+        self.assertEqual(progress.eta, 33 * 60)
+        combined = self.dashboard.job(job, rows, 100)
+        self.assertEqual((combined.done, combined.total), (5 + 5 + 82 + 82, 240))
+
     def test_batch_saved_starts_and_pending_runs(self):
         job = self.job('batch', {'args': []})
         row = self.task(job, name='batch', status=None)
