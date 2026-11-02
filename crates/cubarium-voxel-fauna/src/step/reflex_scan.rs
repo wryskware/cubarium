@@ -195,9 +195,9 @@ mod tests {
         #[cfg(feature = "profile")]
         let mut profile = crate::act_profile::Window::default();
         let mut took = 0;
-        for (i, f, reach, ashore, food, banks) in &queries {
+        for (i, _f, reach, ashore, food, banks) in &queries {
             #[cfg(feature = "profile")]
-            let _scope = crate::act_profile::Context::enter(Some(*f));
+            let _scope = crate::act_profile::Context::enter(Some(*_f));
             let mut go = fauna.lane(|f| super::super::controllers::walk_to_face(f, *i, &view, &fv, food, *reach, 0.0));
             if go.is_none() && !ashore {
                 go = fauna.lane(|f| super::super::controllers::walk_to_face(f, *i, &view, &fv, banks, *reach, 0.0));
