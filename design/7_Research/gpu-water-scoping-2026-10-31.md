@@ -458,14 +458,32 @@ sim calls it).
 - That list is copied back and scattered into a CPU mirror.
 - The agreement check verifies the mirror equals the GPU state at every checkpoint.
 
-**Measured: pending** labd job `1102-022320-gpu-water-spike-7b65`.
-- Read `runs/gpu-water-spike-2026-11-02/run/report.txt` (tables in `selftest.txt`, `agree.txt`,
-  `agree-list.txt`, `time.txt` beside it).
-- To fill in here: GPU ms a tick (dense and list), by kernel; readback ms and bytes; the CPU's
-  fall + pipes at 10 threads for scale; and the agreement (standing volume, wet, pooled and
-  falling cells, lake level, per-column head error max and RMS, ledger residual).
-- Read them against §6's estimate for D (2–5 ms GPU a tick for the whole substep loop, on the
-  5090).
+**Measured** (labd job `1102-022320-gpu-water-spike-7b65`, RTX 5090, World 5 dry from the
+SIM-10X save, 4 substeps a tick; `runs/gpu-water-spike-2026-11-02/run/report.txt`, `time.txt`,
+`agree.txt`):
+
+| config | GPU ms a tick | wall ms a tick (incl. readback wait) | dispatches (live) |
+|---|---:|---:|---:|
+| dense | 0.32 | 0.78 | 266 (26) |
+| list (wet-column lists) | 0.76 | 1.67 | 394 (94) |
+| dense, indirect validation on | 1.48 | 2.45 | 266 |
+| dense, only 4 recorded steps (`rec4`) | 0.23 | 0.42 | 74 |
+| CPU fall + pipes, 10 threads | – | 5.67 | – |
+
+- **Fall + pipes on the GPU cost 0.32 ms of GPU time a tick, against 5.7 ms on 10 CPU threads.**
+  Dense beats the wet-column list on World 5. Most of the wall time is waiting for the readback
+  (0.76 ms), not GPU work; scatter 0.013 ms, copy 0.025 ms, 512 KB and ~45k deltas a tick.
+- By kernel (dense, profiled): faces 0.11, limit 0.11, apply 0.10, scan 0.06 (+0.03 first), fall
+  0.05, plan 0.015, compact 0.011 ms. Empty indirect dispatches cost ~0.09 ms (dense vs rec4).
+  Keep wgpu's indirect validation off (it costs ~1.2 ms a tick).
+- **Agreement over 1,200 ticks:** the GPU ledger residual is exactly 0 units and the mirror
+  matched at every checkpoint. Standing volume and pooled cells equal the CPU to the printed
+  digits; lake level within 1e-5; wet cells within ±11 of ~416.6k; falling cells within ±15 of
+  ~1.1k. Per-column head error max 0.0074 cell, RMS 0.0003; no column off by 0.01 cell or more.
+  Fixed-point quantisation at the start: −9.8e-7 cells. Same picture in list mode.
+- **Against §6:** D's 2–5 ms GPU estimate for the whole substep loop looks safe, likely low:
+  fall + pipes, the bulk of the substep's work, take 0.3 ms. The sync, not the GPU, sets the cost;
+  D should overlap the readback with the CPU's bio leg rather than wait on it.
 
 **What's left for the full D.**
 - Infiltration needs the top soil bucket's room uploaded once a tick.
