@@ -69,7 +69,9 @@ fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec
             world.apply(WorldCommand::SetMaterial { x: i64::from(WALL_X), y, z, material: Material::Rock });
         }
     }
-    let mut fc = FloraConfig { step_every: STEP_EVERY, ..FloraConfig::default() };
+    // The whole step's clock: these read the beacons' live path between plant steps, and
+    // spread (PLANT-SPREAD) every tick is some slice's step.
+    let mut fc = FloraConfig { step_every: STEP_EVERY, plant_slices: 1, ..FloraConfig::default() };
     for sp in [Species::Bloomcrown, Species::Lanternberry] {
         fc.species_mut(sp).nectar_per_s = 1e-3;
         fc.species_mut(sp).nectar_cap = 2e-3;
