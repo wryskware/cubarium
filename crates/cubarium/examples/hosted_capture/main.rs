@@ -32,7 +32,8 @@
 //! - **Events.** `--events`: each an `--event-seconds` real-time clip from `--event-camera` with
 //!   the world running: `shower` (a shower starts, speed 1), `plant` (speed 4, so a plant step
 //!   lands; grow-in), `dig` (speed 1; a pit 8 x 6 x 8 under the camera's focus a second in):
-//!   `OUT/<event>/%06d.png`. The world pauses again after each.
+//!   `OUT/<event>/%06d.png`; `run` (speed 1, nothing else: the live app's running world).
+//!   The world pauses again after each.
 //! - `OUT/capture.json`: the tick, size, shots, frame counts and the renderer's stats.
 //! - `--scenes` prints the framing JSON (and the day clock) for a save, no GPU.
 //!   Its `look` holds shots aimed at the GPU feed's plant look changes ([`look_scenes`]:
@@ -497,7 +498,7 @@ fn main() -> Result<()> {
         chosen.insert(name.clone(), *all.get(name).with_context(|| format!("unknown camera {name:?}"))?);
     }
     for e in &args.events {
-        ensure!(["shower", "plant", "dig"].contains(&e.as_str()), "unknown event {e:?}");
+        ensure!(["shower", "plant", "dig", "run"].contains(&e.as_str()), "unknown event {e:?}");
     }
     let mut tick = args.tick;
     if args.light != "save" {
