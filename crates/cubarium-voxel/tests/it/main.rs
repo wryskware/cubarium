@@ -20,6 +20,7 @@ mod registry_world;
 mod rb_journal_indep;
 mod rb_journal_state;
 mod sky_reach_frames;
+mod slow_water_clock;
 mod statecodec_indep;
 mod sim_tall_2_indep;
 mod support_lookup;

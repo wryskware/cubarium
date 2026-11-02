@@ -172,6 +172,9 @@ pub(crate) fn rows() -> Vec<Row> {
             .log()
             .grade("C")
             .prov("tuned:T6 'a weir, not a straw'"),
+        p("slow_water_every", "water steps", Range::at_least(1.0), "the slow water clock: drainage and the water table run on one water step in this many, each covering that many steps' time (1: every step)")
+            .grade("N")
+            .prov("numerics"),
         // The porous materials: the soil's and the rock's pore space and drainage.
         // The day clock.
         p("day.length_min", "min of sim time", positive, "one day and night (cycle); the 'day' the climate counts in")

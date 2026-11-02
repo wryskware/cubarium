@@ -544,15 +544,17 @@ impl Sim {
         // A training world may coarsen the lateral and groundwater phases
         // ([`cubarium_voxel::World::set_water_every`]): they then run on one tick in
         // `every`, and the vertical ones every tick as always. The run condition is the
-        // world's own, so a live world pays one test per coarse phase.
+        // world's own, so a live world pays one test per coarse phase. Drainage and the water
+        // table run on the slow water clock on top of that
+        // (`Config::slow_water_every`, [`cubarium_voxel::water::slow_phases`]).
         tick.add_systems(sys_begin.in_set(TickPhase::Begin));
         tick.add_systems(
             (
                 sys_rain,
                 sys_evaporate,
                 sys_substeps,
-                sys_drain.run_if(water_due),
-                sys_water_table.run_if(water_due),
+                sys_drain.run_if(slow_water_due),
+                sys_water_table.run_if(slow_water_due),
                 sys_spring.run_if(water_due),
                 sys_outlet.run_if(water_due),
             )
@@ -1182,6 +1184,11 @@ fn water_due(w: Res<VoxelWorld>) -> bool {
     w.0.water_due()
 }
 
+/// The slow water clock's ticks ([`cubarium_voxel::World::slow_water_due`]).
+fn slow_water_due(w: Res<VoxelWorld>) -> bool {
+    w.0.slow_water_due()
+}
+
 fn sys_begin(mut w: ResMut<VoxelWorld>) {
     water::begin(&mut w.0);
 }
@@ -1245,11 +1252,13 @@ fn sys_exchange(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<
 }
 
 fn sys_drain(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
-    water::drain(&mut w.0, water_threads(&config, pool.as_deref()));
+    let n = w.0.slow_water_steps();
+    water::drain_over(&mut w.0, water_threads(&config, pool.as_deref()), n);
 }
 
 fn sys_water_table(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
-    water::water_table(&mut w.0, water_threads(&config, pool.as_deref()));
+    let n = w.0.slow_water_steps();
+    water::water_table_over(&mut w.0, water_threads(&config, pool.as_deref()), n);
 }
 
 fn sys_spring(mut w: ResMut<VoxelWorld>) {
@@ -1456,10 +1465,9 @@ fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize) {
         }
     }
     if due {
-        water::drain(w, threads);
-        water::water_table(w, threads);
-        water::spring(w);
-        water::outlet(w);
+        // Drainage and the water table on the slow water clock; the spring and outlet
+        // every water step (`water::slow_phases`, `Config::slow_water_every`).
+        water::slow_phases(w, threads);
     }
 }
 

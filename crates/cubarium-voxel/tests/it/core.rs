@@ -1963,6 +1963,16 @@ fn a_table_at_zero_changes_nothing() {
     // than 1600 ticks' 0.2 m3 of rain, so it takes 0.3 m3 to put every one past it.
     const TICKS: u32 = 2400;
     run(&mut w, TICKS);
+    // Drainage runs on the slow water clock (`Config::slow_water_every`), and between its
+    // ticks the rain sits in the supports above field capacity until the next one drains it:
+    // read the settled state straight after a slow tick.
+    let mut ticks = TICKS;
+    while !w.slow_water_due() {
+        run(&mut w, 1);
+        ticks += 1;
+    }
+    run(&mut w, 1);
+    ticks += 1;
     let v = w.view();
     for x in 0..8i64 {
         let top = if x < 2 { 1 } else { x as u32 };
@@ -1986,7 +1996,7 @@ fn a_table_at_zero_changes_nothing() {
     }
     // The aquifer took the rest, and its head stayed under the soil it would saturate.
     let soil = Material::Soil;
-    let rained = w.config().rain_m_per_s * DT * f64::from(TICKS);
+    let rained = w.config().rain_m_per_s * DT * f64::from(ticks);
     let rest = 8.0
         * (rained
             - cubarium_voxel::Materials::DEFAULT.field_capacity(soil)

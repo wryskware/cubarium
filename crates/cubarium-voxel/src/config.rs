@@ -211,6 +211,16 @@ pub struct Config {
     /// a trickle, not a siphon. A share of the cell, so it means the same on any voxel
     /// size. [`Config::outlet_m3_per_s`] stays the ceiling.
     pub outlet_weir_per_tick: f64,
+    /// **The slow water clock** (WATER-CPU, 2026-11-02): drainage and the water table
+    /// run on one water step in this many, each covering that many steps' time at the
+    /// same per-second rates, as the plant step runs
+    /// on its own clock. Every transfer is between stores and booked as before, so the
+    /// clock conserves exactly. Pore space can fill between drain runs, so incoming water
+    /// can pond before the next drain frees room. 20 at 20 ticks a second is once a second; 1 runs them every
+    /// water step, as before. Numerics, not ecology: soil drains over minutes and the table
+    /// over hours. The outlet and lake floor drain run every water step so inflow between
+    /// slow ticks can still pass through the sill.
+    pub slow_water_every: u32,
     /// The original ridge generator's shape numbers: `[world.ridge]`.
     pub ridge: crate::recipe::RidgeShape,
     /// Where the spring is placed, as a share of the ring along from the lowest ground
@@ -520,6 +530,7 @@ impl Default for Config {
             pipes: Pipes::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
+            slow_water_every: 20,
             ridge: crate::recipe::RidgeShape::default(),
             spring_offset_fraction: 0.125,
             spring_depth_fraction: 0.5,

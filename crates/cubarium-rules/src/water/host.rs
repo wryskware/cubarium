@@ -375,8 +375,13 @@ fn serial_exchange<L: Layout>(
     for col in 0..plane {
         let mut changed = 0u32;
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
-        if let Some((_, _, took)) = out.as_mut() {
-            took[col] = u8::from(layout.column(touched, col).iter().any(|&m| m != 0));
+        // Added to, never overwritten: under the virtual pipes this pass runs after them
+        // ([`super::sleep::Sleep::pass_more`]), and a column the pipes fed across a stirring
+        // face was moved even when this exchange proposed nothing into it.
+        if let Some((_, _, took)) = out.as_mut()
+            && layout.column(touched, col).iter().any(|&m| m != 0)
+        {
+            took[col] = 1;
         }
         for k in 0..words {
             let at = col * words + k;
@@ -1628,9 +1633,12 @@ mod par {
                 .enumerate()
                 .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
+                    // Added to, never overwritten (as Serial): the pipes' marks stand.
                     if let Some(tk) = took {
                         for (j, t) in tch.chunks(words).enumerate() {
-                            tk[c * grain + j].store(u8::from(t.iter().any(|&m| m != 0)), Ordering::Relaxed);
+                            if t.iter().any(|&m| m != 0) {
+                                tk[c * grain + j].store(1, Ordering::Relaxed);
+                            }
                         }
                     }
                     let mut changed = 0u32;
