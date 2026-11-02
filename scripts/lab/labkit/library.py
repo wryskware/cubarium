@@ -297,13 +297,18 @@ def world_check(fresh, library_fresh):
 
     fresh: {arm: flattened fresh values}, baseline first. library_fresh: the library's own
     fresh dump, flattened. A key the library's dump lacks is newer than the library, and a
-    load fills it from the arm binary's default, as a fresh run would.
+    load fills it from the arm binary's default, as a fresh run would. Likewise a key only one
+    arm's dump has is a knob newer than the other arm's binary: the save lacks it, so that arm's
+    load takes its own default, and the pair compares exactly that (a new world knob's A/B).
     Returns the load arguments both arms add; raises LibraryError for a world they cannot match."""
     names = list(fresh)
     world = {n: {k: v for k, v in values.items() if k.startswith("world.")} for n, values in fresh.items()}
     base = world[names[0]]
     for name in names[1:]:
-        changed = sorted(k for k in base.keys() | world[name].keys() if not same(base.get(k), world[name].get(k)))
+        changed = sorted(k for k in base.keys() & world[name].keys() if not same(base[k], world[name][k]))
+        # A one-arm key the library's save already holds would load as the saved value, not the arm's.
+        changed += sorted(k for k in world[name].keys() ^ base.keys()
+                          if k in library_fresh and not same(library_fresh[k], {**base, **world[name]}[k]))
         if changed:
             raise LibraryError(f"arms {names[0]}/{name} differ in world config ({', '.join(changed[:8])}"
                                f"{' ...' if len(changed) > 8 else ''}): a save fixes the world (set=world.* is "

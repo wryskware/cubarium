@@ -148,6 +148,13 @@ class PublishTests(unittest.TestCase):
             library.world_check(fresh, dict(grown, **{"world.width": 9}))
         with self.assertRaisesRegex(library.LibraryError, "found fresh"):
             library.world_check(dict(fresh, tip={**fresh["main"], "world.width": 9}), grown)
+        # A world knob newer than main: only the tip's dump has it, the save lacks it, the tip's
+        # load takes its own default. That pair is the knob's A/B, so it is accepted.
+        newer = dict(fresh, tip={**fresh["main"], "world.slow_water_every": 20})
+        self.assertEqual(library.world_check(newer, grown), ["water_deadband=0.0001", "water_sleep=on"])
+        # ...but not when the library's save already carries that key at another value.
+        with self.assertRaisesRegex(library.LibraryError, "found fresh"):
+            library.world_check(newer, dict(grown, **{"world.slow_water_every": 1}))
 
     def test_sets_for_writes_values_parse_set_reads_back(self):
         fresh = {"fauna.a": 0.1, "fauna.b": True, "fauna.c": "adult", "flora.d": [1.0, 2.5], "world.e": 1}
