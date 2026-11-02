@@ -143,7 +143,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   could have a big payout, even in game".
 - **Full GPU water, 2026-11-02:** shown CPU fixes at 38 ms dry / 76 ms downpour (tick 57 / 96 ms vs the 50 ms real
   time needs) and the spike's 0.3 ms vs 5.7 ms, he chose to build the full substep loop on the GPU now, AMD compile
-  check first, CPU water kept as the fallback: "yes do it."
+  check first, CPU water kept as the fallback: "yes do it." The AMD check is a data point, not a gate: "if it doesnt work i dont
+  necessarily want to stop the effort ... we might need to go back later to support older hardware."
 - **Sim speed, 2026-11-02.** Plants: spread the 2 s plant step over its 40 ticks ("yeah do 1"), with
   dependent updates incremental: "do the other dependent updates incrementally with the plant updates
   rather than having sections of the world that are out of sync with eachother"; slices are "random tiles
