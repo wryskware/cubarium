@@ -364,7 +364,7 @@ impl std::fmt::Debug for PlantStep {
 fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active) -> PlantStep {
     let dt = span_dt(span);
     // PLANT-SPREAD C: a spread step tracks its edits of the stand list from here.
-    flora.spread_edits = (!act.is_all()).then(|| crate::spread::StandEdits::new(&act, &flora.stands));
+    flora.spread_edits = (!act.is_all()).then(|| crate::spread::StandEdits::new_par(&act, &flora.stands, threads));
     // The stocks decomposition is allowed to draw on: what each site held when the tick
     // started, taken before anything at all moves. Litter, dead wood and carrion deposited
     // by this tick's drownings, senescence and deaths are eligible from the next tick, per
@@ -372,7 +372,13 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = act.ground(&flora.ground);
+    let mine_ground = act.ground_par(&flora.ground, threads);
+    // The slice's sites holding film now (PLANT-SPREAD D): its film receivers are among them.
+    let film_maybe: Vec<Site> = if act.is_all() {
+        Vec::new()
+    } else {
+        mine_ground.iter().map(|&gi| &flora.ground[gi as usize]).filter(|g| g.film > 0.0).map(|g| g.site).collect()
+    };
     let pre: Vec<Pre> = mine_ground
         .iter()
         .map(|&gi| &flora.ground[gi as usize])
@@ -404,10 +410,12 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // On a film tick the light phase also reads the sky and canopy over every site
     // holding glassfilm (`film.rs`).
     let film_steps = crate::film::film_steps(flora.tick, span);
-    let film_sites = if film_steps > 0 {
+    let film_sites = if film_steps == 0 {
+        Vec::new()
+    } else if act.is_all() {
         crate::film::receivers(flora, &act)
     } else {
-        Vec::new()
+        crate::film::receivers_among(flora, &film_maybe)
     };
     // The vines' wants, here and not in the reads: reading their root boxes also writes
     // each vine's moisture, which the animals may read beside the reads.
@@ -553,13 +561,16 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // through propagation's reads. `off` retains searches, scans and full settling.
     let cols = cubarium_voxel::voxel_phase!(SeedBank, {
         let c = world.config();
-        let mut cols = crate::columns::StandColumns::for_step(flora.config.column_index, &flora.stands, c.width, c.depth);
+        let scratch = flora.column_scratch.take();
+        let mut cols = crate::columns::StandColumns::for_step_reusing(flora.config.column_index, &flora.stands, c.width, c.depth, scratch);
         crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut());
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
         crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref())
     });
+    // Its lists kept for the next step's (PLANT-SPREAD D).
+    flora.column_scratch = cols;
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
     cubarium_voxel::voxel_phase!(Propagate, { crate::groundcover_spread::step(flora, world, span, dt) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
@@ -1184,29 +1195,39 @@ fn light_per_stand(
             })
             .collect()
     }));
-    // Every stand's foliage layers, flat: stand `j`'s are `layers[span[j].0..span[j].1]`.
-    // Built per chunk of stands and joined in stand order: each stand's layers are its
-    // own arithmetic, so the split changes nothing.
+    // PLANT-SPREAD D: the stands the step reads, ascending (every stand on the whole step;
+    // a spread step's shaders, its receivers among them), and every per-stand table below
+    // by place in that list (`local`), so a slice's light costs its own neighbourhood.
+    let cand: Vec<u32> = match &shaders {
+        None => (0..stands.len() as u32).collect(),
+        Some(near) => near.iter().enumerate().filter(|p| *p.1).map(|p| p.0 as u32).collect(),
+    };
+    // A receiver's place among the candidates (one is always its own shader's: its box
+    // covers its own column), `None` for none: no layers, as before.
+    let local_of = |j: usize| -> Option<usize> {
+        if shaders.is_none() { Some(j) } else { cand.binary_search(&(j as u32)).ok() }
+    };
+    // Every candidate's foliage layers, flat: candidate `l`'s are `layers[span[l].0..span[l].1]`.
+    // Built per chunk and joined in order: each stand's layers are its own arithmetic, so the
+    // split changes nothing.
     let parts = for_chunks(
-        stands.len(),
+        cand.len(),
         threads,
         &mut Vec::new(),
         || (),
         |r, _| {
             let mut layers: Vec<Shade> = Vec::with_capacity(r.len() * 2);
             let mut span: Vec<(u32, u32)> = Vec::with_capacity(r.len());
-            for j in r {
+            for l in r {
                 let from = layers.len() as u32;
-                if shaders.as_ref().is_none_or(|near| near[j]) {
-                    shade_layers_into(config, &stands[j], voxel_m, &mut layers);
-                }
+                shade_layers_into(config, &stands[cand[l] as usize], voxel_m, &mut layers);
                 span.push((from, layers.len() as u32));
             }
             (layers, span)
         },
     );
     let mut layers: Vec<Shade> = Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum());
-    let mut span: Vec<(u32, u32)> = Vec::with_capacity(stands.len());
+    let mut span: Vec<(u32, u32)> = Vec::with_capacity(cand.len());
     for (l, sp) in parts {
         let base = layers.len() as u32;
         span.extend(sp.into_iter().map(|(a, b)| (a + base, b + base)));
@@ -1236,21 +1257,18 @@ fn light_per_stand(
     // the result is the full sweep's to the bit (`the_bucketed_light_is_the_full_sweep`).
     let index = ShadeIndex::build(
         stands,
+        &cand,
         &envelope,
         view.config.wrap(),
         threads,
     );
 
     // The sky first, in one pass: it is the one read that fills a cache.
+    // The open sky by place in `mine` on a spread step (by stand on the whole one).
     let open: Vec<f64> = if act.is_all() {
         sky_all(sky, &view, stands, threads)
     } else {
-        let mut open = vec![0.0; stands.len()];
-        let mine_open = sky_sites(sky, &view, mine.len(), |m| stands[mine[m] as usize].site, threads);
-        for (&si, v) in mine.iter().zip(mine_open) {
-            open[si as usize] = v;
-        }
-        open
+        sky_sites(sky, &view, mine.len(), |m| stands[mine[m] as usize].site, threads)
     };
     let stands = &stands[..];
     // **The ground-cover field as shade on the stands of its faces** (GROUNDCOVER-2, plan
@@ -1312,7 +1330,7 @@ fn light_per_stand(
                 if sx * sx + sz * sz > c.radius * c.radius {
                     continue;
                 }
-                let (from, to) = span[c.j as usize];
+                let (from, to) = span[c.l as usize];
                 for above in &layers[from as usize..to as usize] {
                     let f = shade_share(above.band(), layer.band());
                     if !(f > 0.0) {
@@ -1341,9 +1359,9 @@ fn light_per_stand(
         }
         if weighed > 0.0 { l / weighed } else { open }
     };
-    let receive = |i: usize| -> f64 {
+    // Receiver `i` (a stand index) with its open sky.
+    let receive = |i: usize, open: f64| -> f64 {
         let stand = &stands[i];
-        let open = open[i];
         // A saprotroph earns nothing from light, so what it reads is its **exposure**
         // (GLOWCAP-2, [`SpeciesConfig::sun_mycelium_loss_per_s`]): the share of the open sun
         // that reaches its cap, raw, with its own face's plant over it as well — a cap
@@ -1353,7 +1371,8 @@ fn light_per_stand(
         // are where this stand's tissue is; a stand with no foliage left is assessed at its
         // layers' capacities instead (its income is zero either way, `A ∝ P`).
         let saprotroph = config.species(stand.species).trophic == Trophic::Saprotroph;
-        let mine = &layers[span[i].0 as usize..span[i].1 as usize];
+        let own = local_of(i).map_or((0, 0), |l| span[l]);
+        let mine = &layers[own.0 as usize..own.1 as usize];
         let l = shaded(stand, mine, open, i, saprotroph);
         if saprotroph {
             l
@@ -1367,7 +1386,7 @@ fn light_per_stand(
             threads,
             &mut Vec::new(),
             || (),
-            |r, _| r.map(receive).collect::<Vec<f64>>(),
+            |r, _| r.map(|i| receive(i, open[i])).collect::<Vec<f64>>(),
         )
         .concat()
     } else {
@@ -1376,7 +1395,7 @@ fn light_per_stand(
             threads,
             &mut Vec::new(),
             || (),
-            |r, _| r.map(|m| receive(mine[m] as usize)).collect::<Vec<f64>>(),
+            |r, _| r.map(|m| receive(mine[m] as usize, open[m])).collect::<Vec<f64>>(),
         )
         .concat();
         let mut lit = vec![0.0; stands.len()];
@@ -1431,7 +1450,7 @@ fn light_per_stand(
                 if sx * sx + sz * sz > c.radius * c.radius {
                     continue;
                 }
-                let (from, to) = span[c.j as usize];
+                let (from, to) = span[c.l as usize];
                 for above in &layers[from as usize..to as usize] {
                     // The film is a sheet on the face: a band of no thickness at `y`.
                     let f = shade_share(above.band(), [top, top]);
@@ -1460,6 +1479,8 @@ const SHADE_BUCKET: u32 = 2;
 #[derive(Clone, Copy)]
 struct Candidate {
     j: u32,
+    /// Its place in the step's candidate list (PLANT-SPREAD D; `j` on the whole step).
+    l: u32,
     top: f64,
     x: f64,
     z: f64,
@@ -1489,6 +1510,7 @@ struct ShadeSegment {
 impl ShadeIndex {
     fn build(
         stands: &[Stand],
+        cand: &[u32],
         envelope: &[(f64, f64)],
         wrap: cubarium_voxel::Wrap,
         threads: usize,
@@ -1499,7 +1521,7 @@ impl ShadeIndex {
         let nbz = (depth as usize).div_ceil(b).max(1);
         // One segment on one thread; with more, twice as many as threads, so an uneven
         // row does not hold the rest up. Small plains are not worth splitting.
-        let segments = if chunk_count(stands.len(), threads) > 1 {
+        let segments = if chunk_count(cand.len(), threads) > 1 {
             (2 * threads).min(nbz)
         } else {
             1
@@ -1509,7 +1531,7 @@ impl ShadeIndex {
         let segments = par_map(segments, threads, |seg| {
             let lo = seg * rows;
             let hi = ((seg + 1) * rows).min(nbz);
-            ShadeSegment::build(stands, envelope, wrap, nbx, lo..hi)
+            ShadeSegment::build(stands, cand, envelope, wrap, nbx, lo..hi)
         });
         ShadeIndex {
             nbx,
@@ -1532,6 +1554,7 @@ impl ShadeSegment {
     /// The buckets of rows `bz`, from every stand in ascending order.
     fn build(
         stands: &[Stand],
+        cand: &[u32],
         envelope: &[(f64, f64)],
         wrap: cubarium_voxel::Wrap,
         nbx: usize,
@@ -1547,7 +1570,8 @@ impl ShadeSegment {
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         let mut seen = vec![u32::MAX; nbx];
         let mut xs: Vec<usize> = Vec::with_capacity(nbx);
-        for (j, stand) in stands.iter().enumerate() {
+        for (j, &si) in cand.iter().enumerate() {
+            let stand = &stands[si as usize];
             let (top, radius) = envelope[j];
             // A stand with no foliage layer shades nothing: the sweep skips it on `top`.
             if top == f64::NEG_INFINITY {
@@ -1594,17 +1618,20 @@ impl ShadeSegment {
         let mut fill = start.clone();
         let blank = Candidate {
             j: 0,
+            l: 0,
             top: 0.0,
             x: 0.0,
             z: 0.0,
             radius: 0.0,
         };
         let mut filed = vec![blank; pairs.len()];
-        for &(k, j) in &pairs {
-            let (top, radius) = envelope[j as usize];
+        for &(k, l) in &pairs {
+            let (top, radius) = envelope[l as usize];
+            let j = cand[l as usize];
             let site = stands[j as usize].site;
             filed[fill[k as usize] as usize] = Candidate {
                 j,
+                l,
                 top,
                 x: site.x as f64,
                 z: site.z as f64,
@@ -1621,7 +1648,7 @@ impl ShadeSegment {
 
 /// `f(0..k)` over up to `threads` workers of the compute pool (the `parallel` feature), in
 /// index order.
-fn par_map<T: Send + 'static>(k: usize, threads: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn par_map<T: Send + 'static>(k: usize, threads: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     #[cfg(feature = "parallel")]
     if threads > 1 && k > 1 {
         let pool = bevy_tasks::ComputeTaskPool::get_or_init(|| {
@@ -3756,9 +3783,7 @@ fn ensure_slots(ground: &mut Vec<Ground>, stands: &[Stand], mine: &[u32]) {
     let mut missing: Vec<Site> = Vec::new();
     let mut k = 0;
     for s in mine.iter().map(|&si| &stands[si as usize]) {
-        while k < ground.len() && ground[k].site < s.site {
-            k += 1;
-        }
+        k = gallop(ground, k, s.site);
         if (k >= ground.len() || ground[k].site != s.site) && missing.last() != Some(&s.site) {
             missing.push(s.site);
         }
@@ -3778,15 +3803,31 @@ fn ensure_slots(ground: &mut Vec<Ground>, stands: &[Stand], mine: &[u32]) {
     ground.extend(fresh.map(|site| Ground::new(site, 0.0)));
 }
 
+/// The first index at or after `from` whose ground site is not below `site` (`ground` is
+/// site-sorted): galloping from `from`, so a walk over a spread step's few sites in order
+/// reads a few entries each instead of every entry between them (PLANT-SPREAD D).
+pub(crate) fn gallop(ground: &[Ground], from: usize, site: Site) -> usize {
+    let n = ground.len();
+    if from >= n || ground[from].site >= site {
+        return from.min(n);
+    }
+    // ground[lo].site < site; widen until ground[hi].site >= site or the end.
+    let (mut lo, mut step) = (from, 1usize);
+    let mut hi = from + 1;
+    while hi < n && ground[hi].site < site {
+        lo = hi;
+        step *= 2;
+        hi = (from + step).min(n);
+    }
+    lo + 1 + ground[lo + 1..hi].partition_point(|g| g.site < site)
+}
+
 /// The ground slot index of each of the stands `mine`, given that every one has one.
 fn slot_indices(ground: &[Ground], stands: &[Stand], mine: &[u32]) -> Vec<usize> {
     let mut out = Vec::with_capacity(mine.len());
-    let first = mine.first().map_or(0, |&si| ground.partition_point(|g| g.site < stands[si as usize].site));
-    let mut k = first;
+    let mut k = 0;
     for s in mine.iter().map(|&si| &stands[si as usize]) {
-        while ground[k].site < s.site {
-            k += 1;
-        }
+        k = gallop(ground, k, s.site);
         debug_assert_eq!(ground[k].site, s.site);
         out.push(k);
     }

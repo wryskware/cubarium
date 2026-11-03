@@ -214,6 +214,22 @@ pub(crate) fn receivers(flora: &Flora, act: &crate::spread::Active) -> Vec<Site>
         .collect()
 }
 
+/// [`receivers`] of a spread step (PLANT-SPREAD D) from `maybe`, the slice's sites that held
+/// film when its ground was found (ascending): those still holding some, found by a galloping
+/// search instead of a pass over the ground.
+pub(crate) fn receivers_among(flora: &Flora, maybe: &[Site]) -> Vec<Site> {
+    let ground = &flora.ground;
+    let mut at = 0usize;
+    let mut out = Vec::with_capacity(maybe.len());
+    for &site in maybe {
+        at = crate::step::gallop(ground, at, site);
+        if at < ground.len() && ground[at].site == site && ground[at].film > 0.0 {
+            out.push(site);
+        }
+    }
+    out
+}
+
 /// One film step. `open` is each [`receivers`] site's sky × canopy transmission, in the
 /// same (site) order; `daylight` the day's share of light the plants use.
 pub(crate) fn step(
@@ -243,9 +259,25 @@ pub(crate) fn step(
     let mut sources: Vec<(Site, f64)> = Vec::new();
 
     let mut k = 0;
-    for g in ground.iter_mut() {
+    // A spread step (PLANT-SPREAD) steps its own slice's film: the receivers `open` its prep
+    // found (PLANT-SPREAD D: found again by a galloping search, not a pass over the ground;
+    // nothing between the prep and here gives a site film or takes it).
+    let entries: Vec<usize> = if act.is_all() {
+        (0..ground.len()).collect()
+    } else {
+        let mut at = 0usize;
+        let mut out = Vec::with_capacity(open.len());
+        for &(site, _) in open {
+            at = crate::step::gallop(ground, at, site);
+            if at < ground.len() && ground[at].site == site {
+                out.push(at);
+            }
+        }
+        out
+    };
+    for gi in entries {
+        let g = &mut ground[gi];
         let f = g.film;
-        // A spread step (PLANT-SPREAD) steps its own slice's film.
         if !(f > 0.0) || !act.has(g.site) {
             continue;
         }

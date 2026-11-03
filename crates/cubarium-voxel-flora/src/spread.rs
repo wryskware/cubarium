@@ -38,7 +38,8 @@ pub(crate) struct SliceMap {
     tiles_z: u32,
     /// Per tile `tz * tiles_x + tx`, its slice.
     table: Arc<[u16]>,
-    /// Per column `z * width + x`, its slice: one load per [`Active::has`].
+    /// Per column `x * depth + z`, its slice: one load per [`Active::has`]. x-major, as the
+    /// stand and ground lists are, so a pass over either reads it in order (PLANT-SPREAD D).
     cols: Arc<[u16]>,
 }
 
@@ -64,7 +65,7 @@ impl SliceMap {
             (tx, tz, Arc::from(table))
         };
         let mut map = SliceMap { slices, width, depth, wrap_z: wrap.wrap_z, tile, tiles_x, tiles_z, table, cols: Arc::from(Vec::new()) };
-        let cols: Vec<u16> = (0..depth).flat_map(|z| (0..width).map(move |x| (x, z))).map(|(x, z)| map.slice_by_rule(x, z) as u16).collect();
+        let cols: Vec<u16> = (0..width).flat_map(|x| (0..depth).map(move |z| (x, z))).map(|(x, z)| map.slice_by_rule(x, z) as u16).collect();
         map.cols = Arc::from(cols);
         map
     }
@@ -82,7 +83,7 @@ impl SliceMap {
     #[inline]
     pub(crate) fn slice_of(&self, x: u32, z: u32) -> u32 {
         let (x, z) = (x.min(self.width - 1), z.min(self.depth - 1));
-        u32::from(self.cols[(z * self.width + x) as usize])
+        u32::from(self.cols[(x * self.depth + z) as usize])
     }
 
     /// The rule itself. Bands: `x · slices / width`; tiles: the tile's dealt slice.
@@ -201,6 +202,29 @@ impl Active {
         self.sorted(ground.len(), |i| ground[i].site)
     }
 
+    /// [`Active::ground`] split over `threads` workers (PLANT-SPREAD D: the pass reads every
+    /// entry's site, a cache line each): the same list.
+    pub(crate) fn ground_par(&self, ground: &[Ground], threads: usize) -> Vec<u32> {
+        self.sorted_par(ground.len(), |i| ground[i].site, threads)
+    }
+
+    /// [`Active::sorted`] in contiguous pieces over `threads` workers, joined in order.
+    pub(crate) fn sorted_par(&self, n: usize, site: impl Fn(usize) -> Site + Sync, threads: usize) -> Vec<u32> {
+        const PIECE: usize = 16_384;
+        match &self.map {
+            Some(m) if m.tile != 0 && threads > 1 && n >= 2 * PIECE => {
+                let pieces = n.div_ceil(PIECE).min(4 * threads);
+                let per = n.div_ceil(pieces);
+                crate::step::par_map(pieces, threads, |p| {
+                    let r = (p * per).min(n)..((p + 1) * per).min(n);
+                    r.filter(|&i| self.has(site(i))).map(|i| i as u32).collect::<Vec<u32>>()
+                })
+                .concat()
+            }
+            _ => self.sorted(n, site),
+        }
+    }
+
     /// Over any site-sorted list of `n`.
     pub(crate) fn sorted(&self, n: usize, site: impl Fn(usize) -> Site) -> Vec<u32> {
         match &self.map {
@@ -232,8 +256,14 @@ pub(crate) struct StandEdits {
 
 impl StandEdits {
     /// The edits of a step of `act` over `stands` as they are now (one pass to find its own).
+    #[cfg(test)]
     pub(crate) fn new(act: &Active, stands: &[Stand]) -> StandEdits {
         StandEdits { splices: Splices::identity(stands.len()), mine: act.stands(stands), act: act.clone() }
+    }
+
+    /// [`StandEdits::new`], the pass split over `threads` workers.
+    pub(crate) fn new_par(act: &Active, stands: &[Stand], threads: usize) -> StandEdits {
+        StandEdits { splices: Splices::identity(stands.len()), mine: act.sorted_par(stands.len(), |i| stands[i].site, threads), act: act.clone() }
     }
 
     /// The stands at `gone` (ascending, distinct) were removed.

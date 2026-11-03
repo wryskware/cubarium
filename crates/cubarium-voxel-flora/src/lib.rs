@@ -5365,6 +5365,20 @@ pub struct CrownCache {
     stands_at: usize,
     /// [`CrownCache::spread_epoch`].
     spread_epoch: u64,
+    /// PLANT-SPREAD D: the reach index's last list, kept for the next splice patch to fill.
+    near_spare: Vec<u32>,
+}
+
+/// The columns of crown `c`'s box in the reach index (`site ± max_disc_span` in wrapped `x`
+/// and in `z`), as `z * width + x`: what [`CrownCache::build_index`] files it under.
+fn crown_columns(c: &Crown, wrap: cubarium_voxel::Wrap, f: &mut dyn FnMut(usize)) {
+    let (w, d) = (i64::from(wrap.width), i64::from(wrap.depth));
+    if w == 0 || d == 0 {
+        return;
+    }
+    let span = c.max_disc_span.clamp(0, w.max(d));
+    let region = cubarium_voxel::Region { x: wrap.x_span(c.site.x, span as u32), y: (0, 0), z: wrap.z_span(c.site.z, span as u32) };
+    region.for_each_col(|x, z| f(z as usize * wrap.width as usize + x as usize));
 }
 
 /// The source of [`CrownCache::generation`]: unique across every flora in the process.
@@ -5403,6 +5417,7 @@ impl CrownCache {
             touched: Touched::NONE,
             stands_at: 0,
             spread_epoch: 0,
+            near_spare: Vec::new(),
         };
         &NONE
     }
@@ -5483,25 +5498,31 @@ impl CrownCache {
         }
         self.stands_at = stands.as_ptr() as usize;
         let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
-        let crowns = splices.apply(&self.crowns, |old, new, out| {
-            let mut k = 0;
-            for stand in &stands[new] {
-                let key = config.stand_key(stand);
-                while k < old.len() && (old[k].site, config.face_layer(old[k].species)) < key {
-                    k += 1;
+        // PLANT-SPREAD D: in place. The replaced runs' old crowns are handed over aside, so the
+        // columns their boxes covered are gathered as they go; every kept crown moves once.
+        let mut dirty: Vec<u32> = Vec::new();
+        if let Some(filler) = self.crowns.first().copied().or_else(|| stands.first().map(|s| Crown::of(config, s, config.voxel_m))) {
+            let mut crowns = std::mem::take(&mut self.crowns);
+            splices.apply_in_place(&mut crowns, filler, |old, new, out| {
+                for c in old {
+                    crown_columns(c, wrap, &mut |col| dirty.push(col as u32));
                 }
-                out.push(match old.get(k) {
-                    Some(c) if current(c, stand) => *c,
-                    _ => Crown::of(config, stand, config.voxel_m),
-                });
-            }
-        });
-        let old = std::mem::replace(&mut self.crowns, crowns);
-        debug_assert!(
-            splices.dense().iter().enumerate().all(|(i, &j)| j == u32::MAX || current(&old[i], &stands[j as usize])),
-            "a kept stand is the same stand"
-        );
-        self.patch_index(&old, splices, wrap);
+                let mut k = 0;
+                for (slot, stand) in out.iter_mut().zip(&stands[new]) {
+                    let key = config.stand_key(stand);
+                    while k < old.len() && (old[k].site, config.face_layer(old[k].species)) < key {
+                        k += 1;
+                    }
+                    *slot = match old.get(k) {
+                        Some(c) if current(c, stand) => *c,
+                        _ => Crown::of(config, stand, config.voxel_m),
+                    };
+                }
+            });
+            self.crowns = crowns;
+        }
+        debug_assert!(self.crowns.iter().zip(stands).all(|(c, s)| current(c, s)), "a kept stand is the same stand");
+        self.patch_index(dirty, splices, wrap);
         self.touched.epoch(splices.clone(), ground_all);
         self.spread_epoch += 1;
         #[cfg(feature = "profile")]
@@ -5514,29 +5535,18 @@ impl CrownCache {
         true
     }
 
-    /// The reach index after `splices`, from the index over `old` (module note above).
-    fn patch_index(&mut self, old: &[Crown], splices: &Splices, wrap: cubarium_voxel::Wrap) {
-        let (width, depth) = (wrap.width, wrap.depth);
-        let plane = width as usize * depth as usize;
-        let (w, d) = (i64::from(width), i64::from(depth));
-        let each = |c: &Crown, f: &mut dyn FnMut(usize)| {
-            if w == 0 || d == 0 {
-                return;
-            }
-            let span = c.max_disc_span.clamp(0, w.max(d));
-            let region = cubarium_voxel::Region { x: wrap.x_span(c.site.x, span as u32), y: (0, 0), z: wrap.z_span(c.site.z, span as u32) };
-            region.for_each_col(|x, z| f(z as usize * width as usize + x as usize));
-        };
+    /// The reach index after `splices` (module note above), `dirty` holding the columns the
+    /// replaced runs' old boxes covered. PLANT-SPREAD D: the stretches of clean columns between
+    /// two dirty ones are copied in one go (their entries shifted, their starts moved by one
+    /// difference) into the spare list, which then swaps in; only the dirty columns merge.
+    fn patch_index(&mut self, mut dirty: Vec<u32>, splices: &Splices, wrap: cubarium_voxel::Wrap) {
+        let plane = wrap.width as usize * wrap.depth as usize;
         // The new runs' stands per column, ascending in each (pushed in stand order, sorted
-        // stably by column), and every column an old or a new run's box covers.
+        // stably by column), and every column a new run's box covers.
         let mut fresh: Vec<(u32, u32)> = Vec::new();
-        let mut dirty: Vec<u32> = Vec::new();
         for s in splices.list() {
-            for c in &old[s.old_range()] {
-                each(c, &mut |col| dirty.push(col as u32));
-            }
             for i in s.new_range() {
-                each(&self.crowns[i], &mut |col| {
+                crown_columns(&self.crowns[i], wrap, &mut |col| {
                     dirty.push(col as u32);
                     fresh.push((col as u32, i as u32));
                 });
@@ -5544,52 +5554,53 @@ impl CrownCache {
         }
         dirty.sort_unstable();
         dirty.dedup();
-        let mut dirty = dirty.into_iter().peekable();
         fresh.sort_by_key(|p| p.0);
         let map = splices.dense();
-        let mut col_start = Vec::with_capacity(plane + 1);
-        let mut near = Vec::with_capacity(self.near.len() + fresh.len());
-        let mut f = 0usize;
-        col_start.push(0u32);
-        for col in 0..plane {
-            let was = &self.near[self.col_start[col] as usize..self.col_start[col + 1] as usize];
-            if dirty.next_if_eq(&(col as u32)).is_none() {
-                near.extend(was.iter().map(|&i| map[i as usize]));
-            } else {
-                let mut kept = was.iter().map(|&i| map[i as usize]).filter(|&i| i != u32::MAX).peekable();
-                let start = f;
-                while f < fresh.len() && fresh[f].0 as usize == col {
-                    f += 1;
-                }
-                let mut new = fresh[start..f].iter().map(|p| p.1).peekable();
-                loop {
-                    match (kept.peek(), new.peek()) {
-                        (Some(&a), Some(&b)) => {
-                            if a < b {
-                                near.push(a);
-                                kept.next();
-                            } else {
-                                near.push(b);
-                                new.next();
-                            }
-                        }
-                        (Some(&a), None) => {
-                            near.push(a);
-                            kept.next();
-                        }
-                        (None, Some(&b)) => {
-                            near.push(b);
-                            new.next();
-                        }
-                        (None, None) => break,
+        let mut near = std::mem::take(&mut self.near_spare);
+        near.clear();
+        near.reserve(self.near.len() + fresh.len());
+        let old = &self.near;
+        let starts = &mut self.col_start;
+        let (mut col, mut f) = (0usize, 0usize);
+        for d in dirty.iter().map(|&d| d as usize).chain(std::iter::once(plane)) {
+            // The clean stretch [col, d): its entries are kept stands (a replaced one's box
+            // made its columns dirty), shifted.
+            if d > col {
+                let (a, b) = (starts[col] as usize, starts[d] as usize);
+                let delta = near.len() as i64 - a as i64;
+                near.extend(old[a..b].iter().map(|&i| map[i as usize]));
+                if delta != 0 {
+                    for s in &mut starts[col..d] {
+                        *s = (i64::from(*s) + delta) as u32;
                     }
                 }
             }
-            col_start.push(near.len() as u32);
+            if d == plane {
+                break;
+            }
+            // Dirty column d: its kept entries and the new runs' merged, ascending.
+            let (a, b) = (starts[d] as usize, starts[d + 1] as usize);
+            starts[d] = near.len() as u32;
+            let mut kept = old[a..b].iter().map(|&i| map[i as usize]).filter(|&i| i != u32::MAX).peekable();
+            let from = f;
+            while f < fresh.len() && fresh[f].0 as usize == d {
+                f += 1;
+            }
+            let mut new = fresh[from..f].iter().map(|p| p.1).peekable();
+            loop {
+                let take_kept = match (kept.peek(), new.peek()) {
+                    (Some(a), Some(b)) => a < b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                near.push(if take_kept { kept.next() } else { new.next() }.expect("peeked"));
+            }
+            col = d + 1;
         }
+        starts[plane] = near.len() as u32;
         debug_assert!(near.iter().all(|&i| i != u32::MAX), "a clean column lists only kept stands");
-        self.col_start = col_start;
-        self.near = near;
+        self.near_spare = std::mem::replace(&mut self.near, near);
         self.indexed = Some(self.crowns.len());
     }
 
@@ -6472,6 +6483,10 @@ pub struct Flora {
     /// ([`spread::StandEdits`]); `None` between steps and on a whole step. Not saved.
     #[serde(skip)]
     pub(crate) spread_edits: Option<spread::StandEdits>,
+    /// PLANT-SPREAD D: the last plant step's column index ([`columns::StandColumns`]), kept
+    /// only for its lists' allocations (rebuilt from the stands at every step). Not saved.
+    #[serde(skip)]
+    pub(crate) column_scratch: Option<columns::StandColumns>,
     /// **The ground-cover field** ([`groundcover`]): empty unless
     /// [`FloraConfig::groundcover_field`] is on.
     #[serde(default)]
@@ -6578,6 +6593,7 @@ impl Flora {
             shower_end: None,
             spread_map: None,
             spread_edits: None,
+            column_scratch: None,
             field: GroundCover::default(),
         }
     }

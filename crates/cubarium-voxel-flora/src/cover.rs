@@ -2429,8 +2429,6 @@ impl Flora {
     /// nothing is booked in; the lot's mineral goes to the site's pool (a vine holds
     /// none). `false` leaves the lot banked.
     pub(crate) fn germinate_vine_seed(&mut self, world: &World, site: Site) -> bool {
-        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
-        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let Ok(gi) = self.ground.binary_search_by_key(&site, |g| g.site) else {
@@ -2472,6 +2470,10 @@ impl Flora {
         let Some(first) = first else {
             return false;
         };
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2). Only when a vine comes up
+        // (PLANT-SPREAD D): a spread step checks banked lots every tick, and a refused one
+        // moved nothing.
+        self.crowns.touched.restart();
         let leafiness = ((lot.organic - vc.runner_mass) / vc.leaf_mass).clamp(0.0, 1.0);
         let reserve = (lot.organic - vc.runner_mass - leafiness * vc.leaf_mass).max(0.0);
         let cover = &mut self.cover;

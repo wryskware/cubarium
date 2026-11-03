@@ -222,6 +222,67 @@ impl Splices {
         out.extend_from_slice(&old[at..]);
         out
     }
+
+    /// **[`Splices::apply`] in place** (PLANT-SPREAD D): `list` (one entry per entry of the
+    /// first list) becomes one per entry of the last without a second list. The replaced
+    /// runs' old entries are copied aside (a slice's few), every kept stretch is moved once
+    /// (`copy_within`: those moving down in ascending order, then those moving up in
+    /// descending order, so no move reads an entry another already overwrote), and `fresh`
+    /// is called per replaced run with its old entries and the new run's slots to fill.
+    /// `filler` pads a list that grows before its slots are filled. Same result as
+    /// [`Splices::apply`].
+    pub fn apply_in_place<T: Copy>(&self, list: &mut Vec<T>, filler: T, mut fresh: impl FnMut(&[T], std::ops::Range<usize>, &mut [T])) {
+        debug_assert_eq!(list.len(), self.from_len as usize);
+        if self.list.is_empty() {
+            return;
+        }
+        let mut aside: Vec<T> = Vec::with_capacity(self.list.iter().map(|s| s.old_len as usize).sum());
+        let mut at: Vec<usize> = Vec::with_capacity(self.list.len() + 1);
+        for s in &self.list {
+            at.push(aside.len());
+            aside.extend_from_slice(&list[s.old_range()]);
+        }
+        at.push(aside.len());
+        let (from, to) = (self.from_len as usize, self.to_len as usize);
+        if to > from {
+            list.resize(to, filler);
+        }
+        let kept: Vec<(u32, u32, u32)> = self.kept().filter(|k| k.2 > 0 && k.0 != k.1).collect();
+        for &(o, n, len) in kept.iter().filter(|k| k.1 < k.0) {
+            list.copy_within(o as usize..(o + len) as usize, n as usize);
+        }
+        for &(o, n, len) in kept.iter().rev().filter(|k| k.1 > k.0) {
+            list.copy_within(o as usize..(o + len) as usize, n as usize);
+        }
+        list.truncate(to);
+        for (k, s) in self.list.iter().enumerate() {
+            fresh(&aside[at[k]..at[k + 1]], s.new_range(), &mut list[s.new_range()]);
+        }
+    }
+
+    /// **A sorted index list remapped in place** (PLANT-SPREAD D): every entry `i` of `ids`
+    /// (positions in the first list, ascending) becomes [`Splices::map`]`(i)`, and the
+    /// entries a run replaced are dropped. Returns whether any entry was dropped.
+    pub fn remap_sorted(&self, ids: &mut Vec<u32>) -> bool {
+        let before = ids.len();
+        let mut k = 0usize;
+        let list = &self.list;
+        ids.retain_mut(|i| {
+            while k < list.len() && list[k].old_end() <= *i {
+                k += 1;
+            }
+            if k < list.len() && list[k].old <= *i {
+                return false;
+            }
+            // The shift of every entry past the runs before it.
+            if k > 0 {
+                let s = list[k - 1];
+                *i = *i - s.old_end() + s.new_end();
+            }
+            true
+        });
+        ids.len() != before
+    }
 }
 
 #[cfg(test)]
@@ -328,6 +389,24 @@ mod tests {
         }
         let applied = s.apply(before, |_, r, out| out.extend(r.map(|p| after[p])));
         assert_eq!(applied, after);
+        // In place: the same list, and each run handed the old entries `apply` hands it.
+        let mut inplace = before.to_vec();
+        let mut runs = 0;
+        s.apply_in_place(&mut inplace, u64::MAX, |old, r, out| {
+            assert_eq!(old, &before[s.list()[runs].old_range()]);
+            runs += 1;
+            for (slot, p) in out.iter_mut().zip(r) {
+                *slot = after[p];
+            }
+        });
+        assert_eq!(runs, s.list().len());
+        assert_eq!(inplace, after);
+        // A sorted index list: `map` per entry, the replaced ones dropped.
+        let mut ids: Vec<u32> = (0..before.len() as u32).filter(|i| i % 3 != 1).collect();
+        let want: Vec<u32> = ids.iter().filter_map(|&i| s.map(i)).collect();
+        let dropped = s.remap_sorted(&mut ids);
+        assert_eq!(ids, want);
+        assert_eq!(dropped, want.len() != (0..before.len() as u32).filter(|i| i % 3 != 1).count());
     }
 
     #[test]

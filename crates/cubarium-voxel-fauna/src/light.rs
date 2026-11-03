@@ -503,6 +503,63 @@ impl BeaconNode {
         })
     }
 
+    /// **[`BeaconNode::build`] on the compute pool** (PLANT-SPREAD D: a spread plant step
+    /// rebuilds the tree every tick): the top [`PAR_LEVELS`] splits are made here exactly as
+    /// the serial build makes them, the subtrees under them are built side by side, and the
+    /// nodes are joined in place. The same tree, node for node.
+    fn build_parallel(list: &[Beacon], scent: &[f64], entries: Vec<usize>, threads: usize) -> Option<Self> {
+        if threads <= 1 || entries.len() < PAR_MIN {
+            return Self::build(list, scent, entries);
+        }
+        let mut todo: Vec<(Vec<usize>, Option<usize>)> = Vec::new();
+        let draft = Self::draft(list, scent, entries, None, PAR_LEVELS, &mut todo)?;
+        let jobs: Vec<crate::par::Job<'_, Option<BeaconNode>>> = todo
+            .into_iter()
+            .map(|(e, parent)| -> crate::par::Job<'_, Option<BeaconNode>> { Box::new(move || Self::build_split(list, scent, e, parent)) })
+            .collect();
+        let mut built = crate::par::run(threads, jobs).into_iter();
+        Some(draft.finish(&mut built))
+    }
+
+    /// The top `levels` splits of [`BeaconNode::build_split`], each subtree under them left to
+    /// build (`todo`, in the order the serial build would reach them).
+    fn draft(list: &[Beacon], scent: &[f64], mut entries: Vec<usize>, parent: Option<usize>, levels: u32, todo: &mut Vec<(Vec<usize>, Option<usize>)>) -> Option<Draft> {
+        if entries.is_empty() {
+            return None;
+        }
+        if levels == 0 || entries.len() <= 8 {
+            todo.push((entries, parent));
+            return Some(Draft::Todo);
+        }
+        // As `build_split` makes an inner node.
+        let point = |i: usize| [list[i].x, list[i].y_m, list[i].z];
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut max_share: f64 = 0.0;
+        let mut sum_share = 0.0;
+        for &i in &entries {
+            let p = point(i);
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+            if list[i].kind == BeaconKind::Flower {
+                let share = scent.get(i).copied().unwrap_or(1.0).max(0.0);
+                max_share = max_share.max(share);
+                sum_share += share;
+            }
+        }
+        let order = |axis: usize| move |a: &usize, b: &usize| point(*a)[axis].total_cmp(&point(*b)[axis]).then(a.cmp(b));
+        let axis = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).unwrap();
+        let mid = entries.len() / 2;
+        entries.select_nth_unstable_by(mid, order(axis));
+        let right = entries.split_off(mid);
+        let left = std::mem::take(&mut entries);
+        let l = Self::draft(list, scent, left, Some(axis), levels - 1, todo).expect("a half of a split holds entries");
+        let r = Self::draft(list, scent, right, Some(axis), levels - 1, todo).expect("a half of a split holds entries");
+        Some(Draft::Split { lo, hi, max_share, sum_share, kids: Box::new([l, r]) })
+    }
+
     fn distance(&self, p: (f64, f64, f64), ring: impl Into<cubarium_voxel::WrapM> + Copy) -> f64 {
         let ring = ring.into();
         let gap = |v: f64, axis: usize| (self.lo[axis] - v).max(0.0).max(v - self.hi[axis]);
@@ -590,6 +647,31 @@ impl BeaconNode {
                 out.push((level, i));
                 out.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
                 out.truncate(limit);
+            }
+        }
+    }
+}
+
+/// Splits [`BeaconNode::build_parallel`] makes before handing the subtrees to the pool, and the
+/// fewest entries worth it. Numerics of the build's speed, not ecology.
+const PAR_LEVELS: u32 = 3;
+const PAR_MIN: usize = 4096;
+
+/// A beacon tree's top while its subtrees build ([`BeaconNode::build_parallel`]).
+enum Draft {
+    Split { lo: [f64; 3], hi: [f64; 3], max_share: f64, sum_share: f64, kids: Box<[Draft; 2]> },
+    /// A subtree built on the pool: the next result, in `todo`'s order.
+    Todo,
+}
+
+impl Draft {
+    fn finish(self, built: &mut impl Iterator<Item = Option<BeaconNode>>) -> BeaconNode {
+        match self {
+            Draft::Todo => built.next().flatten().expect("a subtree per todo"),
+            Draft::Split { lo, hi, max_share, sum_share, kids } => {
+                let [l, r] = *kids;
+                let (l, r) = (l.finish(built), r.finish(built));
+                BeaconNode { lo, hi, max_share, sum_share, children: Some(Box::new([l, r])), entries: Vec::new() }
             }
         }
     }
@@ -950,7 +1032,7 @@ impl Beacons {
     }
 
     fn reindex(&mut self) {
-        self.index = BeaconNode::build(&self.built, &self.built_scent, (0..self.built.len()).collect());
+        self.index = BeaconNode::build_parallel(&self.built, &self.built_scent, (0..self.built.len()).collect(), crate::par::pool_threads());
     }
 
     /// Local candidates for a finite light radius, in the beacon order (indices into `list`).

@@ -57,15 +57,29 @@ impl Flavour {
     }
 }
 
+/// A run of [`LiveGrid::discs`], `start..end`: a `Range` that is `Copy`, so the records move
+/// in place under a spread plant step's splices (PLANT-SPREAD D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiscRun {
+    start: u32,
+    end: u32,
+}
+
+impl DiscRun {
+    fn len(&self) -> usize {
+        (self.end - self.start) as usize
+    }
+}
+
 /// A stand as the grid last laid it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Laid {
     key: (Site, FaceLayer),
     species: Species,
     wood: u64,
     stock: [u64; MAX_FOLIAGE_LAYERS],
     /// Its discs in [`LiveGrid::discs`].
-    discs: Range<u32>,
+    discs: DiscRun,
     /// The widest disc's half-width in cells: the box its discs can touch.
     span: i64,
 }
@@ -259,6 +273,42 @@ impl PoolIndex {
         PoolIndex { col_start, runs: out, slot }
     }
 
+    /// **This index with some entries' runs replaced** (PLANT-SPREAD D): `changed` lists
+    /// `(entry, _, its run now)` ascending by entry, over the ground `keys` it was built for
+    /// (the same sites). What [`PoolIndex::build`] gives for that ground, without reading it.
+    fn rebuilt(&self, keys: &[(Site, u64)], changed: &[(usize, u64, Option<(u32, u32, f64)>)], width: usize, plane: usize) -> PoolIndex {
+        let mut runs: Vec<(usize, usize, (u32, u32, f64))> = Vec::with_capacity(self.runs.len() + changed.len());
+        let mut next = changed.iter().peekable();
+        for (gi, key) in keys.iter().enumerate() {
+            let run = match next.next_if(|m| m.0 == gi) {
+                Some(m) => m.2,
+                None => {
+                    let slot = self.slot[gi];
+                    (slot != u32::MAX).then(|| self.runs[slot as usize])
+                }
+            };
+            if let Some(run) = run {
+                runs.push((key.0.z as usize * width + key.0.x as usize, gi, run));
+            }
+        }
+        let mut col_start = vec![0u32; plane + 1];
+        for &(col, _, _) in &runs {
+            col_start[col + 1] += 1;
+        }
+        for k in 0..plane {
+            col_start[k + 1] += col_start[k];
+        }
+        let mut fill = col_start.clone();
+        let mut out = vec![(0, 0, 0.0); runs.len()];
+        let mut slot = vec![u32::MAX; keys.len()];
+        for (col, gi, run) in runs {
+            out[fill[col] as usize] = run;
+            slot[gi] = fill[col];
+            fill[col] += 1;
+        }
+        PoolIndex { col_start, runs: out, slot }
+    }
+
     #[inline]
     fn column(&self, col: usize) -> &[(u32, u32, f64)] {
         match (self.col_start.get(col), self.col_start.get(col + 1)) {
@@ -375,7 +425,7 @@ fn read_stand(fv: &FloraView<'_>, si: usize, buf: &mut Vec<cubarium_voxel_flora:
         species: stand.species,
         wood: stand.wood.to_bits(),
         stock: stand.layer_stock.map(f64::to_bits),
-        discs: from..discs.len() as u32,
+        discs: DiscRun { start: from, end: discs.len() as u32 },
         span,
     }
 }
@@ -433,7 +483,7 @@ fn diff_chunk(fv: &FloraView<'_>, new: Range<usize>, old: &[Laid], old_discs: &[
             let from = part.discs.len() as u32;
             part.discs.extend(was_discs.iter().map(|d| LayerDisc { stand: si as u32, ..*d }));
             part.laid.push(Laid {
-                discs: from..part.discs.len() as u32,
+                discs: DiscRun { start: from, end: part.discs.len() as u32 },
                 ..was.clone()
             });
             continue;
@@ -613,7 +663,7 @@ impl LiveGrid {
         let base = self.discs.len() as u32;
         self.discs.extend(part.discs);
         self.stands.extend(part.laid.into_iter().map(|mut l| {
-            l.discs = l.discs.start + base..l.discs.end + base;
+            l.discs = DiscRun { start: l.discs.start + base, end: l.discs.end + base };
             l
         }));
     }
@@ -748,7 +798,18 @@ impl LiveGrid {
         // moved re-laid.
         let in_place = match touched.as_ref().filter(|_| by_list && ground_listed) {
             Some(t) => self.ground_touched(view, fv, density, t.ground),
-            None => self.ground_in_place(view, fv, density, threads),
+            // PLANT-SPREAD D: a pool whose cells moved, came or went no longer sends the
+            // whole ground to a rebuild while the list kept its sites: its run is patched and
+            // its column re-laid.
+            None => match self.ground_in_place(view, fv, density, threads) {
+                Some(moved) => {
+                    for col in moved {
+                        mark(&mut self.mask, col, &mut dirty);
+                    }
+                    true
+                }
+                None => false,
+            },
         };
         if !in_place {
             let ground = ground_keys(fv);
@@ -928,18 +989,28 @@ impl LiveGrid {
         let mut boxes = Vec::new();
         let mut discs = std::mem::take(&mut self.discs);
         let mut stale = 0usize;
-        let stands = splices.apply(&self.stands, |old, new, out| {
+        let mut run = |old: &[Laid], new: Range<usize>, discs: &mut Vec<LayerDisc>| {
             stale += old.iter().map(|l| l.discs.len()).sum::<usize>();
-            let part = diff_chunk(fv, new, old, &discs);
+            let part = diff_chunk(fv, new, old, discs);
             boxes.extend(part.boxes);
             let base = discs.len() as u32;
             discs.extend(part.discs);
-            out.extend(part.laid.into_iter().map(|mut l| {
-                l.discs = l.discs.start + base..l.discs.end + base;
+            part.laid.into_iter().map(move |mut l| {
+                l.discs = DiscRun { start: l.discs.start + base, end: l.discs.end + base };
                 l
-            }));
-        });
-        self.stands = stands;
+            })
+        };
+        // PLANT-SPREAD D: the records move in place (no second list of every stand's).
+        match self.stands.first().copied() {
+            Some(filler) => splices.apply_in_place(&mut self.stands, filler, |old, new, out| {
+                for (slot, l) in out.iter_mut().zip(run(old, new, &mut discs)) {
+                    *slot = l;
+                }
+            }),
+            None => {
+                self.stands = splices.apply(&self.stands, |old, new, out| out.extend(run(old, new, &mut discs)));
+            }
+        }
         self.stale_discs += stale;
         // Compacted once the replaced discs outnumber the live ones.
         if self.stale_discs > discs.len() / 2 + 4096 {
@@ -949,7 +1020,7 @@ impl LiveGrid {
             for l in &mut self.stands {
                 let from = packed.len() as u32;
                 packed.extend_from_slice(&discs[l.discs.start as usize..l.discs.end as usize]);
-                l.discs = from..packed.len() as u32;
+                l.discs = DiscRun { start: from, end: packed.len() as u32 };
             }
             discs = packed;
         }
@@ -970,7 +1041,7 @@ impl LiveGrid {
                 boxes.push(box_of(&laid));
             }
             self.discs[slot].copy_from_slice(&discs);
-            laid.discs = was.discs.clone();
+            laid.discs = was.discs;
             self.stands[si] = laid;
         }
         boxes
@@ -1118,19 +1189,21 @@ impl LiveGrid {
         true
     }
 
-    /// The ground compared in place: `true` when it kept its sites and no pool's cells
-    /// moved, its tops then updated where they lie; `false`, nothing touched, otherwise.
+    /// The ground compared in place: `None`, nothing touched, when it did not keep its sites;
+    /// else every entry's organic key and pool brought up where they lie, and the columns
+    /// whose pool cells moved, came or went (PLANT-SPREAD D: those used to send the whole
+    /// ground to a rebuild). The pools are then what [`PoolIndex::build`] gives.
     /// Compared in chunks across the pool: the ground is long and its entries wide.
-    fn ground_in_place(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> bool {
+    fn ground_in_place(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, density: f64, threads: usize) -> Option<Vec<usize>> {
         let n = fv.ground.len();
         if n != self.ground.len() || self.pools.slot.len() != n {
-            return false;
+            return None;
         }
         let c = view.config;
-        /// `(entry, its organic bits, its pool's new top)`, or `None` for a moved shape.
-        type Moves = Option<Vec<(usize, u64, Option<f64>)>>;
+        /// `(entry, its organic bits, its pool's run now)`, or `None` for a moved list.
+        type Moves = Option<Vec<(usize, u64, Option<(u32, u32, f64)>)>>;
         let parts: Vec<Moves> = {
-            let (keys, slots, runs) = (&self.ground, &self.pools.slot, &self.pools.runs);
+            let keys = &self.ground;
             let jobs: Vec<crate::par::Job<'_, Moves>> = crate::par::ranges(n, threads, GROUND_PER_JOB)
                 .into_iter()
                 .map(|r| -> crate::par::Job<'_, Moves> {
@@ -1142,20 +1215,8 @@ impl LiveGrid {
                                 return None;
                             }
                             let organic = ground_organic(g);
-                            if key.1 == organic {
-                                continue;
-                            }
-                            let slot = slots[gi];
-                            match (slot != u32::MAX, pool_run(c, g, density)) {
-                                (false, None) => moves.push((gi, organic, None)),
-                                (true, Some(run)) => {
-                                    let was = &runs[slot as usize];
-                                    if (was.0, was.1) != (run.0, run.1) {
-                                        return None;
-                                    }
-                                    moves.push((gi, organic, Some(run.2)));
-                                }
-                                _ => return None,
+                            if key.1 != organic {
+                                moves.push((gi, organic, pool_run(c, g, density)));
                             }
                         }
                         Some(moves)
@@ -1165,15 +1226,35 @@ impl LiveGrid {
             crate::par::run(threads, jobs)
         };
         if parts.iter().any(Option::is_none) {
-            return false;
+            return None;
         }
-        for (gi, organic, top) in parts.into_iter().flatten().flatten() {
+        let moves: Vec<(usize, u64, Option<(u32, u32, f64)>)> = parts.into_iter().flatten().flatten().collect();
+        let col_of = |site: Site| site.z as usize * c.width as usize + site.x as usize;
+        let mut moved = Vec::new();
+        let mut reshaped = false;
+        for &(gi, organic, run) in &moves {
             self.ground[gi].1 = organic;
-            if let Some(top) = top {
-                self.pools.runs[self.pools.slot[gi] as usize].2 = top;
+            let slot = self.pools.slot[gi];
+            match (slot != u32::MAX, run) {
+                (false, None) => {}
+                (true, Some(run)) => {
+                    let was = &mut self.pools.runs[slot as usize];
+                    if (was.0, was.1) != (run.0, run.1) {
+                        moved.push(col_of(self.ground[gi].0));
+                    }
+                    *was = run;
+                }
+                // A pool came or went: its column's list changes length.
+                _ => {
+                    reshaped = true;
+                    moved.push(col_of(self.ground[gi].0));
+                }
             }
         }
-        true
+        if reshaped {
+            self.pools = self.pools.rebuilt(&self.ground, &moves, c.width as usize, c.width as usize * c.depth as usize);
+        }
+        Some(moved)
     }
 
     /// Clear one flavour's bodies.
