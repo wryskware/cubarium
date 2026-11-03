@@ -300,8 +300,10 @@ impl MeshPipelines {
                 bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(group2), Some(rt)],
                 immediate_size: 0,
             });
-            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`);
-            // a cold `waterExtra` holds gigabytes of the driver's for minutes on a 3070.
+            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`):
+            // a cold one holds the driver's memory while it compiles (WATER-RQ: `waterExtra`
+            // ~10 s and under 1 GB on a 3070, from 2.5 min and 5.5 GB before its shades and
+            // lights were called from one place each).
             crate::pipeline_cache::ray_query_turn(|| {
                 gpu.validated("water rtx shade", || {
                     Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {

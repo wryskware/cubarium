@@ -36,6 +36,11 @@ fn main() -> Result<()> {
         for name in PROBE_SOURCES {
             std::fs::write(dir.join(format!("{name}.wgsl")), builtin_probe_source(name)?)?;
         }
+        // The ray-query modules, in an rtx build.
+        #[cfg(feature = "rtx")]
+        for name in ["water-rtx", "mesh-rtx"] {
+            std::fs::write(dir.join(format!("{name}.wgsl")), builtin_probe_source(name)?)?;
+        }
         return Ok(());
     }
     if args.peek().map(String::as_str) == Some("--check") {

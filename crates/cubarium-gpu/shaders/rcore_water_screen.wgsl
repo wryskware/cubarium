@@ -291,7 +291,8 @@ fn mwsShade(gid: vec2<u32>) {
         var sun = 0.0;
         if (sunOn > 0.0) { sun = rcSun(pe, open); }
         let glow = glowAt(pe + vec3(0.0, 0.5, 0.0));
-        let ratio = ladderLight(rcSky(open) * canopyAt(c.x, c.z, c.y), sun, glow) / max(ladderRef(sunOn), vec3(1e-4));
+        let sky = rcSky(open);   // WATER-RQ: once (it is the rings' test too)
+        let ratio = ladderLight(sky * canopyAt(c.x, c.z, c.y), sun, glow) / max(ladderRef(sunOn), vec3(1e-4));
         // Through the surface: what the frame drew behind it, at the pixel the ripple shifts
         // the floor to (where that pixel's floor is water's and behind the surface).
         let path0 = max(tFloor - te, 0.0);
@@ -340,7 +341,7 @@ fn mwsShade(gid: vec2<u32>) {
         }
         // Today's details: rain rings, foam, the glint (here off the ripples facing the sun).
         let surfC = u.waterSurfaceC.rgb * u.dayL.x;
-        if (film > 0.0 && u.waterM.z > 0.0 && u.rainK.w > 0.0 && rcSky(open) > 0.0) {
+        if (film > 0.0 && u.waterM.z > 0.0 && u.rainK.w > 0.0 && sky > 0.0) {
             let ring = film * clamp(u.waterM.z * mwc.ws[1].w * max(rcRainRing(pe.xz, 0), rcRainRing(pe.xz, 1)), 0.0, 1.0);
             col = mix(col, max(col, hazed(mix(surfC, vec3(u.dayL.x), u.waterM.w), hz)), ring);
         }
@@ -371,7 +372,7 @@ fn mwsShade(gid: vec2<u32>) {
             mwDry(p, dry, life, centreDry, surf);
             return;
         }
-        var tr = rcWaterTerms(r.o, d, w, false);
+        var tr = rcWaterTerms(r.o, d, w);
         if (tr.f > 0.0) { tr.refl = mwsMirror(tr.mo, rcMirrorRay(tr, d)); }
         var behind = dry.rgb;
         if (!lifeFront) { behind = life.rgb + (1.0 - life.a) * dry.rgb; }

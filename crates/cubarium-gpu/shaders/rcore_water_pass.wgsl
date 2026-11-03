@@ -395,6 +395,9 @@ fn mwMirrorSky(pe: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 // `tr`) meets, the sky passes' sky where it runs out into the sky (with them on). A hit's
 // shade depends on its texel alone, so the last two texels' shades are passed in and out
 // (`keys`: xy the last, zw the one before; `cols` likewise) for the next sample to reuse.
+// WATER-RQ: a texel met anew comes back unshaded (`shade`, its probe `pr` as
+// `rcReflectShade` takes it): the extra pass shades it from the one place it shades its
+// floors (`mwFaceShade`), then `mwMirrorShaded`.
 struct MwMirror {
     rgb: vec3<f32>,
     hit: vec2<u32>,      // the texel it met (`rcKey`; the sky's for none), its cell (x on
@@ -403,6 +406,8 @@ struct MwMirror {
     keys: vec4<u32>,
     c0: vec3<f32>,
     c1: vec3<f32>,
+    shade: bool,
+    pr: Probe,
 }
 
 fn mwMirror(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<f32>) -> MwMirror {
@@ -410,12 +415,14 @@ fn mwMirror(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<
     m.keys = keys;
     m.c0 = c0;
     m.c1 = c1;
+    m.shade = false;
     let r = rcMirrorRay(tr, d);
     let pr = rcReflectHit(tr.mo, r);
     let key = rcKey(pr);
     m.hit = key;
     m.c = pr.c;
     m.n = pr.n;
+    m.pr = pr;
     if (pr.kind == KIND_SKY) {
         m.rgb = rcSkyDir(r);
         if (mwc.k.y > 0.5) { m.rgb = mwMirrorSky(RC_MIRROR_END.xyz, m.rgb); }
@@ -424,13 +431,55 @@ fn mwMirror(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<
     } else if (all(key == keys.zw)) {
         m.rgb = c1;
     } else {
-        m.rgb = rcReflectShade(pr, tr.mdepth);
-        RC_XHITS += 1u;
-        m.keys = vec4(key, keys.xy);
-        m.c1 = c0;
-        m.c0 = m.rgb;
+        m.shade = true;
     }
     return m;
+}
+
+// `mwMirror`'s texel met anew, shaded `rgb`: the texel's colour, kept for the next samples.
+fn mwMirrorShaded(m: MwMirror, rgb: vec3<f32>) -> MwMirror {
+    var o = m;
+    RC_XHITS += 1u;
+    o.rgb = rgb;
+    o.keys = vec4(m.hit, m.keys.xy);
+    o.c1 = m.c0;
+    o.c0 = rgb;
+    o.shade = false;
+    return o;
+}
+
+// WATER-RQ: the extra pass's face shade, a floor's (`msShade`, with the view depth `depth`)
+// or a mirror's (`rcReflectShade` of probe `pr` from view depth `depth`, `mirror`), from one
+// place: a module copies a call's whole shade (its lights, suns and sky fans) into every
+// place it is called from, and the RTX 3070's compiler takes minutes over two copies in the
+// pass's sample loop.
+fn mwFaceShade(pr: Probe, d: vec3<f32>, depth: f32, mirror: bool) -> vec3<f32> {
+    var q = pr;
+    let stamped = STAMPED;
+    let passed = PLANTS_PASSED;
+    let edges = EDGE_MODE;
+    if (mirror) {
+        // `rcReflectShade`, then `rcShade` (a texel, not the sky).
+        let k = dot(q.d, cam.fwd.xyz);
+        q.t = (depth + q.t) / select(k, select(-1e-3, 1e-3, k >= 0.0), abs(k) < 1e-3);
+        STAMPED = true;
+        PLANTS_PASSED = false;
+        EDGE_MODE = 0u;
+        RC_EMIT = vec3(0.0);
+        RC_DEPTH = q.t * dot(q.d, cam.fwd.xyz);
+    } else {
+        RC_DEPTH = depth;
+    }
+    var rgb = vec3(0.0);
+    if (q.kind == KIND_TERRAIN) {
+        rgb = rcSolidFace(q.c, q.n, q.v, q.f, d).rgb;
+    } else {
+        rcGlyphFace(q.c, q.n, q.v, q.f, &rgb);
+    }
+    EDGE_MODE = edges;
+    STAMPED = stamped;
+    PLANTS_PASSED = passed;
+    return rgb;
 }
 
 // Whether mirror ray `r` from `o` meets face `n` of cell `c` at texel `key` (what a nearly
@@ -1083,7 +1132,7 @@ fn mwShade(gid: vec3<u32>, li: u32) {
         ws.ec = sl.ec;
         ws.en = sl.en;
         ws.mode = sl.mode;
-        wgTerms[li] = rcWaterTerms(sl.o, sl.d, ws, false);
+        wgTerms[li] = rcWaterTerms(sl.o, sl.d, ws);
     }
     workgroupBarrier();
     // Each texel's terms: the first two here (from their slots, or worked here where there was
@@ -1152,10 +1201,20 @@ fn mwShade(gid: vec3<u32>, li: u32) {
         for (var s = 0; s < n; s++) { lentFloor = lentFloor || ((floorBits >> (4u * u32(s))) & 15u) == MW_FLOOR_MESH; }
         ownWalks = lentFloor || (ownT & 12u) != 0u;
     }
-    if (ownWalks) {
-        for (var g = 1; g < nk; g++) {
+    // Then the terms this thread works for itself that those walks did not: the first entry's
+    // off its walk, and (no per-entry walks) the others' off the first walk at their own entry.
+    // WATER-RQ: both from one call (`rcWaterTerms`; a module copies a call's whole terms, their
+    // sun and sky, into every place it is called from): the walked entries first (`it` < `nk`),
+    // then the rest, in that order.
+    for (var it = 0; it < 2 * nk; it++) {
+        let walked = it < nk;
+        let g = select(it - nk, it, walked);
+        var rg = r;
+        var wg = w;
+        if (walked) {
+            if (!ownWalks || g == 0) { continue; }
             let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
-            let rg = mwRay(p, fk[g], n, hg.p, hg.n);
+            rg = mwRay(p, fk[g], n, hg.p, hg.n);
             var tE = cam.originY.w;
             let tv = textureLoad(visTex, p, fk[g]);
             if (mesh && (tv.w & 1u) != 0u) {
@@ -1163,7 +1222,7 @@ fn mwShade(gid: vec3<u32>, li: u32) {
                 tE = mwRay(p, fk[g], n, th.p, th.n).t + 0.05;
             }
             RC_SEEN = BIT_WATER;
-            let wg = rcWaterWalk(rg.o, rg.d, max(rg.t - 0.02, 0.0), tE);
+            wg = rcWaterWalk(rg.o, rg.d, max(rg.t - 0.02, 0.0), tE);
             if (wg.t < 0.0) {
                 state = 2u;
                 why = MW_N_L_FLOOR;
@@ -1179,19 +1238,8 @@ fn mwShade(gid: vec3<u32>, li: u32) {
             // lit entry's at the raster's face, which the walk may enter elsewhere).
             ownT |= 1u << u32(g);
             walkT |= 1u << u32(g);
-            let trg = rcWaterTerms(rg.o, rg.d, wg, false);
-            units += 1u;
-            mwWgTally(MW_N_TERMS_OWN, 1u);
-            if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
-        }
-    }
-    // The terms this thread works for itself that the walks above did not: the first entry's
-    // off its walk, and (no per-entry walks) the others' off the first walk at their own entry.
-    if (state == 3u) {
-        for (var g = 0; g < nk; g++) {
-            if ((ownT & ~walkT & (1u << u32(g))) == 0u) { continue; }
-            var rg = r;
-            var wg = w;
+        } else {
+            if (state != 3u || (ownT & ~walkT & (1u << u32(g))) == 0u) { continue; }
             if (g >= 1) {
                 let hg = mwDecode(textureLoad(waterVis, p, fk[g]));
                 rg = mwRay(p, fk[g], n, hg.p, hg.n);
@@ -1199,11 +1247,11 @@ fn mwShade(gid: vec3<u32>, li: u32) {
                 wg.ec = hg.c;
                 wg.en = hg.n;
             }
-            let trg = rcWaterTerms(rg.o, rg.d, wg, false);
-            units += 1u;
-            mwWgTally(MW_N_TERMS_OWN, 1u);
-            if (g == 0) { tr0 = trg; } else if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
         }
+        let trg = rcWaterTerms(rg.o, rg.d, wg);
+        units += 1u;
+        mwWgTally(MW_N_TERMS_OWN, 1u);
+        if (g == 0) { tr0 = trg; } else if (g == 1) { tr1 = trg; } else if (g == 2) { tr2 = trg; } else { tr3 = trg; }
     }
     // Each sample's own mirror, traced (`msrc`: -1 none; 0..3 the distinct face texels the
     // pixel's mirrors met, shaded below; 4 the colour in `mcol`). The samples taken first and
@@ -1557,7 +1605,7 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
         let w = rcWaterWalk(r.o, r.d, tFrom, tEnd);
         xWalks += 1u;
         if (w.t < 0.0) { continue; }
-        var tr = rcWaterTerms(r.o, r.d, w, false);
+        var tr = rcWaterTerms(r.o, r.d, w);
         let eView = w.t * dot(r.d, cam.fwd.xyz);
         nearest = min(nearest, eView);
         // The life layer behind this water (an animal or plant under the surface).
@@ -1568,24 +1616,31 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
             wl = rcWaterWalk(r.o, r.d, tFrom, zL / max(dot(r.d, cam.fwd.xyz), 1e-6) + 0.05);
             xWalks += 1u;
         }
-        for (var s = 0; s < n; s++) {
+        // WATER-RQ: each sample twice, its floor (`it` even), then its mirror and its water:
+        // the floor's and the mirror's face shades from one place (`mwFaceShade`), in the same
+        // order as each sample took them.
+        for (var it = 0; it < 2 * n; it++) {
+            let s = it >> 1;
             if (sg[s] != g) { continue; }
-            var b = dry.rgb;
-            var a = dry.a;
-            if (mesh) {
-                let i = tOf[s];
-                if (i < 0) {
-                    b = rcSkyDir(dPix);
-                    a = 0.0;
-                } else {
-                    if ((tDone & (1u << u32(i))) == 0u) {
+            let mirrorStep = (it & 1) != 0;
+            var shade = false;
+            var hp: Probe;
+            var hd = dPix;
+            var hDepth = 0.0;
+            var floorI = -1;
+            var m: MwMirror;
+            var mirrored = false;
+            if (!mirrorStep) {
+                if (mesh) {
+                    let i = tOf[s];
+                    if (i >= 0 && (tDone & (1u << u32(i))) == 0u) {
                         tDone |= 1u << u32(i);
                         var c = centreDry.rgb;
                         var found = i == tBest;
                         if (!found && fe > 0u) {
-                            let m = msFloors.col[fe - 1u + u32(tFirst[i])];
-                            if (m.w == 1u) {
-                                c = bitcast<vec3<f32>>(m.xyz);
+                            let fm = msFloors.col[fe - 1u + u32(tFirst[i])];
+                            if (fm.w == 1u) {
+                                c = bitcast<vec3<f32>>(fm.xyz);
                                 found = true;
                             }
                         }
@@ -1601,22 +1656,50 @@ fn waterExtra(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 }
                             }
                         }
+                        tCol[i] = c;
                         if (!found && (cam.opts2.w & MW_X_NO_FLOOR) == 0u) {
                             xFloors += 1u;
                             let th = msDecode(textureLoad(visTex, p, tFirst[i]));
-                            let f = rcFrame(th.c, th.n, th.p);
-                            RC_DEPTH = msDepth(th.p);
-                            c = msShade(th, at(th.c.x, th.c.y, th.c.z), f, dPix).rgb;
+                            hp.kind = th.kind;
+                            hp.c = th.c;
+                            hp.n = th.n;
+                            hp.v = at(th.c.x, th.c.y, th.c.z);
+                            hp.f = rcFrame(th.c, th.n, th.p);
+                            hDepth = msDepth(th.p);
+                            floorI = i;
+                            shade = true;
                         }
-                        tCol[i] = c;
                     }
+                }
+            } else if (tr.f > 0.0 && (cam.opts2.w & MW_X_NO_MIRROR) == 0u) {
+                xTraces += 1u;
+                m = mwMirror(tr, mwSampleDir(p, s, n), keys, c0, c1);
+                mirrored = true;
+                if (m.shade) {
+                    hp = m.pr;
+                    hd = m.pr.d;
+                    hDepth = tr.mdepth;
+                    shade = true;
+                }
+            }
+            if (shade) {
+                let rgb = mwFaceShade(hp, hd, hDepth, mirrorStep);
+                if (mirrorStep) { m = mwMirrorShaded(m, rgb); } else { tCol[floorI] = rgb; }
+            }
+            if (!mirrorStep) { continue; }
+            var b = dry.rgb;
+            var a = dry.a;
+            if (mesh) {
+                let i = tOf[s];
+                if (i < 0) {
+                    b = rcSkyDir(dPix);
+                    a = 0.0;
+                } else {
                     b = tCol[i];
                     a = 1.0;
                 }
             }
-            if (tr.f > 0.0 && (cam.opts2.w & MW_X_NO_MIRROR) == 0u) {
-                xTraces += 1u;
-                let m = mwMirror(tr, mwSampleDir(p, s, n), keys, c0, c1);
+            if (mirrored) {
                 tr.refl = m.rgb;
                 keys = m.keys;
                 c0 = m.c0;
