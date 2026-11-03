@@ -414,6 +414,87 @@ pub(crate) fn compile_turn<R>(create: impl FnOnce() -> R) -> R {
     result
 }
 
+/// APP-LEAK (2026-11-03): **at most [`ray_query_compiles`] ray-query pipelines compile at
+/// once in this process**; `create` waits its turn. NVIDIA's compiler (615.78.08, wardian's
+/// RTX 3070) holds gigabytes for each cold ray-query compile for minutes (the water's
+/// `waterExtra` about 190 s each); the hardware sun's ~22 compiles side by side, twice where two
+/// render cores warm, took the 15 GB host's app past 14 GB RSS and 13 GB swap until
+/// systemd-oomd killed it, before any finished or reached a cache, every restart again.
+/// Every ray-query pipeline (the mesh sun's, the water's, the plants') is created through here.
+pub(crate) fn ray_query_turn<R>(create: impl FnOnce() -> R) -> R {
+    ray_query_turn_of(&RAY_QUERY_TURNS, ray_query_compiles(), create)
+}
+
+/// The ray-query compiles running and the condition a waiter sleeps on, for [`ray_query_turn`].
+static RAY_QUERY_TURNS: Turns = Turns { running: Mutex::new(0), freed: std::sync::Condvar::new() };
+
+/// A counting gate: how many hold a turn, and the condition the next waits on.
+pub(crate) struct Turns {
+    running: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Turns {
+    #[cfg(test)]
+    pub(crate) const fn new() -> Turns {
+        Turns { running: Mutex::new(0), freed: std::sync::Condvar::new() }
+    }
+}
+
+/// [`ray_query_turn`] on `turns` with at most `limit` (at least one) holders at once. The turn
+/// is given back when `create` returns or unwinds.
+pub(crate) fn ray_query_turn_of<R>(turns: &Turns, limit: usize, create: impl FnOnce() -> R) -> R {
+    struct Held<'a>(&'a Turns);
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            let mut running = self.0.running.lock().unwrap_or_else(|e| e.into_inner());
+            *running -= 1;
+            drop(running);
+            self.0.freed.notify_one();
+        }
+    }
+    let limit = limit.max(1);
+    let mut running = turns.running.lock().unwrap_or_else(|e| e.into_inner());
+    while *running >= limit {
+        running = turns.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+    }
+    *running += 1;
+    drop(running);
+    let _held = Held(turns);
+    create()
+}
+
+/// Physical memory a cold ray-query compile may take at its peak, bytes: the gate's
+/// budget per compile running at once.
+pub const RAY_QUERY_COMPILE_BYTES: u64 = 8 << 30;
+
+/// How many ray-query pipelines may compile at once: one per [`RAY_QUERY_COMPILE_BYTES`] of
+/// the machine's memory (`MemTotal`), at least one, at most the threads; one where the
+/// memory cannot be read. Read once.
+pub fn ray_query_compiles() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        compiles_for(std::fs::read_to_string("/proc/meminfo").ok().as_deref().and_then(mem_total_bytes), threads)
+    })
+}
+
+/// [`ray_query_compiles`] for `mem` bytes of memory (None: unknown) and `threads`.
+pub(crate) fn compiles_for(mem: Option<u64>, threads: usize) -> usize {
+    mem.map_or(1, |m| (m / RAY_QUERY_COMPILE_BYTES) as usize).clamp(1, threads.max(1))
+}
+
+/// `MemTotal` from `/proc/meminfo`'s text, bytes.
+pub(crate) fn mem_total_bytes(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let mut words = line.split_whitespace().skip(1);
+    let n: u64 = words.next()?.parse().ok()?;
+    match words.next() {
+        Some("kB") | None => n.checked_mul(1024),
+        _ => None,
+    }
+}
+
 /// CORE-3070: whether the render core's pipelines compile one at a time on the calling
 /// thread instead of side by side ([`spawn_compile`]). `CUBARIUM_SERIAL_COMPILES=1` sets it
 /// for the process (read once); unset or anything else, they compile side by side as before.
@@ -942,5 +1023,51 @@ mod tests {
         assert!(!old.exists());
         assert_eq!(std::fs::read(recent).unwrap(), b"cache bytes");
         assert_eq!(std::fs::read(complete).unwrap(), b"cache bytes");
+    }
+
+    /// APP-LEAK: the gate never lets more than its limit run at once, and every caller gets
+    /// through (a turn is given back, also by one that unwinds).
+    #[test]
+    fn the_ray_query_gate_holds_its_limit_and_lets_everyone_through() {
+        static TURNS: Turns = Turns::new();
+        for limit in [1usize, 3] {
+            let (now, peak, done) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+            std::thread::scope(|s| {
+                for i in 0..12 {
+                    let (now, peak, done) = (&now, &peak, &done);
+                    s.spawn(move || {
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            ray_query_turn_of(&TURNS, limit, || {
+                                let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                                peak.fetch_max(n, Ordering::SeqCst);
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                                now.fetch_sub(1, Ordering::SeqCst);
+                                assert!(i % 5 != 0, "an unwinding compile");
+                            })
+                        }));
+                        let _ = r;
+                        done.fetch_add(1, Ordering::SeqCst);
+                    });
+                }
+            });
+            assert_eq!(done.load(Ordering::SeqCst), 12);
+            assert!(peak.load(Ordering::SeqCst) <= limit, "limit {limit}: {} at once", peak.load(Ordering::SeqCst));
+            assert_eq!(*TURNS.running.lock().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn ray_query_compiles_are_one_per_budget_of_memory() {
+        let gib = 1u64 << 30;
+        let meminfo = "MemTotal:       16272636 kB\nMemFree:  1 kB\n";
+        assert_eq!(mem_total_bytes(meminfo), Some(16272636 * 1024));
+        // wardian's 15.5 GiB: one at a time; the desktop's 92 GiB: eleven; never none, never
+        // more than the threads; unknown memory: one.
+        assert_eq!(compiles_for(mem_total_bytes(meminfo), 12), 1);
+        assert_eq!(compiles_for(Some(96258156 * 1024), 32), 11);
+        assert_eq!(compiles_for(Some(gib), 8), 1);
+        assert_eq!(compiles_for(Some(1024 * gib), 4), 4);
+        assert_eq!(compiles_for(None, 16), 1);
+        assert_eq!(mem_total_bytes("MemFree: 3 kB\n"), None);
     }
 }

@@ -272,18 +272,21 @@ impl RtxPipelines {
                 MeshSun::HardwarePlantMarch => 3.0,
                 _ => 1.0,
             }));
-            gpu.validated("mesh rtx shade", || {
-                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                    label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
-                    layout: Some(&pl),
-                    module: &modules[usize::from(ms)],
-                    entry_point: Some(super::SHADE_ENTRIES[kind]),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &c,
-                        ..Default::default()
-                    },
-                    cache: gpu.disk_pipeline_cache(),
-                }))
+            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`).
+            crate::pipeline_cache::ray_query_turn(|| {
+                gpu.validated("mesh rtx shade", || {
+                    Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                        label: Some(if extra { "mesh rtx extra" } else { "mesh rtx shade" }),
+                        layout: Some(&pl),
+                        module: &modules[usize::from(ms)],
+                        entry_point: Some(super::SHADE_ENTRIES[kind]),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &c,
+                            ..Default::default()
+                        },
+                        cache: gpu.disk_pipeline_cache(),
+                    }))
+                })
             })
         };
         let built: Vec<(MeshSun, [[Result<wgpu::ComputePipeline>; 4]; 2])> = std::thread::scope(|scope| {
@@ -740,16 +743,18 @@ impl MeshRtx {
             });
             let mut c: Vec<(&str, f64)> = self.pipes.mesh.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
             c.push(("MR_PROBE", f64::from(u8::from(hardware))));
-            let p = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                label: Some("mesh rtx probe"),
-                layout: Some(&pl),
-                module: &self.pipes.modules[0],
-                entry_point: Some("mrProbe"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &c,
-                    ..Default::default()
-                },
-                cache: None,
+            let p = crate::pipeline_cache::ray_query_turn(|| {
+                crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                    label: Some("mesh rtx probe"),
+                    layout: Some(&pl),
+                    module: &self.pipes.modules[0],
+                    entry_point: Some("mrProbe"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &c,
+                        ..Default::default()
+                    },
+                    cache: None,
+                })
             });
             self.probes.insert(hardware, p);
         }
