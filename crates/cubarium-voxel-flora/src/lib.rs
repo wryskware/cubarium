@@ -111,15 +111,21 @@ pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
 pub mod keys;
+mod splice;
+pub use splice::{Splice, Splices};
+mod spread;
 mod step;
 #[doc(hidden)]
 pub mod study;
 mod touched;
 pub use touched::{TouchCursor, Touched, TouchedSince};
+pub use spread::SliceCensus;
 #[cfg(test)]
 mod touched_tests;
 #[cfg(test)]
 mod fm2_tests;
+#[cfg(test)]
+mod plant_spread_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -3713,6 +3719,20 @@ pub struct FloraConfig {
     /// under 2 % of it; a paired 8-seed, 2 h check against 4 kept every population, with
     /// standing foliage about 2 % lower.
     pub step_every: u32,
+    /// **The plant step spread** (PLANT-SPREAD, [`spread`]): the world's columns are split
+    /// into this many slices and each tick of the plant clock steps one of them, with the
+    /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
+    /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
+    /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
+    /// **20** (PLANT-SPREAD F, 2026-11-03): one slice every other tick of the default clock;
+    /// it was 40, one a tick, which cost more per clock on the terrarium save (round E's
+    /// timing: +18 % against +10 % for 20). A scheduling numeric, not ecology.
+    pub plant_slices: u32,
+    /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
+    /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
+    /// unrelated ticks (Wrysk, 2026-11-02: "lets do random tiles"); `0` into contiguous
+    /// bands of `x`. **16**. A scheduling numeric.
+    pub plant_slice_tile: u32,
     /// **Whether a passing bank waits one check before it sprouts**: `true`,
     /// the shipped rule — the check that finds the gates passing draws the lottery and
     /// **arms** the site ([`Ground::sprouting`], what the D5 seed mark reads as "about to
@@ -3961,6 +3981,8 @@ impl Default for FloraConfig {
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
             step_every: 40,
+            plant_slices: 20,
+            plant_slice_tile: 16,
             sprout_after_arming: true,
             upkeep_q10: 2.0,
             wind_tries: 4,
@@ -5345,6 +5367,22 @@ pub struct CrownCache {
     /// The address of the stand list the cache was refreshed over: a view built by hand over
     /// other stands is not described by [`CrownCache::touched`].
     stands_at: usize,
+    /// [`CrownCache::spread_epoch`].
+    spread_epoch: u64,
+    /// PLANT-SPREAD D: the reach index's last list, kept for the next splice patch to fill.
+    near_spare: Vec<u32>,
+}
+
+/// The columns of crown `c`'s box in the reach index (`site ± max_disc_span` in wrapped `x`
+/// and in `z`), as `z * width + x`: what [`CrownCache::build_index`] files it under.
+fn crown_columns(c: &Crown, wrap: cubarium_voxel::Wrap, f: &mut dyn FnMut(usize)) {
+    let (w, d) = (i64::from(wrap.width), i64::from(wrap.depth));
+    if w == 0 || d == 0 {
+        return;
+    }
+    let span = c.max_disc_span.clamp(0, w.max(d));
+    let region = cubarium_voxel::Region { x: wrap.x_span(c.site.x, span as u32), y: (0, 0), z: wrap.z_span(c.site.z, span as u32) };
+    region.for_each_col(|x, z| f(z as usize * wrap.width as usize + x as usize));
 }
 
 /// The source of [`CrownCache::generation`]: unique across every flora in the process.
@@ -5361,6 +5399,14 @@ impl CrownCache {
         self.generation
     }
 
+    /// **How many spread plant steps** (PLANT-SPREAD C) have brought this cache up by splices
+    /// since it was made: within one generation, a reader that sees this unchanged knows no
+    /// stand was re-read, grown, born or removed by a plant step, whatever its change list
+    /// cursor says.
+    pub fn spread_epoch(&self) -> u64 {
+        self.spread_epoch
+    }
+
     /// No crowns and no index, for a view built by hand: every reader computes.
     pub fn none() -> &'static CrownCache {
         static NONE: CrownCache = CrownCache {
@@ -5374,6 +5420,8 @@ impl CrownCache {
             generation: 0,
             touched: Touched::NONE,
             stands_at: 0,
+            spread_epoch: 0,
+            near_spare: Vec::new(),
         };
         &NONE
     }
@@ -5421,6 +5469,143 @@ impl CrownCache {
                 }
             }
         }
+    }
+
+    /// The stands whose crown box covers column `(x, z)` of a world `width × depth`, ascending,
+    /// when the index is current for a list of `n` stands in that world ([`FloraView::stands_near`]).
+    pub(crate) fn near_column(&self, n: usize, width: u32, depth: u32, x: u32, z: u32) -> Option<&[u32]> {
+        if self.indexed != Some(n) || (self.width, self.depth) != (width, depth) || x >= width || z >= depth {
+            return None;
+        }
+        let col = z as usize * width as usize + x as usize;
+        Some(&self.near[self.col_start[col] as usize..self.col_start[col + 1] as usize])
+    }
+
+    /// **Bring the crowns up by splices** (PLANT-SPREAD C): `stands` is the list this cache
+    /// last described edited by `splices` ([`Splices`]), every entry outside its replaced
+    /// runs the same stand. The replaced runs' crowns are computed (reused where a stand
+    /// kept its key and wood), the rest moved; the reach index re-lists only the columns the
+    /// old or new runs' boxes cover and shifts the rest. The generation is kept, and the
+    /// change list closes an epoch with the splices instead of beginning afresh. `false`
+    /// when the cache did not describe the list `splices` starts from (then it refreshed whole).
+    fn refresh_spliced(&mut self, config: &FloraConfig, stands: &[Stand], splices: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
+        let voxel_bits = config.voxel_m.to_bits();
+        let fits = self.generation != 0
+            && self.crowns.len() == splices.from_len as usize
+            && stands.len() == splices.to_len as usize
+            && self.indexed == Some(self.crowns.len())
+            && (self.width, self.depth, self.wrap_z) == (wrap.width, wrap.depth, wrap.wrap_z)
+            && self.crowns.first().is_none_or(|c| c.voxel_bits == voxel_bits);
+        if !fits {
+            self.refresh(config, stands, Some(wrap));
+            return false;
+        }
+        self.stands_at = stands.as_ptr() as usize;
+        let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
+        // PLANT-SPREAD D: in place. The replaced runs' old crowns are handed over aside, so the
+        // columns their boxes covered are gathered as they go; every kept crown moves once.
+        let mut dirty: Vec<u32> = Vec::new();
+        if let Some(filler) = self.crowns.first().copied().or_else(|| stands.first().map(|s| Crown::of(config, s, config.voxel_m))) {
+            let mut crowns = std::mem::take(&mut self.crowns);
+            splices.apply_in_place(&mut crowns, filler, |old, new, out| {
+                for c in old {
+                    crown_columns(c, wrap, &mut |col| dirty.push(col as u32));
+                }
+                let mut k = 0;
+                for (slot, stand) in out.iter_mut().zip(&stands[new]) {
+                    let key = config.stand_key(stand);
+                    while k < old.len() && (old[k].site, config.face_layer(old[k].species)) < key {
+                        k += 1;
+                    }
+                    *slot = match old.get(k) {
+                        Some(c) if current(c, stand) => *c,
+                        _ => Crown::of(config, stand, config.voxel_m),
+                    };
+                }
+            });
+            self.crowns = crowns;
+        }
+        debug_assert!(self.crowns.iter().zip(stands).all(|(c, s)| current(c, s)), "a kept stand is the same stand");
+        self.patch_index(dirty, splices, wrap);
+        self.touched.epoch(splices.clone(), ground_all);
+        self.spread_epoch += 1;
+        #[cfg(feature = "profile")]
+        if cubarium_voxel::profile::oracle::on() {
+            let mut whole = CrownCache::default();
+            whole.refresh(config, stands, Some(wrap));
+            let same = whole.crowns == self.crowns && whole.col_start == self.col_start && whole.near == self.near;
+            cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::CrownsSplice, same);
+        }
+        true
+    }
+
+    /// The reach index after `splices` (module note above), `dirty` holding the columns the
+    /// replaced runs' old boxes covered. PLANT-SPREAD D: the stretches of clean columns between
+    /// two dirty ones are copied in one go (their entries shifted, their starts moved by one
+    /// difference) into the spare list, which then swaps in; only the dirty columns merge.
+    fn patch_index(&mut self, mut dirty: Vec<u32>, splices: &Splices, wrap: cubarium_voxel::Wrap) {
+        let plane = wrap.width as usize * wrap.depth as usize;
+        // The new runs' stands per column, ascending in each (pushed in stand order, sorted
+        // stably by column), and every column a new run's box covers.
+        let mut fresh: Vec<(u32, u32)> = Vec::new();
+        for s in splices.list() {
+            for i in s.new_range() {
+                crown_columns(&self.crowns[i], wrap, &mut |col| {
+                    dirty.push(col as u32);
+                    fresh.push((col as u32, i as u32));
+                });
+            }
+        }
+        dirty.sort_unstable();
+        dirty.dedup();
+        fresh.sort_by_key(|p| p.0);
+        let map = splices.dense();
+        let mut near = std::mem::take(&mut self.near_spare);
+        near.clear();
+        near.reserve(self.near.len() + fresh.len());
+        let old = &self.near;
+        let starts = &mut self.col_start;
+        let (mut col, mut f) = (0usize, 0usize);
+        for d in dirty.iter().map(|&d| d as usize).chain(std::iter::once(plane)) {
+            // The clean stretch [col, d): its entries are kept stands (a replaced one's box
+            // made its columns dirty), shifted.
+            if d > col {
+                let (a, b) = (starts[col] as usize, starts[d] as usize);
+                let delta = near.len() as i64 - a as i64;
+                near.extend(old[a..b].iter().map(|&i| map[i as usize]));
+                if delta != 0 {
+                    for s in &mut starts[col..d] {
+                        *s = (i64::from(*s) + delta) as u32;
+                    }
+                }
+            }
+            if d == plane {
+                break;
+            }
+            // Dirty column d: its kept entries and the new runs' merged, ascending.
+            let (a, b) = (starts[d] as usize, starts[d + 1] as usize);
+            starts[d] = near.len() as u32;
+            let mut kept = old[a..b].iter().map(|&i| map[i as usize]).filter(|&i| i != u32::MAX).peekable();
+            let from = f;
+            while f < fresh.len() && fresh[f].0 as usize == d {
+                f += 1;
+            }
+            let mut new = fresh[from..f].iter().map(|p| p.1).peekable();
+            loop {
+                let take_kept = match (kept.peek(), new.peek()) {
+                    (Some(a), Some(b)) => a < b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                near.push(if take_kept { kept.next() } else { new.next() }.expect("peeked"));
+            }
+            col = d + 1;
+        }
+        starts[plane] = near.len() as u32;
+        debug_assert!(near.iter().all(|&i| i != u32::MAX), "a clean column lists only kept stands");
+        self.near_spare = std::mem::replace(&mut self.near, near);
+        self.indexed = Some(self.crowns.len());
     }
 
     /// Every stand's box of columns, `site ± max_disc_span` in wrapped `x` and in `z`.
@@ -6286,6 +6471,31 @@ pub struct Flora {
     /// covers them all, so its `dt` is exact across a load or a changed `step_every`.
     #[serde(default)]
     pub(crate) since_step: u32,
+    /// PLANT-SPREAD ([`spread`]): per slice, world ticks since it last stepped; empty while
+    /// the layer steps whole ([`FloraConfig::plant_slices`] `= 1`), and seeded from
+    /// `since_step` when a save from before the spread loads, so every slice's `dt` stays exact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slice_since: Vec<u32>,
+    /// PLANT-SPREAD: the plant tick a shower last ended on, noted by the clock every tick
+    /// while the step is spread, so each slice's seed bank flushes once for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shower_end: Option<u64>,
+    /// PLANT-SPREAD: the slices' map for the world last stepped. Derived, not saved.
+    #[serde(skip)]
+    pub(crate) spread_map: Option<spread::SliceMap>,
+    /// PLANT-SPREAD C: a spread step's edits of the stand list while it runs
+    /// ([`spread::StandEdits`]); `None` between steps and on a whole step. Not saved.
+    #[serde(skip)]
+    pub(crate) spread_edits: Option<spread::StandEdits>,
+    /// PLANT-SPREAD F: the ground sites a spread step moved so far (its own slice's entries,
+    /// and the others its parts marked, [`spread::ground_mark`]), listed on the change list at
+    /// its end instead of "the ground may have moved anywhere". Empty between steps. Not saved.
+    #[serde(skip)]
+    pub(crate) ground_moves: Vec<Site>,
+    /// PLANT-SPREAD D: the last plant step's column index ([`columns::StandColumns`]), kept
+    /// only for its lists' allocations (rebuilt from the stands at every step). Not saved.
+    #[serde(skip)]
+    pub(crate) column_scratch: Option<columns::StandColumns>,
     /// **The ground-cover field** ([`groundcover`]): empty unless
     /// [`FloraConfig::groundcover_field`] is on.
     #[serde(default)]
@@ -6388,6 +6598,12 @@ impl Flora {
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
+            slice_since: Vec::new(),
+            shower_end: None,
+            spread_map: None,
+            spread_edits: None,
+            ground_moves: Vec::new(),
+            column_scratch: None,
             field: GroundCover::default(),
         }
     }
@@ -6399,6 +6615,29 @@ impl Flora {
     pub(crate) fn refresh_crowns(&mut self, world: Option<&World>) {
         let dims = world.map(|w| w.config().wrap());
         self.crowns.refresh(&self.config, &self.stands, dims);
+    }
+
+    /// **The crown cache against a rebuild from nothing** (PLANT-SPREAD C, a check for tests
+    /// and the oracle): `None` when the crowns and the reach index for `world` are what a full
+    /// refresh gives, else the first difference.
+    #[doc(hidden)]
+    pub fn crowns_rebuild_diff(&self, world: &World) -> Option<String> {
+        let mut whole = CrownCache::default();
+        whole.refresh(&self.config, &self.stands, Some(world.config().wrap()));
+        let (a, b) = (&self.crowns, &whole);
+        if a.crowns.len() != b.crowns.len() {
+            return Some(format!("{} crowns, a rebuild has {}", a.crowns.len(), b.crowns.len()));
+        }
+        if let Some(i) = (0..a.crowns.len()).find(|&i| a.crowns[i] != b.crowns[i]) {
+            return Some(format!("crown {i}: {:?} against {:?}", a.crowns[i], b.crowns[i]));
+        }
+        if a.indexed != b.indexed || a.col_start != b.col_start || a.near != b.near {
+            let col = (0..a.col_start.len().min(b.col_start.len()).saturating_sub(1)).find(|&c| {
+                a.near.get(a.col_start[c] as usize..a.col_start[c + 1] as usize) != b.near.get(b.col_start[c] as usize..b.col_start[c + 1] as usize)
+            });
+            return Some(format!("reach index differs (indexed {:?} against {:?}; first column {col:?})", a.indexed, b.indexed));
+        }
+        None
     }
 
     /// **The change list** (FAUNA-MAPS M2, [`Touched`]): the stands, ground entries and vine

@@ -69,7 +69,9 @@ fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec
             world.apply(WorldCommand::SetMaterial { x: i64::from(WALL_X), y, z, material: Material::Rock });
         }
     }
-    let mut fc = FloraConfig { step_every: STEP_EVERY, ..FloraConfig::default() };
+    // The whole step's clock: these read the beacons' live path between plant steps, and
+    // spread (PLANT-SPREAD) every tick is some slice's step.
+    let mut fc = FloraConfig { step_every: STEP_EVERY, plant_slices: 1, ..FloraConfig::default() };
     for sp in [Species::Bloomcrown, Species::Lanternberry] {
         fc.species_mut(sp).nectar_per_s = 1e-3;
         fc.species_mut(sp).nectar_cap = 2e-3;
@@ -465,5 +467,51 @@ fn the_listed_read_equals_the_whole_read_and_a_fresh_build() {
         }
         assert!(listed.listed > 0, "seed {seed}: the listed read answered ({} listed, {} whole)", listed.listed, listed.whole);
         assert_eq!(whole.listed, 0, "seed {seed}: the switch off reads whole");
+    }
+}
+
+/// PLANT-SPREAD D: the beacon tree built on the pool is the serial build's, node for node
+/// (bounds, shares to the bit, children, each leaf's entries in order), for random beacons of
+/// both kinds, with ties on every axis, at sizes around the parallel threshold.
+#[test]
+fn the_tree_built_on_the_pool_is_the_serial_tree() {
+    fn same(a: &BeaconNode, b: &BeaconNode) -> bool {
+        let bits = |v: [f64; 3]| v.map(f64::to_bits);
+        bits(a.lo) == bits(b.lo)
+            && bits(a.hi) == bits(b.hi)
+            && a.max_share.to_bits() == b.max_share.to_bits()
+            && a.sum_share.to_bits() == b.sum_share.to_bits()
+            && a.entries == b.entries
+            && match (&a.children, &b.children) {
+                (None, None) => true,
+                (Some(x), Some(y)) => same(&x[0], &y[0]) && same(&x[1], &y[1]),
+                _ => false,
+            }
+    }
+    let mut rng = Rng(41);
+    for n in [0usize, 9, PAR_MIN - 1, PAR_MIN, PAR_MIN + 777, 3 * PAR_MIN] {
+        let list: Vec<Beacon> = (0..n)
+            .map(|_| Beacon {
+                kind: if rng.below(3) == 0 { BeaconKind::Glowcap } else { BeaconKind::Flower },
+                // Coarse coordinates, so many beacons tie on an axis.
+                x: rng.below(40) as f64 * 0.5,
+                z: rng.below(40) as f64 * 0.5,
+                y_m: rng.below(6) as f64 * 0.25,
+                sky: rng.unit(),
+                power: rng.unit(),
+                moving: false,
+                body: 0,
+            })
+            .collect();
+        let scent: Vec<f64> = (0..n).map(|_| rng.unit() * 2.0).collect();
+        let serial = BeaconNode::build(&list, &scent, (0..n).collect());
+        for threads in [1usize, 2, 8] {
+            let par = BeaconNode::build_parallel(&list, &scent, (0..n).collect(), threads);
+            match (&serial, &par) {
+                (None, None) => {}
+                (Some(a), Some(b)) => assert!(same(a, b), "n {n} threads {threads}"),
+                _ => panic!("n {n} threads {threads}: one tree is empty"),
+            }
+        }
     }
 }

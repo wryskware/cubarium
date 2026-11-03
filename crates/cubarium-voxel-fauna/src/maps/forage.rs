@@ -25,6 +25,13 @@
 //!   [`ForageIndex::ledges`]). A generation of 0 (a view built by hand) promises nothing.
 //! - **Built** in `maps::warm`, at the frozen point before the controllers' parallel pass, and
 //!   again at least every `fauna.maps.forage_safety_refresh_s`. Not saved.
+//! - **Spliced** (PLANT-SPREAD C): a spread plant step keeps the generation and edits the
+//!   stand list in runs ([`cubarium_voxel_flora::Splices`], carried by the plants' change
+//!   list). The stand kinds then drop the replaced runs' entries, read the new runs' stands
+//!   as a build reads them and move the rest: the same superset, since outside the runs the
+//!   stocks still only fell. The stands the change list names (consumers' takes since the
+//!   last build or patch) are read afresh too, so a stand a take emptied leaves as a build
+//!   would leave it out. The oracle row `forage_splice` checks it against a full build.
 
 use cubarium_voxel::{Span, VoxelView, Wrap};
 use cubarium_voxel_flora::{FloraView, Stand};
@@ -192,6 +199,36 @@ struct Csr {
 }
 
 impl Csr {
+    /// This index after the stand list's splices: each entry through `map` (`u32::MAX`
+    /// dropped), each block's `fresh` entries (pairs ascending by block, then entry) merged
+    /// in ascending.
+    fn spliced(&self, map: impl Fn(ForageRef) -> ForageRef, fresh: &[(u32, ForageRef)]) -> Csr {
+        let blocks = self.start.len().saturating_sub(1);
+        let mut start = Vec::with_capacity(blocks + 1);
+        let mut refs = Vec::with_capacity(self.refs.len() + fresh.len());
+        start.push(0u32);
+        let mut f = 0usize;
+        for b in 0..blocks {
+            let mut kept = self.block(b).iter().map(|&r| map(r)).filter(|&r| r != u32::MAX).peekable();
+            let from = f;
+            while f < fresh.len() && fresh[f].0 as usize == b {
+                f += 1;
+            }
+            let mut new = fresh[from..f].iter().map(|p| p.1).peekable();
+            loop {
+                let take_kept = match (kept.peek(), new.peek()) {
+                    (Some(a), Some(b)) => a < b,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                refs.push(if take_kept { kept.next() } else { new.next() }.expect("peeked"));
+            }
+            start.push(refs.len() as u32);
+        }
+        Csr { start, refs }
+    }
+
     /// From `(block, ref)` pairs in ascending ref order (a counting sort: each block's refs
     /// stay ascending).
     fn of(blocks: usize, pairs: &[(u32, ForageRef)]) -> Csr {
@@ -224,6 +261,8 @@ impl Csr {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PlantKey {
     generation: u64,
+    /// PLANT-SPREAD C: the spread steps since the generation began ([`cubarium_voxel_flora::CrownCache::spread_epoch`]).
+    spread: u64,
     stands: usize,
     faces: usize,
     climb_min: f64,
@@ -232,7 +271,7 @@ struct PlantKey {
 impl PlantKey {
     fn of(fv: &FloraView<'_>, climb_min: f64) -> Option<PlantKey> {
         let generation = fv.crowns.generation();
-        (generation != 0).then(|| PlantKey { generation, stands: fv.stands.len(), faces: fv.cover.face_count(), climb_min })
+        (generation != 0).then(|| PlantKey { generation, spread: fv.crowns.spread_epoch(), stands: fv.stands.len(), faces: fv.cover.face_count(), climb_min })
     }
 }
 
@@ -245,10 +284,14 @@ pub(crate) struct ForageIndex {
     ledges: Option<(u64, usize)>,
     /// The fauna tick of the last plant build, for the safety rebuild.
     built_tick: u64,
+    /// PLANT-SPREAD C: where the plants' change list stood at the last plant build or patch.
+    touch: Option<cubarium_voxel_flora::TouchCursor>,
     kinds: [Csr; Kind::COUNT],
     /// Readout: plant builds and ledge builds so far.
     pub(crate) plant_builds: u64,
     pub(crate) ledge_builds: u64,
+    /// Readout: plant kinds patched by splices (PLANT-SPREAD C).
+    pub(crate) plant_patches: u64,
 }
 
 impl std::fmt::Debug for ForageIndex {
@@ -278,7 +321,7 @@ impl ForageIndex {
     /// the ledge kinds answer nothing.
     pub(crate) fn refresh(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, cfg: &MapsConfig, climb_min: f64, tick: u64, ledges: Option<(u64, &[crate::Ledge])>) {
         let Some(grid) = Grid::of(view, cfg.forage_block_m) else {
-            *self = ForageIndex { plant_builds: self.plant_builds, ledge_builds: self.ledge_builds, ..ForageIndex::default() };
+            *self = ForageIndex { plant_builds: self.plant_builds, ledge_builds: self.ledge_builds, plant_patches: self.plant_patches, ..ForageIndex::default() };
             return;
         };
         if self.grid != Some(grid) {
@@ -291,10 +334,41 @@ impl ForageIndex {
         let stale = tick.saturating_sub(self.built_tick) >= safety || tick < self.built_tick;
         if key.is_none() {
             self.plants = None;
-        } else if self.plants != key || stale {
-            self.build_plants(&grid, fv, climb_min);
+        } else {
+            // PLANT-SPREAD C: a spread plant step keeps the generation and edits the stands by
+            // splices, which the change list carries: patched by them; built afresh when the
+            // generation or the faces moved, the safety period ran out, or the list since the
+            // last build no longer reaches back.
+            // PLANT-SPREAD F: a spread step steps its vines too and lists every face slot it
+            // moved: the faces' kinds are patched by the list, so the face count may move.
+            let same = self.plants.zip(key).is_some_and(|(k, now)| PlantKey { stands: now.stands, spread: now.spread, faces: now.faces, ..k } == now);
+            let since = (self.plants != key).then(|| self.touch.and_then(|t| fv.touched_since(t))).flatten();
+            let rebuild = stale
+                || !same
+                || self.plants != key && match since.as_ref().map(|l| (l.splices.as_deref(), &*l.faces, &*l.stands)) {
+                    None | Some((None, _, _)) => true,
+                    Some((Some(splices), faces, stands)) if splices.from_len as usize == self.plants.map_or(0, |k| k.stands) => {
+                        self.patch_plants(&grid, fv, climb_min, splices, stands);
+                        self.patch_faces(&grid, fv, faces);
+                        if oracle_on() {
+                            let mut whole = self.clone();
+                            whole.build_plants(&grid, fv, climb_min);
+                            let same = Kind::PLANTS.iter().all(|&k| {
+                                let (a, b) = (&whole.kinds[k as usize], &self.kinds[k as usize]);
+                                a.start == b.start && a.refs == b.refs
+                            });
+                            super::clock_book(super::ClockOracle::ForageSplice, same);
+                        }
+                        false
+                    }
+                    Some((Some(_), _, _)) => true,
+                };
+            if rebuild {
+                self.build_plants(&grid, fv, climb_min);
+                self.built_tick = tick;
+            }
             self.plants = key;
-            self.built_tick = tick;
+            self.touch = Some(fv.touch_cursor());
         }
         match ledges {
             Some((t, list)) => {
@@ -339,6 +413,74 @@ impl ForageIndex {
             self.kinds[kind as usize] = Csr::of(n, &pairs);
         }
         self.plant_builds += 1;
+    }
+
+    /// The stand kinds after `splices` (module note): the faces' kinds kept. `listed` are the
+    /// stands a consumer's take moved since the last build or patch (indices in the list as
+    /// it is now, possibly repeated): read afresh with the new runs, since a take can empty a
+    /// stand's fruit or foliage and a build would then leave it out.
+    fn patch_plants(&mut self, grid: &Grid, fv: &FloraView<'_>, climb_min: f64, splices: &cubarium_voxel_flora::Splices, listed: &[u32]) {
+        let n = fv.stands.len();
+        let mut reread: Vec<u32> = splices.list().iter().flat_map(|sp| sp.new_range()).map(|k| k as u32).chain(listed.iter().copied().filter(|&k| (k as usize) < n)).collect();
+        reread.sort_unstable();
+        reread.dedup();
+        let (mut climb, mut fruit) = (Vec::new(), Vec::new());
+        for &k in &reread {
+            let s = &fv.stands[k as usize];
+            if !may_climb(fv, s, climb_min) {
+                continue;
+            }
+            let Some(b) = grid.block_of(s.site.x, s.site.z) else { continue };
+            climb.push((b, k));
+            if s.fruit > 0.0 {
+                fruit.push((b, k));
+            }
+        }
+        climb.sort_unstable();
+        fruit.sort_unstable();
+        let map = splices.dense();
+        let moved = |r: ForageRef| match map[r as usize] {
+            u32::MAX => u32::MAX,
+            k if reread.binary_search(&k).is_ok() => u32::MAX,
+            k => k,
+        };
+        for (kind, fresh) in [(Kind::Climb, climb), (Kind::Fruit, fruit)] {
+            self.kinds[kind as usize] = self.kinds[kind as usize].spliced(moved, &fresh);
+        }
+        self.plant_patches += 1;
+    }
+
+    /// PLANT-SPREAD F: the faces' kinds after the cover slots `listed` moved (possibly
+    /// repeated; a slot past the cover's end names a face gone): each listed slot's entries
+    /// dropped and read afresh, every other entry kept.
+    fn patch_faces(&mut self, grid: &Grid, fv: &FloraView<'_>, listed: &[u32]) {
+        if listed.is_empty() {
+            return;
+        }
+        let mut slots = listed.to_vec();
+        slots.sort_unstable();
+        slots.dedup();
+        let (mut fruit_faces, mut leafy) = (Vec::new(), Vec::new());
+        for &k in &slots {
+            let Some(cf) = fv.cover.in_slot(k as usize) else { continue };
+            let f = cf.face;
+            if f.dir.is_underside() {
+                continue;
+            }
+            let Some(b) = grid.block_of(f.x, f.z) else { continue };
+            if cf.fruit > 0.0 {
+                fruit_faces.push((b, k));
+            }
+            if cf.leafiness > 0.0 {
+                leafy.push((b, k));
+            }
+        }
+        fruit_faces.sort_unstable();
+        leafy.sort_unstable();
+        let keep = |r: ForageRef| if slots.binary_search(&r).is_ok() { u32::MAX } else { r };
+        for (kind, fresh) in [(Kind::FruitFace, fruit_faces), (Kind::LeafyFace, leafy)] {
+            self.kinds[kind as usize] = self.kinds[kind as usize].spliced(keep, &fresh);
+        }
     }
 
     fn build_ledges(&mut self, grid: &Grid, list: &[crate::Ledge]) {

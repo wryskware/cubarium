@@ -25,21 +25,33 @@ struct Slab {
 
 impl Slab {
     fn build(slab: &[Stand], depth: usize) -> Slab {
-        let mut col = vec![0u32; depth + 1];
+        let mut s = Slab { col: Vec::new(), ent: Vec::new() };
+        s.rebuild(slab, depth, &mut Vec::new());
+        s
+    }
+
+    /// [`Slab::build`] into this slab's own lists (PLANT-SPREAD D: no allocation once warm);
+    /// `fill` is scratch.
+    fn rebuild(&mut self, slab: &[Stand], depth: usize, fill: &mut Vec<u32>) {
+        let col = &mut self.col;
+        col.clear();
+        col.resize(depth + 1, 0);
         for s in slab {
             col[s.site.z as usize + 1] += 1;
         }
         for z in 0..depth {
             col[z + 1] += col[z];
         }
-        let mut fill = col.clone();
-        let mut ent = vec![0u32; slab.len()];
+        fill.clear();
+        fill.extend_from_slice(col);
+        let ent = &mut self.ent;
+        ent.clear();
+        ent.resize(slab.len(), 0);
         for (k, s) in slab.iter().enumerate() {
             let z = s.site.z as usize;
             ent[fill[z] as usize] = k as u32;
             fill[z] += 1;
         }
-        Slab { col, ent }
     }
 }
 
@@ -63,6 +75,37 @@ impl StandColumns {
             return None;
         }
         let mut c = StandColumns::build(stands, width, depth)?;
+        c.settle_touched = mode == ColumnIndex::Settle;
+        Some(c)
+    }
+
+    /// [`StandColumns::for_step`] reusing `scratch`'s lists when it is an index of this world
+    /// (PLANT-SPREAD D: a spread step builds one every tick).
+    pub(crate) fn for_step_reusing(mode: ColumnIndex, stands: &[Stand], width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
+        if mode == ColumnIndex::Off {
+            return None;
+        }
+        let Some(mut c) = scratch.filter(|c| (c.width, c.depth) == (width, depth) && c.slabs.len() == width as usize) else {
+            return StandColumns::for_step(mode, stands, width, depth);
+        };
+        let w = width as usize;
+        c.start.clear();
+        c.start.resize(w + 1, 0);
+        for s in stands {
+            if s.site.x >= width || s.site.z >= depth {
+                return None;
+            }
+            c.start[s.site.x as usize + 1] += 1;
+        }
+        for x in 0..w {
+            c.start[x + 1] += c.start[x];
+        }
+        let mut fill = Vec::new();
+        for x in 0..w {
+            let r = c.start[x] as usize..c.start[x + 1] as usize;
+            c.slabs[x].rebuild(&stands[r], depth as usize, &mut fill);
+        }
+        c.settled = false;
         c.settle_touched = mode == ColumnIndex::Settle;
         Some(c)
     }
@@ -172,7 +215,8 @@ impl StandColumns {
                 continue;
             }
             let r = self.slab(x);
-            self.slabs[x as usize] = Slab::build(&stands[r], d);
+            let mut fill = Vec::new();
+            self.slabs[x as usize].rebuild(&stands[r], d, &mut fill);
         }
     }
 
@@ -399,7 +443,7 @@ mod tests {
             let (mut full, mut at) = (list.clone(), list);
             let (mut l_full, mut l_at) = (FloraLedger::default(), FloraLedger::default());
             settle_places(&config, &mut full, &mut l_full);
-            settle_places_at(&config, &mut at, &mut l_at, &mut touched);
+            settle_places_at(&config, &mut at, &mut l_at, &touched, &mut None);
             assert_eq!(full, at);
             assert_eq!(l_full.escapes, l_at.escapes);
         }

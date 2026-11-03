@@ -419,14 +419,14 @@ fn seed_modes_match_the_original_serial_sweep() {
             serial.tick = tick;
             planned.tick = tick;
             propagate_serial(&mut serial, &world, 1.0);
-            propagate(&mut planned, &world, 1.0, 4);
+            propagate(&mut planned, &world, 1.0, 4, &crate::spread::Active::all());
             assert_same(&serial, &planned);
         }
         // Exercise spending the matching banks, including the same keyed lottery.
         for _ in 0..2 {
             let tick = serial.tick;
-            seed_bank_at(&mut serial, &world, tick, true);
-            seed_bank_at(&mut planned, &world, tick, true);
+            seed_bank_at(&mut serial, &world, tick, true, &crate::spread::Active::all());
+            seed_bank_at(&mut planned, &world, tick, true, &crate::spread::Active::all());
             assert_same(&serial, &planned);
             serial.tick += check_period(&serial.config);
             planned.tick = serial.tick;
@@ -449,7 +449,7 @@ fn parallel_runner_plans_preserve_claims_and_canopy_refusals() {
             serial.tick = tick;
             planned.tick = tick;
             propagate_serial(&mut serial, &world, 1.0);
-            propagate(&mut planned, &world, 1.0, 4);
+            propagate(&mut planned, &world, 1.0, 4, &crate::spread::Active::all());
             assert_same(&serial, &planned);
         }
         assert!(planned.ledger.clonal_births.iter().sum::<u64>() > 0);
@@ -469,7 +469,7 @@ fn wrapped_runner_candidates_keep_the_serial_duplicate_order() {
         serial.tick = tick;
         planned.tick = tick;
         propagate_serial(&mut serial, &world, 1.0);
-        propagate(&mut planned, &world, 1.0, 4);
+        propagate(&mut planned, &world, 1.0, 4, &crate::spread::Active::all());
         assert_same(&serial, &planned);
     }
     assert!(planned.ledger.clonal_births.iter().sum::<u64>() > 0);

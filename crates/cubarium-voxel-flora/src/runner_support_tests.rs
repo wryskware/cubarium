@@ -78,7 +78,7 @@ fn a_daughter_with_no_income_is_paid_its_shortfall_from_the_parents_reserve() {
     let n = flora.stands.len();
     let mut light = vec![1.0; n];
     light[di] = 0.0;
-    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0));
+    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0), &crate::spread::Active::all());
     let (p1, d1) = (flora.stands[pi], flora.stands[di]);
     assert!((d1.reserve - d0.reserve - want).abs() <= 1e-15, "paid the share of its shortfall");
     assert!((p0.reserve - p1.reserve - want).abs() <= 1e-15, "out of the parent's reserve");
@@ -106,11 +106,11 @@ fn the_parent_never_pays_below_its_own_floor() {
     let mut light = vec![1.0; n];
     light[di] = 0.0;
     let d0 = flora.stands[di].reserve;
-    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(0.0));
+    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(0.0), &crate::spread::Active::all());
     assert!(flora.stands[pi].reserve >= floor - 1e-15, "at its floor, not under it");
     assert!((flora.stands[di].reserve - d0 - 0.25 * want).abs() <= 1e-15, "only what lay above it");
     let d1 = flora.stands[di].reserve;
-    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(0.0));
+    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(0.0), &crate::spread::Active::all());
     assert!(flora.stands[pi].reserve >= floor - 1e-15);
     assert_eq!(flora.stands[di].reserve, d1, "nothing more");
 }
@@ -135,7 +135,7 @@ fn support_ends_once_the_daughter_is_established() {
     let pays = |w: f64, p: f64| break_even_cover(&sc, w, p, 1.0, 1.0, monod(&sc, mineral)) >= 1.0;
     assert!(pays(d.wood, d.foliage), "fixture: it pays at full light");
     assert!(d.wood < sc.seedling_below * sc.alive_min, "fixture: a seedling");
-    support_runners(&mut flora, &light, &moisture, climate(1.0));
+    support_runners(&mut flora, &light, &moisture, climate(1.0), &crate::spread::Active::all());
     assert!(flora.stands[di].support.is_some(), "a seedling stays tied");
     // Past the seedling size: weaned, and nothing moves.
     {
@@ -147,7 +147,7 @@ fn support_ends_once_the_daughter_is_established() {
     let d = flora.stands[di];
     assert!(pays(d.wood, d.foliage), "fixture: it pays at full light");
     let (p0, d0) = (flora.stands[pi].reserve, d.reserve);
-    support_runners(&mut flora, &light, &moisture, climate(0.0));
+    support_runners(&mut flora, &light, &moisture, climate(0.0), &crate::spread::Active::all());
     assert!(flora.stands[di].support.is_none(), "weaned");
     assert_eq!(flora.ledger.runner_weaned[TURF.index()], 1);
     assert_eq!((flora.stands[pi].reserve, flora.stands[di].reserve), (p0, d0), "nothing paid");
@@ -161,16 +161,16 @@ fn support_ends_when_its_time_runs_out_or_the_parent_is_gone() {
     let n = n_of(&flora);
     let mut light = vec![1.0; n];
     light[di] = 0.0;
-    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0));
+    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0), &crate::spread::Active::all());
     assert!(flora.stands[di].support.is_some(), "half a second left");
-    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0));
+    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0), &crate::spread::Active::all());
     assert!(flora.stands[di].support.is_none(), "its time ran out");
     assert_eq!(flora.ledger.runner_support_ended[TURF.index()], 1);
 
     let (mut flora, pi, di) = pair(100.0);
     flora.stands[pi].id += 1000; // another stand on the parent's face now
     let r0 = flora.stands[di].reserve;
-    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0));
+    support_runners(&mut flora, &light, &vec![drink(1.0); n], climate(1.0), &crate::spread::Active::all());
     assert!(flora.stands[di].support.is_none(), "the parent is gone");
     assert_eq!(flora.stands[di].reserve, r0, "nobody paid");
     assert_eq!(flora.ledger.runner_support_ended[TURF.index()], 1);
