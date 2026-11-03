@@ -1182,12 +1182,58 @@ pub(super) fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
 /// ([`crate::Mobility::thirsty`], [`crate::Mobility::ashore`]) walks to the nearest support
 /// face with standing water within its lineage's `water_search_m`, at most its step up
 /// above its own face. A heuristic world query, not a sense (as the shallows reflex is).
-/// `None` when it is not thirsty ashore or no water is in reach.
+/// With no reachable water it holds a random walking leg, if enabled.
 pub(super) fn water_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
     if !fauna.animal(i).mobility.thirsty {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
         return None;
     }
-    to_water(fauna, i, view, fv)
+    if let Some(go) = to_water(fauna, i, view, fv) {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
+        return Some(go);
+    }
+    water_wander(fauna, i, view, fv)
+}
+
+/// Plain water-search wander: a seeded random bearing to a held support face, using
+/// the same route walker and press/shun bookkeeping as every amphibious reflex.
+fn water_wander<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>,
+) -> Option<(Actions, Option<u64>)> {
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().config.founder(a.founder?);
+    let am = phys.amphibious.filter(|am| am.on_land)?;
+    let leg = am.water_wander_leg_m;
+    if !(leg > 0.0) || !a.mobility.ashore || !a.mobility.thirsty
+        || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some()
+        || a.mobility.retract_ticks > 0 || a.state == State::Asleep
+    {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
+        return None;
+    }
+    if let Some(goal) = a.mobility.water_wander_goal.filter(|&s| s != a.site) {
+        if let Some(go) = walk_to_face(fauna, i, view, fv, &[goal], leg, 0.0) {
+            return Some(go);
+        }
+    }
+    fauna.me_mut(i).mobility.water_wander_goal = None;
+    let mut rng = cubarium_voxel::KeyedRng::keyed(
+        u64::from_le_bytes(*b"waterleg"), view.config.seed, a.id, fauna.layer().tick,
+    );
+    // FACE_TRIES is the existing route-query budget, not an ecological parameter.
+    for _ in 0..FACE_TRIES {
+        let heading = rng.unit() * std::f64::consts::TAU;
+        let Some(goal) = crate::flight::support_below(view,
+            a.pose.x + leg * heading.sin(), a.pose.z + leg * heading.cos(),
+            a.pose.y_m + phys.step_up_m,
+        ) else { continue };
+        if goal == a.site { continue }
+        if let Some(go) = walk_to_face(fauna, i, view, fv, &[goal], leg, 0.0) {
+            fauna.me_mut(i).mobility.water_wander_goal = Some(goal);
+            return Some(go);
+        }
+    }
+    None
 }
 
 /// The water reflex's walk: an amphibious body allowed on land, ashore on the ground and
@@ -1202,7 +1248,11 @@ pub(crate) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, v
         return None;
     }
     if let Some(go) = field_walk(fauna, i, view, fv, am.water_search_m, false) {
-        return go;
+        // Before a thirsty wander, try the recovery walk too. Other shore walks and
+        // the disabled-wander arm retain the field's authoritative empty answer.
+        if go.is_some() || !a.mobility.thirsty || !(am.water_wander_leg_m > 0.0) {
+            return go;
+        }
     }
     let faces = water_faces(&fauna.layer(), i, view, am.water_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.water_search_m, 0.0)
