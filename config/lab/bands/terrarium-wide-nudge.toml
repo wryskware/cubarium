@@ -488,7 +488,6 @@ core.reproduction.incubation_s = 158.4026610179037
 core.reproduction.surplus_hold_s = 548.9126829596756
 yield_by_food.litter = 0.4781518604723609
 yield_by_food.cap_tissue = 0.4781518604723609
-yield_by_food.carrion = 0.4781518604723609
 yield_by_food.foliage = 0.4781518604723609
 yield_by_food.film = 0.4781518604723609
 yield_by_food.nectar = 0.4781518604723609
@@ -567,7 +566,6 @@ core.reproduction.brood_share = 0.75
 # construction overhead; was the searched 0.469).
 yield_by_food.litter = 0.6
 yield_by_food.cap_tissue = 0.6
-yield_by_food.carrion = 0.6
 yield_by_food.foliage = 0.6
 yield_by_food.film = 0.6
 yield_by_food.nectar = 0.6

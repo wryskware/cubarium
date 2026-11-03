@@ -265,8 +265,11 @@ const NECTAR_YIELD: f64 = 0.95;
 /// yield gene stays a fraction. A placeholder.
 const FRUIT_YIELD: f64 = 0.6;
 /// **Larvae's assimilation yield** for a larva eater (LARVA §4): insect flesh, the
-/// vertebrates' carrion yield (0.5).
-const LARVA_YIELD: f64 = 0.5;
+/// meat-eater carrion yield. 0.8 (web-solve-c, Wrysk 2026-11-03; was 0.5).
+const LARVA_YIELD: f64 = 0.8;
+/// Carrion yield of the meat eaters other than the Veilhound (littershredder, lanternjaw,
+/// seedporter). MEAT-VH: 0.8 (web-solve-c, Wrysk 2026-11-03).
+const MEAT_YIELD: f64 = 0.8;
 
 /// **The colony's life cap** (COLONY C1, colony plan §12.4; the coordinator's call
 /// 2026-10-18, after Wrysk's 2026-10-15 "2 days irl is probably about the right lifespan to
@@ -911,9 +914,8 @@ pub struct Pack {
     /// caps both paths, the regurgitated meal and the reserve fallback. CARE-COSTS (Wrysk
     /// 2026-11-02, option 2): about 1–2× the giver's best reserve gain, as real mothers fund
     /// lactation from extra intake (2–4× non-breeding, Hammond & Diamond 1997) rather than by
-    /// draining. The Veilhound's 1.6e-4 (0.58 body/h) is 2× its best gain at a full stomach of
-    /// carrion (0.29 body/h): the top of the band, because the regurgitated meal shares the
-    /// rate and a real wolf regurgitates in minutes (a full 0.2-body stomach passes in 21 min).
+    /// draining. The Veilhound's 8.8e-5 (0.32 body/h; web-solve-c, Wrysk 2026-11-03, was
+    /// 1.6e-4) sits in that band; the regurgitated meal shares the rate.
     pub provision_rate_per_s: f64,
     /// The share of a transfer the pup receives; the rest is respired. 0.7.
     pub provision_efficiency: f64,
@@ -1271,7 +1273,7 @@ impl Pack {
         litter_interval_s: 3.0 * 7200.0,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
         provision_reserve_fraction: 0.6,
-        provision_rate_per_s: 1.6e-4,
+        provision_rate_per_s: 8.8e-5,
         provision_efficiency: 0.7,
         territory_radius_m: 10.0,
         flank_offset_m: 1.5,
@@ -2518,10 +2520,11 @@ impl FounderPhysiology {
                 // carrion takes the litter yield. `Foliage` is the browser's class and
                 // the shredder never takes one, so it carries the same number its
                 // fungal foliage does.
+                // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
                 yield_by_food: [
                     LITTER_YIELD,
                     FOLIAGE_YIELD,
-                    LITTER_YIELD,
+                    MEAT_YIELD,
                     FOLIAGE_YIELD,
                     // R2b: film is not its food; the foliage yield so it is not a zero.
                     FOLIAGE_YIELD,
@@ -2804,7 +2807,12 @@ impl FounderPhysiology {
                 // Carrion is the one food its mouth takes; every class carries the same
                 // number so none is a silent zero. LJ-GROW: a predatory insect's
                 // conversion ([`LANTERNJAW_YIELD`]), not the litter feeders' 0.5.
-                yield_by_food: [LANTERNJAW_YIELD; crate::Food::COUNT],
+                // MEAT-VH (web-solve-c, Wrysk 2026-11-03): carrion at MEAT_YIELD.
+                yield_by_food: {
+                    let mut y = [LANTERNJAW_YIELD; crate::Food::COUNT];
+                    y[crate::Food::Carrion.index()] = MEAT_YIELD;
+                    y
+                },
                 protein_digestibility: PROTEIN_DIGESTIBILITY,
                 organ_structure_fraction: 0.10,
                 // S3 (D1, Wrysk 2026-10-06): active wherever it is dark — at night, and by
@@ -3172,6 +3180,8 @@ impl FounderPhysiology {
                         let mut y = [FOLIAGE_YIELD; crate::Food::COUNT];
                         y[crate::Food::Fruit.index()] = FRUIT_YIELD;
                         y[crate::Food::Larva.index()] = LARVA_YIELD;
+                        // MEAT-VH (web-solve-c, Wrysk 2026-11-03).
+                        y[crate::Food::Carrion.index()] = MEAT_YIELD;
                         y
                     },
                     active: crate::Activity::Leaning,
@@ -3334,7 +3344,9 @@ impl FounderPhysiology {
                     // An endotherm-like sleeper, not the lanternjaw's 0.3 (1a).
                     sleep_upkeep: SLEEP_UPKEEP,
                     // Meat: k 0.20, τ 300 s (Wrysk: one big meal every one or two days).
-                    gut: Gut::of(0.20, 300.0),
+                    // MEAT-VH (web-solve-c, Wrysk 2026-11-03): mass exponent 0.5 (was the
+                    // default 0.75).
+                    gut: Gut { mass_exponent: 0.5, ..Gut::of(0.20, 300.0) },
                     // VH-FEED: mammalian carnivores digest meat at about 0.85-0.9
                     // (canine organic-matter digestibility ~0.86-0.92, J. Anim. Sci.
                     // 2023, doi:10.1093/jas/skad268).
@@ -3342,7 +3354,8 @@ impl FounderPhysiology {
                     // Fresh kills and older carcasses both enter Food::Carrion.
                     yield_by_food: {
                         let mut y = [LITTER_YIELD; crate::Food::COUNT];
-                        y[crate::Food::Carrion.index()] = 0.6;
+                        // MEAT-VH (web-solve-c, Wrysk 2026-11-03): 0.81, was 0.6.
+                        y[crate::Food::Carrion.index()] = 0.81;
                         y
                     },
                     ..lj

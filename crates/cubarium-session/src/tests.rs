@@ -805,6 +805,32 @@ fn the_shipped_terrarium_configs_give_a_parameter_set() {
     }
 }
 
+/// MEAT-VH (web-solve-c, Wrysk 2026-11-03: "set the new numbers as defaults"): the shipped
+/// wide terrarium founds its meat eaters and the Veilhound on the solver's numbers, so no
+/// config override masks the code default.
+#[test]
+fn the_wide_terrarium_founds_the_meat_and_veilhound_defaults() {
+    use cubarium_voxel_fauna::{Food, Founder};
+    let file = manifest_dir().join("../../config/desktop/terrarium-wide.toml");
+    let spec = WorldSpec { config: Some(file), ..WorldSpec::default() };
+    let params = spec.sim_params().unwrap().resolve_sets(&[]).unwrap();
+    let f = |w: Founder| params.fauna.founder(w);
+    let carrion = Food::Carrion.index();
+    let vh = f(Founder::Chorister);
+    let checks = [
+        ("veilhound gut.mass_exponent", vh.gut.mass_exponent, 0.5),
+        ("veilhound pack.provision_rate_per_s", vh.pack.as_ref().unwrap().provision_rate_per_s, 8.83e-5),
+        ("veilhound carrion yield", vh.yield_by_food[carrion], 0.814),
+        ("lanternjaw carrion yield", f(Founder::Lanternjaw).yield_by_food[carrion], 0.8),
+        ("littershredder carrion yield", f(Founder::Blind).yield_by_food[carrion], 0.8),
+        ("seedporter carrion yield", f(Founder::Seedporter).yield_by_food[carrion], 0.8),
+        ("seedporter larva yield", f(Founder::Seedporter).yield_by_food[Food::Larva.index()], 0.8),
+    ];
+    for (name, got, want) in checks {
+        assert!((got / want - 1.0).abs() < 0.01, "{name}: {got}, want {want} within 1%");
+    }
+}
+
 /// Every preset the `presets` query lists is one a spec can name: a world spec built on
 /// each landform name and each climate name parses, and a name it does not list does not.
 #[test]
