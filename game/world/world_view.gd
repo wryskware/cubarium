@@ -195,6 +195,9 @@ var frame_free := false
 ## down; the default) rather than free ([method set_camera_locked]).
 var camera_locked := true
 var _orbiting := false
+## ORBIT-PIVOT: the picture pixel an orbit drag was pressed at; the pick stays there while it
+## drags, so the renderer can read the surface it turns about.
+var _orbit_at := Vector2(-1, -1)
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
 var highlighted := -1
@@ -840,8 +843,8 @@ func stop_follow() -> void:
 func set_free_camera(on: bool) -> void:
 	if not on and free_only():
 		on = true
+	_end_orbit()
 	free_camera = on
-	_orbiting = false
 	if renderer != null:
 		_apply_free()
 	material = null if free_camera or frame_free else _material
@@ -857,7 +860,7 @@ func free_only() -> bool:
 ## at the fixed view's elevation) or free it where it looks (V).
 func set_camera_locked(on: bool) -> void:
 	camera_locked = on
-	_orbiting = false
+	_end_orbit()
 	if free_camera and renderer != null and renderer.has_method("free_set_locked"):
 		renderer.free_set_locked(on)
 
@@ -955,7 +958,9 @@ func _process(delta: float) -> void:
 	_apply_pan()
 	if free_camera and renderer != null:
 		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
-		renderer.free_set_pointer(_screen_to_picture(_mouse) if inside else Vector2(-1, -1), PICK_MIN_PX * 0.5)
+		# ORBIT-PIVOT: an orbit drag keeps the pick at its press pixel (the surface it turns about).
+		var at := _orbit_at if _orbiting else (_screen_to_picture(_mouse) if inside else Vector2(-1, -1))
+		renderer.free_set_pointer(at, PICK_MIN_PX * 0.5)
 	if _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting:
 		_hover(_mouse)
 	_process_ms = (Time.get_ticks_usec() - started) / 1000.0
@@ -1361,7 +1366,7 @@ func raster_to_screen(r: Vector2) -> Vector2:
 func _gui_input(event: InputEvent) -> void:
 	if not _input_allowed():
 		_dragging = false
-		_orbiting = false
+		_end_orbit()
 		return
 	if event is InputEventMouseMotion:
 		_mouse = event.position
@@ -1406,7 +1411,14 @@ func _free_gui_input(event: InputEvent) -> void:
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 		# Locked, the view keeps its side and tilt: no orbit.
-		_orbiting = event.pressed and not locked_view()
+		if event.pressed and not locked_view():
+			_orbiting = true
+			# ORBIT-PIVOT: the drag turns about the surface under the press.
+			_orbit_at = _screen_to_picture(event.position)
+			if renderer.has_method("free_orbit_begin"):
+				renderer.free_orbit_begin(_orbit_at)
+		else:
+			_end_orbit()
 		accept_event()
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
@@ -1424,7 +1436,12 @@ func _free_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		_mouse = event.position
 		if _orbiting:
-			renderer.free_orbit(-event.relative.x * FREE_TURN_PER_PX, event.relative.y * FREE_TILT_PER_PX)
+			var dyaw: float = -event.relative.x * FREE_TURN_PER_PX
+			var dpitch: float = event.relative.y * FREE_TILT_PER_PX
+			if renderer.has_method("free_orbit_drag"):
+				renderer.free_orbit_drag(dyaw, dpitch)
+			else:
+				renderer.free_orbit(dyaw, dpitch)
 		elif _dragging:
 			if not _drag_moved and event.position.distance_to(_press_at) > CLICK_SLOP_PX:
 				_drag_moved = true
@@ -1432,6 +1449,15 @@ func _free_gui_input(event: InputEvent) -> void:
 				renderer.free_pan_pixels(_picture_delta(event.position - _press_at))
 			elif _drag_moved:
 				renderer.free_pan_pixels(_picture_delta(event.relative))
+
+
+## ORBIT-PIVOT: an orbit drag ends (let go, or cut off): the renderer lets its pivot go.
+func _end_orbit() -> void:
+	var was := _orbiting
+	_orbiting = false
+	_orbit_at = Vector2(-1, -1)
+	if was and free_camera and renderer != null and renderer.has_method("free_orbit_end"):
+		renderer.free_orbit_end()
 
 
 ## Screen pixels as picture pixels (the free camera's picture covers the view).
