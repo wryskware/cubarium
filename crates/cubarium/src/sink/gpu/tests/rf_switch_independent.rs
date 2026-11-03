@@ -1402,3 +1402,6 @@ fn rf_w5_plants_in_list_and_past_the_cap_by_view() {
         assert!(px_in + px_past > 0, "{name}: the shot sees plants");
     }
 }
+
+#[path = "animal_pick_independent.rs"]
+mod animal_pick_independent;
