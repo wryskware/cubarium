@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! gpu_water_d agree world=generated|PATH.voxel [rain=save|dry|downpour] [ticks=1200]
-//!     [every=100] [threads=10] [pulse_m3=2621.44]
+//!     [every=100] [threads=10] [pulse_m3=2621.44] [stop_residual=M3]
 //! ```
 //!
 //! - `world=generated`: the tests' small generated world (soil, a water table, an open outlet,
@@ -17,6 +17,8 @@
 //! per-column differences, the GPU's tick numbers, and whether the mirror is the device's water
 //! unit for unit), and `summary` with `verdict`: the GPU arm's books close (residual within
 //! 1e-9 of the total), no unit went missing (`short` 0), the mirror matched at every compare.
+//! `stop_residual`: end the run at the first compare whose GPU-arm residual is past it (m³), so
+//! a broken run does not hold the device for its whole length (`stopped` in the summary).
 //!
 //! With `CUBARIUM_WATER_GPU_AUDIT=1` (GPU-WATER-FIX) an `audit` row every tick: the device's
 //! water summed after each phase (`cubarium_water_gpu::Audit`), each phase's change against what
@@ -278,6 +280,8 @@ fn main() -> Result<()> {
     let every = (num("every", 100.0)? as u64).max(1);
     let threads = num("threads", 10.0)? as usize;
     let pulse_m3 = num("pulse_m3", 2621.44)?;
+    let stop_residual = num("stop_residual", f64::INFINITY)?;
+    let mut stopped = None;
     cubarium_voxel::set_thread_override(threads);
 
     let t0 = Instant::now();
@@ -330,6 +334,10 @@ fn main() -> Result<()> {
             stats.gpu_ms += window.gpu_ms;
             stats.full_refresh += window.full_refresh;
             window = GpuStats::default();
+            if gpu.view().total_residual().abs() > stop_residual {
+                stopped = Some(t);
+                break;
+            }
         }
     }
     stats.short += window.short;
@@ -337,7 +345,7 @@ fn main() -> Result<()> {
         "mirror_is_device": mirror_bad == 0});
     println!(
         "{}",
-        json!({"kind": "summary", "ticks": ticks, "worst_relative_residual": worst_residual,
+        json!({"kind": "summary", "ticks": ticks, "stopped": stopped, "worst_relative_residual": worst_residual,
             "mirror_cells_off": mirror_bad, "short_units": stats.short, "full_refreshes": stats.full_refresh,
             "cpu_leg_ms": cpu_ms / ticks.max(1) as f64, "gpu_leg_ms": gpu_ms / ticks.max(1) as f64,
             "gpu_wait_ms": stats.wait_ms / stats.ticks.max(1) as f64, "gpu_ms": stats.gpu_ms / stats.ticks.max(1) as f64,
