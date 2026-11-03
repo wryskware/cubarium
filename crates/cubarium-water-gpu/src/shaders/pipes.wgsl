@@ -357,19 +357,19 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let out = qe + qw + qn + qs;
     var l = 1.0;
-    var ve = 0lu;
-    var vn = 0lu;
-    var vw = 0lu;
-    var vs = 0lu;
+    var ve = ZERO64;
+    var vn = ZERO64;
+    var vw = ZERO64;
+    var vs = ZERO64;
     if out > 0.0 {
         let st = stk_get(c);
         let b = sky_of(c);
         let m = mat_of(c);
-        var depth_u = 0lu;
+        var depth_u = ZERO64;
         var depth = 0.0;
         if (st.x >> 16u) == 1u {
             let top = st.x & 0xffffu;
-            depth_u = u64(top - b) * u64(ONE) + u64(st.y);
+            depth_u = add64_u32(rows64(top - b), st.y);
             depth = f32(top - b) + f32(st.y) * INV_ONE;
         }
         var retain_u = P.retain_units_rock;
@@ -377,7 +377,7 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
             retain_u = P.retain_units_soil;
         }
         let avail = max(depth - retain_of(m), 0.0);
-        let avail_u = sub_floor64(depth_u, u64(retain_u));
+        let avail_u = sub_floor64(depth_u, w64(retain_u));
         let vol = out * k;
         if vol > avail {
             l = avail / vol;
@@ -387,9 +387,9 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
         vw = units_of(qw * l * k);
         vs = units_of(qs * l * k);
         // Exactly no more than the column holds over its retention.
-        let tot = ve + vn + vw + vs;
+        let tot = add64(add64(ve, vn), add64(vw, vs));
         var excess = sub_floor64(tot, avail_u);
-        if excess > 0lu {
+        if !is_zero64(excess) {
             // Each face gives min(its volume, the excess): `sub_floor64` both ways (int64.wgsl).
             var v0 = ve;
             ve = sub_floor64(v0, excess);
@@ -414,22 +414,22 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // Add `amount` units from row `row` upward, filling each cell to full; what does not fit
 // under the ceiling is returned.
-fn add_col(c: u32, row: u32, amount: u64) -> u64 {
+fn add_col(c: u32, row: u32, amount: W64) -> W64 {
     var left = amount;
     var y = row;
     loop {
-        if left == 0lu || y >= P.height {
+        if is_zero64(left) || y >= P.height {
             break;
         }
         let f = free[y * P.plane + c];
         if f < ONE {
             let room = ONE - f;
             var t = room;
-            if left < u64(room) {
-                t = u32(left);
+            if lt64(left, w64(room)) {
+                t = left.x;
             }
             put(c, y, f, f + t);
-            left = sub_floor64(left, u64(room));
+            left = sub_floor64(left, w64(room));
         }
         y = y + 1u;
     }
@@ -437,42 +437,42 @@ fn add_col(c: u32, row: u32, amount: u64) -> u64 {
 }
 
 // Take `amount` units from row `row` downward to `bed`.
-fn take_col(c: u32, row: u32, bed: u32, amount: u64) {
+fn take_col(c: u32, row: u32, bed: u32, amount: W64) {
     var left = amount;
     var y = min(row, P.height - 1u);
     loop {
         let f = free[y * P.plane + c];
         if f > 0u {
             var t = f;
-            if left < u64(f) {
-                t = u32(left);
+            if lt64(left, w64(f)) {
+                t = left.x;
             }
             put(c, y, f, f - t);
-            left = sub_floor64(left, u64(f));
+            left = sub_floor64(left, w64(f));
         }
-        if left == 0lu || y <= bed {
+        if is_zero64(left) || y <= bed {
             break;
         }
         y = y - 1u;
     }
-    if left > 0lu {
-        add_u64(G_SHORT_LO, G_SHORT_HI, left);
+    if !is_zero64(left) {
+        glob_add64(G_SHORT_LO, G_SHORT_HI, left);
     }
 }
 
 struct Inflow {
-    surf: u64,
+    surf: W64,
     n: u32,
     rows: array<u32, 4>,
-    vols: array<u64, 4>,
+    vols: array<W64, 4>,
 }
 
 // Water `v` arriving from column `src`: onto the surface if the column's own surface stands at or
 // over the face's sill, else over the lip at the sill row.
-fn arrive(inf: ptr<function, Inflow>, v: u64, c_sky: u32, tc: u32, src: u32) {
+fn arrive(inf: ptr<function, Inflow>, v: W64, c_sky: u32, tc: u32, src: u32) {
     let zf = max(c_sky, sky_of(src));
     if tc >= zf {
-        (*inf).surf = (*inf).surf + v;
+        (*inf).surf = add64((*inf).surf, v);
     } else {
         let j = (*inf).n;
         (*inf).rows[j] = zf;
@@ -499,14 +499,14 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (st.x >> 16u) == 1u {
         tc = st.x & 0xffffu;
     }
-    var inflow = Inflow(0lu, 0u, array<u32, 4>(0u, 0u, 0u, 0u), array<u64, 4>(0lu, 0lu, 0lu, 0lu));
-    var out = 0lu;
+    var inflow = Inflow(ZERO64, 0u, array<u32, 4>(0u, 0u, 0u, 0u), array<W64, 4>(ZERO64, ZERO64, ZERO64, ZERO64));
+    var out = ZERO64;
     var qnew = q[c];
     // The +x face, owned.
     var lim = 0.0;
     if nc.x > 0.0 {
         lim = nc.x * lc;
-        out = out + outv_get(c, 0u);
+        out = add64(out, outv_get(c, 0u));
     } else if nc.x < 0.0 {
         lim = nc.x * lam_get(e);
         arrive(&inflow, outv_get(e, 2u), b, tc, e);
@@ -517,7 +517,7 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
         var limz = 0.0;
         if nc.y > 0.0 {
             limz = nc.y * lc;
-            out = out + outv_get(c, 1u);
+            out = add64(out, outv_get(c, 1u));
         } else if nc.y < 0.0 {
             limz = nc.y * lam_get(n);
             arrive(&inflow, outv_get(n, 3u), b, tc, n);
@@ -529,7 +529,7 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     if nw > 0.0 {
         arrive(&inflow, outv_get(w, 0u), b, tc, w);
     } else if nw < 0.0 {
-        out = out + outv_get(c, 2u);
+        out = add64(out, outv_get(c, 2u));
     }
     // The -z face, the southern neighbour's.
     if s != NONE {
@@ -537,21 +537,21 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ns > 0.0 {
             arrive(&inflow, outv_get(s, 1u), b, tc, s);
         } else if ns < 0.0 {
-            out = out + outv_get(c, 3u);
+            out = add64(out, outv_get(c, 3u));
         }
     }
     q[c] = qnew;
-    if out == 0lu && inflow.surf == 0lu && inflow.n == 0u {
+    if is_zero64(out) && is_zero64(inflow.surf) && inflow.n == 0u {
         return;
     }
-    var left = 0lu;
-    if inflow.surf > out {
-        left = left + add_col(c, tc, inflow.surf - out);
-    } else if out > inflow.surf {
-        take_col(c, tc, b, out - inflow.surf);
+    var left = ZERO64;
+    if gt64(inflow.surf, out) {
+        left = add64(left, add_col(c, tc, sub64(inflow.surf, out)));
+    } else if gt64(out, inflow.surf) {
+        take_col(c, tc, b, sub64(out, inflow.surf));
     }
     for (var j = 0u; j < inflow.n; j = j + 1u) {
-        left = left + add_col(c, inflow.rows[j], inflow.vols[j]);
+        left = add64(left, add_col(c, inflow.rows[j], inflow.vols[j]));
     }
     unplace(c, left);
 }

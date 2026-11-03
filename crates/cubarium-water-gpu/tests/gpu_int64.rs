@@ -1,19 +1,18 @@
-//! GPU-WATER-RAIN: **the kernels' u64 arithmetic is the CPU's.** Every u64 min, max, division and
-//! subtraction floored at zero in the water's kernels goes through `int64.wgsl` (`min64`,
-//! `max64`, `div64`, `sub_floor64`); this holds them
-//! against Rust's u64 on the device, exactly, over hand-picked operands (the rain's own: W5's
-//! reservation over its 262,144 sky cells, the downpour fixture's 2^33 over 1,536, the brim
-//! world's 3,323 over 32, a zero against a reservation past 2^32, wardian's World 2's
-//! reservation) and a spread of magnitudes
-//! from 1 to 2^64 - 1.
+//! WATER-U32: **the kernels' 64-bit arithmetic on u32 halves is Rust's u64.** No water kernel
+//! uses a native u64 (`tests/no_native_u64.rs`): every 64-bit quantity is a `W64` (lo, hi) and
+//! goes through `int64.wgsl`. This holds every helper the kernels use against Rust's u64 on the
+//! device, exactly, over the rain's own operands (W5's reservation over its 262,144 sky cells,
+//! the downpour fixture's 2^33 over 1,536, the brim world's 3,323 over 32, wardian's World 2's
+//! reservation and its floored subtraction past 2^32), every ordered pair of boundary values
+//! (0, 2^31, 2^32 - 1, 2^32, 2^63, u64::MAX, ...) and a spread of magnitudes from 1 bit to 64.
+//! The f32 conversions are held to Rust's round-to-nearest `as f32` (Vulkan's integer to float
+//! conversion is correctly rounded, which `f32_of64`'s sticky bit carries over to 64 bits).
 //!
-//! It also runs the WGSL builtins the helpers replace (`min`, `max`, `/` on u64, and the rain's
-//! old `min(a / b, u64(ONE))`, and the floored subtraction in the forms the kernels used to
-//! write it) on the same operands and prints every one that differs from the CPU, as
-//! `builtin ... differs` lines and one `builtins:` summary. Those lines are the evidence for why
-//! the helpers exist (the rain's share came out a whole cell on the 5090; on wardian's RTX 3070,
-//! NVIDIA 615.78.08, `a - min64(a, b)` lost its high half and flooded a world); the test asserts
-//! only the helpers, since what a driver does with a builtin is not this crate's law.
+//! History: until WATER-U32 the kernels used native u64 with these helpers for min, max,
+//! division and the floored subtraction, and this test also ran the builtins they replaced
+//! (the 5090, NVIDIA 615.71, got u64 `min` and `/` wrong; wardian's RTX 3070, NVIDIA 615.78.08,
+//! the floored subtraction). The water's device no longer has `SHADER_INT64`, so that half is
+//! gone with the u64s.
 //!
 //! Needs a GPU: runs with `CUBARIUM_WATER_GPU_TESTS=1` (labd's 5090 lane), skips without it.
 
@@ -22,38 +21,61 @@ use wgpu::util::DeviceExt;
 
 const ONE: u64 = 1 << 30;
 
-/// What the kernel writes a case, in order.
-const OPS: [&str; 11] = [
+/// What the kernel writes a case, in order (`a`, `b` u64; `bl` is `b`'s low half, `s` a shift).
+const OPS: [&str; 17] = [
+    "add64(a, b)",
+    "add64_u32(a, bl)",
+    "sub64(a, b)",
+    "sub_floor64(a, b)",
     "min64(a, b)",
     "max64(a, b)",
     "div64(a, b)",
-    "min64(div64(a, b), ONE)",
-    "sub_floor64(a, b)",
-    "builtin min(a, b)",
-    "builtin max(a, b)",
-    "builtin a / b",
-    "builtin min(a / b, u64(ONE))",
-    "builtin a - min64(a, b)",
-    "builtin if b >= a { 0 } else { a - b }",
+    "div64_u32(a, bl)",
+    "mul32(al, bl)",
+    "mul64_u32(a, bl)",
+    "shl64(a, s)",
+    "shr64(a, s)",
+    "compares (lt le gt ge eq is_zero(a), a bit each)",
+    "rows64(al)",
+    "sat_u32(a)",
+    "f32_of64(a) bits",
+    "diff_f32(a, b) bits",
 ];
 
-/// The ops before this are the helpers (asserted); the rest are builtins (reported).
-const HELPERS: usize = 5;
+/// The shift a case uses: 0..=69, so past 64 is in the set.
+fn shift(b: u64) -> u32 {
+    (b as u32) % 70
+}
 
-fn expected(a: u64, b: u64) -> [u64; 11] {
-    let q = a / b;
-    let d = a.saturating_sub(b);
-    [a.min(b), a.max(b), q, q.min(ONE), d, a.min(b), a.max(b), q, q.min(ONE), d, d]
+fn expected(a: u64, b: u64) -> [u64; 17] {
+    let (al, bl) = (u64::from(a as u32), b as u32);
+    let s = shift(b);
+    let cmp = [a < b, a <= b, a > b, a >= b, a == b, a == 0].iter().enumerate().fold(0u64, |m, (i, &t)| m | (u64::from(t) << i));
+    let diff = if a >= b { (a - b) as f32 } else { -((b - a) as f32) };
+    [
+        a.wrapping_add(b),
+        a.wrapping_add(u64::from(bl)),
+        a.wrapping_sub(b),
+        a.saturating_sub(b),
+        a.min(b),
+        a.max(b),
+        a.checked_div(b).unwrap_or(0),
+        a.checked_div(u64::from(bl)).unwrap_or(0),
+        al * u64::from(bl),
+        a.wrapping_mul(u64::from(bl)),
+        if s >= 64 { 0 } else { a << s },
+        if s >= 64 { 0 } else { a >> s },
+        cmp,
+        al * ONE,
+        a.min(u64::from(u32::MAX)),
+        u64::from((a as f32).to_bits()),
+        u64::from(diff.to_bits()),
+    ]
 }
 
 const PROBE: &str = r#"
-const ONE: u32 = 1073741824u;
 @group(0) @binding(0) var<storage, read> cases: array<vec4<u32>>;
 @group(0) @binding(1) var<storage, read_write> out: array<vec2<u32>>;
-
-fn split(v: u64) -> vec2<u32> {
-    return vec2<u32>(u32(v & 0xfffffffflu), u32(v >> 32u));
-}
 
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -62,28 +84,39 @@ fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let e = cases[k];
-    let a = u64(e.x) | (u64(e.y) << 32u);
-    let b = u64(e.z) | (u64(e.w) << 32u);
-    let o = k * 11u;
-    out[o] = split(min64(a, b));
-    out[o + 1u] = split(max64(a, b));
-    out[o + 2u] = split(div64(a, b));
-    out[o + 3u] = split(min64(div64(a, b), u64(ONE)));
-    out[o + 4u] = split(sub_floor64(a, b));
-    out[o + 5u] = split(min(a, b));
-    out[o + 6u] = split(max(a, b));
-    out[o + 7u] = split(a / b);
-    out[o + 8u] = split(min(a / b, u64(ONE)));
-    out[o + 9u] = split(a - min64(a, b));
-    var d = 0lu;
-    if b < a {
-        d = a - b;
-    }
-    out[o + 10u] = split(d);
+    let a = W64(e.x, e.y);
+    let b = W64(e.z, e.w);
+    let s = e.z % 70u;
+    let o = k * 17u;
+    out[o] = add64(a, b);
+    out[o + 1u] = add64_u32(a, b.x);
+    out[o + 2u] = sub64(a, b);
+    out[o + 3u] = sub_floor64(a, b);
+    out[o + 4u] = min64(a, b);
+    out[o + 5u] = max64(a, b);
+    out[o + 6u] = div64(a, b);
+    out[o + 7u] = div64_u32(a, b.x);
+    out[o + 8u] = mul32(a.x, b.x);
+    out[o + 9u] = mul64_u32(a, b.x);
+    out[o + 10u] = shl64(a, s);
+    out[o + 11u] = shr64(a, s);
+    var m = 0u;
+    m = m | select(0u, 1u, lt64(a, b));
+    m = m | select(0u, 2u, le64(a, b));
+    m = m | select(0u, 4u, gt64(a, b));
+    m = m | select(0u, 8u, ge64(a, b));
+    m = m | select(0u, 16u, eq64(a, b));
+    m = m | select(0u, 32u, is_zero64(a));
+    out[o + 12u] = w64(m);
+    out[o + 13u] = rows64(a.x);
+    out[o + 14u] = w64(sat_u32(a));
+    out[o + 15u] = w64(bitcast<u32>(f32_of64(a)));
+    out[o + 16u] = w64(bitcast<u32>(diff_f32(a, b)));
 }
 "#;
 
-/// The operands: the rain's own, edges, then a spread (a fixed LCG; every b > 0).
+/// The operands: the rain's own, every ordered pair of boundary values, then a spread (a fixed
+/// LCG).
 fn cases() -> Vec<(u64, u64)> {
     let mut v = vec![
         (7_881_299_347, 262_144),
@@ -94,40 +127,63 @@ fn cases() -> Vec<(u64, u64)> {
         (30_064, ONE),
         (ONE, 30_064),
         (5_592_405, ONE),
-        (ONE, ONE),
         (u64::MAX, 3),
-        (u64::MAX, u64::MAX),
         ((1 << 40) + 5, (1 << 33) + 7),
-        (1 << 63, 1),
-        (1, 1),
         // wardian's World 2: its rain's reservation, and the floored subtraction past 2^32.
         (923_589_767, 1),
         ((5 << 32) + 77, 923_589_767 | (1 << 33)),
         (923_589_767 | (1 << 33), (5 << 32) + 77),
         (7 * ONE, 7),
-        (u64::from(u32::MAX), u64::from(u32::MAX) + 1),
+        // f32 rounding: a tie to even either way, and one just past a tie (the sticky bit).
+        ((1 << 40) + (1 << 16), 0),
+        ((1 << 40) + (3 << 16), 0),
+        ((1 << 40) + (1 << 16) + 1, 0),
+        ((1 << 63) + (1 << 39), 0),
+        ((1 << 63) + (1 << 39) + 1, 0),
     ];
+    let edges = [
+        0u64,
+        1,
+        2,
+        (1 << 31) - 1,
+        1 << 31,
+        u64::from(u32::MAX),
+        1 << 32,
+        (1 << 32) + 1,
+        ONE,
+        1 << 33,
+        (1 << 62) + 12_345,
+        (1 << 63) - 1,
+        1 << 63,
+        u64::MAX - 1,
+        u64::MAX,
+        923_589_767,
+        (5 << 32) + 77,
+    ];
+    for &a in &edges {
+        for &b in &edges {
+            v.push((a, b));
+        }
+    }
     let mut s = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
         s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         s
     };
-    for k in 0..240u32 {
+    for k in 0..2048u32 {
         let (ra, rb) = (next(), next());
         // Magnitudes from 1 bit to 64, a and b independently.
-        let a = ra >> (k % 64);
-        let b = (rb >> ((k * 7 + 3) % 64)).max(1);
-        v.push((a, b));
+        v.push((ra >> (k % 64), rb >> ((k * 7 + 3) % 64)));
     }
     v
 }
 
 #[test]
-fn the_kernels_u64_min_max_and_division_are_the_cpus() {
-    // The probe module validates with 64-bit integers, device or not.
+fn the_kernels_64_bit_halves_are_the_cpus_u64() {
+    // The probe module validates with no 64-bit integers, device or not.
     let src = format!("{}\n{PROBE}", cubarium_water_gpu::int64_source());
     let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_INT64)
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     if std::env::var("CUBARIUM_WATER_GPU_TESTS").ok().as_deref() != Some("1") {
@@ -196,31 +252,17 @@ fn the_kernels_u64_min_max_and_division_are_the_cpus() {
         w.chunks_exact(2).map(|p| u64::from(p[0]) | (u64::from(p[1]) << 32)).collect()
     };
 
-    let mut helper_bad = Vec::new();
-    let mut builtin_bad = [0usize; OPS.len() - HELPERS];
+    let mut bad = Vec::new();
     for (k, &(a, b)) in cases.iter().enumerate() {
         let want = expected(a, b);
         for (j, op) in OPS.iter().enumerate() {
             let g = got[k * OPS.len() + j];
-            if g == want[j] {
-                continue;
-            }
-            if j < HELPERS {
-                helper_bad.push(format!("{op} with a = {a}, b = {b}: device {g}, CPU {}", want[j]));
-            } else {
-                builtin_bad[j - HELPERS] += 1;
-                if builtin_bad[j - HELPERS] <= 8 {
-                    eprintln!("builtin {op} differs with a = {a}, b = {b}: device {g}, CPU {}", want[j]);
-                }
+            if g != want[j] {
+                bad.push(format!("{op} with a = {a:#x}, b = {b:#x}: device {g:#x}, CPU {:#x}", want[j]));
             }
         }
     }
-    eprintln!(
-        "builtins on {} ({}), {} cases: {}",
-        gpu.name,
-        gpu.driver,
-        cases.len(),
-        OPS[HELPERS..].iter().zip(builtin_bad).map(|(op, n)| format!("{op} {n} differ")).collect::<Vec<_>>().join("; ")
-    );
-    assert!(helper_bad.is_empty(), "the helpers differ from the CPU:\n{}", helper_bad.join("\n"));
+    eprintln!("64-bit halves on {} ({}): {} cases x {} ops, {} differ", gpu.name, gpu.driver, cases.len(), OPS.len(), bad.len());
+    bad.truncate(40);
+    assert!(bad.is_empty(), "the helpers differ from Rust's u64:\n{}", bad.join("\n"));
 }

@@ -34,7 +34,7 @@
 // move nothing this substep. Counted in `G_COVER` / `G_TOVER`; sized so they stay zero.
 //
 // `acc`'s layout (`GpuWater::new` sizes it): the touched rows (`mw()` words), then `tcap`
-// touched slots of `T_STRIDE` words, then the two drive buffers of `ccap` u64s each.
+// touched slots of `T_STRIDE` words, then the two drive buffers of `ccap` 64-bit (lo, hi) heads each.
 
 fn full_at(c: u32, y: u32) -> bool {
     return ((masks[mw() + c * P.words + y / 32u] >> (y % 32u)) & 1u) != 0u;
@@ -83,12 +83,12 @@ fn first_not_full(c: u32, y: u32) -> u32 {
 
 // A wet cell's head (`column_heads`): the surface of the first row at or above it that is not
 // full — that cell's own level when it is wet, the top of the full stack when it is not.
-fn head(c: u32, y: u32) -> u64 {
+fn head(c: u32, y: u32) -> W64 {
     let s = first_not_full(c, y);
     if s < P.height && has_wet(c, s) {
-        return u64(s) * u64(ONE) + u64(free[s * P.plane + c]);
+        return add64_u32(rows64(s), free[s * P.plane + c]);
     }
-    return u64(s) * u64(ONE);
+    return rows64(s);
 }
 
 fn cslot(c: u32, y: u32) -> u32 {
@@ -115,20 +115,20 @@ fn drive_buf(which: u32, slot: u32) -> u32 {
     return mw() + T_STRIDE * P.tcap + which * 2u * P.ccap + 2u * slot;
 }
 
-fn drive_get(which: u32, slot: u32) -> u64 {
+fn drive_get(which: u32, slot: u32) -> W64 {
     let o = drive_buf(which, slot);
-    return u64(atomicLoad(&acc[o])) | (u64(atomicLoad(&acc[o + 1u])) << 32u);
+    return W64(atomicLoad(&acc[o]), atomicLoad(&acc[o + 1u]));
 }
 
-fn drive_put(which: u32, slot: u32, v: u64) {
+fn drive_put(which: u32, slot: u32, v: W64) {
     let o = drive_buf(which, slot);
-    atomicStore(&acc[o], u32(v & 0xfffffffflu));
-    atomicStore(&acc[o + 1u], u32(v >> 32u));
+    atomicStore(&acc[o], v.x);
+    atomicStore(&acc[o + 1u], v.y);
 }
 
 // A wet cell's driving head in buffer `which`: its slot's value when it is confined, else its
 // head.
-fn drive_in(c: u32, y: u32, which: u32) -> u64 {
+fn drive_in(c: u32, y: u32, which: u32) -> W64 {
     if confined_at(c, y) {
         let s = cslot(c, y);
         if s != NONE {
@@ -139,7 +139,7 @@ fn drive_in(c: u32, y: u32, which: u32) -> u64 {
 }
 
 // After the passes (an even count, so buffer 0 holds the last).
-fn drive(c: u32, y: u32) -> u64 {
+fn drive(c: u32, y: u32) -> W64 {
     return drive_in(c, y, 0u);
 }
 
@@ -289,8 +289,8 @@ fn lr_drive_b(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ------------------------------------------------------------------ B: the offers
 
 struct Offers {
-    q: array<u64, 4>,
-    placed: array<u64, 4>,
+    q: array<W64, 4>,
+    placed: array<W64, 4>,
     down: u32,
     give: u32,
 }
@@ -313,8 +313,8 @@ fn cap_flux(q: f32) -> f32 {
     return q;
 }
 
-fn drop_cells(here: u64, there: u64) -> f32 {
-    return f32(i64(here) - i64(there)) * INV_ONE;
+fn drop_cells(here: W64, there: W64) -> f32 {
+    return diff_f32(here, there) * INV_ONE;
 }
 
 // The first row at or above `y` in column `n` that is not full (full rows are wet).
@@ -336,22 +336,22 @@ fn first_room(n: u32, y: u32) -> u32 {
 
 // **Displacement** up a neighbour's void run (`walk`): `q` into the lowest cells with room at or
 // above row `y` of column `n`, bottom first, past its full rows. The total placed.
-fn walk_total(n: u32, y: u32, q: u64) -> u64 {
+fn walk_total(n: u32, y: u32, q: W64) -> W64 {
     if is_solid(n, y) {
-        return 0lu;
+        return ZERO64;
     }
     var at = first_room(n, y);
     var left = q;
-    var placed = 0lu;
+    var placed = ZERO64;
     loop {
-        if left == 0lu || at >= P.height || is_solid(n, at) {
+        if is_zero64(left) || at >= P.height || is_solid(n, at) {
             break;
         }
         let room = ONE - min(free[at * P.plane + n], ONE);
         if room > 0u {
-            let t = min64(left, u64(room));
-            placed = placed + t;
-            left = sub_floor64(left, u64(room));
+            let t = min64(left, w64(room));
+            placed = add64(placed, t);
+            left = sub_floor64(left, w64(room));
         }
         at = at + 1u;
     }
@@ -359,7 +359,7 @@ fn walk_total(n: u32, y: u32, q: u64) -> u64 {
 }
 
 fn row_offers(c: u32, y: u32) -> Offers {
-    var o = Offers(array<u64, 4>(0lu, 0lu, 0lu, 0lu), array<u64, 4>(0lu, 0lu, 0lu, 0lu), 0u, 0u);
+    var o = Offers(array<W64, 4>(ZERO64, ZERO64, ZERO64, ZERO64), array<W64, 4>(ZERO64, ZERO64, ZERO64, ZERO64), 0u, 0u);
     let i = y * P.plane + c;
     let have = free[i];
     let here = drive(c, y);
@@ -376,7 +376,7 @@ fn row_offers(c: u32, y: u32) -> Offers {
             if y >= sky_of(c) && y >= sky_of(n) {
                 continue;
             }
-            var there = u64(y) * u64(ONE);
+            var there = rows64(y);
             if has_wet(n, y) {
                 there = head(n, y);
             }
@@ -392,13 +392,13 @@ fn row_offers(c: u32, y: u32) -> Offers {
     // Straight down into the cell's own room below.
     if y > 0u && !is_solid(c, y - 1u) {
         let room = ONE - min(free[i - P.plane], ONE);
-        var there = u64(y - 1u) * u64(ONE);
+        var there = rows64(y - 1u);
         if has_wet(c, y - 1u) {
             there = head(c, y - 1u);
         }
-        if here > there && room > 0u {
-            let qd = min64(units_of(cap_flux(FLOW * drop_cells(here, there))), u64(room));
-            o.down = u32(qd);
+        if gt64(here, there) && room > 0u {
+            let qd = min64(units_of(cap_flux(FLOW * drop_cells(here, there))), w64(room));
+            o.down = qd.x;
         }
     }
     return o;
@@ -412,11 +412,11 @@ fn downward_room(c: u32, y: u32) -> bool {
     if room == 0u {
         return false;
     }
-    var there = u64(y - 1u) * u64(ONE);
+    var there = rows64(y - 1u);
     if has_wet(c, y - 1u) {
         there = head(c, y - 1u);
     }
-    return drive(c, y) > there;
+    return gt64(drive(c, y), there);
 }
 
 // Whether rows lo..=hi of column c have a face the local rule owns (`has_local_face`).
@@ -498,46 +498,49 @@ fn emit(c: u32, y: u32, n: u32, r: u32, e: u32, mode: u32) {
         return;
     }
     let g = atomicLoad(&acc[slot_at(st)]);
-    let room = u64(ONE - min(free[r * P.plane + n], ONE));
+    let room = ONE - min(free[r * P.plane + n], ONE);
     var m = e;
     if g < P_EXACT_GRANULES {
-        let p = u64(atomicLoad(&acc[slot_at(st) + 2u]));
+        let p = atomicLoad(&acc[slot_at(st) + 2u]);
         if p > room {
-            let at = u64(atomicAdd(&acc[slot_at(st) + 3u], e));
-            m = u32(div64((at + u64(e)) * room, p) - div64(at * room, p));
+            // This move's share of the room, `(at + e) * room / p - at * room / p`.
+            let at = atomicAdd(&acc[slot_at(st) + 3u], e);
+            let upto = div64_u32(mul64_u32(add64_u32(w64(at), e), room), p);
+            m = sub64(upto, div64_u32(mul32(at, room), p)).x;
         }
     } else {
         // Over 2^32 units proposed into one cell (never seen): shared by granules, each move
         // still at most its own proposal, the sum at most the room.
-        let at = u64(atomicAdd(&acc[slot_at(st) + 3u], v));
-        let share = div64((at + u64(v)) * room, u64(g)) - div64(at * room, u64(g));
-        m = u32(min64(share, u64(e)));
+        let at = atomicAdd(&acc[slot_at(st) + 3u], v);
+        let upto = div64_u32(mul64_u32(add64_u32(w64(at), v), room), g);
+        let share = sub64(upto, div64_u32(mul32(at, room), g));
+        m = min64(share, w64(e)).x;
     }
     if m == 0u {
         return;
     }
     atomicAdd(&acc[slot_at(st) + 1u], m);
     atomicSub(&acc[slot_at(sf) + 1u], m);
-    add_u64(G_LR_MOVED_LO, G_LR_MOVED_HI, u64(m));
+    glob_add64(G_LR_MOVED_LO, G_LR_MOVED_HI, w64(m));
     atomicAdd(&glob[G_LR_EDGES], 1u);
 }
 
 // Emit what row (c, y)'s walk into column n places, each part scaled by k, clamped to `budget`.
-fn walk_emit(c: u32, y: u32, n: u32, q: u64, k: f32, budget: ptr<function, u32>, mode: u32) {
+fn walk_emit(c: u32, y: u32, n: u32, q: W64, k: f32, budget: ptr<function, u32>, mode: u32) {
     if is_solid(n, y) {
         return;
     }
     var at = first_room(n, y);
     var left = q;
     loop {
-        if left == 0lu || at >= P.height || is_solid(n, at) {
+        if is_zero64(left) || at >= P.height || is_solid(n, at) {
             break;
         }
         let room = ONE - min(free[at * P.plane + n], ONE);
         if room > 0u {
-            let t = min64(left, u64(room));
-            left = sub_floor64(left, u64(room));
-            let e = min(min(u32(ceil(f32(t) * k)), u32(t)), *budget);
+            let t = min64(left, w64(room)).x;
+            left = sub_floor64(left, w64(room));
+            let e = min(min(u32(ceil(f32(t) * k)), t), *budget);
             *budget = *budget - e;
             emit(c, y, n, at, e, mode);
         }
@@ -583,16 +586,16 @@ fn lr_edges(c: u32, mode: u32) {
             continue;
         }
         // The stack's totals per face, and whether its bottom cell offers down.
-        var placed = array<u64, 4>(0lu, 0lu, 0lu, 0lu);
-        var best = array<u64, 4>(0lu, 0lu, 0lu, 0lu);
+        var placed = array<W64, 4>(ZERO64, ZERO64, ZERO64, ZERO64);
+        var best = array<W64, 4>(ZERO64, ZERO64, ZERO64, ZERO64);
         var down = false;
         for (var r = s0; r <= s1; r = r + 1u) {
             let o = row_offers(c, r);
             for (var f = 0u; f < 4u; f = f + 1u) {
                 let pl = o.placed[f];
-                if pl > 0lu {
-                    placed[f] = placed[f] + pl;
-                    best[f] = max(best[f], pl);
+                if !is_zero64(pl) {
+                    placed[f] = add64(placed[f], pl);
+                    best[f] = max64(best[f], pl);
                 }
             }
             if r == s0 && o.down > 0u {
@@ -602,10 +605,10 @@ fn lr_edges(c: u32, mode: u32) {
         var cap = array<f32, 4>(1.0, 1.0, 1.0, 1.0);
         var faces = select(0u, 1u, down);
         for (var f = 0u; f < 4u; f = f + 1u) {
-            if placed[f] > 0lu {
+            if !is_zero64(placed[f]) {
                 faces = faces + 1u;
-                if placed[f] > best[f] {
-                    cap[f] = f32(best[f]) / f32(placed[f]);
+                if gt64(placed[f], best[f]) {
+                    cap[f] = f32_of64(best[f]) / f32_of64(placed[f]);
                 }
             }
         }
@@ -616,8 +619,8 @@ fn lr_edges(c: u32, mode: u32) {
             let have = f32(o.give);
             var total = 0.0;
             for (var f = 0u; f < 4u; f = f + 1u) {
-                if o.placed[f] > 0lu {
-                    total = total + f32(o.placed[f]) * cap[f];
+                if !is_zero64(o.placed[f]) {
+                    total = total + f32_of64(o.placed[f]) * cap[f];
                 }
             }
             total = total + f32(o.down);
@@ -631,7 +634,7 @@ fn lr_edges(c: u32, mode: u32) {
             }
             var budget = o.give;
             for (var f = 0u; f < 4u; f = f + 1u) {
-                if o.placed[f] > 0lu {
+                if !is_zero64(o.placed[f]) {
                     walk_emit(c, r, neighbour(c, f), o.q[f], scale * cap[f], &budget, mode);
                 }
             }
@@ -726,11 +729,11 @@ fn lr_commit(@builtin(global_invocation_id) gid: vec3<u32>) {
             let f = free[i];
             var now = i32(f) + net;
             if now < 0 {
-                add_u64(G_SHORT_LO, G_SHORT_HI, u64(u32(-now)));
+                glob_add64(G_SHORT_LO, G_SHORT_HI, w64(u32(-now)));
                 now = 0;
             }
             if now > i32(ONE) {
-                unplace(c, u64(u32(now) - ONE));
+                unplace(c, w64(u32(now) - ONE));
                 now = i32(ONE);
             }
             put(c, y, f, u32(now));

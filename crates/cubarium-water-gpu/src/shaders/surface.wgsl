@@ -86,18 +86,18 @@ fn rain_count(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(1)
 fn rain_plan() {
     let round = atomicAdd(&glob[G_RAIN_ROUND], 1u);
-    let taken = load_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI);
-    store_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI, 0lu);
-    var left = load_u64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI);
+    let taken = glob_load64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI);
+    glob_store64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI, ZERO64);
+    var left = glob_load64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI);
     left = sub_floor64(left, taken);
-    store_u64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI, left);
-    add_u64(G_RAIN_GOT_LO, G_RAIN_GOT_HI, taken);
-    let n = u64(atomicLoad(&glob[G_RAIN_N]));
-    var share = 0lu;
-    if n > 0lu && (round == 0u || (taken > 0lu && atomicLoad(&glob[G_RAIN_SHARE]) > 0u)) {
-        share = min64(div64(left, n), u64(ONE));
+    glob_store64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI, left);
+    glob_add64(G_RAIN_GOT_LO, G_RAIN_GOT_HI, taken);
+    let n = atomicLoad(&glob[G_RAIN_N]);
+    var share = 0u;
+    if n > 0u && (round == 0u || (!is_zero64(taken) && atomicLoad(&glob[G_RAIN_SHARE]) > 0u)) {
+        share = min64(div64_u32(left, n), w64(ONE)).x;
     }
-    atomicStore(&glob[G_RAIN_SHARE], u32(share));
+    atomicStore(&glob[G_RAIN_SHARE], share);
 }
 
 @compute @workgroup_size(64)
@@ -116,7 +116,7 @@ fn rain_add(@builtin(global_invocation_id) gid: vec3<u32>) {
     let t = min(share, ONE - min(f, ONE));
     if t > 0u {
         put(c, r, f, f + t);
-        add_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI, u64(t));
+        glob_add64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI, w64(t));
     }
 }
 
@@ -136,7 +136,7 @@ fn rain_add_open(@builtin(global_invocation_id) gid: vec3<u32>) {
     let t = min(P.rain_open, ONE - min(f, ONE));
     if t > 0u {
         put(c, r, f, f + t);
-        add_u64(G_RAIN_GOT_LO, G_RAIN_GOT_HI, u64(t));
+        glob_add64(G_RAIN_GOT_LO, G_RAIN_GOT_HI, w64(t));
     }
 }
 
@@ -161,7 +161,7 @@ fn evaporate(@builtin(global_invocation_id) gid: vec3<u32>) {
     let t = min(P.evap, f);
     if t > 0u {
         put(c, top, f, f - t);
-        add_u64(G_EVAP_LO, G_EVAP_HI, u64(t));
+        glob_add64(G_EVAP_LO, G_EVAP_HI, w64(t));
     }
 }
 
@@ -191,26 +191,26 @@ fn infiltrate(@builtin(global_invocation_id) gid: vec3<u32>) {
         put(c, y, f, f - want);
         io[P.io_room + e] = io[P.io_room + e] - want;
         io[P.io_got + e] = io[P.io_got + e] + want;
-        add_u64(G_INFIL_LO, G_INFIL_HI, u64(want));
+        glob_add64(G_INFIL_LO, G_INFIL_HI, w64(want));
     }
 }
 
 // ------------------------------------------------------------------ the spring
 
 // A column's supported stack (`cubarium_rules::water::pipes::stack`): its surface row and
-// surface (u64 head, `row * ONE + fill`); `x = NONE` with no sky-open run.
+// surface (a `W64` head, `row * ONE + fill`); `x = NONE` with no sky-open run.
 struct Stack {
     row: u32,
-    eta: u64,
+    eta: W64,
 }
 
 fn surface_of(c: u32) -> Stack {
     let b = sky_of(c);
     if b >= P.height {
-        return Stack(NONE, 0lu);
+        return Stack(NONE, ZERO64);
     }
     if !has_wet(c, b) {
-        return Stack(b, u64(b) * u64(ONE));
+        return Stack(b, rows64(b));
     }
     var y = b;
     loop {
@@ -220,29 +220,29 @@ fn surface_of(c: u32) -> Stack {
         y = y + 1u;
     }
     if y >= P.height {
-        return Stack(P.height, u64(P.height) * u64(ONE));
+        return Stack(P.height, rows64(P.height));
     }
-    return Stack(y, u64(y) * u64(ONE) + u64(free[y * P.plane + c]));
+    return Stack(y, add64_u32(rows64(y), free[y * P.plane + c]));
 }
 
 // Water pushed out at (c, row) and in the cells over it, to a solid roof (`water::emerge`).
-fn emerge(c: u32, row: u32, want: u64) -> u64 {
+fn emerge(c: u32, row: u32, want: W64) -> W64 {
     var left = want;
     var y = row;
     loop {
-        if left == 0lu || y >= P.height || is_solid(c, y) {
+        if is_zero64(left) || y >= P.height || is_solid(c, y) {
             break;
         }
         let f = free[y * P.plane + c];
-        let room = u64(ONE - min(f, ONE));
-        let t = u32(min64(left, room));
+        let room = w64(ONE - min(f, ONE));
+        let t = min64(left, room).x;
         if t > 0u {
             put(c, y, f, f + t);
             left = sub_floor64(left, room);
         }
         y = y + 1u;
     }
-    return want - left;
+    return sub64(want, left);
 }
 
 // One thread: every source of this substep in turn (`spring_substep`'s order: the aquifer's
@@ -259,18 +259,18 @@ fn spring() {
         let x = io[o];
         let row = io[o + 1u];
         let z = io[o + 2u];
-        let want = u64(io[o + 3u]) | (u64(io[o + 4u]) << 32u);
-        var got = 0lu;
-        if want > 0lu && x < P.width && z < P.depth && row < P.height {
+        let want = W64(io[o + 3u], io[o + 4u]);
+        var got = ZERO64;
+        if !is_zero64(want) && x < P.width && z < P.depth && row < P.height {
             let col = z * P.width + x;
             let st = surface_of(col);
             let sky = sky_of(col);
-            if st.row == NONE || row < sky || st.eta <= u64(sky) * u64(ONE) {
+            if st.row == NONE || row < sky || le64(st.eta, rows64(sky)) {
                 got = emerge(col, row, want);
             } else {
                 var pool: array<u32, 16>;
                 var top: array<u32, 16>;
-                var eta: array<u64, 16>;
+                var eta: array<W64, 16>;
                 pool[0] = col;
                 top[0] = st.row;
                 eta[0] = st.eta;
@@ -299,8 +299,8 @@ fn spring() {
                         if ns.row == NONE {
                             continue;
                         }
-                        let sill = u64(max(sky_of(pc), sky_of(nb))) * u64(ONE);
-                        if eta[j] > sill && ns.eta > sill {
+                        let sill = rows64(max(sky_of(pc), sky_of(nb)));
+                        if gt64(eta[j], sill) && gt64(ns.eta, sill) {
                             pool[n] = nb;
                             top[n] = ns.row;
                             eta[n] = ns.eta;
@@ -309,13 +309,13 @@ fn spring() {
                     }
                     j = j + 1u;
                 }
-                let share = div64(want, u64(n));
+                let share = div64_u32(want, n);
                 for (var m = 0u; m < n; m = m + 1u) {
-                    got = got + emerge(pool[m], min(top[m], P.height - 1u), share);
+                    got = add64(got, emerge(pool[m], min(top[m], P.height - 1u), share));
                 }
             }
         }
-        io[o + 5u] = u32(got & 0xfffffffflu);
-        io[o + 6u] = u32(got >> 32u);
+        io[o + 5u] = got.x;
+        io[o + 6u] = got.y;
     }
 }

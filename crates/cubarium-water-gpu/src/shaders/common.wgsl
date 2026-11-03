@@ -5,11 +5,11 @@
 // **Fixed point.** A cell's free water is a u32 count of units, `ONE = 2^30` units to the
 // full cell (resolution 9.3e-10 of a cell, 1,000x under the rules' smallest threshold, 1e-6).
 // Every transfer is an integer debited and credited identically, so the total is conserved
-// exactly. Volumes that can exceed a cell (a pipe face's step, a column's stack) are u64:
-// a face can move up to its whole stack over the sill in one step, which at 2^30 a cell
-// overflows u32 past 4 cells. Heads are built **relative**: an exact integer difference of
+// exactly. Volumes that can exceed a cell (a pipe face's step, a column's stack) are 64-bit,
+// kept as `W64` u32 halves (int64.wgsl; no native u64 anywhere): a face can move up to its
+// whole stack over the sill in one step, which at 2^30 a cell overflows u32 past 4 cells. Heads are built **relative**: an exact integer difference of
 // (row, fill) pairs, then f32 — never an absolute f32 height (the PA failure, scoping §3).
-// The local rule's heads are exact u64s, `row * ONE + fill`.
+// The local rule's heads are exact 64-bit `W64`s, `row * ONE + fill`.
 //
 // Layout: a cell is `y * plane + col`, a column `z * width + x` (the world's index order).
 // Per-column row masks are `words` u32s each (32 rows a word), column-major: `col * words + y / 32`.
@@ -288,15 +288,15 @@ fn stk_set(c: u32, v: vec2<u32>) {
     colu[c * 12u + 1u] = v.y;
 }
 
-fn outv_get(c: u32, k: u32) -> u64 {
+fn outv_get(c: u32, k: u32) -> W64 {
     let o = c * 12u + 4u + 2u * k;
-    return u64(colu[o]) | (u64(colu[o + 1u]) << 32u);
+    return W64(colu[o], colu[o + 1u]);
 }
 
-fn outv_set(c: u32, k: u32, v: u64) {
+fn outv_set(c: u32, k: u32, v: W64) {
     let o = c * 12u + 4u + 2u * k;
-    colu[o] = u32(v & 0xfffffffflu);
-    colu[o + 1u] = u32(v >> 32u);
+    colu[o] = v.x;
+    colu[o + 1u] = v.y;
 }
 
 fn nq_get(c: u32) -> vec2<f32> {
@@ -326,15 +326,16 @@ fn sky_row_set(c: u32, r: u32) {
     cf[c] = vec4<f32>(f.x, f.y, f.z, bitcast<f32>(r));
 }
 
-// --------------------------------------------------------------- u64 helpers
+// --------------------------------------------------------------- 64-bit counters
 
-// A u64 counter kept as two u32 atomics of `glob`.
-fn add_u64(lo: u32, hi: u32, v: u64) {
-    if v == 0lu {
+// A 64-bit counter kept as two u32 atomics of `glob`, added to with the low half's carry (the
+// total is exact once every add has landed; a read between the two halves' adds can tear).
+fn glob_add64(lo: u32, hi: u32, v: W64) {
+    if is_zero64(v) {
         return;
     }
-    let vlo = u32(v & 0xfffffffflu);
-    let vhi = u32(v >> 32u);
+    let vlo = v.x;
+    let vhi = v.y;
     let old = atomicAdd(&glob[lo], vlo);
     var carry = 0u;
     if old + vlo < old {
@@ -345,47 +346,40 @@ fn add_u64(lo: u32, hi: u32, v: u64) {
     }
 }
 
-fn load_u64(lo: u32, hi: u32) -> u64 {
-    return u64(atomicLoad(&glob[lo])) | (u64(atomicLoad(&glob[hi])) << 32u);
+fn glob_load64(lo: u32, hi: u32) -> W64 {
+    return W64(atomicLoad(&glob[lo]), atomicLoad(&glob[hi]));
 }
 
-fn store_u64(lo: u32, hi: u32, v: u64) {
-    atomicStore(&glob[lo], u32(v & 0xfffffffflu));
-    atomicStore(&glob[hi], u32(v >> 32u));
+fn glob_store64(lo: u32, hi: u32, v: W64) {
+    atomicStore(&glob[lo], v.x);
+    atomicStore(&glob[hi], v.y);
 }
 
-fn get_u64(v: vec2<u32>) -> u64 {
-    return u64(v.x) | (u64(v.y) << 32u);
-}
-
-fn set_u64(v: u64) -> vec2<u32> {
-    return vec2<u32>(u32(v & 0xfffffffflu), u32(v >> 32u));
-}
-
-// A non-negative f32 volume, cells, as units (floored: never more than was asked).
-fn units_of(v: f32) -> u64 {
+// A non-negative f32 volume, cells, as units (floored: never more than was asked; the whole
+// cells saturate at 2^32 - 1 as the f32 -> u32 conversion does).
+fn units_of(v: f32) -> W64 {
     if !(v > 0.0) {
-        return 0lu;
+        return ZERO64;
     }
     let whole = floor(v);
     let fr = v - whole;
-    return u64(u32(whole)) * u64(ONE) + u64(u32(fr * 1073741824.0));
+    return add64_u32(rows64(u32(whole)), u32(fr * 1073741824.0));
 }
 
 // What a column full to the ceiling could not take: onto the unplaced list (the CPU spills it
 // from the column's top cell), or into the overflow total when the list is full.
-fn unplace(c: u32, v: u64) {
-    if v == 0lu {
+fn unplace(c: u32, v: W64) {
+    if is_zero64(v) {
         return;
     }
     let j = atomicAdd(&glob[G_UNPL_N], 1u);
     if j < P.ucap {
         let o = P.io_unplaced + 3u * j;
         io[o] = c;
-        io[o + 1u] = u32(v & 0xfffffffflu);
-        io[o + 2u] = u32(v >> 32u);
+        io[o + 1u] = v.x;
+        io[o + 2u] = v.y;
     } else {
-        add_u64(G_UNPLACED_LO, G_UNPLACED_HI, v);
+        glob_add64(G_UNPLACED_LO, G_UNPLACED_HI, v);
     }
 }
 

@@ -59,46 +59,46 @@ fn compact(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
 // writes, 1 rain, 2 evaporation, 3 infiltration, 4 fall, 5 the spring, 6 the pipes, 7 the local
 // rule. Diagnostic only: it costs a pass over every cell a phase.
 
-var<workgroup> wg_audit: array<u64, 64>;
+var<workgroup> wg_audit: array<W64, 64>;
 
 @compute @workgroup_size(1)
 fn audit_zero() {
-    store_u64(G_AUDIT_T_LO, G_AUDIT_T_HI, 0lu);
+    glob_store64(G_AUDIT_T_LO, G_AUDIT_T_HI, ZERO64);
 }
 
 @compute @workgroup_size(64)
 fn audit_sum(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let c = gid.x;
-    var t = 0lu;
+    var t = ZERO64;
     if c < P.plane {
         for (var y = 0u; y < P.height; y = y + 1u) {
-            t = t + u64(free[y * P.plane + c]);
+            t = add64_u32(t, free[y * P.plane + c]);
         }
     }
     wg_audit[li] = t;
     workgroupBarrier();
     if li == 0u {
-        var s = 0lu;
+        var s = ZERO64;
         for (var k = 0u; k < 64u; k = k + 1u) {
-            s = s + wg_audit[k];
+            s = add64(s, wg_audit[k]);
         }
-        add_u64(G_AUDIT_T_LO, G_AUDIT_T_HI, s);
+        glob_add64(G_AUDIT_T_LO, G_AUDIT_T_HI, s);
     }
 }
 
 fn audit_book(k: u32) {
-    let t = load_u64(G_AUDIT_T_LO, G_AUDIT_T_HI);
-    let prev = load_u64(G_AUDIT_PREV_LO, G_AUDIT_PREV_HI);
+    let t = glob_load64(G_AUDIT_T_LO, G_AUDIT_T_HI);
+    let prev = glob_load64(G_AUDIT_PREV_LO, G_AUDIT_PREV_HI);
     let o = G_AUDIT_PHASES + 2u * k;
-    store_u64(o, o + 1u, load_u64(o, o + 1u) + (t - prev));
-    store_u64(G_AUDIT_PREV_LO, G_AUDIT_PREV_HI, t);
+    glob_store64(o, o + 1u, add64(glob_load64(o, o + 1u), sub64(t, prev)));
+    glob_store64(G_AUDIT_PREV_LO, G_AUDIT_PREV_HI, t);
 }
 
 @compute @workgroup_size(1)
 fn audit_start() {
-    let t = load_u64(G_AUDIT_T_LO, G_AUDIT_T_HI);
-    store_u64(G_AUDIT_START_LO, G_AUDIT_START_HI, t);
-    store_u64(G_AUDIT_PREV_LO, G_AUDIT_PREV_HI, t);
+    let t = glob_load64(G_AUDIT_T_LO, G_AUDIT_T_HI);
+    glob_store64(G_AUDIT_START_LO, G_AUDIT_START_HI, t);
+    glob_store64(G_AUDIT_PREV_LO, G_AUDIT_PREV_HI, t);
 }
 
 @compute @workgroup_size(1)
