@@ -4,19 +4,20 @@ version.workspace = true
 edition.workspace = true
 rust-version = "1.98"
 publish = false
-description = "GPU-WATER-SPIKE: fall and the virtual pipes as wgpu compute in u32 fixed point, the substep loop resident on the GPU with one readback a tick (scoping note option D). A spike: nothing in the game or the sim calls it."
+description = "GPU-WATER-D: the water's substep loop (rain, evaporation, infiltration, fall, the virtual pipes, the local exchange, the spring's share) as wgpu compute in u32 fixed point, resident on the GPU with one readback a tick into the world's own water (scoping note option D); `world.water_backend = \"gpu\"`."
 
 [dependencies]
 anyhow = { workspace = true }
 bytemuck = "1"
 cubarium-rules = { workspace = true }
+cubarium-voxel = { workspace = true }
 pollster = "0.4"
 wgpu = "=30.0.1"
 
 [dev-dependencies]
 cubarium-rules = { workspace = true, features = ["par"] }
-cubarium-voxel = { workspace = true }
 naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }
+serde_json = "1"
 
 [lints]
 workspace = true

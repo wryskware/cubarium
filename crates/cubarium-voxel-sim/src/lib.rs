@@ -93,6 +93,11 @@ pub mod mode_scenes;
 mod mode_scenes_tests;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod water_backend_tests;
+/// GPU-WATER-D's crate, for probes reading [`WaterBackendState::last`].
+#[cfg(feature = "gpu-water")]
+pub use cubarium_water_gpu as water_gpu;
 pub mod found;
 pub mod grown;
 #[cfg(test)]
@@ -513,6 +518,8 @@ impl Sim {
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
+        // GPU-WATER-D: the water backend's state (empty until `water_backend = "gpu"` asks).
+        ecs.init_resource::<WaterBackendState>();
         ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
         ecs.insert_resource(VoxelWorld(world));
         ecs.insert_resource(FloraLayer(flora));
@@ -550,9 +557,12 @@ impl Sim {
         tick.add_systems(sys_begin.in_set(TickPhase::Begin));
         tick.add_systems(
             (
-                sys_rain,
-                sys_evaporate,
-                sys_substeps,
+                // GPU-WATER-D: the GPU backend, when on, steps the weather's rain and the
+                // substeps; the CPU's systems below then skip them.
+                sys_gpu_water,
+                sys_rain.run_if(cpu_weather),
+                sys_evaporate.run_if(cpu_weather),
+                sys_substeps.run_if(cpu_substeps),
                 sys_drain.run_if(slow_water_due),
                 sys_water_table.run_if(slow_water_due),
                 sys_spring.run_if(water_due),
@@ -1112,6 +1122,11 @@ impl Sim {
         &self.fauna.ecs().resource::<VoxelWorld>().0
     }
 
+    /// GPU-WATER-D: the water backend's state (what ran this tick, the last GPU tick's numbers).
+    pub fn water_backend(&self) -> &WaterBackendState {
+        self.fauna.ecs().resource::<WaterBackendState>()
+    }
+
     pub fn world_mut(&mut self) -> &mut cubarium_voxel::World {
         &mut self.fauna.ecs_mut().resource_mut::<VoxelWorld>().into_inner().0
     }
@@ -1434,6 +1449,7 @@ fn sys_water_leg(
     lagged: Res<LaggedWorld>,
     mut lend: ResMut<Lend>,
     config: Res<SimConfig>,
+    mut backend: ResMut<WaterBackendState>,
 ) {
     let threads = config.overlap_split().0;
     let w = &mut w.0;
@@ -1445,13 +1461,29 @@ fn sys_water_leg(
                 w.restore_water_from(&lagged.0, &mut lend.0, threads)
             });
         }
-        run_water_leg(w, threads);
+        run_water_leg(w, threads, &mut backend);
     });
 }
 
-fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize) {
-    water::rain(w);
-    water::evaporate(w);
+pub(crate) fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize, backend: &mut WaterBackendState) {
+    // GPU-WATER-D: the GPU backend, when on, steps the weather's rain and the substeps; its
+    // readback waits here, on the water leg's thread, while the bio leg runs beside it.
+    let ran = backend.step(w);
+    if ran == GpuRan::No {
+        water::rain(w);
+        water::evaporate(w);
+    }
+    if ran != GpuRan::Yes {
+        run_cpu_substeps(w, threads);
+    }
+    if w.water_due() {
+        // Drainage and the water table on the slow water clock; the spring and outlet
+        // every water step (`water::slow_phases`, `Config::slow_water_every`).
+        water::slow_phases(w, threads);
+    }
+}
+
+fn run_cpu_substeps(w: &mut cubarium_voxel::World, threads: usize) {
     let substeps = w.config().water_substeps.max(1);
     let sub_dt = cubarium_voxel::DT / substeps as f64;
     // A training world's coarse water ([`cubarium_voxel::World::set_water_every`]):
@@ -1464,11 +1496,139 @@ fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize) {
             water::exchange(w, threads);
         }
     }
-    if due {
-        // Drainage and the water table on the slow water clock; the spring and outlet
-        // every water step (`water::slow_phases`, `Config::slow_water_every`).
-        water::slow_phases(w, threads);
+}
+
+/// GPU-WATER-D: what [`WaterBackendState::step`] did this tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuRan {
+    /// Nothing: the CPU steps the whole leg.
+    #[default]
+    No,
+    /// The weather and the substeps.
+    Yes,
+    /// The weather only (the device failed after it): the CPU steps the substeps.
+    WeatherOnly,
+}
+
+/// **The water backend's state** (GPU-WATER-D, `world.water_backend`): the GPU leg, opened on
+/// the first tick that asks for it, and what it did this tick. With `water_backend = "cpu"`
+/// (the default) it stays empty and costs one comparison a tick. The device is this sim's own
+/// (headless, the high-performance adapter or the one `CUBARIUM_GPU` names); where it cannot
+/// be opened, or fails, the CPU steps the water from then on, said once.
+#[derive(Resource, Default)]
+pub struct WaterBackendState {
+    #[cfg(feature = "gpu-water")]
+    leg: Option<cubarium_water_gpu::leg::GpuLeg>,
+    /// How the device is opened (`GpuLeg::open` when `None`; a test's failing opener).
+    #[cfg(feature = "gpu-water")]
+    opener: Option<fn() -> anyhow::Result<cubarium_water_gpu::leg::GpuLeg>>,
+    /// The GPU is off for this sim (no adapter, or it failed).
+    off: bool,
+    /// Said once that the world asks for what the GPU does not run.
+    warned: bool,
+    /// This tick's.
+    pub ran: GpuRan,
+    /// The last GPU tick's numbers.
+    #[cfg(feature = "gpu-water")]
+    pub last: Option<cubarium_water_gpu::Tick>,
+}
+
+impl WaterBackendState {
+    /// Step the water's weather and substeps on the GPU when the world asks for it and the GPU
+    /// can: what ran ([`GpuRan`]). The slow phases are the caller's either way.
+    pub fn step(&mut self, w: &mut cubarium_voxel::World) -> GpuRan {
+        self.ran = self.try_step(w);
+        self.ran
     }
+
+    /// A state whose device opens with `open` (a test's stand-in for an adapter).
+    #[cfg(feature = "gpu-water")]
+    pub fn with_opener(open: fn() -> anyhow::Result<cubarium_water_gpu::leg::GpuLeg>) -> WaterBackendState {
+        WaterBackendState { opener: Some(open), ..WaterBackendState::default() }
+    }
+
+    /// The GPU is off for this sim: no device, or it failed.
+    pub fn is_off(&self) -> bool {
+        self.off
+    }
+
+    /// The GPU water device's name, when one is open.
+    pub fn device(&self) -> Option<String> {
+        #[cfg(feature = "gpu-water")]
+        {
+            self.leg.as_ref().map(|l| format!("{} ({})", l.gpu().name, l.gpu().driver))
+        }
+        #[cfg(not(feature = "gpu-water"))]
+        {
+            None
+        }
+    }
+
+    #[cfg(not(feature = "gpu-water"))]
+    fn try_step(&mut self, w: &mut cubarium_voxel::World) -> GpuRan {
+        if w.config().water_backend == cubarium_voxel::WaterBackend::Gpu && !self.warned {
+            eprintln!("water: water_backend = \"gpu\", but this build has no GPU water (feature gpu-water); the CPU steps the water");
+            self.warned = true;
+        }
+        GpuRan::No
+    }
+
+    #[cfg(feature = "gpu-water")]
+    fn try_step(&mut self, w: &mut cubarium_voxel::World) -> GpuRan {
+        use cubarium_water_gpu::leg::{Failed, GpuLeg, Unsupported};
+        if w.config().water_backend != cubarium_voxel::WaterBackend::Gpu || self.off {
+            return GpuRan::No;
+        }
+        if self.leg.is_none() {
+            match self.opener.map_or_else(GpuLeg::open, |open| open()) {
+                Ok(l) => {
+                    eprintln!("water: the GPU steps the water on {} ({})", l.gpu().name, l.gpu().driver);
+                    self.leg = Some(l);
+                }
+                Err(e) => {
+                    eprintln!("water: no GPU for the water ({e:#}); the CPU steps it");
+                    self.off = true;
+                    return GpuRan::No;
+                }
+            }
+        }
+        let leg = self.leg.as_mut().expect("just opened");
+        match leg.step(w) {
+            Ok(t) => {
+                self.last = Some(t);
+                GpuRan::Yes
+            }
+            Err(e) if e.downcast_ref::<Unsupported>().is_some() => {
+                if !self.warned {
+                    eprintln!("water: {e}; the CPU steps it");
+                    self.warned = true;
+                }
+                GpuRan::No
+            }
+            Err(e) => {
+                eprintln!("water: the GPU water failed ({e:#}); the CPU steps the water from here on");
+                let after = e.downcast_ref::<Failed>().is_some_and(|f| f.after_weather);
+                self.off = true;
+                self.leg = None;
+                if after { GpuRan::WeatherOnly } else { GpuRan::No }
+            }
+        }
+    }
+}
+
+/// The chained tick's GPU water: [`WaterBackendState::step`].
+fn sys_gpu_water(mut w: ResMut<VoxelWorld>, mut backend: ResMut<WaterBackendState>) {
+    backend.step(&mut w.0);
+}
+
+/// The CPU's rain and evaporation run: the GPU did not step the weather.
+fn cpu_weather(backend: Res<WaterBackendState>) -> bool {
+    backend.ran == GpuRan::No
+}
+
+/// The CPU's substeps run: the GPU did not step them.
+fn cpu_substeps(backend: Res<WaterBackendState>) -> bool {
+    backend.ran != GpuRan::Yes
 }
 
 /// The bio leg's starts, against the read copy: the plant clock and, on a plant tick,

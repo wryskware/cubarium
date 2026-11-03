@@ -122,7 +122,7 @@ pub mod organism;
 mod lend;
 pub use lend::WaterLend;
 
-pub use config::{Config, Core, MapEditor, Pipes, TORUS_MIN_DEPTH, Topology, WaterSleep};
+pub use config::{Config, Core, MapEditor, Pipes, TORUS_MIN_DEPTH, Topology, WaterBackend, WaterSleep};
 /// The topology helpers every layer steps, measures and spans with (WRAP-CORE), from
 /// `cubarium-rules`: [`Config::wrap`] and [`Config::wrap_m`] build them.
 pub use cubarium_rules::wrap::{self, Region, Span, Wrap, WrapM};

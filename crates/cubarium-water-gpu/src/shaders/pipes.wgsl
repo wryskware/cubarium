@@ -1,4 +1,4 @@
-// GPU-WATER-SPIKE: **the virtual pipes**, one hydraulic substep (`cubarium_rules::water::pipes`,
+// GPU-WATER-D (from GPU-WATER-SPIKE): **the virtual pipes**, one hydraulic substep (`cubarium_rules::water::pipes`,
 // sleep dropped). The CPU rule is already four column passes separated by barriers — scan,
 // faces, limiter, apply — with no value depending on order, so each pass is one dispatch.
 //
@@ -15,11 +15,9 @@
 @group(1) @binding(0) var<storage, read_write> indirect: array<u32>;
 
 var<workgroup> wg_max: atomic<u32>;
-var<workgroup> wg_count: atomic<u32>;
-var<workgroup> wg_base: u32;
 
 fn on_c(c: u32) -> bool {
-    return (stk[c].x >> 16u) == 1u;
+    return (stk_get(c).x >> 16u) == 1u;
 }
 
 // ------------------------------------------------------------------ scan
@@ -62,7 +60,7 @@ fn scan_col(c: u32) -> f32 {
             depth = f32(top - b) + f32(frac) * INV_ONE;
         }
     }
-    stk[c] = vec2<u32>(top | (on << 16u), frac);
+    stk_set(c, vec2<u32>(top | (on << 16u), frac));
     return depth;
 }
 
@@ -70,9 +68,6 @@ fn scan_col(c: u32) -> f32 {
 fn scan_first(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if li == 0u {
         atomicStore(&wg_max, 0u);
-    }
-    if gid.x == 0u {
-        atomicStore(&glob[G_LIST_LEN], 0u);
     }
     workgroupBarrier();
     if gid.x < P.plane {
@@ -92,9 +87,6 @@ fn scan_first(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invo
 
 @compute @workgroup_size(64)
 fn scan(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x == 0u {
-        atomicStore(&glob[G_LIST_LEN], 0u);
-    }
     if gid.x < P.plane {
         _ = scan_col(gid.x);
     }
@@ -121,81 +113,15 @@ fn plan() {
     atomicStore(&glob[G_STEPS], steps);
     atomicStore(&glob[G_SUB], bitcast<u32>(P.dt / f32(steps)));
     atomicAdd(&glob[G_STEPS_TOTAL], min(steps, P.recorded));
-    // Slots 1..recorded: every column for step k (0 past the count). Slots recorded + k: the
-    // list passes of step k, which `args` fills once step k's gather has run (0 until then, so
-    // a step that never runs leaves its list passes empty).
-    for (var k = 0u; k < P.recorded; k = k + 1u) {
+    // Slots 1..recorded: every column for step k (0 past the count).
+    for (var k = 1u; k < P.recorded; k = k + 1u) {
         var g = 0u;
         if k < steps {
             g = P.groups;
         }
-        if k > 0u {
-            indirect[k * 3u] = g;
-            indirect[k * 3u + 1u] = 1u;
-            indirect[k * 3u + 2u] = 1u;
-        }
-        let l = (P.recorded + k) * 3u;
-        indirect[l] = 0u;
-        indirect[l + 1u] = 1u;
-        indirect[l + 2u] = 1u;
-    }
-    atomicStore(&glob[G_CURSOR], 0u);
-}
-
-// List mode, after each step's gather: the workgroups the step's faces, limiter and apply
-// run over the list. Dispatched directly for every recorded step (it writes the buffer the
-// steps are dispatched from, so it cannot be dispatched from it); the k-th call is step k, and
-// a step past the plan's count leaves its list passes at zero workgroups.
-@compute @workgroup_size(1)
-fn args() {
-    let k = atomicAdd(&glob[G_CURSOR], 1u);
-    if k >= atomicLoad(&glob[G_STEPS]) {
-        return;
-    }
-    let n = atomicLoad(&glob[G_LIST_LEN]);
-    indirect[(P.recorded + k) * 3u] = (n + WG - 1u) / WG;
-}
-
-// ------------------------------------------------------------------ gather (list mode)
-
-// Every column that is on or has an on neighbour: the columns whose faces, limiter or apply
-// can do anything this step. The rest get a zero discharge on their two faces, as the dense
-// faces pass would write.
-@compute @workgroup_size(64)
-fn gather(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    if li == 0u {
-        atomicStore(&wg_count, 0u);
-    }
-    workgroupBarrier();
-    let c = gid.x;
-    var take = false;
-    if c < P.plane {
-        take = on_c(c) || on_c(east(c)) || on_c(west(c));
-        let n = north(c);
-        let s = south(c);
-        if !take && n != NONE {
-            take = on_c(n);
-        }
-        if !take && s != NONE {
-            take = on_c(s);
-        }
-        if !take {
-            nq[c] = vec2<f32>(0.0, 0.0);
-        }
-    }
-    var slot = 0u;
-    if take {
-        slot = atomicAdd(&wg_count, 1u);
-    }
-    workgroupBarrier();
-    if li == 0u {
-        let n = atomicLoad(&wg_count);
-        wg_base = atomicAdd(&glob[G_LIST_LEN], n);
-        atomicAdd(&glob[G_LISTED], n);
-    }
-    workgroupBarrier();
-    if take {
-        list[wg_base + slot] = c;
+        indirect[k * 3u] = g;
+        indirect[k * 3u + 1u] = 1u;
+        indirect[k * 3u + 2u] = 1u;
     }
 }
 
@@ -210,7 +136,7 @@ struct Side {
 
 fn side_of(c: u32) -> Side {
     let b = sky_of(c);
-    let st = stk[c];
+    let st = stk_get(c);
     if (st.x >> 16u) == 1u {
         return Side(b, st.x & 0xffffu, st.y, mat_of(c));
     }
@@ -369,7 +295,7 @@ fn faces_col(c: u32, dt: f32) -> f32 {
             fastest = max(fastest, speed_of(r.x, r.y));
         }
     }
-    nq[c] = vec2<f32>(qx, qz);
+    nq_set(c, vec2<f32>(qx, qz));
     return fastest;
 }
 
@@ -379,8 +305,8 @@ fn faces(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocatio
         atomicStore(&wg_max, 0u);
     }
     workgroupBarrier();
-    let c = column_of(gid.x);
-    if c != NONE {
+    let c = gid.x;
+    if c < P.plane {
         let f = faces_col(c, bitcast<f32>(atomicLoad(&glob[G_SUB])));
         if f > 0.0 {
             atomicMax(&wg_max, bitcast<u32>(f));
@@ -399,8 +325,8 @@ fn faces(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocatio
 
 @compute @workgroup_size(64)
 fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let c = column_of(gid.x);
-    if c == NONE {
+    let c = gid.x;
+    if c >= P.plane {
         return;
     }
     let dt = bitcast<f32>(atomicLoad(&glob[G_SUB]));
@@ -408,13 +334,13 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = north(c);
     let s = south(c);
     let k = dt / (P.voxel_m * P.voxel_m);
-    let nc = nq[c];
+    let nc = nq_get(c);
     var qe = 0.0;
     if nc.x > 0.0 {
         qe = nc.x;
     }
     var qw = 0.0;
-    let nw = nq[w].x;
+    let nw = nq_get(w).x;
     if nw < 0.0 {
         qw = -nw;
     }
@@ -424,7 +350,7 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var qs = 0.0;
     if s != NONE {
-        let ns = nq[s].y;
+        let ns = nq_get(s).y;
         if ns < 0.0 {
             qs = -ns;
         }
@@ -436,7 +362,7 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vw = 0lu;
     var vs = 0lu;
     if out > 0.0 {
-        let st = stk[c];
+        let st = stk_get(c);
         let b = sky_of(c);
         let m = mat_of(c);
         var depth_u = 0lu;
@@ -467,25 +393,24 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tot = ve + vn + vw + vs;
         if tot > avail_u {
             var excess = tot - avail_u;
-            var t = min(ve, excess);
+            var t = min64(ve, excess);
             ve = ve - t;
             excess = excess - t;
-            t = min(vn, excess);
+            t = min64(vn, excess);
             vn = vn - t;
             excess = excess - t;
-            t = min(vw, excess);
+            t = min64(vw, excess);
             vw = vw - t;
             excess = excess - t;
-            t = min(vs, excess);
+            t = min64(vs, excess);
             vs = vs - t;
         }
     }
-    lam[c] = l;
-    let o = c * 4u;
-    outv[o] = set_u64(ve);
-    outv[o + 1u] = set_u64(vn);
-    outv[o + 2u] = set_u64(vw);
-    outv[o + 3u] = set_u64(vs);
+    lam_set(c, l);
+    outv_set(c, 0u, ve);
+    outv_set(c, 1u, vn);
+    outv_set(c, 2u, vw);
+    outv_set(c, 3u, vs);
 }
 
 // ------------------------------------------------------------------ apply
@@ -547,47 +472,47 @@ struct Inflow {
 
 // Water `v` arriving from column `src`: onto the surface if the column's own surface stands at or
 // over the face's sill, else over the lip at the sill row.
-fn arrive(acc: ptr<function, Inflow>, v: u64, c_sky: u32, tc: u32, src: u32) {
+fn arrive(inf: ptr<function, Inflow>, v: u64, c_sky: u32, tc: u32, src: u32) {
     let zf = max(c_sky, sky_of(src));
     if tc >= zf {
-        (*acc).surf = (*acc).surf + v;
+        (*inf).surf = (*inf).surf + v;
     } else {
-        let j = (*acc).n;
-        (*acc).rows[j] = zf;
-        (*acc).vols[j] = v;
-        (*acc).n = j + 1u;
+        let j = (*inf).n;
+        (*inf).rows[j] = zf;
+        (*inf).vols[j] = v;
+        (*inf).n = j + 1u;
     }
 }
 
 @compute @workgroup_size(64)
 fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let c = column_of(gid.x);
-    if c == NONE {
+    let c = gid.x;
+    if c >= P.plane {
         return;
     }
     let e = east(c);
     let w = west(c);
     let n = north(c);
     let s = south(c);
-    let nc = nq[c];
-    let lc = lam[c];
-    let st = stk[c];
+    let nc = nq_get(c);
+    let lc = lam_get(c);
+    let st = stk_get(c);
     let b = sky_of(c);
     var tc = b;
     if (st.x >> 16u) == 1u {
         tc = st.x & 0xffffu;
     }
-    var acc = Inflow(0lu, 0u, array<u32, 4>(0u, 0u, 0u, 0u), array<u64, 4>(0lu, 0lu, 0lu, 0lu));
+    var inflow = Inflow(0lu, 0u, array<u32, 4>(0u, 0u, 0u, 0u), array<u64, 4>(0lu, 0lu, 0lu, 0lu));
     var out = 0lu;
     var qnew = q[c];
     // The +x face, owned.
     var lim = 0.0;
     if nc.x > 0.0 {
         lim = nc.x * lc;
-        out = out + get_u64(outv[c * 4u]);
+        out = out + outv_get(c, 0u);
     } else if nc.x < 0.0 {
-        lim = nc.x * lam[e];
-        arrive(&acc, get_u64(outv[e * 4u + 2u]), b, tc, e);
+        lim = nc.x * lam_get(e);
+        arrive(&inflow, outv_get(e, 2u), b, tc, e);
     }
     qnew.x = lim;
     // The +z face, owned (a torus's last row owns the seam face).
@@ -595,43 +520,41 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
         var limz = 0.0;
         if nc.y > 0.0 {
             limz = nc.y * lc;
-            out = out + get_u64(outv[c * 4u + 1u]);
+            out = out + outv_get(c, 1u);
         } else if nc.y < 0.0 {
-            limz = nc.y * lam[n];
-            arrive(&acc, get_u64(outv[n * 4u + 3u]), b, tc, n);
+            limz = nc.y * lam_get(n);
+            arrive(&inflow, outv_get(n, 3u), b, tc, n);
         }
         qnew.y = limz;
     }
     // The -x face, the western neighbour's.
-    let nw = nq[w].x;
+    let nw = nq_get(w).x;
     if nw > 0.0 {
-        arrive(&acc, get_u64(outv[w * 4u]), b, tc, w);
+        arrive(&inflow, outv_get(w, 0u), b, tc, w);
     } else if nw < 0.0 {
-        out = out + get_u64(outv[c * 4u + 2u]);
+        out = out + outv_get(c, 2u);
     }
     // The -z face, the southern neighbour's.
     if s != NONE {
-        let ns = nq[s].y;
+        let ns = nq_get(s).y;
         if ns > 0.0 {
-            arrive(&acc, get_u64(outv[s * 4u + 1u]), b, tc, s);
+            arrive(&inflow, outv_get(s, 1u), b, tc, s);
         } else if ns < 0.0 {
-            out = out + get_u64(outv[c * 4u + 3u]);
+            out = out + outv_get(c, 3u);
         }
     }
     q[c] = qnew;
-    if out == 0lu && acc.surf == 0lu && acc.n == 0u {
+    if out == 0lu && inflow.surf == 0lu && inflow.n == 0u {
         return;
     }
     var left = 0lu;
-    if acc.surf > out {
-        left = left + add_col(c, tc, acc.surf - out);
-    } else if out > acc.surf {
-        take_col(c, tc, b, out - acc.surf);
+    if inflow.surf > out {
+        left = left + add_col(c, tc, inflow.surf - out);
+    } else if out > inflow.surf {
+        take_col(c, tc, b, out - inflow.surf);
     }
-    for (var j = 0u; j < acc.n; j = j + 1u) {
-        left = left + add_col(c, acc.rows[j], acc.vols[j]);
+    for (var j = 0u; j < inflow.n; j = j + 1u) {
+        left = left + add_col(c, inflow.rows[j], inflow.vols[j]);
     }
-    if left > 0lu {
-        add_u64(G_UNPLACED_LO, G_UNPLACED_HI, left);
-    }
+    unplace(c, left);
 }

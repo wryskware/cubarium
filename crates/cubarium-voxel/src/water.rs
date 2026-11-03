@@ -482,6 +482,9 @@ fn open_water_cell_walk(w: &World, x: i64, z: u32) -> Option<usize> {
     None
 }
 
+// GPU-WATER-D: the GPU backend's side of the world (`cubarium-water-gpu` drives it).
+pub mod gpu;
+
 // ---------------------------------------------------------------- the tick
 
 /// Make a world's active sets trustworthy before any phase iterates them.
@@ -584,6 +587,11 @@ pub fn rain(w: &mut World) {
 pub(crate) fn prescribed_rain(w: &mut World) {
     let per_column = w.config.rain_m_per_s * DT * w.config.cell_area();
     if per_column <= 0.0 {
+        return;
+    }
+    // GPU-WATER-D: the GPU backend spreads it ([`gpu::SkyCapture`]).
+    if let Some(cap) = w.sky_capture.as_mut() {
+        cap.open_m3_per_cell = per_column;
         return;
     }
     let mut credited = 0.0;
@@ -719,6 +727,20 @@ pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64)
         w.atmosphere_m3 -= event_vapour;
         w.ledger.atmosphere_out += reserved;
         w.ledger.cloud_rain += from_cloud;
+
+        // GPU-WATER-D: the GPU backend spreads the reservation over the sky cells and refunds
+        // what they refused at its readback ([`gpu::SkyCapture`]); until then it reads as fallen.
+        if let Some(cap) = w.sky_capture.as_mut() {
+            cap.reserved_m3 += reserved;
+            cap.from_cloud_m3 += from_cloud;
+            let event_fell = if from_cloud > 0.0 { event_cloud + event_vapour } else { reserved };
+            let sky_m2 = targets.len() as f64 * w.config.cell_area();
+            return Fell {
+                event_m3: event_fell,
+                cloud_m3: own,
+                cloud_m_per_s: own / (DT * sky_m2),
+            };
+        }
 
         let mut left = reserved;
         let mut credited = 0.0;
@@ -2904,6 +2926,11 @@ fn spring_substep(w: &mut World) -> Vec<usize> {
 /// at the lake's declared cell over its pool as the spring's is. An internal transfer, as the
 /// head-driven seep is; what could not be placed stays in the aquifer. The volume placed.
 fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    raised_feed_deliver(w, frac, cols, &mut spring_emerge)
+}
+
+/// [`raised_feed`] through `deliver` (GPU-WATER-D: the GPU backend records the wants instead).
+fn raised_feed_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let mut placed = 0.0;
     for k in 0..w.config.raised_lakes.len() {
         let lake = w.config.raised_lakes[k];
@@ -2916,7 +2943,7 @@ fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
             break;
         }
         let want = (lake.feed_m3_per_s * w.water_dt() * frac).min(spare);
-        let got = spring_emerge(w, lake.cell(), want, cols);
+        let got = deliver(w, lake.cell(), want, cols);
         w.aquifer_m3 -= got;
         placed += got;
     }

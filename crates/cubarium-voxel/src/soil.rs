@@ -826,6 +826,12 @@ impl Soil {
         })
     }
 
+    /// The room left in layer `k` of run `r`, m³ (GPU-WATER-D: the infiltration upload).
+    #[inline]
+    pub(crate) fn room(&self, m: &Materials, r: usize, k: usize) -> f64 {
+        self.geo().room(m, &self.slots[r], k)
+    }
+
     // ------------------------------------------------------------------ writes
 
     /// Add at most `vol` m³ to layer `k` of run `r`, to its room. Returns what it took.

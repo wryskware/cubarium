@@ -175,6 +175,11 @@ pub(crate) fn rows() -> Vec<Row> {
         p("slow_water_every", "water steps", Range::at_least(1.0), "the slow water clock: drainage and the water table run on one water step in this many, each covering that many steps' time (1: every step)")
             .grade("N")
             .prov("numerics"),
+        // GPU-WATER-D: a choice, not a number. The CPU writes no key, so the row is optional.
+        p("water_backend", "mode (cpu, gpu)", Range::any(), "what steps the free water: cpu (the default, written as no key) or gpu (the substep loop as compute shaders in fixed point with one readback a tick; soil drainage, the table and the outlet stay on the CPU; falls back to the CPU where no adapter has SHADER_INT64)")
+            .optional()
+            .grade("N")
+            .prov("numerics"),
         // The porous materials: the soil's and the rock's pore space and drainage.
         // The day clock.
         p("day.length_min", "min of sim time", positive, "one day and night (cycle); the 'day' the climate counts in")
