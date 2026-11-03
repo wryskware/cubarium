@@ -128,6 +128,14 @@ const G_LR_MOVED_HI: u32 = 32u;
 const G_LR_EDGES: u32 = 33u;    // the local rule's proposals this tick (diagnostic)
 const G_CMAX: u32 = 34u;        // most confined slots a substep wanted
 const G_TMAX: u32 = 35u;        // most touched slots a substep wanted
+// The audit (`Options::audit`, readback.wgsl): the device's water now and at the last book, u64.
+const G_AUDIT_T_LO: u32 = 36u;
+const G_AUDIT_T_HI: u32 = 37u;
+const G_AUDIT_PREV_LO: u32 = 38u;
+const G_AUDIT_PREV_HI: u32 = 39u;
+const G_AUDIT_START_LO: u32 = 40u; // at the tick's start
+const G_AUDIT_START_HI: u32 = 41u;
+const G_AUDIT_PHASES: u32 = 42u;   // 8 phases' changes, u64 each (wrapping: read as i64), to 57
 const G_SLOTS: u32 = 64u;
 
 @group(0) @binding(0) var<uniform> P: Params;

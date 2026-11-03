@@ -358,6 +358,9 @@ pub struct Options {
     /// Spring sources a substep, at most.
     pub sources: u32,
     pub phases: Phases,
+    /// The water audit ([`Tick::audit`]): the device's water summed after every phase. A pass
+    /// over every cell a phase, so for diagnosis only.
+    pub audit: bool,
 }
 
 impl Options {
@@ -374,6 +377,7 @@ impl Options {
             wcap: (cells / 16).clamp(1 << 16, 1 << 24) as u32,
             sources: 8,
             phases: Phases::ALL,
+            audit: false,
         }
     }
 }
@@ -481,6 +485,33 @@ pub struct Tick {
     pub live_dispatches: u32,
     /// Per kernel, ms (profile mode), in [`GpuWater::kernel_names`] order.
     pub kernels: Vec<f64>,
+    /// The water audit ([`Options::audit`]).
+    pub audit: Option<Audit>,
+}
+
+/// **Where the device's water went in one tick** ([`Options::audit`]): its total at the tick's
+/// start (before the CPU's writes) and each phase's change to it, units. What each phase should
+/// change it by: the writes what the CPU wrote, rain [`Tick::rain_units`], evaporation
+/// `-evap_units`, infiltration `-infil_units`, fall nothing, the spring the sum of
+/// [`Tick::placed`], the pipes and the local rule together minus what they could not place
+/// ([`Tick::unplaced`] and `unplaced_rest`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Audit {
+    pub start: u64,
+    /// Writes, rain, evaporation, infiltration, fall, the spring, the pipes, the local rule.
+    pub phases: [i64; 8],
+    /// The world's water as the CPU sent it, units (the leg fills it in): what the device holds
+    /// after the writes when the mirror and the journal are whole (`start + phases[0]`).
+    pub world: Option<u64>,
+}
+
+impl Audit {
+    pub const PHASES: [&'static str; 8] = ["writes", "rain", "evap", "infil", "fall", "spring", "pipes", "local"];
+
+    /// The device's total at the tick's end, units.
+    pub fn end(&self) -> u64 {
+        self.phases.iter().fold(self.start, |t, &d| t.wrapping_add_signed(d))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -511,10 +542,21 @@ enum Kernel {
     LrMove,
     LrCommit,
     Compact,
+    AuditZero,
+    AuditSum,
+    AuditStart,
+    AuditWrites,
+    AuditRain,
+    AuditEvap,
+    AuditInfil,
+    AuditFall,
+    AuditSpring,
+    AuditPipes,
+    AuditLocal,
 }
 
 impl Kernel {
-    const ALL: [Kernel; 26] = [
+    const ALL: [Kernel; 37] = [
         Kernel::TickBegin,
         Kernel::ApplyWrites,
         Kernel::RainCount,
@@ -541,6 +583,17 @@ impl Kernel {
         Kernel::LrMove,
         Kernel::LrCommit,
         Kernel::Compact,
+        Kernel::AuditZero,
+        Kernel::AuditSum,
+        Kernel::AuditStart,
+        Kernel::AuditWrites,
+        Kernel::AuditRain,
+        Kernel::AuditEvap,
+        Kernel::AuditInfil,
+        Kernel::AuditFall,
+        Kernel::AuditSpring,
+        Kernel::AuditPipes,
+        Kernel::AuditLocal,
     ];
 
     fn entry(self) -> &'static str {
@@ -571,6 +624,17 @@ impl Kernel {
             Kernel::LrMove => "lr_move",
             Kernel::LrCommit => "lr_commit",
             Kernel::Compact => "compact",
+            Kernel::AuditZero => "audit_zero",
+            Kernel::AuditSum => "audit_sum",
+            Kernel::AuditStart => "audit_start",
+            Kernel::AuditWrites => "audit_writes",
+            Kernel::AuditRain => "audit_rain",
+            Kernel::AuditEvap => "audit_evap",
+            Kernel::AuditInfil => "audit_infil",
+            Kernel::AuditFall => "audit_fall",
+            Kernel::AuditSpring => "audit_spring",
+            Kernel::AuditPipes => "audit_pipes",
+            Kernel::AuditLocal => "audit_local",
         }
     }
 
@@ -606,6 +670,8 @@ const G_LR_MOVED: usize = 31;
 const G_LR_EDGES: usize = 33;
 const G_CMAX: usize = 34;
 const G_TMAX: usize = 35;
+const G_AUDIT_START: usize = 40;
+const G_AUDIT_PHASES: usize = 42;
 /// Where the spring's sources sit in `io`, words a source.
 const SOURCE_WORDS: usize = 8;
 
@@ -754,7 +820,9 @@ impl GpuWater {
         g[G_SPEED] = speed.to_bits();
         let glob = init("glob", bytemuck::cast_slice(&g), storage);
         let iob = init("io", &vec![0u8; io.len as usize * 4], storage);
-        let acc_words = plane * words + 2 * opts.tcap as usize + 4 * opts.ccap as usize;
+        // The touched rows, `tcap` touched slots of 4 words (`T_STRIDE` in local.wgsl), the two
+        // drive buffers of `ccap` u64s.
+        let acc_words = plane * words + 4 * opts.tcap as usize + 4 * opts.ccap as usize;
         let acc = init("acc", &vec![0u8; acc_words * 4], storage);
         let slots = opts.recorded as usize;
         let mut ind = vec![0u32; slots * 3];
@@ -1066,9 +1134,20 @@ impl GpuWater {
     fn record_steps(&self, input: &TickIn<'_>, n_groups: u32) -> Vec<(Kernel, How)> {
         let ph = self.opts.phases;
         let groups = self.plane.div_ceil(64) as u32;
+        // The audit's book after a phase: the device's water summed, then booked to `book`.
+        let audit = self.opts.audit;
+        let book = |steps: &mut Vec<(Kernel, How)>, book: Kernel| {
+            if audit {
+                steps.push((Kernel::AuditZero, How::Direct(1)));
+                steps.push((Kernel::AuditSum, How::Direct(groups)));
+                steps.push((book, How::Direct(1)));
+            }
+        };
         let mut steps = vec![(Kernel::TickBegin, How::Direct(1))];
+        book(&mut steps, Kernel::AuditStart);
         if ph.writes && n_groups > 0 {
             steps.push((Kernel::ApplyWrites, How::Direct(n_groups.div_ceil(64))));
+            book(&mut steps, Kernel::AuditWrites);
         }
         if ph.sky {
             if input.rain_units > 0 {
@@ -1082,20 +1161,27 @@ impl GpuWater {
                 steps.push((Kernel::RainCount, How::Direct(groups)));
                 steps.push((Kernel::RainAddOpen, How::Direct(groups)));
             }
+            if input.rain_units > 0 || input.rain_open_units > 0 {
+                book(&mut steps, Kernel::AuditRain);
+            }
             if input.evap_units > 0 {
                 steps.push((Kernel::Evaporate, How::Direct(groups)));
+                book(&mut steps, Kernel::AuditEvap);
             }
         }
         let rec = u64::from(self.opts.recorded);
         for _ in 0..self.rules.substeps {
             if ph.infiltrate && self.n_infil > 0 {
                 steps.push((Kernel::Infiltrate, How::Direct(groups)));
+                book(&mut steps, Kernel::AuditInfil);
             }
             if ph.fall {
                 steps.push((Kernel::Fall, How::Direct(groups)));
+                book(&mut steps, Kernel::AuditFall);
             }
             if ph.spring && input.n_sources > 0 {
                 steps.push((Kernel::Spring, How::Direct(1)));
+                book(&mut steps, Kernel::AuditSpring);
             }
             if ph.pipes {
                 steps.push((Kernel::ScanFirst, How::Direct(groups)));
@@ -1109,6 +1195,7 @@ impl GpuWater {
                     steps.push((Kernel::Limit, every));
                     steps.push((Kernel::Apply, every));
                 }
+                book(&mut steps, Kernel::AuditPipes);
             }
             if ph.local {
                 steps.push((Kernel::LrBegin, How::Direct(1)));
@@ -1120,6 +1207,7 @@ impl GpuWater {
                 for k in [Kernel::LrMark, Kernel::LrSlots, Kernel::LrPropose, Kernel::LrMove, Kernel::LrCommit] {
                     steps.push((k, How::Direct(groups)));
                 }
+                book(&mut steps, Kernel::AuditLocal);
             }
         }
         steps.push((Kernel::Compact, How::Direct(groups)));
@@ -1143,14 +1231,13 @@ impl GpuWater {
         let pw = self.params_words(input, n_groups);
         self.queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&pw));
         if write_words > 0 {
-            let mut words: Vec<u32> = Vec::with_capacity(write_words);
-            for g in input.groups {
-                words.extend_from_slice(g);
+            // The groups, then the pairs after them (straight from the caller's slices: no
+            // repacking).
+            let at = u64::from(self.io.writes) * 4;
+            self.queue.write_buffer(&self.iob, at, bytemuck::cast_slice(input.groups));
+            if !input.pairs.is_empty() {
+                self.queue.write_buffer(&self.iob, at + input.groups.len() as u64 * 12, bytemuck::cast_slice(input.pairs));
             }
-            for p in input.pairs {
-                words.extend_from_slice(p);
-            }
-            self.queue.write_buffer(&self.iob, u64::from(self.io.writes) * 4, bytemuck::cast_slice(&words));
             t.writes = input.pairs.len() as u32;
             t.upload_bytes += write_words as u64 * 4;
         }
@@ -1271,6 +1358,13 @@ impl GpuWater {
             t.cmax = g(G_CMAX);
             t.tmax = g(G_TMAX);
             t.speed = f32::from_bits(g(G_SPEED));
+            if self.opts.audit {
+                t.audit = Some(Audit {
+                    start: g64(G_AUDIT_START),
+                    phases: core::array::from_fn(|k| g64(G_AUDIT_PHASES + 2 * k) as i64),
+                    world: None,
+                });
+            }
             let n_unpl = (g(G_UNPL_N) as u64).min(ucap) as usize;
             let u0 = o_unpl as usize / 4;
             t.unplaced = (0..n_unpl)

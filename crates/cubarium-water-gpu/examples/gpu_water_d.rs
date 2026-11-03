@@ -17,6 +17,12 @@
 //! per-column differences, the GPU's tick numbers, and whether the mirror is the device's water
 //! unit for unit), and `summary` with `verdict`: the GPU arm's books close (residual within
 //! 1e-9 of the total), no unit went missing (`short` 0), the mirror matched at every compare.
+//!
+//! With `CUBARIUM_WATER_GPU_AUDIT=1` (GPU-WATER-FIX) an `audit` row every tick: the device's
+//! water summed after each phase (`cubarium_water_gpu::Audit`), each phase's change against what
+//! its books say it should be (`excess`, units: zero for every phase when the device conserves),
+//! and `world_off`, the device's water after the CPU's writes less the world's as it went up
+//! (zero when the mirror and the journal are whole).
 
 use std::time::Instant;
 
@@ -107,6 +113,23 @@ fn gpu_tick(leg: &mut GpuLeg, w: &mut World, threads: usize, s: &mut GpuStats, c
     water::begin(w);
     let due = w.water_due();
     let t = leg.step(w)?;
+    if let Some(a) = t.audit {
+        let placed: u64 = t.placed.iter().sum();
+        let unplaced = t.unplaced.iter().map(|&(_, u)| u).sum::<u64>() + t.unplaced_rest;
+        let i = |v: u64| v as i64;
+        // What each phase's books say it changed the device's water by (writes: unknown here).
+        let want = [None, Some(i(t.rain_units)), Some(-i(t.evap_units)), Some(-i(t.infil_units)), Some(0), Some(i(placed)), None, None];
+        let excess: Vec<Value> = (0..8).map(|k| want[k].map_or(Value::Null, |w| json!(a.phases[k] - w))).collect();
+        let moved = a.phases[6] + a.phases[7] + i(unplaced);
+        let world_off = a.world.map(|wu| i(a.start.wrapping_add_signed(a.phases[0])) - i(wu));
+        println!(
+            "{}",
+            json!({"kind": "audit", "tick": w.tick(), "start": a.start, "end": a.end(),
+                "phases": cubarium_water_gpu::Audit::PHASES.iter().zip(a.phases).map(|(n, d)| json!([n, d])).collect::<Vec<_>>(),
+                "excess": excess, "pipes_and_local_excess": moved, "unplaced": unplaced,
+                "rain_units": t.rain_units, "world_off": world_off})
+        );
+    }
     s.ticks += 1;
     s.wall_ms += t.wall_ms;
     s.wait_ms += t.wait_ms;

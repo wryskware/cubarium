@@ -105,4 +105,7 @@ dont necessarily want to stop the effort"); no u32-pair fallback is built, the C
   `phases.txt`; marker `AMD-DONE`).
 - D kernels (fb07cb04): job `1102-081437-gpu-water-d-amd-d-2b39`, the agreement bench on the small
   generated world, outputs `runs/gpu-water-d-2026-11-02/amd-d/job/run/` (marker `AMD-D-DONE`).
-- Both were queued behind a full eidolon when this was written; the result goes here when they land.
+- **Both pass** (landed later on 2026-11-02): an AMD Radeon RX 5600 XT (RADV NAVI10, Mesa 26.2.5)
+  has shaderInt64 and runs the spike self-test (`selftest ok`, dam-torus ledger and mirror ok) and
+  D's small-world agreement (300 ticks: books close, mirror is the device, no short units;
+  `runs/gpu-water-d-2026-11-02/amd*/job/run/`).

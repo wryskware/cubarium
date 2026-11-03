@@ -39,6 +39,23 @@ pub fn units(f: f64) -> u32 {
     (f.min(1.0) * f64::from(ONE)).round() as u32
 }
 
+/// **A fill snapped to units with error diffusion** (GPU-WATER-FIX): `carry` is what earlier
+/// snaps rounded away, in units, added to this cell before it rounds; what this one rounds away
+/// is carried on. The world's water then changes by at most half a unit over any run of snaps,
+/// however many cells they cover (rounding each alone moved up to half a unit a cell, so a full
+/// upload of a world could lose or make several units). A dry cell (or NaN) stays dry and keeps
+/// the carry.
+#[inline]
+pub fn snap(f: f64, carry: &mut f64) -> u32 {
+    if f.is_nan() || f <= 0.0 {
+        return 0;
+    }
+    let exact = f.min(1.0) * f64::from(ONE) + *carry;
+    let u = exact.round().clamp(0.0, f64::from(ONE));
+    *carry = exact - u;
+    u as u32
+}
+
 /// Units as a fill.
 #[inline]
 pub fn fraction(u: u32) -> f64 {
@@ -216,11 +233,26 @@ pub fn infiltration(w: &mut World) -> Infiltration {
 pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
     let unit = unit_m3(w);
     let mats = &w.config.materials;
+    let room = |r: u32| (w.soil.room(mats, r as usize, 0) / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32;
     out.clear();
-    out.extend(t.runs.iter().map(|&r| {
-        let room = w.soil.room(mats, r as usize, 0);
-        (room / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32
-    }));
+    // On the water pool when it pays (GPU-WATER-FIX: a quarter of a million runs on World 5).
+    #[cfg(feature = "parallel")]
+    {
+        let threads = crate::world::default_threads();
+        if pooled(w.config.width as usize * w.config.depth as usize, threads) {
+            use rayon::prelude::*;
+            out.resize(t.runs.len(), 0);
+            cubarium_rules::water::host::pool(threads).install(|| {
+                out.par_chunks_mut(4096).zip(t.runs.par_chunks(4096)).for_each(|(o, r)| {
+                    for (o, &r) in o.iter_mut().zip(r) {
+                        *o = room(r);
+                    }
+                });
+            });
+            return;
+        }
+    }
+    out.extend(t.runs.iter().map(|&r| room(r)));
 }
 
 /// The tick's sky and springs for the GPU.
@@ -228,8 +260,10 @@ pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
 pub struct Plan {
     /// The closed budget's reserved rain, units.
     pub rain_units: u64,
-    /// The open budget's rain a sky cell, units.
+    /// The open budget's rain a sky cell, units (floored; [`Plan::rain_open_exact`] unfloored, so
+    /// a caller can carry the fraction from tick to tick).
     pub rain_open_units: u32,
+    pub rain_open_exact: f64,
     /// The evaporation a sky-open surface gives, units.
     pub evap_units: u32,
     /// Per substep, `sources` wants of `(x, y, z, units lo, units hi)`, substep-major.
@@ -269,6 +303,7 @@ pub fn begin(w: &mut World) -> (Plan, Pending) {
     let sky = w.sky_capture.take().unwrap_or_default();
     plan.rain_units = floor_units(w, sky.reserved_m3);
     plan.rain_open_units = floor_units(w, sky.open_m3_per_cell).min(u64::from(ONE)) as u32;
+    plan.rain_open_exact = if sky.open_m3_per_cell > 0.0 { (sky.open_m3_per_cell / unit_m3(w)).min(f64::from(ONE)) } else { 0.0 };
     pending.sky = sky;
 
     let scale = if w.config.closed_water_budget {
@@ -342,12 +377,17 @@ pub enum Writes {
 }
 
 /// **The CPU's writes since key `since`** (the change journal: whole bricks, so it over-sends,
-/// never under-sends). Snaps each sent cell to the units it is sent as, so the world's water is
-/// what the GPU holds to the bit (a CPU write is an `f64`; the difference is under a unit, too
-/// small to mark).
-pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
+/// never under-sends). Snaps each sent cell to the units it is sent as ([`snap`], through
+/// `carry`), so the world's water is what the GPU holds to the bit (a CPU write is an `f64`; the
+/// difference is under a unit, too small to mark).
+pub fn writes(w: &mut World, since: Option<(u64, u64)>, carry: &mut f64) -> Writes {
     let Some(since) = since else { return Writes::All };
     let Some(changes) = w.free.journal().changes_since(since) else { return Writes::All };
+    // GPU-WATER-FIX: the exact cells when every write since the key went through the cell log
+    // (`FreeWater::log_take`): a tick's lake drain, outlet, spring and spills, not their bricks.
+    if let Some(log) = w.free.log_take() {
+        return exact_writes(w, log, carry);
+    }
     if changes.is_dense() {
         return Writes::All;
     }
@@ -357,28 +397,71 @@ pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
     let (width, depth, height) = (w.config.width, w.config.depth, w.config.height);
     let plane = width as usize * depth as usize;
     let b = crate::water_journal::BRICK;
-    let mut cells: Vec<(u32, u32)> = Vec::with_capacity(changes.len() * (b * b * b) as usize);
-    for (bx, by, bz) in changes.iter() {
+    // GPU-WATER-FIX: the bricks by brick column, then each column's rows bottom up, so the
+    // groups come out one per column in order with no sort of the cells (sorting a million
+    // cells a tick was most of the leg's CPU time).
+    let bx_n = width.div_ceil(b);
+    let mut bricks: Vec<(u32, u32)> = changes.iter().map(|(bx, by, bz)| (bz * bx_n + bx, by)).collect();
+    bricks.sort_unstable();
+    let (free, _marks) = w.free.split_mut();
+    let mut groups: Vec<[u32; 3]> = Vec::new();
+    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(bricks.len() * (b * b * b) as usize);
+    let mut dried = Vec::new();
+    let mut at = 0;
+    while at < bricks.len() {
+        let bcol = bricks[at].0;
+        let mut end = at;
+        while end < bricks.len() && bricks[end].0 == bcol {
+            end += 1;
+        }
+        let (bx, bz) = (bcol % bx_n, bcol / bx_n);
         for z in bz * b..((bz + 1) * b).min(depth) {
             for x in bx * b..((bx + 1) * b).min(width) {
                 let col = z * width + x;
-                for y in by * b..((by + 1) * b).min(height) {
-                    cells.push((col, y));
+                let first = pairs.len() as u32;
+                for &(_, by) in &bricks[at..end] {
+                    for y in by * b..((by + 1) * b).min(height) {
+                        let i = y as usize * plane + col as usize;
+                        let f = free[i];
+                        let u = snap(f, carry);
+                        // The snap: the world holds exactly what the GPU will.
+                        if u == 0 && f > 0.0 {
+                            dried.push(i);
+                        }
+                        free[i] = fraction(u);
+                        pairs.push([y, u]);
+                    }
+                }
+                let n = pairs.len() as u32 - first;
+                if n > 0 {
+                    groups.push([col, first, n]);
                 }
             }
         }
+        at = end;
     }
-    cells.sort_unstable();
-    cells.dedup();
+    for i in dried {
+        w.wet.set(i, false);
+    }
+    Writes::Cells { groups, pairs }
+}
+
+/// [`writes`] from the cell log: each logged cell once, by column then row.
+fn exact_writes(w: &mut World, log: Vec<u32>, carry: &mut f64) -> Writes {
+    let plane = w.config.width as usize * w.config.depth as usize;
+    let mut keys: Vec<u64> = log.iter().map(|&i| ((i as usize % plane) as u64) << 32 | (i as usize / plane) as u64).collect();
+    keys.sort_unstable();
+    keys.dedup();
     let (free, _marks) = w.free.split_mut();
     let mut groups: Vec<[u32; 3]> = Vec::new();
-    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(cells.len());
+    let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(keys.len());
     let mut dried = Vec::new();
-    for (col, y) in cells {
+    for k in keys {
+        let (col, y) = ((k >> 32) as u32, k as u32);
         let i = y as usize * plane + col as usize;
-        let u = units(free[i]);
-        // The snap: the world holds exactly what the GPU will.
-        if u == 0 && free[i] > 0.0 {
+        let f = free[i];
+        let u = snap(f, carry);
+        if u == 0 && f > 0.0 {
             dried.push(i);
         }
         free[i] = fraction(u);
@@ -394,14 +477,15 @@ pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
     Writes::Cells { groups, pairs }
 }
 
-/// **Every cell's fill, units**, snapping the world to them (a full upload).
-pub fn fills(w: &mut World) -> Vec<u32> {
+/// **Every cell's fill, units**, snapping the world to them (a full upload; [`snap`], through
+/// `carry`).
+pub fn fills(w: &mut World, carry: &mut f64) -> Vec<u32> {
     super::begin(w);
     let (free, _marks) = w.free.split_mut();
     let mut out = Vec::with_capacity(free.len());
     let mut dried = Vec::new();
     for (i, f) in free.iter_mut().enumerate() {
-        let u = units(*f);
+        let u = snap(*f, carry);
         if u == 0 && *f > 0.0 {
             dried.push(i);
         }
@@ -422,9 +506,12 @@ pub fn pipe_state(w: &mut World) -> (Vec<[f32; 2]>, f32) {
     (q, w.pipe_flow.speed as f32)
 }
 
-/// The free water's journal key now (sealing every write so far).
-pub fn key(w: &World) -> (u64, u64) {
-    w.free.journal().key()
+/// The free water's journal key now (sealing every write so far), and the cell log restarted
+/// with it: [`writes`] then sends exactly the cells written after this point when it can.
+pub fn key(w: &mut World) -> (u64, u64) {
+    let k = w.free.journal().key();
+    w.free.log_restart();
+    k
 }
 
 /// The world's water as the GPU tick's cells come back.

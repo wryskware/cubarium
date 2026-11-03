@@ -13,21 +13,28 @@
 // - **B, the proposals**, as three walks of the same deterministic `lr_edges`:
 //   `lr_mark` marks every row a proposal leaves or enters; `lr_slots` gives each marked cell a
 //   slot (one atomic a column, by popcount after it); `lr_propose` sums every cell's incoming
-//   proposals into its slot (u32 atomicAdd, in units of 2^-26 of a cell, rounded up);
+//   proposals into its slot, exactly in units and in 16-unit granules (rounded up);
 // - **C** (`lr_move`): each proposal moves `e` if what was proposed into its destination fits
-//   its room, else `floor(e * room / proposed)`, added to the destination's slot and taken
-//   from the giver's (both atomic);
+//   its room. Else the proposals share the room exactly (`accept`): each takes a run `[at,
+//   at + e)` of the proposed total (`at` from an atomic cursor) and moves
+//   `floor((at + e) * room / p) - floor(at * room / p)`, so the moves into the cell sum to its
+//   room to the unit and the cell ends full, as the CPU's `q * accept` fills it (GPU-WATER-FIX:
+//   a per-move floor left it a few units short, never full, so never confined). Added to the
+//   destination's slot and taken from the giver's (both atomic);
 // - **D** (`lr_commit`): each slot's net change is applied.
 //
 // **Exact.** Every move is one integer added to one cell and taken from another, so the water
-// is conserved exactly; a destination never receives more than its room (the rounded-up sum is
-// never under the true one), and a giver never gives more than it may (each row's emissions
-// are clamped to its own `give`, in the same order every walk). Where the CPU sums `q * accept`
-// in f64, this rounds each move down to a unit: under 1e-9 of a cell a proposal.
+// is conserved exactly; a destination never receives more than its room, and a giver never
+// gives more than it may (each row's emissions are clamped to its own `give`, in the same order
+// every walk). Each proposal is its f32 share rounded up to a unit (so a cell short of full by
+// a few units still fills: rounded down, `room * k` under one unit moved nothing).
 //
 // Slots: `ccap` confined cells and `tcap` touched cells a substep. A column whose cells do not
 // fit gets none: its confined cells drive with their own head, and its proposals (in or out)
 // move nothing this substep. Counted in `G_COVER` / `G_TOVER`; sized so they stay zero.
+//
+// `acc`'s layout (`GpuWater::new` sizes it): the touched rows (`mw()` words), then `tcap`
+// touched slots of `T_STRIDE` words, then the two drive buffers of `ccap` u64s each.
 
 fn full_at(c: u32, y: u32) -> bool {
     return ((masks[mw() + c * P.words + y / 32u] >> (y % 32u)) & 1u) != 0u;
@@ -97,8 +104,15 @@ fn cslot(c: u32, y: u32) -> u32 {
     return base + n + below_bits(confined_word(c, k), y % 32u);
 }
 
+// A touched slot: proposed granules, net change (i32 bits), proposed units, the move cursor.
+const T_STRIDE: u32 = 4u;
+
+// GPU-WATER-FIX: the drive buffers start after the touched slots. They began a further `mw()`
+// words on, which put the second buffer wholly past the end of `acc` on a large world (World
+// 5): its writes were dropped and its reads came back 0, so every confined cell's drive
+// collapsed to its unconfined neighbours' heads.
 fn drive_buf(which: u32, slot: u32) -> u32 {
-    return 2u * mw() + 2u * P.tcap + which * 2u * P.ccap + 2u * slot;
+    return mw() + T_STRIDE * P.tcap + which * 2u * P.ccap + 2u * slot;
 }
 
 fn drive_get(which: u32, slot: u32) -> u64 {
@@ -453,8 +467,12 @@ fn tslot(c: u32, y: u32) -> u32 {
 }
 
 fn slot_at(s: u32) -> u32 {
-    return mw() + 2u * s;
+    return mw() + T_STRIDE * s;
 }
+
+// A proposed total past this many granules may have wrapped the exact units' u32 sum (16 per
+// granule): the room is then shared by granules.
+const P_EXACT_GRANULES: u32 = 1u << 28u;
 
 fn emit(c: u32, y: u32, n: u32, r: u32, e: u32, mode: u32) {
     if e == 0u {
@@ -470,19 +488,30 @@ fn emit(c: u32, y: u32, n: u32, r: u32, e: u32, mode: u32) {
     if sf == NONE || st == NONE {
         return;
     }
+    let v = (e + (1u << P_SHIFT) - 1u) >> P_SHIFT;
     if mode == MODE_PROPOSE {
-        let v = (e + (1u << P_SHIFT) - 1u) >> P_SHIFT;
         let old = atomicAdd(&acc[slot_at(st)], v);
         if old + v < old {
             atomicAdd(&glob[G_PWRAP], 1u);
         }
+        atomicAdd(&acc[slot_at(st) + 2u], e);
         return;
     }
-    let p = u64(atomicLoad(&acc[slot_at(st)])) << P_SHIFT;
+    let g = atomicLoad(&acc[slot_at(st)]);
     let room = u64(ONE - min(free[r * P.plane + n], ONE));
     var m = e;
-    if p > room {
-        m = u32((u64(e) * room) / p);
+    if g < P_EXACT_GRANULES {
+        let p = u64(atomicLoad(&acc[slot_at(st) + 2u]));
+        if p > room {
+            let at = u64(atomicAdd(&acc[slot_at(st) + 3u], e));
+            m = u32((at + u64(e)) * room / p - at * room / p);
+        }
+    } else {
+        // Over 2^32 units proposed into one cell (never seen): shared by granules, each move
+        // still at most its own proposal, the sum at most the room.
+        let at = u64(atomicAdd(&acc[slot_at(st) + 3u], v));
+        let share = (at + u64(v)) * room / u64(g) - at * room / u64(g);
+        m = u32(min(share, u64(e)));
     }
     if m == 0u {
         return;
@@ -508,7 +537,7 @@ fn walk_emit(c: u32, y: u32, n: u32, q: u64, k: f32, budget: ptr<function, u32>,
         if room > 0u {
             let t = min(left, u64(room));
             left = left - t;
-            let e = min(min(u32(f32(t) * k), u32(t)), *budget);
+            let e = min(min(u32(ceil(f32(t) * k)), u32(t)), *budget);
             *budget = *budget - e;
             emit(c, y, n, at, e, mode);
         }
@@ -607,7 +636,7 @@ fn lr_edges(c: u32, mode: u32) {
                 }
             }
             if o.down > 0u {
-                let e = min(min(u32(f32(o.down) * scale), o.down), budget);
+                let e = min(min(u32(ceil(f32(o.down) * scale)), o.down), budget);
                 budget = budget - e;
                 emit(c, r, c, r - 1u, e, mode);
             }
@@ -639,8 +668,9 @@ fn lr_slots(@builtin(global_invocation_id) gid: vec3<u32>) {
         if at + count <= P.tcap {
             tb = at;
             for (var s = at; s < at + count; s = s + 1u) {
-                atomicStore(&acc[slot_at(s)], 0u);
-                atomicStore(&acc[slot_at(s) + 1u], 0u);
+                for (var j = 0u; j < T_STRIDE; j = j + 1u) {
+                    atomicStore(&acc[slot_at(s) + j], 0u);
+                }
             }
         } else {
             atomicAdd(&glob[G_TOVER], 1u);

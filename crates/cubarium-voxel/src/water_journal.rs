@@ -503,6 +503,37 @@ pub struct FreeWater {
     cells: Vec<f64>,
     #[serde(skip)]
     journal: WaterJournal,
+    #[serde(skip)]
+    log: CellLog,
+}
+
+/// **The cells [`FreeWater::set`] wrote, exactly** (GPU-WATER-FIX): the GPU water leg's upload
+/// of the CPU's writes, which the journal's bricks over-send by a hundredfold (a brick and its
+/// face neighbours for every write; the lake drain alone writes tens of thousands of columns a
+/// tick). Off until [`FreeWater::log_restart`]; spoilt (the reader falls back to the bricks) by
+/// any write that does not go through `set` — the column phases' `split_mut`, a replace, a
+/// resize — or by more than [`LOG_CAP`] cells. A cache like the journal: never saved, never
+/// compared, not carried by a clone.
+#[derive(Debug, Default)]
+struct CellLog {
+    on: bool,
+    ok: bool,
+    cells: Vec<u32>,
+}
+
+/// The most cells a [`CellLog`] holds before it gives up for the bricks.
+pub const LOG_CAP: usize = 1 << 21;
+
+impl Clone for CellLog {
+    fn clone(&self) -> CellLog {
+        CellLog::default()
+    }
+}
+
+impl PartialEq for CellLog {
+    fn eq(&self, _: &CellLog) -> bool {
+        true
+    }
 }
 
 impl std::ops::Deref for FreeWater {
@@ -515,7 +546,7 @@ impl std::ops::Deref for FreeWater {
 
 impl From<Vec<f64>> for FreeWater {
     fn from(cells: Vec<f64>) -> FreeWater {
-        FreeWater { cells, journal: WaterJournal::default() }
+        FreeWater { cells, journal: WaterJournal::default(), log: CellLog::default() }
     }
 }
 
@@ -537,19 +568,44 @@ impl FreeWater {
         if c.to_bits() != v.to_bits() {
             *c = v;
             self.journal.mark_cell(i);
+            if self.log.on {
+                if self.log.cells.len() < LOG_CAP {
+                    self.log.cells.push(i as u32);
+                } else {
+                    self.log.ok = false;
+                }
+            }
         }
     }
 
     /// The cells to write and the marks every write must make: for the column phases.
     #[inline]
     pub(crate) fn split_mut(&mut self) -> (&mut [f64], Marks<'_>) {
+        self.log.ok = false;
         (&mut self.cells, self.journal.marks())
+    }
+
+    /// Start (or clear) the cell log ([`CellLog`]): from here every [`FreeWater::set`] is listed.
+    pub(crate) fn log_restart(&mut self) {
+        self.log.on = true;
+        self.log.ok = true;
+        self.log.cells.clear();
+    }
+
+    /// The cells set since [`FreeWater::log_restart`] (with repeats), if every write since went
+    /// through `set`; the log is then empty and spoilt until the next restart.
+    pub(crate) fn log_take(&mut self) -> Option<Vec<u32>> {
+        let ok = self.log.on && self.log.ok && self.cells.len() <= u32::MAX as usize;
+        self.log.ok = false;
+        let cells = std::mem::take(&mut self.log.cells);
+        ok.then_some(cells)
     }
 
     /// Replace every cell with `cells`: the journal starts afresh.
     pub(crate) fn replace(&mut self, cells: Vec<f64>) {
         self.cells = cells;
         self.journal.reset();
+        self.log.ok = false;
     }
 
     /// Resize to `n` cells, new cells dry: the journal starts afresh when the length moves.
@@ -558,6 +614,7 @@ impl FreeWater {
         if self.cells.len() != n {
             self.cells.resize(n, 0.0);
             self.journal.reset();
+            self.log.ok = false;
         }
     }
 
@@ -566,6 +623,7 @@ impl FreeWater {
     /// read copy.
     pub(crate) fn reset_journal(&mut self) {
         self.journal.reset();
+        self.log.ok = false;
     }
 
     /// Swap the cells, not the journals, with `other`: the overlapped tick's lend.
