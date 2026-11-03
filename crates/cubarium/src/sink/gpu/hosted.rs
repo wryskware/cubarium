@@ -1506,7 +1506,11 @@ impl Shared {
                 match side.encoder() {
                     Some(enc) => {
                         let (view, _, _) = snap.scene_views();
-                        self.handover.publish_feed(p, super::encode::LIST_CAP, &enc.images(&view));
+                        if fed {
+                            self.handover.publish_feed(p, super::encode::LIST_CAP, &enc.images(&view));
+                        } else {
+                            self.handover.publish_with_feed(p, side.master(), super::encode::LIST_CAP, &enc.images(&view));
+                        }
                     }
                     None => self.handover.publish_with(p, side.master()),
                 }

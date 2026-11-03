@@ -68,8 +68,10 @@ fn setup(name: &str, live: &Live, fed: bool) -> Option<Driver> {
         f.perspective = false;
         f.collide = Collide::Off;
     });
-    // Fixed simulation time; no period on the known broken NO_FEED encoder arm.
+    // A period refreshes the CPU fallback's pick map as well as the fed path's.
     d.at(10.0);
+    d.hook.period(&live.world, &live.flora, &live.fauna, true, Driver::clock(live));
+    d.pack_posted();
     d.frames(8);
     Some(d)
 }
@@ -295,7 +297,6 @@ fn animal_pick_independent_fed_floor_beyond_anchor() {
 }
 
 #[test]
-#[ignore = "feed-off arm gets no pick back in 3 frames (no period may be posted there: the NO_FEED first-period panic, prepared.rs:1878); un-ignore with the fallback-path fix"]
 fn animal_pick_independent_packed_floor_beyond_anchor() {
     off_body(false);
 }

@@ -741,6 +741,12 @@ impl Handover {
         self.publish_as(p, None, Some((cap, images)));
     }
 
+    /// A CPU fallback carries both texels and encoder lists. Coalescing may promote
+    /// either to a whole image, so keep both sources available.
+    pub(super) fn publish_with_feed(&self, p: Box<Prepared>, master: &[VoxelTexel], cap: usize, images: &dyn super::encode::WholeImages) {
+        self.publish_as(p, Some(master), Some((cap, images)));
+    }
+
     fn publish_as(&self, p: Box<Prepared>, master: Option<&[VoxelTexel]>, lists: Option<(usize, &dyn super::encode::WholeImages)>) {
         if let Some(claim) = self.claim(p) {
             let (w, h, d) = claim.dims;
@@ -1016,6 +1022,8 @@ pub(super) struct PackSide {
     /// yet published (a pack that waited for its light), absorbed into the next packet; the
     /// last clock it encoded at (its clock never runs back).
     encoder: Option<Box<super::encode::Encoder>>,
+    /// Only a fully GPU-fed split may discard CPU packing; fallback also has an encoder.
+    fed: bool,
     held_lists: Option<Box<super::encode::Encoded>>,
     feed_now: f64,
 }
@@ -1070,10 +1078,10 @@ impl PackSide {
     /// `now` (the install's whole lists, [`super::encode::Encoder::whole`]).
     /// RF-SWITCH 4a: `mesh`, the classes of the version it encoded last (the install's), are
     /// the ones the pack's meshes go on from ([`Self::feed_meshes`]).
-    /// RF-SWITCH 4b: from here on the pack packs nothing ([`Self::prepare_fed`]): the
-    /// packer, the mirror and the owed bricks are let go.
+    /// Only the fully fed split releases its CPU state. A fallback keeps packing beside
+    /// the encoder (whose lists still supply figures and mesh classes).
     pub(super) fn set_encoder(&mut self, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) {
-        if self.encoder.is_none() {
+        if self.fed && self.encoder.is_none() {
             self.packer = self.packer.fed_holder(&self.params);
             self.mirror = Mirror::default();
             self.owed = BrickOwed::new(1, 1, 1);
@@ -1177,10 +1185,10 @@ impl PackSide {
         &self.packer.delta.master
     }
 
-    /// RF-SWITCH 4b: whether this side packs nothing (an encoder makes every list).
+    /// Whether the installed GPU world owns every plane, so this side packs nothing.
     /// `packer` is then only its [`Packer::fed_holder`], the mirror empty.
     pub(super) fn fed(&self) -> bool {
-        self.encoder.is_some()
+        self.fed
     }
 
     /// RB-UNTANGLE-2: packets the presenter adopted, freed here (off the presenter); a small
@@ -1702,6 +1710,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             whole_done: 0,
             spare: Vec::new(),
             encoder: None,
+            fed,
             held_lists: None,
             feed_now: f64::NEG_INFINITY,
         }
