@@ -62,6 +62,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 ## World and terrain
 
+- **Wardian's display world: wide and deep** (2026-11-03, after the flood wrecked its old 640 × 128 × 96 world): "yeah
+  have wardian start a new world. id honestly do a wide world thats twice as deep or at least 128 deep".
 - **Fixed-view rule** (2026-09-16, 30° tilt): "try not to have any occlusions because of terrain ...
   make the height peak or plateau at the far edge". Strip/ring fixed view only, not torus worlds.
 - **Terrarium generator is the bar** (2026-09-22/23, Kowloon/Hong Kong massing;
@@ -337,6 +339,8 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **Healing is paid from the reserve only** (2026-11-03): wounds heal from the body reserve above a quarter full;
   fat (fuel) never pays, since tissue repair needs protein. Asked to keep that or let fat count, Wrysk: "go with
   your option 1" (keep it).
+- **The solver's meat and Veilhound numbers are the defaults** (2026-11-03, after the 8-world comparison showed no
+  frozen packs, fuller Veilhounds and less litter, the rest in the noise): "set the new numbers as defaults".
 
 - **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
   "turn on the gpu water by default now and if something goes wrong we can adjust then".
