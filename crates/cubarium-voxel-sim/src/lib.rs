@@ -1512,9 +1512,11 @@ pub enum GpuRan {
 
 /// **The water backend's state** (GPU-WATER-D, `world.water_backend`): the GPU leg, opened on
 /// the first tick that asks for it, and what it did this tick. With `water_backend = "cpu"`
-/// (the default) it stays empty and costs one comparison a tick. The device is this sim's own
-/// (headless, the high-performance adapter or the one `CUBARIUM_GPU` names); where it cannot
-/// be opened, or fails, the CPU steps the water from then on, said once.
+/// it stays empty and costs one comparison a tick; `gpu` is the default (GPU-WATER-DEFAULT).
+/// The device is this sim's own (headless, the high-performance adapter or the one
+/// `CUBARIUM_GPU` names); where it cannot be opened (no adapter, or refused: the kill switch,
+/// an agent's or labd's run naming no card, a test not opted in, `cubarium_water_gpu::guard`),
+/// or fails, the CPU steps the water from then on, said once.
 #[derive(Resource, Default)]
 pub struct WaterBackendState {
     #[cfg(feature = "gpu-water")]

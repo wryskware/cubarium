@@ -27,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod guard;
 pub mod leg;
 
 use std::sync::{Arc, Mutex};
@@ -186,11 +187,11 @@ impl Gpu {
     }
 
     async fn open_async(indirect_validation: bool) -> Result<Gpu> {
-        // The kill switch: `CUBARIUM_WATER_GPU=off` opens nothing (the CPU steps the water).
-        ensure!(
-            std::env::var("CUBARIUM_WATER_GPU").ok().is_none_or(|v| v != "off"),
-            "CUBARIUM_WATER_GPU=off"
-        );
+        // The kill switch (`CUBARIUM_WATER_GPU=off`), the agent guard and the test opt-in
+        // ([`guard`]): refused, nothing is opened and the CPU steps the water.
+        if let Some(why) = guard::refusal() {
+            bail!(why);
+        }
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         desc.backends = wgpu::Backends::VULKAN;
         if indirect_validation {

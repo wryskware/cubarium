@@ -2472,6 +2472,17 @@ class Daemon:
         if task.gpu:
             validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
+            # GPU-WATER-DEFAULT: the GPU water opens only a named card under labd (taskwrap sets
+            # CLAUDECODE=1; cubarium_water_gpu::guard). A lane task's card is always its lane's,
+            # whatever the spec names (a spec naming the display card on the 5090 lane would
+            # otherwise open the 5080). The display card's lane keeps the water on the CPU unless
+            # the spec asks for it (CUBARIUM_WATER_GPU=on): its vram_gb budgets never counted the water's.
+            if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on":
+                env["CUBARIUM_WATER_GPU"] = "off"
+            env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
+        else:
+            # Off a GPU lane the water steps on the CPU, whatever the spec asks: no device opens.
+            env["CUBARIUM_WATER_GPU"] = "off"
         argv = task.remote_argv if host.kind != "local" and task.remote_argv else task.argv
         argv = launch_argv(task, host, argv)   # cargo off the desktop: labd's toolchain there
         build_key = task.meta.get("key") if task.meta.get("kind") == "build" else None
