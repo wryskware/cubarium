@@ -325,6 +325,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   optimisation problem; shown the plan (rates only, inside their ranges; biology yardsticks as limits;
   coexistence as the goal; a derivative-free search; a short table of changes plus the yardsticks no numbers
   can meet, which point at rules), he said "go ahead".
+  The solver's full set, forked in the sim, boomed capgnawers (+35–77 % in 3 h) and starved bellwings
+  (−30–50 % fullness); asked whether to take only the meat digestion (80–90 % kept) and Veilhound pieces
+  and test those, Wrysk (2026-11-02): "sure".
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
