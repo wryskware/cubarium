@@ -377,10 +377,7 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
             retain_u = P.retain_units_soil;
         }
         let avail = max(depth - retain_of(m), 0.0);
-        var avail_u = 0lu;
-        if depth_u > u64(retain_u) {
-            avail_u = depth_u - u64(retain_u);
-        }
+        let avail_u = sub_floor64(depth_u, u64(retain_u));
         let vol = out * k;
         if vol > avail {
             l = avail / vol;
@@ -391,19 +388,19 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
         vs = units_of(qs * l * k);
         // Exactly no more than the column holds over its retention.
         let tot = ve + vn + vw + vs;
-        if tot > avail_u {
-            var excess = tot - avail_u;
-            var t = min64(ve, excess);
-            ve = ve - t;
-            excess = excess - t;
-            t = min64(vn, excess);
-            vn = vn - t;
-            excess = excess - t;
-            t = min64(vw, excess);
-            vw = vw - t;
-            excess = excess - t;
-            t = min64(vs, excess);
-            vs = vs - t;
+        var excess = sub_floor64(tot, avail_u);
+        if excess > 0lu {
+            // Each face gives min(its volume, the excess): `sub_floor64` both ways (int64.wgsl).
+            var v0 = ve;
+            ve = sub_floor64(v0, excess);
+            excess = sub_floor64(excess, v0);
+            v0 = vn;
+            vn = sub_floor64(v0, excess);
+            excess = sub_floor64(excess, v0);
+            v0 = vw;
+            vw = sub_floor64(v0, excess);
+            excess = sub_floor64(excess, v0);
+            vs = sub_floor64(vs, excess);
         }
     }
     lam_set(c, l);
@@ -432,7 +429,7 @@ fn add_col(c: u32, row: u32, amount: u64) -> u64 {
                 t = u32(left);
             }
             put(c, y, f, f + t);
-            left = left - u64(t);
+            left = sub_floor64(left, u64(room));
         }
         y = y + 1u;
     }
@@ -451,7 +448,7 @@ fn take_col(c: u32, row: u32, bed: u32, amount: u64) {
                 t = u32(left);
             }
             put(c, y, f, f - t);
-            left = left - u64(t);
+            left = sub_floor64(left, u64(f));
         }
         if left == 0lu || y <= bed {
             break;

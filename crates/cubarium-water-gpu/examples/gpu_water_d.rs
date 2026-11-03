@@ -115,6 +115,9 @@ fn gpu_tick(leg: &mut GpuLeg, w: &mut World, threads: usize, s: &mut GpuStats, c
     water::begin(w);
     let due = w.water_due();
     let t = leg.step(w)?;
+    if std::env::var_os("CUBARIUM_WATER_GPU_GLOB").is_some() {
+        println!("{}", json!({"kind": "glob", "tick": w.tick(), "glob": t.glob}));
+    }
     if let Some(a) = t.audit {
         let placed: u64 = t.placed.iter().sum();
         let unplaced = t.unplaced.iter().map(|&(_, u)| u).sum::<u64>() + t.unplaced_rest;
