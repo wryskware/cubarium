@@ -554,9 +554,12 @@ fn closed_rain_places_the_reservations_share() {
 
 /// A confined pocket at (2, 1, 2) under a rock roof, its four face neighbours open columns
 /// full to y = 3, everything else bedrock: the only way water can move is into the pocket,
-/// from four equal givers. The pocket is short of full by `room` units.
+/// from four equal givers. The pocket is short of full by `room` units. One substep a tick:
+/// with fall off, a later substep's head model would read an arm one unit short under its
+/// full stack as a low level and push the confined pocket into it (the CPU rule does the
+/// same from that state), which is not what this test is about.
 fn pocket(room: u32) -> World {
-    let mut w = World::empty(still(5, 6, 5));
+    let mut w = World::empty(Config { water_substeps: 1, ..still(5, 6, 5) });
     let arms = [(1i64, 2u32), (3, 2), (2, 1), (2, 3)];
     for z in 0..5u32 {
         for x in 0..5i64 {
