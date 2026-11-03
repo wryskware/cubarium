@@ -234,11 +234,22 @@ pub struct FreeRig {
     pub two_sided: bool,
     /// The side's picture height while looking down, put back on the way back up.
     side_zoom: Option<f32>,
+    /// ORBIT-PIVOT: the point an orbit drag turns about ([`Self::grab`]), on the asked focus's
+    /// lap.
+    pivot: Option<Pivot>,
+}
+
+/// ORBIT-PIVOT: the point an orbit drag turns the camera about, and whether the drag still
+/// holds it (`false`: let go; the drawn camera still eases about it until it lands).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pivot {
+    at: [f32; 3],
+    held: bool,
 }
 
 impl FreeRig {
     pub fn new(camera: CoreCamera) -> Self {
-        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None }
+        Self { target: camera, current: camera, ease_s: EASE_S, lock: None, two_sided: false, side_zoom: None, pivot: None }
     }
 
     /// A ring's locked view turns between its two long sides only (`true`), a torus's
@@ -267,11 +278,47 @@ impl FreeRig {
         }
     }
 
-    /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range).
-    /// Locked, the camera keeps its side and tilt ([`Self::turn_side`], [`Self::set_top`]).
+    /// Turn by `dyaw` and tilt by `dpitch` degrees (the core camera holds the tilt in range),
+    /// about the focus (the keys' turn). Locked, the camera keeps its side and tilt
+    /// ([`Self::turn_side`], [`Self::set_top`]).
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         if self.lock.is_none() {
             self.target.orbit(dyaw, dpitch);
+        }
+    }
+
+    /// ORBIT-PIVOT: an orbit drag begins about `pivot` (the surface under the cursor, voxels;
+    /// `None`, sky: about the focus), taken on the lap nearest the asked focus. Locked: no
+    /// orbit, no pivot.
+    pub fn grab(&mut self, pivot: Option<[f32; 3]>, wraps: impl Into<Wraps>) {
+        let wraps = wraps.into();
+        self.pivot = pivot
+            .filter(|p| self.lock.is_none() && p.iter().all(|v| v.is_finite()))
+            .map(|p| Pivot { at: wraps.nearest(self.target.focus, p), held: true });
+    }
+
+    /// ORBIT-PIVOT: the drag is let go. The drawn camera keeps easing about the pivot until it
+    /// lands, so the point stays put on the picture through the last of the ease.
+    pub fn let_go(&mut self) {
+        if let Some(p) = &mut self.pivot {
+            p.held = false;
+        }
+    }
+
+    /// The point the drag holds (`None`: none held, the drag turns about the focus).
+    pub fn pivot(&self) -> Option<[f32; 3]> {
+        self.pivot.filter(|p| p.held).map(|p| p.at)
+    }
+
+    /// ORBIT-PIVOT: an orbit drag's turn, about the pivot it holds ([`Self::grab`]), else as
+    /// [`Self::orbit`].
+    pub fn drag_orbit(&mut self, dyaw: f32, dpitch: f32) {
+        if self.lock.is_some() {
+            return;
+        }
+        match self.pivot() {
+            Some(p) => self.target.orbit_about(p, dyaw, dpitch),
+            None => self.target.orbit(dyaw, dpitch),
         }
     }
 
@@ -282,6 +329,7 @@ impl FreeRig {
         match &mut self.lock {
             Some(l) => l.elevation_deg = elevation_deg,
             None => {
+                self.pivot = None;
                 self.set_perspective(false);
                 let near = if self.two_sided { Locked::nearest_long } else { Locked::nearest };
                 self.lock = Some(near(self.target.yaw_deg, elevation_deg));
@@ -367,6 +415,8 @@ impl FreeRig {
     /// width is a ring's).
     pub fn look_at(&mut self, focus: [f32; 3], wraps: impl Into<Wraps>) {
         let wraps = wraps.into();
+        // Following holds the focus on the animal: an orbit turns about it, not a pivot.
+        self.pivot = None;
         let (dx, dz) = wraps.short(self.target.focus, focus);
         // A ring's z is taken as asked (no lap to choose).
         let z = if wraps.z > 0 { self.target.focus[2] + dz } else { focus[2] };
@@ -413,6 +463,14 @@ impl FreeRig {
                 self.target.focus = goal.focus;
             }
         }
+        // ORBIT-PIVOT: about a pivot, the focus eases as seen from the pivot in the camera's
+        // own frame, so a turn about the pivot is drawn as one too (the pivot holds its pixel
+        // all through the ease); with nothing else asked this is the plain ease.
+        let pivot = self.pivot.filter(|_| self.lock.is_none()).map(|p| p.at);
+        let rel = pivot.map(|p| {
+            let (t, c) = (goal.focus_from(p), self.current.focus_from(p));
+            std::array::from_fn::<f32, 3, _>(|i| c[i] + (t[i] - c[i]) * k)
+        });
         let (t, c) = (&goal, &mut self.current);
         for i in 0..3 {
             c.focus[i] += (t.focus[i] - c.focus[i]) * k;
@@ -446,6 +504,9 @@ impl FreeRig {
                 c.pitch_deg = lo;
             }
         }
+        if let (Some(p), Some(rel)) = (pivot, rel) {
+            c.set_focus_from(p, rel);
+        }
         // Close enough to land: under a hundredth of a voxel or degree, and of the zoom.
         let near = (0..3).all(|i| (t.focus[i] - c.focus[i]).abs() < 0.01)
             && dyaw.abs() * (1.0 - k) < 0.01
@@ -453,16 +514,26 @@ impl FreeRig {
             && (t.zoom / c.zoom - 1.0).abs() < 1e-4;
         if near {
             *c = *t;
+            if self.pivot.is_some_and(|p| !p.held) {
+                self.pivot = None;
+            }
         }
+        let c = &mut self.current;
         c.pitch_deg = lifted_pitch(c, collide, &ground);
         let moved = self.current != before;
         // The drawn focus stays on the first lap and the asked one moves with it, so the
         // ease never runs the long way round (in z too on a torus).
         let shift = self.current.wrap(wraps.x);
         self.target.focus[0] -= shift;
+        if let Some(p) = &mut self.pivot {
+            p.at[0] -= shift;
+        }
         if wraps.z > 0 {
             let shift = self.current.wrap_depth(wraps.z);
             self.target.focus[2] -= shift;
+            if let Some(p) = &mut self.pivot {
+                p.at[2] -= shift;
+            }
         }
         moved
     }
@@ -574,6 +645,34 @@ impl Wraps {
         };
         [lap(near[0], p[0], self.x.max(1)), p[1], if self.z > 0 { lap(near[2], p[2], self.z) } else { p[2] }]
     }
+}
+
+/// ORBIT-PIVOT: how far, picture pixels (each axis), the newest pick may be from an orbit
+/// drag's press pixel and still name its pivot (a routine choice: the cursor at rest reads
+/// its own pixel; a pixel or two of drift moves the pivot by as little on the picture).
+pub const PIVOT_SLOP_PX: u32 = 2;
+
+/// ORBIT-PIVOT: how long, seconds, an orbit drag holds its turn back for a pick at its press
+/// pixel before it turns about the focus instead (a routine choice: a pick lands a frame or
+/// two after the cursor's move, well inside this at 20 fps or better).
+pub const PIVOT_WAIT_S: f32 = 0.25;
+
+/// ORBIT-PIVOT: the surface point a pick read: along pixel `at`'s ray (through its centre) of
+/// `cam` drawn at `size`, at view depth `depth` voxels (from the eye in perspective, the ray
+/// plane orthographic: `shaders/rcore.wgsl`'s depth). `None` for a depth no surface has.
+pub fn surface_point(cam: &CoreCamera, size: (u32, u32), at: (u32, u32), depth: f32) -> Option<[f32; 3]> {
+    if !depth.is_finite() || depth <= 0.0 {
+        return None;
+    }
+    let view = cam.view(size);
+    let (o, d) = view.rays.at([at.0 as f32 + 0.5, at.1 as f32 + 0.5]);
+    let along: f32 = (0..3).map(|i| d[i] * view.forward[i]).sum();
+    if along <= 1e-6 {
+        return None;
+    }
+    let t = depth / along;
+    let p = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+    p.iter().all(|v| v.is_finite()).then_some(p)
 }
 
 /// The render core's surface texel (`shaders/rcore.wgsl` documents it), decoded.
@@ -2445,3 +2544,8 @@ mod locked_indep {
         assert_eq!(forwards, vec![[-1, 0], [0, -1], [0, 1], [1, 0]], "the four sides face the four cardinals");
     }
 }
+
+/// ORBIT-PIVOT: an orbit drag turns about the surface under its press.
+#[cfg(test)]
+#[path = "free_cam_orbit_tests.rs"]
+mod orbit_tests;

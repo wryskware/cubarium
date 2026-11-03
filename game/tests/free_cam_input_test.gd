@@ -21,6 +21,8 @@ class RendererStub:
 	var pan_views := Vector2.ZERO
 	var pointer := Vector2(-1, -1)
 	var resets := 0
+	var begins: Array[Vector2] = []
+	var ends := 0
 	func set_camera(_zoom: float, _center: Vector2, _screen: Vector2i) -> void:
 		pass
 	func take_frame():
@@ -46,6 +48,15 @@ class RendererStub:
 	func free_orbit(dyaw: float, dpitch: float) -> void:
 		calls.append("orbit")
 		orbit += Vector2(dyaw, dpitch)
+	func free_orbit_begin(at: Vector2) -> void:
+		calls.append("orbit_begin")
+		begins.append(at)
+	func free_orbit_drag(dyaw: float, dpitch: float) -> void:
+		calls.append("orbit_drag")
+		orbit += Vector2(dyaw, dpitch)
+	func free_orbit_end() -> void:
+		calls.append("orbit_end")
+		ends += 1
 	func free_pan_pixels(d: Vector2) -> void:
 		calls.append("pan_px")
 		pan_px += d
@@ -68,6 +79,8 @@ class RendererStub:
 		orbit = Vector2.ZERO
 		pan_px = Vector2.ZERO
 		pan_views = Vector2.ZERO
+		begins.clear()
+		ends = 0
 
 
 func check(ok: bool, message: String) -> void:
@@ -215,6 +228,34 @@ func run() -> void:
 	view._gui_input(motion(Vector2(30, 30), Vector2(430, 330)))
 	check(r.orbit == Vector2.ZERO and r.pan_px == Vector2.ZERO, "after the button is let go, moving the mouse moves nothing")
 
+	# --- ORBIT-PIVOT: the drag turns about the surface under its press ---
+	r.clear()
+	view._gui_input(button(MOUSE_BUTTON_RIGHT, true, Vector2(250, 420)))
+	check(r.begins == [Vector2(250, 420)], "an orbit press sends its picture pixel (%s)" % [r.begins])
+	view._gui_input(motion(Vector2(30, -5), Vector2(280, 415)))
+	view._process(0.0)
+	check(r.pointer == Vector2(250, 420), "while it drags, the pick stays at the press pixel (%s)" % r.pointer)
+	check(r.calls.has("orbit_drag") and not r.calls.has("orbit"), "the drag's turn goes to the drag orbit (%s)" % [r.calls])
+	view._gui_input(button(MOUSE_BUTTON_RIGHT, false, Vector2(280, 415)))
+	check(r.ends == 1, "letting go ends the orbit once (%d)" % r.ends)
+	view._process(0.0)
+	check(r.pointer == Vector2(280, 415), "and the pick follows the cursor again (%s)" % r.pointer)
+	view.raster_size = Vector2i(400, 300)
+	r.clear()
+	view._gui_input(button(MOUSE_BUTTON_MIDDLE, true, Vector2(250, 420)))
+	check(r.begins == [Vector2(125, 210)], "on a half-size picture the press pixel is the picture's (%s)" % [r.begins])
+	view._gui_input(button(MOUSE_BUTTON_MIDDLE, false, Vector2(250, 420)))
+	view.raster_size = Vector2i(800, 600)
+	r.clear()
+	view._gui_input(button(MOUSE_BUTTON_RIGHT, true, Vector2(250, 420)))
+	view.set_free_camera(false)
+	check(r.ends == 1, "turning the free camera off mid-drag ends the orbit (%d)" % r.ends)
+	view.set_free_camera(true)
+	r.clear()
+	view._gui_input(motion(Vector2(30, 30), Vector2(300, 450)))
+	check(r.orbit == Vector2.ZERO, "and the drag is over")
+	view._mouse = Vector2(-1, -1)
+
 	# --- panning: a left drag ---
 	r.clear()
 	drag(view, MOUSE_BUTTON_LEFT, Vector2(400, 300), [Vector2(3, 0), Vector2(9, -4), Vector2(-2, 6)])
@@ -252,6 +293,8 @@ func run() -> void:
 	var q: Vector2 = keys_move(view, r, [KEY_Q], [0.1])[1]
 	check(e.x != 0.0 and e.y == 0.0 and near(q, -e), "Q and E turn opposite ways, equally, without tilting (%s, %s)" % [q, e])
 	check(near(keys_move(view, r, [KEY_Q, KEY_E], [0.1])[1], Vector2.ZERO), "Q and E together cancel")
+	keys_move(view, r, [KEY_E], [0.1])
+	check(r.calls.has("orbit") and not r.calls.has("orbit_drag"), "the keys turn about the focus, never the drag's pivot (%s)" % [r.calls])
 	check(near(keys_move(view, r, [KEY_E], [0.05, 0.05])[1], e), "a turn is proportional to the time held")
 	var moved: Array = keys_move(view, r, [KEY_W, KEY_E], [0.1])
 	check(near(moved[0], w) and near(moved[1], e), "a pan key and a turn key together do both")

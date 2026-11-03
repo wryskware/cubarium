@@ -934,6 +934,28 @@ pub struct FreePick {
     pub tag: u64,
 }
 
+impl FreePick {
+    /// ORBIT-PIVOT: what this pick names as the pivot of an orbit drag pressed at picture pixel
+    /// `at`: `Some(Some(p))` the surface point under it, `Some(None)` sky, and `None` when the
+    /// pick is of another pixel (more than [`free_cam::PIVOT_SLOP_PX`] away), so says nothing.
+    pub fn pivot_for(&self, at: (u32, u32)) -> Option<Option<[f32; 3]>> {
+        let slop = free_cam::PIVOT_SLOP_PX;
+        if self.at.0.abs_diff(at.0) > slop || self.at.1.abs_diff(at.1) > slop {
+            return None;
+        }
+        Some(self.hit.and_then(|h| free_cam::surface_point(&self.cam, self.size, self.at, h.depth)))
+    }
+}
+
+/// ORBIT-PIVOT: an orbit drag pressed where the newest pick was not yet read: the press pixel,
+/// when, and the turn held back until a pick there names the pivot.
+#[derive(Clone, Copy, Debug)]
+struct GrabWait {
+    at: (u32, u32),
+    since: Instant,
+    owed: (f32, f32),
+}
+
 /// **How a still world (a new-world preview) is lit**: a renderer option a lighting
 /// setting can switch ([`Hosted::set_still_lighting`]). Both draw the first picture with
 /// the fast tier: only the pipelines a still terrain draws with, under open sky, at once.
@@ -1068,6 +1090,8 @@ struct FreeState {
     /// The fixed view's elevation, degrees (`atan2(rise, s)` of the world drawn), which the
     /// locked sides look down at; set by the presenter.
     elevation_deg: f32,
+    /// ORBIT-PIVOT: an orbit drag still waiting for the pick at its press pixel.
+    grab: Option<GrabWait>,
 }
 
 impl FreeState {
@@ -1089,6 +1113,7 @@ impl FreeState {
             drawn: size,
             locked: false,
             elevation_deg: 30.0,
+            grab: None,
         }
     }
 }
@@ -2795,11 +2820,81 @@ impl Hosted {
         self.with_free(|fs| fs.size = (size.0.max(1), size.1.max(1)));
     }
 
-    /// Turn by `dyaw` and tilt by `dpitch` degrees.
+    /// Turn by `dyaw` and tilt by `dpitch` degrees, about the focus (the keys' turn).
     pub fn free_orbit(&self, dyaw: f32, dpitch: f32) {
         if dyaw.is_finite() && dpitch.is_finite() {
             self.with_rig(|r, _| r.orbit(dyaw, dpitch));
         }
+    }
+
+    /// ORBIT-PIVOT (Wrysk, 2026-11-02: "when you right click, a ray is cast to whatever terrain
+    /// youre mouse is on and thats what the camera orbits around"): an orbit drag is pressed at
+    /// picture pixel `at` (`None`: off the picture). Its pivot is the surface point the newest
+    /// pick read there ([`FreePick::pivot_for`]); sky, off the picture, following an animal or
+    /// locked, there is none and the drag turns about the focus. When the newest pick is of
+    /// another pixel, the drag holds its turn back until a pick of the press pixel lands (the
+    /// app keeps the cursor there while it drags), at most [`free_cam::PIVOT_WAIT_S`].
+    pub fn free_orbit_begin(&self, at: Option<(u32, u32)>) {
+        let pick = self.free_pick();
+        let wraps = self.free_wraps();
+        self.with_free(|fs| {
+            fs.grab = None;
+            let fixed = fs.follow.is_some() || wraps.is_none();
+            let Some(r) = fs.rig.as_mut() else { return };
+            let found = match at {
+                Some(at) if !fixed && r.lock.is_none() => pick.and_then(|p| p.pivot_for(at)),
+                _ => Some(None),
+            };
+            r.grab(found.flatten(), wraps.unwrap_or_default());
+            if let (None, Some(at)) = (found, at) {
+                fs.grab = Some(GrabWait { at, since: Instant::now(), owed: (0.0, 0.0) });
+            }
+        });
+    }
+
+    /// ORBIT-PIVOT: an orbit drag's turn by `dyaw` and tilt by `dpitch` degrees, about the
+    /// pivot its press found ([`Self::free_orbit_begin`]), else about the focus.
+    pub fn free_orbit_drag(&self, dyaw: f32, dpitch: f32) {
+        if dyaw.is_finite() && dpitch.is_finite() {
+            self.settle_grab((dyaw, dpitch), false);
+        }
+    }
+
+    /// ORBIT-PIVOT: the orbit drag is let go. A turn still held back is made now, about the
+    /// pivot if the newest pick names it, else about the focus.
+    pub fn free_orbit_end(&self) {
+        self.settle_grab((0.0, 0.0), true);
+        self.with_rig(|r, _| r.let_go());
+    }
+
+    /// Turn the drag by `turn`, settling a pivot still waited for: found by now, or given up
+    /// (`last`, or [`free_cam::PIVOT_WAIT_S`] gone), the turn held back is made with it.
+    fn settle_grab(&self, turn: (f32, f32), last: bool) {
+        let pick = self.free_pick();
+        let wraps = self.free_wraps();
+        self.with_free(|fs| {
+            let fixed = fs.follow.is_some() || wraps.is_none();
+            let Some(r) = fs.rig.as_mut() else { return };
+            let Some(mut g) = fs.grab.take() else {
+                r.drag_orbit(turn.0, turn.1);
+                return;
+            };
+            g.owed = (g.owed.0 + turn.0, g.owed.1 + turn.1);
+            let found = if fixed { Some(None) } else { pick.and_then(|p| p.pivot_for(g.at)) };
+            let given_up = last || g.since.elapsed().as_secs_f32() >= free_cam::PIVOT_WAIT_S;
+            match found.or(given_up.then_some(None)) {
+                Some(p) => {
+                    r.grab(p, wraps.unwrap_or_default());
+                    r.drag_orbit(g.owed.0, g.owed.1);
+                }
+                None => fs.grab = Some(g),
+            }
+        });
+    }
+
+    /// The ways the world shown repeats (`None` before one is shown).
+    fn free_wraps(&self) -> Option<free_cam::Wraps> {
+        self.shared.pick.lock().ok().and_then(|m| m.as_ref().map(|m| m.wraps()))
     }
 
     /// Zoom by `factor` (under 1 moves in) toward the focus.

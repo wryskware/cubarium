@@ -405,6 +405,33 @@ impl WorldRenderer {
         }
     }
 
+    /// ORBIT-PIVOT: an orbit drag is pressed at picture pixel `at` (negative: off the
+    /// picture); it turns about the surface the cursor is over (sky: about the focus).
+    #[func]
+    fn free_orbit_begin(&self, at: Vector2) {
+        if let Some(h) = &self.hosted {
+            let p = (at.x >= 0.0 && at.y >= 0.0).then(|| (at.x as u32, at.y as u32));
+            h.free_orbit_begin(p);
+        }
+    }
+
+    /// ORBIT-PIVOT: an orbit drag's turn by `dyaw` and tilt by `dpitch` degrees, about the
+    /// point its press found.
+    #[func]
+    fn free_orbit_drag(&self, dyaw: f64, dpitch: f64) {
+        if let Some(h) = &self.hosted {
+            h.free_orbit_drag(dyaw as f32, dpitch as f32);
+        }
+    }
+
+    /// ORBIT-PIVOT: the orbit drag is let go.
+    #[func]
+    fn free_orbit_end(&self) {
+        if let Some(h) = &self.hosted {
+            h.free_orbit_end();
+        }
+    }
+
     /// Zoom by `factor` toward the focus (under 1 moves in).
     #[func]
     fn free_zoom(&self, factor: f64) {
