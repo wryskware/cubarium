@@ -10,6 +10,22 @@
 //! helpers can be shared by reached paths; do not claim they are wholly absent.
 //! Their grids force particle-depth segments, extra shades and close/fallback
 //! reflections independently of the saved world's contents.
+//!
+//! WATER-RQ (2026-11-03): the rewrite moved work out of two targets. The tip arm alone gets
+//! the rewrite's new helpers verbatim (`TIP_HELPERS`: rcLights + RcLights, mwMirrorShaded,
+//! mwFaceShade) and its changed struct (`TIP_TYPES`: MwMirror gained `shade` and `pr`; every
+//! other types.wgsl struct is checked equal to the rewrite's). Where a target's work moved to
+//! its caller, each arm's caller statements are transcribed (`MIRROR_STEP`, `FLOOR_SHADE`):
+//! main's mwMirror shading a texel met anew against the rewrite's mwMirror, mwFaceShade and
+//! mwMirrorShaded; main's msShade at RC_DEPTH against mwFaceShade for the extra pass's floor.
+//! MwMirror's tip-only fields: `shade` must be false after the step (else an EVENTS bit), and
+//! `pr` is the probe the face stubs record (cell, normal, voxel, frame, ray, depth, and the
+//! STAMPED/PLANTS_PASSED/EDGE_MODE/RC_EMIT state) and is also serialized as hit, c and n.
+//! The fixtures now model rcTopLight verbatim over an rcLit stub that shows every input and
+//! the call order, since the rewrite takes the top light as rcLit of the up frame
+//! (rcLights). The mirrors fixture holds rcReflectShade and rcShade verbatim (unchanged).
+//! Changed but not targets here: rcCrease, rcGlyphFace, rcWaterTerms/rcLitTerms/
+//! rcStreamTerms, mwShade, waterExtra's loops (no frozen main bodies in this oracle).
 
 use std::collections::HashSet;
 
@@ -49,11 +65,64 @@ const TARGETS: &[(&str, &str)] = &[
     ("cellEntry", shader!("world")),
 ];
 
+/// WATER-RQ: helpers only the rewrite has, added verbatim to the tip arm when its assembled
+/// module calls them, with the struct each returns where that struct is new.
+const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
+    ("rcLights", shader!("rcore"), Some("RcLights")),
+    ("mwMirrorShaded", shader!("rcore_water_pass"), None),
+    ("mwFaceShade", shader!("rcore_water_pass"), None),
+];
+/// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
+/// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).
+const TIP_TYPES: &[(&str, &str)] = &[("MwMirror", shader!("rcore_water_pass"))];
+
+/// WATER-RQ: where the rewrite moved work from a target into its caller, each arm's caller
+/// statements, transcribed (main, tip). mwMirror no longer shades a texel met anew: it
+/// returns `shade` and its probe `pr`, and waterExtra shades it (mwFaceShade) and stores it
+/// (mwMirrorShaded) where main's mwMirror did both. The extra pass's floor is shaded by
+/// mwFaceShade where main called msShade at RC_DEPTH (both rcore_water_pass.wgsl waterExtra).
+const MIRROR_STEP: (&str, &str) = (
+    r#"
+fn mirrorStep(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<f32>) -> MwMirror {
+    return mwMirror(tr, d, keys, c0, c1);
+}
+"#,
+    r#"
+fn mirrorStep(tr: RcTerms, d: vec3<f32>, keys: vec4<u32>, c0: vec3<f32>, c1: vec3<f32>) -> MwMirror {
+    var m = mwMirror(tr, d, keys, c0, c1);
+    if (m.shade) { m = mwMirrorShaded(m, mwFaceShade(m.pr, m.pr.d, tr.mdepth, true)); }
+    // Main has no pending shade after the step; one left pending shows as an effect.
+    if (m.shade) { EVENTS |= 1u << 31u; }
+    return m;
+}
+"#,
+);
+const FLOOR_SHADE: (&str, &str) = (
+    r#"
+fn floorShade(th: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>, depth: f32) -> vec3<f32> {
+    RC_DEPTH = depth;
+    return msShade(th, v, f, d).rgb;
+}
+"#,
+    r#"
+fn floorShade(th: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>, depth: f32) -> vec3<f32> {
+    var hp: Probe;
+    hp.kind = th.kind;
+    hp.c = th.c;
+    hp.n = th.n;
+    hp.v = v;
+    hp.f = f;
+    return mwFaceShade(hp, d, depth, false);
+}
+"#,
+);
+
 struct Group {
     name: &'static str,
     names: &'static [&'static str],
     fixture: &'static str,
     cases: u32,
+    caller: Option<(&'static str, &'static str)>,
 }
 const GROUPS: &[Group] = &[
     Group {
@@ -70,48 +139,56 @@ const GROUPS: &[Group] = &[
         ],
         fixture: include_str!("../core_3070/walks.wgsl"),
         cases: 8192,
+        caller: None,
     },
     Group {
         name: "probes",
         names: &["rcProbeAt", "rcProbeFrom"],
         fixture: include_str!("../core_3070/probes.wgsl"),
         cases: 8192,
+        caller: None,
     },
     Group {
         name: "fog",
         names: &["skFogSpan"],
         fixture: include_str!("../core_3070/fog.wgsl"),
         cases: 1260,
+        caller: None,
     },
     Group {
         name: "shade",
         names: &["rcSolidFace", "msShade"],
         fixture: include_str!("../core_3070/shade.wgsl"),
         cases: 8192,
+        caller: Some(FLOOR_SHADE),
     },
     Group {
         name: "water",
         names: &["rcWaterWalk"],
         fixture: include_str!("../core_3070/water.wgsl"),
         cases: 8192,
+        caller: None,
     },
     Group {
         name: "mirrors",
         names: &["rcReflectHit", "mwMirror"],
         fixture: include_str!("../core_3070/mirrors.wgsl"),
         cases: 7200,
+        caller: Some(MIRROR_STEP),
     },
     Group {
         name: "terms",
         names: &["mwTermsOf"],
         fixture: include_str!("../core_3070/terms.wgsl"),
         cases: 2048,
+        caller: None,
     },
     Group {
         name: "tables",
         names: &["tbAsk", "mwFloorCode"],
         fixture: include_str!("../core_3070/tables.wgsl"),
         cases: 11520,
+        caller: None,
     },
 ];
 
@@ -138,12 +215,47 @@ fn function<'a>(source: &'a str, name: &str) -> &'a str {
     &source[start..i]
 }
 
+/// A top-level `struct Name { ... }` item, verbatim.
+fn item<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("\nstruct {name} {{"))
+        .unwrap_or_else(|| panic!("struct {name}"))
+        + 1;
+    let end = start + source[start..].find("\n}\n").expect("struct end") + 3;
+    &source[start..end]
+}
+
 fn source(group: &Group, main: bool) -> String {
-    let mut s = format!("{TYPES}\n{COMMON}\n{}\n", group.fixture);
+    let mut types = TYPES.to_string();
+    if !main {
+        for (name, text) in TIP_TYPES {
+            types = types.replace(item(TYPES, name), item(text, name));
+        }
+    }
+    let mut s = format!("{types}\n{COMMON}\n{}\n", group.fixture);
     for name in group.names {
         let tip = TARGETS.iter().find(|(n, _)| n == name).expect(name).1;
         s.push_str(function(if main { MAIN } else { tip }, name));
         s.push('\n');
+    }
+    if let Some((old, new)) = group.caller {
+        s.push_str(if main { old } else { new });
+    }
+    // WATER-RQ: the rewrite's own helpers, verbatim, for the tip arm only (until none is
+    // missing: a helper may call another).
+    let mut added = true;
+    while !main && added {
+        added = false;
+        for (helper, text, ty) in TIP_HELPERS {
+            if s.contains(&format!("{helper}(")) && !s.contains(&format!("fn {helper}(")) {
+                if let Some(ty) = ty {
+                    s.push_str(item(text, ty));
+                }
+                s.push_str(function(text, helper));
+                s.push('\n');
+                added = true;
+            }
+        }
     }
     // Read substitution only. These statements are the sole difference from the
     // source functions; neither arm's predicates, arithmetic, or exits are edited.
@@ -195,11 +307,29 @@ fn core_3070_fixture_validation_and_single_exit() {
             .unwrap_or_else(|e| panic!("{} main={main}: {e:?}", group.name));
         }
     }
-    for (name, text) in TARGETS {
+    // WATER-RQ: main's types.wgsl structs are the rewrite's, verbatim, except those the tip
+    // arm swaps (a rewrite changing another one is a fixture gap to model, not to miss).
+    let shaders = TARGETS.iter().chain(TIP_TYPES).map(|(_, text)| *text);
+    for name in TYPES
+        .lines()
+        .filter_map(|l| l.strip_prefix("struct ")?.strip_suffix(" {"))
+    {
+        let swapped = TIP_TYPES.iter().any(|(n, _)| *n == name);
+        let ours = item(TYPES, name);
+        if let Some(theirs) = shaders
+            .clone()
+            .find(|t| t.contains(&format!("\nstruct {name} {{")))
+            .map(|t| item(t, name))
+        {
+            assert_eq!(ours != theirs, swapped, "struct {name}: changed by the rewrite iff swapped");
+        }
+    }
+    let helpers = TIP_HELPERS.iter().map(|(name, text, _)| (*name, *text));
+    for (name, text) in TARGETS.iter().copied().chain(helpers) {
         let f = function(text, name);
         let header = f.split('{').next().unwrap();
         if [
-            "Hit", "Probe", "Shade", "FogSpan", "RcWalk", "MwMirror", "RcTerms",
+            "Hit", "Probe", "Shade", "FogSpan", "RcWalk", "MwMirror", "RcTerms", "RcLights",
         ]
         .iter()
         .any(|ty| header.contains(&format!("-> {ty}")))
@@ -216,7 +346,7 @@ fn core_3070_fixture_validation_and_single_exit() {
         }
     }
     println!(
-        "PASS core-3070: 19 functions, 16 validated WGSL modules; struct callees have one return"
+        "PASS core-3070: 19 functions + 3 water-rq helpers, 16 validated WGSL modules; struct callees have one return"
     );
 }
 
