@@ -1373,6 +1373,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
         let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m);
         let (frame, figures) = track.frame(t, self.figure_highlight, models);
+        // ANIMAL-PICK: the cells the figures name are in the models they were drawn with (a
+        // fed world's come with the lists, not the packer's store).
+        let voxels = models.voxels();
         self.fine_seen.clear();
         if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
             let ids: rustc_hash::FxHashSet<u64> = self.packer.fine_animals.iter().map(|a| a.0).collect();
@@ -1385,7 +1388,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             base: p.base + self.renderer.view_y(),
             width: p.width,
             figures,
-            voxels: self.packer.figure_models.voxels(),
+            voxels,
         });
     }
 
