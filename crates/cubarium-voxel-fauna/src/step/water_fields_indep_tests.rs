@@ -440,3 +440,134 @@ fn water_fields_indep_multi_source_distance_is_the_nearest_single_source_walk() 
     }
     assert!(compared > 1000, "the cases exercised the law ({compared} nodes)");
 }
+
+
+/// An idle teacher opts into reflexes: any movement must come from the water rule.
+struct WaterIdle;
+
+impl crate::Controller for WaterIdle {
+    fn drive(&mut self, _: &[f64]) -> crate::Response {
+        crate::Response::Bounded(Actions::default())
+    }
+    fn reset(&mut self) {}
+    fn layer(&self) -> crate::Layer { crate::Layer::Heuristic }
+}
+
+fn wandering_snail(w: &World, fields: bool, leg: f64) -> Fauna {
+    let mut c = config(1.5, 0.0, 3.0, fields);
+    let p = &mut c.founders[SNAIL.index()];
+    p.cruise_body_lengths_per_s = 4.0;
+    let am = p.amphibious.as_mut().unwrap();
+    am.water_wander_leg_m = leg;
+    am.graze_give_up = 0.0;
+    am.return_fraction = 0.1;
+    am.day_return_fraction = 0.1;
+    am.lethal_fraction = 2.0;
+    am.dry_ground_s = 1000.0;
+    let mut f = introduce(w, c, START, true);
+    let id = f.animals()[0].id;
+    assert!(f.set_controller(id, Box::new(WaterIdle)));
+    f.body_mut(id).mobility.dryness = 0.5;
+    f.body_mut(id).mobility.thirsty = true;
+    f
+}
+
+#[test]
+fn water_wander_moves_without_water_in_held_legs() {
+    let w = flat(Topology::Torus);
+    for fields in [false, true] {
+        let mut flora = plants();
+        let mut f = wandering_snail(&w, fields, 1.5);
+        let id = f.animals()[0].id;
+        let start = f.animals()[0].pose;
+        warm(&mut f, &w, &flora);
+        let first = f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).unwrap();
+        let goal = f.animals()[0].mobility.water_wander_goal;
+        assert!(goal.is_some());
+        // A second sample without travel holds the leg instead of redrawing a heading.
+        f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view()));
+        assert_eq!(f.animals()[0].mobility.water_wander_goal, goal);
+        let mut farthest: f64 = 0.0;
+        let mut moved_ticks = 0;
+        let mut previous = start;
+        for _ in 0..80 {
+            f.step(&w, &mut flora);
+            let a = f.view().animal(id).copied().expect("alive");
+            let (dx, dz) = w.config().wrap_m().delta((start.x, start.z), (a.pose.x, a.pose.z));
+            farthest = farthest.max(dx.hypot(dz));
+            moved_ticks += usize::from((a.pose.x, a.pose.z) != (previous.x, previous.z));
+            previous = a.pose;
+        }
+        assert!(farthest > 2.0 * V && moved_ticks > 20,
+            "sustained travel, fields={fields}: {farthest} m over {moved_ticks} moving ticks; {first:?}");
+    }
+}
+
+#[test]
+fn water_wander_zero_keeps_the_idle_snail_still() {
+    let w = flat(Topology::Torus);
+    for fields in [false, true] {
+        let mut flora = plants();
+        let mut f = wandering_snail(&w, fields, 0.0);
+        let id = f.animals()[0].id;
+        let start = f.animals()[0].pose;
+        for _ in 0..80 { f.step(&w, &mut flora); }
+        let a = f.view().animal(id).copied().expect("alive");
+        assert_eq!((a.pose.x, a.pose.z), (start.x, start.z));
+        assert!(a.mobility.water_wander_goal.is_none());
+    }
+}
+
+#[test]
+fn water_wander_yields_to_reachable_water_and_walks_to_it() {
+    for fields in [false, true] {
+        let mut w = flat(Topology::Torus);
+        let mut flora = plants();
+        let mut f = wandering_snail(&w, fields, 1.5);
+        let id = f.animals()[0].id;
+        warm(&mut f, &w, &flora);
+        assert!(f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).is_some());
+        assert!(f.animals()[0].mobility.water_wander_goal.is_some());
+        let pond = face(12, 16);
+        flood(&mut w, pond);
+        warm(&mut f, &w, &flora);
+        let go = f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).unwrap();
+        assert_eq!(go.1, key(pond));
+        assert!(f.animals()[0].mobility.water_wander_goal.is_none());
+        let start = f.animals()[0].pose;
+        for _ in 0..40 { f.step(&w, &mut flora); }
+        let a = f.view().animal(id).copied().expect("alive");
+        let (dx, dz) = w.config().wrap_m().delta((start.x, start.z), (a.pose.x, a.pose.z));
+        assert!(dz > V && dx.abs() < dz, "walks toward pond: ({dx}, {dz})");
+    }
+}
+
+#[test]
+fn water_wander_replans_a_shunned_or_finished_leg_and_survives_save() {
+    let w = flat(Topology::Torus);
+    let flora = plants();
+    let mut f = wandering_snail(&w, true, 1.5);
+    let id = f.animals()[0].id;
+    warm(&mut f, &w, &flora);
+    f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).unwrap();
+    let goal = f.animals()[0].mobility.water_wander_goal.unwrap();
+    let mut restored = crate::snapshot::decode(&crate::snapshot::encode(&f)).unwrap();
+    assert_eq!(restored.animals()[0].mobility.water_wander_goal, Some(goal));
+    warm(&mut restored, &w, &flora);
+    assert_eq!(restored.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())),
+        f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())));
+    crate::own::Own::run_id(&mut f, id, |own| {
+        own.shun_target(id, FaunaCore::walk_key_face(goal), 100);
+    }).unwrap();
+    f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).unwrap();
+    let next = f.animals()[0].mobility.water_wander_goal.unwrap();
+    assert_ne!(next, goal, "a blocked leg is abandoned");
+    // Arrival ends the held leg; a new destination must leave the current face.
+    let here = f.animals()[0].site;
+    f.body_mut(id).mobility.water_wander_goal = Some(here);
+    f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).unwrap();
+    assert_ne!(f.animals()[0].mobility.water_wander_goal, Some(here));
+    f.body_mut(id).mobility.thirsty = false;
+    assert!(f.lane(|f| water_reflex(f, 0, &w.view(), &flora.view())).is_none());
+    assert!(f.animals()[0].mobility.water_wander_goal.is_none());
+}

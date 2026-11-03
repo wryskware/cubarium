@@ -2065,7 +2065,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.groundcover_root_side_weight` | 1.0 | weight vs own column | [0, inf) | 0–1 | - | placeholder | ground-cover field: root-access weight of each other column of the rooting_radius footprint against 1 for the face's own (moisture read and drink share) |
 | `flora.groundcover_founder_cover` | 1.0 | fraction of a face | [0, 1] | 0.25–1 | - | placeholder | ground-cover field: cover one founder fills on its face, its stocks at a founder stand's per-face fill |
 
-**`fauna.*`** (6179 rows)
+**`fauna.*`** (6190 rows)
 
 | path | value | unit | range | search | grade | provenance | what |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -2210,6 +2210,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.littershredder.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.littershredder.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.littershredder.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.littershredder.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.littershredder.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.littershredder.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.littershredder.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -2736,6 +2737,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.frondgrazer.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.frondgrazer.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.frondgrazer.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.frondgrazer.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.frondgrazer.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.frondgrazer.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.frondgrazer.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -3262,6 +3264,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.lanternjaw.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.lanternjaw.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.lanternjaw.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.lanternjaw.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.lanternjaw.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.lanternjaw.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.lanternjaw.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -3788,6 +3791,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.capgnawer.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.capgnawer.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.capgnawer.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.capgnawer.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.capgnawer.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.capgnawer.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.capgnawer.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -4314,6 +4318,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.loftstrider.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.loftstrider.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.loftstrider.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.loftstrider.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.loftstrider.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.loftstrider.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.loftstrider.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -4840,6 +4845,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.ripple-snail.amphibious.rain_drying_factor` | 0.0 | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.ripple-snail.amphibious.lethal_fraction` | 1.25 | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.ripple-snail.amphibious.water_search_m` | 4.0 | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.ripple-snail.amphibious.water_wander_leg_m` | 2.0 | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.ripple-snail.amphibious.retract_hold_s` | 8.0 | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.ripple-snail.amphibious.retract_armour` | 0.5 | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.ripple-snail.amphibious.roam_search_m` | 1.5 | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -5366,6 +5372,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.bellwing.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.bellwing.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.bellwing.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.bellwing.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.bellwing.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.bellwing.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.bellwing.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -5892,6 +5899,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.seedporter.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.seedporter.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.seedporter.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.seedporter.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.seedporter.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.seedporter.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.seedporter.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -6418,6 +6426,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.chorister.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.chorister.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.chorister.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.chorister.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.chorister.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.chorister.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.chorister.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -6944,6 +6953,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colony.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.colony.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.colony.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.colony.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.colony.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.colony.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.colony.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |
@@ -7470,6 +7480,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `fauna.founders.colonist.amphibious.rain_drying_factor` | (absent) | x | [0, inf) |  | - | decision | ... and this many times as fast while rain falls (0: no drying in rain) |
 | `fauna.founders.colonist.amphibious.lethal_fraction` | (absent) | clock fraction | (0, inf) |  | - | decision | it dies of desiccation at this (from 1 up it cannot feed) |
 | `fauna.founders.colonist.amphibious.water_search_m` | (absent) | m | [0, inf) |  | - | placeholder | how far its water reflex looks for standing water (a world query) |
+| `fauna.founders.colonist.amphibious.water_wander_leg_m` | (absent) | m | [0, inf) |  | - | placeholder | held wander leg length when thirsty ashore with no reachable water; repick on arrival or a blocked walk (0: no wander) |
 | `fauna.founders.colonist.amphibious.retract_hold_s` | (absent) | s | [0, inf) |  | - | decision | a threat seen or felt makes it stop and close for this (0: it flees instead) |
 | `fauna.founders.colonist.amphibious.retract_armour` | (absent) | fraction | [0, 1] |  | - | decision | a hit on it while retracted is reduced by this, on top of its armour |
 | `fauna.founders.colonist.amphibious.roam_search_m` | (absent) | m | [0, inf) |  | - | placeholder | at night and in or after rain, not thirsty and not feeding, it walks to the land face with the most film within this, or out of water to the nearest wet land face (0: no roam) |

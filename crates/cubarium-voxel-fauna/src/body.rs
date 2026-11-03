@@ -1658,6 +1658,10 @@ pub struct Amphibious {
     pub lethal_fraction: f64,
     /// How far its return reflex looks for water, metres (a world query, not a sense).
     pub water_search_m: f64,
+    /// Length of a held wander leg when thirsty ashore with no reachable water, metres.
+    /// 0 disables the wander. A blocked leg is abandoned by the usual walk shun rule.
+    #[serde(default = "default_water_wander_leg_m")]
+    pub water_wander_leg_m: f64,
     /// A looming shadow or a threat's tremor makes it **retract** for this long, seconds:
     /// it stops and closes, eating nothing.
     pub retract_hold_s: f64,
@@ -1721,6 +1725,10 @@ pub struct Amphibious {
     /// ... within this horizontal distance, metres.
     #[serde(default = "default_graze_search_m")]
     pub graze_search_m: f64,
+}
+
+const fn default_water_wander_leg_m() -> f64 {
+    2.0
 }
 
 fn default_egg_search_m() -> f64 {
@@ -1796,6 +1804,7 @@ impl Amphibious {
         lethal_fraction: 1.25,
         // Its own short world: a few metres of a pond's margin.
         water_search_m: 4.0,
+        water_wander_leg_m: default_water_wander_leg_m(),
         // A snail stays in its shell some seconds after a shadow passes.
         retract_hold_s: 8.0,
         // A closed shell and operculum halve a hit.

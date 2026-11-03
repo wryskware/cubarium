@@ -999,6 +999,10 @@ pub struct Mobility {
     /// day): it is held to the water-bound rule and its heuristic heads for water.
     #[serde(default)]
     pub thirsty: bool,
+    /// Held destination of a thirsty land wander; cleared when water is found or thirst
+    /// ends. The destination keeps the leg's bearing across controller samples and saves.
+    #[serde(default)]
+    pub water_wander_goal: Option<Site>,
     /// **Grounded by rain** (a flyer; backlog §12): set when the rain reaches its
     /// [`crate::Flight::rain_ground_m_per_s`], cleared once it falls under that less the
     /// hysteresis. While set it comes down, does not take off and does not sip. Always
