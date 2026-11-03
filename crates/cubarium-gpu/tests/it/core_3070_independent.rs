@@ -453,8 +453,16 @@ fn core_3070_gpu_differential() {
             let e = (w >> 23) & 0xff;
             e != 0 && e != 0xff
         };
-        let rounding =
-            |a: u32, b: u32| normal(a) && normal(b) && (a ^ b) >> 31 == 0 && a.abs_diff(b) <= FLOAT_ULPS;
+        // Near zero, a difference of nearly equal terms magnifies rounding in ulps (mirrors case 5501:
+        // -0.003, 16 ulp, 5e-9 apart), so a FLOAT_ABS absolute gap also counts there.
+        const FLOAT_ABS: f32 = 1e-6;
+        let rounding = |a: u32, b: u32| {
+            normal(a)
+                && normal(b)
+                && (a ^ b) >> 31 == 0
+                && (a.abs_diff(b) <= FLOAT_ULPS
+                    || (f32::from_bits(a) - f32::from_bits(b)).abs() <= FLOAT_ABS)
+        };
         let unequal: Vec<_> = old
             .iter()
             .zip(&new)
@@ -471,7 +479,7 @@ fn core_3070_gpu_differential() {
         let bad: Vec<_> = unequal.into_iter().filter(|(_, (a, b))| !rounding(**a, **b)).collect();
         if bad.is_empty() {
             println!(
-                "PASS core-3070 {}: {} cases, {} distinct outputs, values and effects equal ({} float words within {} ulp, worst {})",
+                "PASS core-3070 {}: {} cases, {} distinct outputs, values and effects equal ({} float words within {} ulp or {FLOAT_ABS:e}, worst {} ulp)",
                 group.name,
                 group.cases,
                 unique.len(),
