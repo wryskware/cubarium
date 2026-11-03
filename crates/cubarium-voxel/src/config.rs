@@ -37,31 +37,33 @@ impl Topology {
 /// The fields of [`Config`] that a config writes only when they are not their default
 /// (`skip_serializing_if`), for a save's reader ([`crate::savedoc::from_doc_skipping`]): the
 /// default config's own document lacks them, so they are named to be kept.
-pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes", "water_backend"];
+pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
 
 /// **What steps the free water** (GPU-WATER-D, Wrysk 2026-11-02: "yes do it"),
-/// `[world] water_backend = "cpu" | "gpu"`. The CPU, the default, is written by no config or
-/// save (`skip_serializing_if`), so every world reads and writes exactly as before the field
-/// existed. `gpu` runs the tick's substep loop — rain, evaporation, infiltration, fall, the
+/// `[world] water_backend = "cpu" | "gpu"`. The GPU is the default (GPU-WATER-DEFAULT, Wrysk
+/// 2026-11-02: "turn on the gpu water by default now and if something goes wrong we can adjust
+/// then"), and every config and save writes the key, so a document says which it ran: a world
+/// saved before the flip has no key and loads as the new default, the GPU. `gpu` runs the tick's substep loop — rain, evaporation, infiltration, fall, the
 /// pipes, the local exchange and the spring's share — as compute shaders in `u32` fixed point
 /// (`cubarium-water-gpu`), with one readback a tick into the world's own water, which stays the
 /// state every reader and every save sees; soil drainage, the table, the outlet and the lake
 /// drain stay on the CPU. Where no adapter has what it needs (`SHADER_INT64`), or the world
 /// asks for something it does not run (coarse training water, pipes off), the CPU steps the
 /// water and says so once. Numerics, not ecology: both backends run one rule, statistically
-/// alike (not bit for bit).
+/// alike (not bit for bit). The device is never opened by an agent's or labd's run that has
+/// not named a card, nor by a test that has not opted in (`cubarium_water_gpu::guard`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaterBackend {
     /// `cubarium_voxel::water`'s own phases on the CPU's threads.
-    #[default]
     Cpu,
     /// The GPU's (`cubarium-water-gpu`), falling back to the CPU where it cannot run.
+    #[default]
     Gpu,
 }
 
 impl WaterBackend {
-    /// Whether this is the CPU (serde skips it: a CPU world's config writes no key).
+    /// Whether this is the CPU.
     pub fn is_cpu(&self) -> bool {
         *self == WaterBackend::Cpu
     }
@@ -250,8 +252,7 @@ pub struct Config {
     /// slow ticks can still pass through the sill.
     pub slow_water_every: u32,
     /// **Which processor steps the free water**: [`WaterBackend`], `[world] water_backend =
-    /// "cpu" | "gpu"`. CPU by default, and then written by no config or save.
-    #[serde(skip_serializing_if = "WaterBackend::is_cpu")]
+    /// "cpu" | "gpu"`. The GPU by default; always written.
     pub water_backend: WaterBackend,
     /// The original ridge generator's shape numbers: `[world.ridge]`.
     pub ridge: crate::recipe::RidgeShape,
@@ -563,7 +564,7 @@ impl Default for Config {
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
             slow_water_every: 20,
-            water_backend: WaterBackend::Cpu,
+            water_backend: WaterBackend::Gpu,
             ridge: crate::recipe::RidgeShape::default(),
             spring_offset_fraction: 0.125,
             spring_depth_fraction: 0.5,
@@ -789,5 +790,35 @@ mod tests {
         assert!(with(-1.0, 300.0).validate().is_err(), "a negative shortest gap");
         assert!(with(300.0, -1.0).validate().is_err(), "a negative longest gap");
         assert!(with(f64::NAN, 300.0).validate().is_err(), "a gap that is not a number");
+    }
+
+    /// GPU-WATER-DEFAULT: the GPU is the default, every document names its backend, and a
+    /// document from before the flip (no key: it was a CPU world then) reads as the new
+    /// default, the GPU, as Wrysk asked for.
+    #[test]
+    fn the_water_backend_is_gpu_by_default_and_always_written() {
+        assert_eq!(Config::default().water_backend, WaterBackend::Gpu);
+        let read = |doc: &[u8]| crate::savedoc::from_doc_skipping(doc, &Config::default(), SKIPPED_FIELDS).unwrap().0;
+        let names = |doc: &[u8], what: &[u8]| doc.windows(what.len()).any(|w| w == what);
+        for backend in [WaterBackend::Gpu, WaterBackend::Cpu] {
+            let cfg = Config { water_backend: backend, ..Config::default() };
+            let doc = crate::savedoc::to_doc(&cfg);
+            assert!(names(&doc, b"water_backend"), "{backend:?}: the save names its backend");
+            assert_eq!(read(&doc).water_backend, backend, "{backend:?}: reads back as saved");
+            let text = toml::to_string(&cfg).unwrap();
+            assert!(text.contains("water_backend"), "{backend:?}: the TOML names its backend");
+            assert_eq!(toml::from_str::<Config>(&text).unwrap().water_backend, backend);
+        }
+        // A document from before the flip: a CPU world's, which wrote no key.
+        let mut old: ciborium::Value =
+            ciborium::from_reader(&crate::savedoc::to_doc(&Config { water_backend: WaterBackend::Cpu, ..Config::default() })[..])
+                .unwrap();
+        let ciborium::Value::Map(fields) = &mut old else { panic!("a config is a map") };
+        fields.retain(|(k, _)| k.as_text() != Some("water_backend"));
+        let mut doc = Vec::new();
+        ciborium::into_writer(&old, &mut doc).unwrap();
+        assert!(!names(&doc, b"water_backend"));
+        assert_eq!(read(&doc).water_backend, WaterBackend::Gpu, "an old save loads as the new default");
+        assert_eq!(toml::from_str::<Config>("").unwrap().water_backend, WaterBackend::Gpu, "a config without the key");
     }
 }

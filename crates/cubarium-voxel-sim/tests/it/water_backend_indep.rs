@@ -139,20 +139,20 @@ fn the_gpu_names_what_it_does_not_run_at_the_limits() {
     assert!(unsupported(&coarse).is_some(), "coarse water does not");
 }
 
-/// The knob saves by name and only when it is not the default: a CPU world's save has no
-/// backend key at all, so it is the save the world wrote before the field existed.
+/// The knob saves by name, always (GPU-WATER-DEFAULT): since the GPU became the default a
+/// save names its backend either way, so a save without the key is one from before the flip.
 #[test]
-fn the_backend_key_is_written_only_for_gpu() {
+fn the_backend_key_is_always_written() {
     let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
     let mut w = world(WaterBackend::Gpu, |_| {});
     let named = w.save();
     assert!(contains(&named, b"water_backend") && contains(&named, b"gpu"), "a gpu world's save names its backend");
     w.set_water_backend(WaterBackend::Cpu);
-    let plain = w.save();
-    assert!(!contains(&plain, b"water_backend"), "a cpu world's save writes no backend key");
-    // Loaded, each is what was saved; the plain one is a cpu world.
+    let cpu = w.save();
+    assert!(contains(&cpu, b"water_backend") && contains(&cpu, b"cpu"), "a cpu world's save names its backend");
+    // Loaded, each is what was saved.
     assert_eq!(World::load(&named).expect("loads").config().water_backend, WaterBackend::Gpu);
-    assert_eq!(World::load(&plain).expect("loads").config().water_backend, WaterBackend::Cpu);
+    assert_eq!(World::load(&cpu).expect("loads").config().water_backend, WaterBackend::Cpu);
 }
 
 // ------------------------------------------------------------------ on a device

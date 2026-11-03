@@ -33,8 +33,10 @@ animal config to the arm's own fresh resolution (a code default the tip changed 
 run main's saved value), proved by a second probe. Only world.water_backend may differ
 between arms; other world differences are refused (found fresh). Main's world drift is
 refused too, except the water settings a load can set (water_sleep=, water_deadband=,
-water_backend=). An arm resolving to GPU water must declare gpu = "5090"; its tasks share
-that lane with a 1 GiB budget and explicit device selection. Preflight probes disable GPU use.
+water_backend=). GPU water (the default since GPU-WATER-DEFAULT) runs only on an arm that
+declares gpu = "5090"; its tasks share that lane with a 1 GiB budget and explicit device
+selection. Off the lane labd steps the water on the CPU, so when the arms' backends differ, or
+one GPU arm takes the lane, every GPU arm must declare it. Preflight probes disable GPU use.
 The early stage (early_minute, default 5) ends in the identity tripwire: each run loaded its save (path, minute, the first row's
 counts), ran its arm's binary, and resolved exactly its arm's parameters. An arm's `threads`
 overrides the spec's (an A/A by thread count is allowed: the fork noise band).
@@ -284,10 +286,18 @@ class AB(Kind):
                 by_threads = len({self.threads_of(spec, n) for n in arms}) > 1
                 manifest["diff"] = abtool.preflight(job.out, resolved, spec["expect"], ctx.run_study,
                                                     spec["slot_base"], allow_identical=by_threads)
-                for name, arm in resolved.items():
-                    values = abtool.resolved_values(tomllib.loads((job.out / name / "expanded.toml").read_text()), arm)
-                    if values.get("world.water_backend") == "gpu" and arms[name].get("gpu") != "5090":
-                        raise abtool.GuardError(f'arm {name}: GPU water requires gpu = "5090"')
+                # GPU-WATER-DEFAULT: off the 5090 lane labd forces the CPU water (the kill switch),
+                # so arms that all resolve to GPU water and none takes the lane all step on the
+                # CPU alike. Only a comparison that would run the backends differently is refused:
+                # the arms resolve differently, or one GPU arm takes the lane and another does not.
+                backends = {name: abtool.resolved_values(tomllib.loads((job.out / name / "expanded.toml").read_text()),
+                                                         arm).get("world.water_backend") for name, arm in resolved.items()}
+                on_lane = {name for name in resolved if arms[name].get("gpu") == "5090"}
+                gpu_arms = [name for name, backend in backends.items() if backend == "gpu"]
+                if len(set(backends.values())) > 1 or on_lane & set(gpu_arms):
+                    for name in gpu_arms:
+                        if name not in on_lane:
+                            raise abtool.GuardError(f'arm {name}: GPU water requires gpu = "5090"')
                 if spec.get("start_library") is not None:
                     manifest["fork"] = self.fork_preflight(job, ctx, resolved)
                 abtool.save_manifest(job.out, manifest)

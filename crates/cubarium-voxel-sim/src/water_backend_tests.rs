@@ -57,7 +57,8 @@ fn without_a_gpu_the_gpu_backend_steps_as_the_cpu_does() {
 }
 
 #[test]
-fn the_backend_saves_by_name_and_cpu_is_left_out() {
+fn the_backend_saves_by_name_and_gpu_is_the_default() {
+    assert_eq!(Config::default().water_backend, WaterBackend::Gpu, "GPU-WATER-DEFAULT");
     let mut w = world(WaterBackend::Gpu);
     let back = World::load(&w.save()).expect("loads");
     assert_eq!(back.config().water_backend, WaterBackend::Gpu);

@@ -263,7 +263,7 @@ class ForkLibraryIndependentTests(unittest.TestCase):
                                       ["water_sleep=on", "water_deadband=0.25", "water_backend=cpu"])
 
     def gpu_job(self):
-        # Rust's CPU variant is absent from serialized configs; tip differs only in backend.
+        # Binaries before GPU-WATER-DEFAULT omit the CPU variant; tip differs only in backend.
         self.fresh["tip"] = dict(self.fresh["main"], **{"world.water_backend": "gpu"})
         spec = self.spec(expect=["world.water_backend"])
         spec["arms"]["tip"]["gpu"] = "5090"
@@ -333,6 +333,26 @@ class ForkLibraryIndependentTests(unittest.TestCase):
         self.assertIsInstance(result, Abort)
         self.assertIn('GPU water requires gpu = "5090"', result.reason)
         self.assertFalse(any(a.startswith("load=") for command in self.probes for a in command))
+
+    def both_gpu_job(self):
+        # GPU-WATER-DEFAULT: the default backend is GPU, so both arms resolve to it.
+        for name in self.fresh:
+            self.fresh[name] = dict(self.fresh[name], **{"world.water_backend": "gpu"})
+        return self.job(self.spec())
+
+    def test_arms_both_on_gpu_water_without_the_lane_run_alike_on_the_cpu(self):
+        job = self.both_gpu_job()
+        self.assertIsNone(self.preflight(job))
+        for view in self.early_views(job):
+            self.assertFalse(view.task.gpu)
+            self.assertNotEqual(view.task.env.get("CUBARIUM_WATER_GPU"), "on")
+
+    def test_one_gpu_arm_on_the_lane_needs_every_gpu_arm_on_it(self):
+        job = self.both_gpu_job()
+        job.spec["arms"]["tip"]["gpu"] = "5090"
+        result = self.preflight(job)
+        self.assertIsInstance(result, Abort)
+        self.assertIn('arm main: GPU water requires gpu = "5090"', result.reason)
 
     def test_display_gpu_is_refused_even_for_pinned_arms(self):
         spec = self.spec()
