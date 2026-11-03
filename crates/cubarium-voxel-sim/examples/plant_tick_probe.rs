@@ -77,10 +77,13 @@ fn main() {
     let mut sim = Sim::ambient(saved.world, saved.flora, saved.fauna, SimConfig::with_threads(threads));
     let stands = sim.flora().view().stands.len();
     println!(
-        "{{\"kind\":\"start\",\"dir\":{:?},\"minute\":{},\"tick\":{},\"threads\":{threads},\"stands\":{stands},\"step_every\":{},\"load_s\":{load_s:.3}}}",
+        "{{\"kind\":\"start\",\"dir\":{:?},\"minute\":{},\"tick\":{},\"threads\":{threads},\"stands\":{stands},\"vines\":{},\"faces\":{},\"ground\":{},\"step_every\":{},\"load_s\":{load_s:.3}}}",
         dir.display().to_string(),
         saved.minute,
         sim.world().tick(),
+        sim.flora().view().cover.vines().len(),
+        sim.flora().view().cover.face_count(),
+        sim.flora().view().ground.len(),
         sim.flora().config().step_every,
     );
     let (mut flora_sum, mut flora_max, mut wall_sum, mut wall_max) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);

@@ -96,6 +96,9 @@ pub(crate) enum ClockOracle {
     BeaconsSplice,
     /// PLANT-SPREAD C: the forage index's plant kinds after splices, against a full build.
     ForageSplice,
+    /// PLANT-SPREAD F: the occupancy grid when its ground was read from the change list's
+    /// sites (a spread step's listed ground), against a rebuild.
+    GroundListed,
 }
 
 /// Whether the oracles run (never without the profile feature).
@@ -116,6 +119,7 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
             ClockOracle::NectarLures => Check::NectarLures,
             ClockOracle::BeaconsSplice => Check::BeaconsSplice,
             ClockOracle::ForageSplice => Check::ForageSplice,
+            ClockOracle::GroundListed => Check::GroundListed,
         };
         cubarium_voxel::profile::oracle::book(check, same);
     }

@@ -285,6 +285,11 @@ fn fm2_vine_crop_sip_fruit_and_visit_replay() {
 #[test]
 fn fm2_cursors_survive_two_readers_but_expire_at_step_and_refresh() {
     let (w, mut f) = fixture();
+    // The whole step's contract (PLANT-SPREAD F: a spread step's slices never begin the list
+    // afresh, they close epochs; `plant_spread` covers those).
+    let mut config = f.config().clone();
+    config.plant_slices = 1;
+    f.replace_config(config).expect("config");
     let mut slow = Read::whole(&f);
     let mut fast = Read::whole(&f);
     let slow_cursor = f.view().touch_cursor();

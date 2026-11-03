@@ -179,3 +179,98 @@ fn births_and_removals_mid_clock_keep_every_slice_on_its_tick() {
     assert!(!flora.view().stands.iter().any(|s| s.site.x == 2), "the cleared stand stays gone");
     assert_closed(&flora, "after the births");
 }
+
+/// [`plot`] with a rock wall six voxels tall at `x = 10 k + 5` in every band, and a
+/// latticevine rooted at each wall's west foot (`x = 10 k + 4`, its root in band `k`)
+/// covering the wall's lowest west faces up to `y = 5`.
+fn vine_plot(slices: u32, pore: f64) -> (World, Flora) {
+    let mut world = plot(pore);
+    for k in 0..EVERY as i64 {
+        for z in 0..2 {
+            for y in 1..=6 {
+                world.apply(WorldCommand::SetMaterial { x: 10 * k + 5, y, z, material: Material::Rock });
+            }
+        }
+    }
+    let mut flora = Flora::new(config(slices));
+    for k in 0..EVERY {
+        let wall = 10 * k + 5;
+        let first = cubarium_voxel_flora::Face::new(wall, 3, 0, cubarium_voxel_flora::FaceDir::NegX);
+        let seed = cubarium_voxel_flora::VineSeed { root: Site { x: wall - 1, y: 2, z: 0 }, first, reserve: 0.5, lineage: None };
+        let id = flora.seed_vine(&world, seed).expect("a founder roots at the wall's foot");
+        for y in 4..=5 {
+            assert!(flora.cover_face(&world, id, cubarium_voxel_flora::Face::new(wall, y, 0, cubarium_voxel_flora::FaceDir::NegX), 1.0));
+        }
+    }
+    (world, flora)
+}
+
+/// Every vine's record and its faces', by root: what a plant step moves of the vines.
+fn vine_states(flora: &Flora) -> Vec<(Site, Vec<u64>)> {
+    let cover = &flora.view().cover;
+    cover
+        .vines()
+        .iter()
+        .map(|v| {
+            let mut bits = vec![v.reserve.to_bits(), v.water.to_bits(), v.dry_s.to_bits(), v.wet_s.to_bits(), v.drank_m3.to_bits()];
+            for f in cover.faces_of(v.id) {
+                bits.extend([f.leafiness.to_bits(), f.spur_timer_s.to_bits(), f.nectar.to_bits(), f.fruit.to_bits()]);
+            }
+            (v.root, bits)
+        })
+        .collect()
+}
+
+/// PLANT-SPREAD F: a vine steps with the slice its root falls in, once a clock, its faces with
+/// it; slice 0 no longer steps every vine.
+#[test]
+fn every_vine_steps_once_a_clock_on_its_roots_slices_tick() {
+    let (mut world, mut flora) = vine_plot(EVERY, 0.5);
+    assert_eq!(flora.view().cover.vines().len(), EVERY as usize);
+    let mut steps = vec![0u32; EVERY as usize];
+    for _ in 0..3 * EVERY {
+        let before = vine_states(&flora);
+        world.step();
+        flora.step_clocked(&mut world, 1);
+        let tick = world.tick();
+        for (root, bits) in vine_states(&flora) {
+            let was = before.iter().find(|b| b.0 == root).map(|b| &b.1);
+            if was != Some(&bits) {
+                assert_eq!(tick % u64::from(EVERY), band(root), "the vine rooted at {root:?} moved on tick {tick}");
+                steps[band(root) as usize] += 1;
+            }
+        }
+    }
+    assert_eq!(steps, vec![3; EVERY as usize], "each band's vine stepped once a clock");
+    assert_closed(&flora, "after three clocks");
+}
+
+/// A dry plot's vines earn nothing (no water, no income): a step's change of what a vine
+/// holds is its upkeep over its `dt`, and a spread step's must be the whole step's over the
+/// same ticks, as for the stands.
+#[test]
+fn a_spread_vine_step_covers_the_whole_clock() {
+    let (mut wa, mut whole) = vine_plot(1, 0.0);
+    let (mut wb, mut spread) = vine_plot(EVERY, 0.0);
+    let held = |f: &Flora| {
+        let cover = &f.view().cover;
+        cover.vines().iter().map(|v| v.reserve + cover.faces_of(v.id).iter().map(|c| c.leafiness).sum::<f64>()).collect::<Vec<f64>>()
+    };
+    let start = held(&whole);
+    for _ in 0..2 * EVERY {
+        wa.step();
+        whole.step_clocked(&mut wa, 1);
+        wb.step();
+        spread.step_clocked(&mut wb, 1);
+    }
+    let ticks = u64::from(2 * EVERY);
+    assert_eq!(held(&spread).len(), start.len(), "the same vines live");
+    for (k, ((a, b), h)) in held(&whole).iter().zip(held(&spread)).zip(start).enumerate() {
+        let covered = (1..=ticks).filter(|t| t % u64::from(EVERY) == k as u64).max().expect("a step");
+        let (da, db) = ((h - a) / ticks as f64, (h - b) / covered as f64);
+        assert!(da > 0.0, "the dry plot's vines spend what they hold: {h} to {a}");
+        assert!((da - db).abs() <= 0.02 * da, "band {k}'s vine spend per tick: whole {da}, spread {db}");
+    }
+    assert_closed(&whole, "whole");
+    assert_closed(&spread, "spread");
+}

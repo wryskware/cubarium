@@ -3722,7 +3722,9 @@ pub struct FloraConfig {
     /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
     /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
     /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
-    /// **40**: one slice per tick of the default clock. A scheduling numeric, not ecology.
+    /// **20** (PLANT-SPREAD F, 2026-11-03): one slice every other tick of the default clock;
+    /// it was 40, one a tick, which cost more per clock on the terrarium save (round E's
+    /// timing: +18 % against +10 % for 20). A scheduling numeric, not ecology.
     pub plant_slices: u32,
     /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
     /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
@@ -3977,7 +3979,7 @@ impl Default for FloraConfig {
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
             step_every: 40,
-            plant_slices: 40,
+            plant_slices: 20,
             plant_slice_tile: 16,
             sprout_after_arming: true,
             upkeep_q10: 2.0,
@@ -6483,6 +6485,11 @@ pub struct Flora {
     /// ([`spread::StandEdits`]); `None` between steps and on a whole step. Not saved.
     #[serde(skip)]
     pub(crate) spread_edits: Option<spread::StandEdits>,
+    /// PLANT-SPREAD F: the ground sites a spread step moved so far (its own slice's entries,
+    /// and the others its parts marked, [`spread::ground_mark`]), listed on the change list at
+    /// its end instead of "the ground may have moved anywhere". Empty between steps. Not saved.
+    #[serde(skip)]
+    pub(crate) ground_moves: Vec<Site>,
     /// PLANT-SPREAD D: the last plant step's column index ([`columns::StandColumns`]), kept
     /// only for its lists' allocations (rebuilt from the stands at every step). Not saved.
     #[serde(skip)]
@@ -6593,6 +6600,7 @@ impl Flora {
             shower_end: None,
             spread_map: None,
             spread_edits: None,
+            ground_moves: Vec::new(),
             column_scratch: None,
             field: GroundCover::default(),
         }

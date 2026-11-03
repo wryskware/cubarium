@@ -718,7 +718,12 @@ impl Beacons {
         let cover_at = fv.cover as *const cubarium_voxel_flora::Cover as usize;
         // PLANT-SPREAD C: a spread plant step keeps the generation and edits the stand list by
         // splices, which the change list carries: the build holds but for the stand count.
-        let held = self.key.is_some_and(|k| BuildKey { stands: key.stands, ..k } == key);
+        // PLANT-SPREAD F: it steps its vines too and lists every face slot it moved, so the
+        // face and vine counts may move as well.
+        let held = self.key.is_some_and(|k| match self.grid_dims {
+            Some(_) => BuildKey { stands: key.stands, faces: key.faces, vines: key.vines, ..k } == key,
+            None => BuildKey { stands: key.stands, ..k } == key,
+        });
         let listed = if plant_clock && held {
             self.touch
                 .filter(|t| t.1 == cover_at)
@@ -821,6 +826,37 @@ impl Beacons {
         self.reindex();
     }
 
+    /// **The vine blooms read afresh** (PLANT-SPREAD F): every bloom entry dropped and the
+    /// blooms built as a full build builds them, after the stand entries (kept), the cells'
+    /// index patched by the change.
+    fn rebuild_blooms(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64) {
+        let n = self.built.len();
+        let ns = self.stand_sources;
+        let remap: Vec<u32> = (0..n as u32).map(|i| if (i as usize) < ns { i } else { u32::MAX }).collect();
+        self.built.truncate(ns);
+        self.built_scent.truncate(ns);
+        self.sources.truncate(ns);
+        self.live.truncate(ns);
+        let mut members = Vec::new();
+        Beacons::bloom_beacons(view, fv, nectar_full, fv.cover.flower_phase_in_slots(), &mut self.built, &mut self.built_scent, &mut self.sources, &mut members);
+        let added: Vec<u32> = (ns as u32..self.built.len() as u32).collect();
+        self.live.resize(self.built.len(), 0);
+        self.members = members;
+        self.by_slot.clear();
+        for (i, src) in self.sources.iter().enumerate().skip(ns) {
+            if let Source::Bloom { first, len } = *src {
+                for &(slot, _) in &self.members[first as usize..(first + len) as usize] {
+                    self.by_slot.push((slot, i as u32));
+                }
+            }
+        }
+        self.by_slot.sort_unstable();
+        self.relist();
+        if let Some(g) = self.grid.as_mut() {
+            g.patch(&self.built, &self.built_scent, Some(&remap), &added, &[]);
+        }
+    }
+
     /// FAUNA-MAPS M2: [`Beacons::live_update`] over the built entries whose stand or vine
     /// faces `listed` names (the change list since the last read); every other entry is the
     /// last read's. `false` (the caller builds afresh) as there.
@@ -834,6 +870,12 @@ impl Beacons {
             Source::Stand { at, .. } => at,
             _ => u32::MAX,
         };
+        // PLANT-SPREAD F: on a spread step the vines step too: the blooms are read afresh
+        // whenever a face moved, and only the stands are read entry by entry.
+        let blooms_afresh = self.grid.is_some() && !listed.faces.is_empty();
+        if blooms_afresh {
+            self.rebuild_blooms(view, fv, nectar_full);
+        }
         let stands = &self.sources[..self.stand_sources];
         let mut entries: Vec<u32> = Vec::new();
         for &si in listed.stands.iter() {
@@ -841,7 +883,7 @@ impl Beacons {
                 entries.push(k as u32);
             }
         }
-        for &slot in listed.faces.iter() {
+        for &slot in listed.faces.iter().filter(|_| !blooms_afresh) {
             let from = self.by_slot.partition_point(|&(s, _)| s < slot);
             entries.extend(self.by_slot[from..].iter().take_while(|&&(s, _)| s == slot).map(|&(_, i)| i));
         }
@@ -1243,13 +1285,9 @@ impl Beacons {
         nectar_full: f64,
         flowers: impl Iterator<Item = (usize, &'a cubarium_voxel_flora::CoveredFace)>,
     ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
-        let c = view.config;
-        let v = c.voxel_m;
         let mut out = Vec::new();
         let mut scent = Vec::new();
         let mut sources = Vec::new();
-        let full = nectar_full;
-        let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
         for at in 0..fv.stands.len() {
             if let Some((b, q, src)) = Beacons::stand_beacon(view, fv, nectar_full, at) {
                 out.push(b);
@@ -1257,13 +1295,34 @@ impl Beacons {
                 sources.push(src);
             }
         }
+        let mut members = Vec::new();
+        Beacons::bloom_beacons(view, fv, nectar_full, flowers, &mut out, &mut scent, &mut sources, &mut members);
+        (out, scent, sources, members)
+    }
+
+    /// The vine blooms' beacons as a full build reads them, after the stands', appended to
+    /// `out`, `scent` and `sources`, their faces to `members`.
+    #[allow(clippy::too_many_arguments)]
+    fn bloom_beacons<'a>(
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        nectar_full: f64,
+        flowers: impl Iterator<Item = (usize, &'a cubarium_voxel_flora::CoveredFace)>,
+        out: &mut Vec<Beacon>,
+        scent: &mut Vec<f64>,
+        sources: &mut Vec<Source>,
+        members: &mut Vec<(u32, cubarium_voxel_flora::Face)>,
+    ) {
+        let c = view.config;
+        let v = c.voxel_m;
+        let full = nectar_full;
+        let share = |n: f64| if full > 0.0 { (n / full).max(0.0) } else { 1.0 };
         // POLLINATION (Wrysk 2026-10-22): a latticevine bloom — one face, or the faces of one
         // cluster (`VineConfig::faces_per_bloom`, `Cover::bloom_of`) — is one flower: one beacon holding the nectar of
         // its faces in flower together, at the face in flower nearest their middle; a bloom
         // whose flowers hold none is no beacon. Its place is read from every face in flower,
         // nectar or not, so a withdrawal never moves it. Blooms in the order of their first
         // face in flower.
-        let mut members: Vec<(u32, cubarium_voxel_flora::Face)> = Vec::new();
         let mut blooms: Vec<(cubarium_voxel_flora::Face, Vec<(u32, cubarium_voxel_flora::Face, f64)>)> = Vec::new();
         let mut at: rustc_hash::FxHashMap<cubarium_voxel_flora::Face, usize> = rustc_hash::FxHashMap::default();
         for (slot, f) in flowers {
@@ -1328,7 +1387,6 @@ impl Beacons {
                 body: 0,
             });
         }
-        (out, scent, sources, members)
     }
 
     /// The static beacons as last built.

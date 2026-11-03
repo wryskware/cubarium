@@ -199,23 +199,35 @@ impl Touched {
         ];
         self.epochs.push(Epoch { at, splices, ground_all });
         if self.epochs.len() > EPOCH_CAP {
-            // A cursor still valid after this was taken after the dropped epoch closed.
-            let gone = self.epochs.remove(0);
-            for (k, log) in [0usize, 1, 2].into_iter().zip([gone.at[0], gone.at[1], gone.at[2]]) {
-                let drop = (log - self.base[k]) as usize;
-                match k {
-                    0 => drop_front(&mut self.stands, drop),
-                    1 => drop_front(&mut self.ground, drop),
-                    _ => drop_front(&mut self.faces, drop),
-                }
-                self.base[k] = log;
-            }
-            self.base[3] += 1;
+            self.drop_oldest_epoch();
         }
     }
 
-    fn full(&self) -> bool {
-        self.stands.len() >= TOUCHED_CAP || self.ground.len() >= TOUCHED_CAP || self.faces.len() >= TOUCHED_CAP
+    /// The oldest epoch dropped with the entries listed before it closed. A cursor still
+    /// valid after this was taken after the dropped epoch closed.
+    fn drop_oldest_epoch(&mut self) {
+        let gone = self.epochs.remove(0);
+        for (k, log) in [0usize, 1, 2].into_iter().zip([gone.at[0], gone.at[1], gone.at[2]]) {
+            let drop = (log - self.base[k]) as usize;
+            match k {
+                0 => drop_front(&mut self.stands, drop),
+                1 => drop_front(&mut self.ground, drop),
+                _ => drop_front(&mut self.faces, drop),
+            }
+            self.base[k] = log;
+        }
+        self.base[3] += 1;
+    }
+
+    /// Whether a log is at its cap, after dropping the oldest epochs to make room
+    /// (PLANT-SPREAD F: a spread step lists its slice's ground every tick; a consumer a
+    /// whole cap behind reads the layer whole, as it would after a new beginning).
+    fn full(&mut self) -> bool {
+        let at_cap = |t: &Touched| t.stands.len() >= TOUCHED_CAP || t.ground.len() >= TOUCHED_CAP || t.faces.len() >= TOUCHED_CAP;
+        while at_cap(self) && !self.epochs.is_empty() {
+            self.drop_oldest_epoch();
+        }
+        at_cap(self)
     }
 
     /// Stand `index` of the layer's list moved.
@@ -248,4 +260,32 @@ impl Touched {
 
 fn drop_front<T>(v: &mut Vec<T>, n: usize) {
     v.drain(..n.min(v.len()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PLANT-SPREAD F: a log at its cap makes room by dropping its oldest epochs, so a reader
+    /// one epoch behind still reads the list, and one behind the dropped epochs reads whole.
+    #[test]
+    fn a_full_log_drops_its_oldest_epochs_instead_of_beginning_afresh() {
+        let mut t = Touched::default();
+        let site = |i: usize| Site { x: (i % 1000) as u32, y: 0, z: (i / 1000) as u32 };
+        let old = t.cursor();
+        let per = TOUCHED_CAP / 4 + 1;
+        let mut last = old;
+        for e in 0..4 {
+            last = t.cursor();
+            for i in 0..per {
+                t.ground(site(e * per + i));
+            }
+            t.epoch(Splices::identity(0), false);
+        }
+        // The fourth epoch's entries found the log at its cap: the oldest made room.
+        assert!(t.since(old).is_none(), "a reader behind the dropped epoch reads whole");
+        let since = t.since(last).expect("a reader one epoch behind still reads the list");
+        assert_eq!(since.ground.len(), per, "the last epoch's entries");
+        assert_eq!(t.cursor().id, old.id, "the log did not begin afresh");
+    }
 }

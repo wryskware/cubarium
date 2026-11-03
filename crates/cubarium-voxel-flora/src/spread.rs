@@ -3,8 +3,8 @@
 //! The plant layer steps once every [`FloraConfig::step_every`] world ticks. Stepped whole,
 //! that one tick carried every stand's work (0.2–0.3 s on a grown 512² world) and the app
 //! froze on it. Spread, the world's columns are split into [`FloraConfig::plant_slices`]
-//! **slices** and each tick of the clock steps one slice: its stands, ground, vines and
-//! field cells, with the full step's `dt` (each slice keeps its own count of ticks since it
+//! **slices** and each tick of the clock steps one slice: its stands, ground, the vines rooted
+//! in it (with every face they own, PLANT-SPREAD F) and field cells, with the full step's `dt` (each slice keeps its own count of ticks since it
 //! last stepped, [`Flora::slice_since`]). Every site still steps once per `step_every`
 //! ticks; only the tick it steps on moves. Births, deaths and every derived cache follow on
 //! the slice's own tick, so no part of the world waits for a cycle's end.
@@ -70,6 +70,11 @@ impl SliceMap {
         map
     }
 
+    /// How many slices it cuts the world into.
+    pub(crate) fn count(&self) -> u32 {
+        self.slices
+    }
+
     /// Whether this map is the one for `slices`, `tile` and `wrap`.
     pub(crate) fn fits(&self, slices: u32, tile: u32, wrap: cubarium_voxel::Wrap) -> bool {
         self.slices == slices.clamp(1, u32::from(u16::MAX))
@@ -126,10 +131,9 @@ impl Active {
         self.map.is_none()
     }
 
-    /// Whether the parts that still step whole (the latticevines) step now: on the whole
-    /// step, and with slice 0.
-    pub(crate) fn extras(&self) -> bool {
-        self.map.is_none() || self.k == 0
+    /// The slice map of a spread step (`None` for the whole layer).
+    pub(crate) fn map(&self) -> Option<&SliceMap> {
+        self.map.as_ref()
     }
 
     /// The slice stepped (0 for the whole layer).
@@ -329,6 +333,58 @@ impl StandEdits {
     pub(crate) fn take(&mut self) -> Splices {
         let n = self.splices.to_len as usize;
         std::mem::replace(&mut self.splices, Splices::identity(n))
+    }
+}
+
+// ------------------------------------------------------------ PLANT-SPREAD F: the ground's list
+
+thread_local! {
+    /// The ground sites a spread step's part wrote outside its own slice's entries, or
+    /// whose entry it added ([`ground_mark`]); `None` when no spread step is listing on this
+    /// thread.
+    static GROUND_MARKS: std::cell::RefCell<Option<Vec<Site>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// **A ground entry a spread step moved** (PLANT-SPREAD F): its stocks or its arrival,
+/// noted by the few functions every such write goes through ([`crate::step::provisioned_slot`],
+/// the ground slot, the litter deposit, a saprotroph's withdrawal). Nothing outside a
+/// listing part ([`GroundListing`]), and nothing on another thread: the parallel passes
+/// write only the slice's own entries, which the step lists whole.
+#[inline]
+pub(crate) fn ground_mark(site: Site) {
+    GROUND_MARKS.with(|m| {
+        if let Some(v) = m.borrow_mut().as_mut() {
+            v.push(site);
+        }
+    });
+}
+
+/// One part of a spread step listing its ground moves on this thread: begun on entry, the
+/// marks taken by [`GroundListing::end`] (or dropped with it).
+pub(crate) struct GroundListing(bool);
+
+impl GroundListing {
+    /// Listing when `on` (a spread step), else nothing.
+    pub(crate) fn begin(on: bool) -> GroundListing {
+        if on {
+            GROUND_MARKS.with(|m| *m.borrow_mut() = Some(Vec::new()));
+        }
+        GroundListing(on)
+    }
+
+    /// The marks this part made.
+    pub(crate) fn end(self) -> Vec<Site> {
+        let marks = if self.0 { GROUND_MARKS.with(|m| m.borrow_mut().take()).unwrap_or_default() } else { Vec::new() };
+        std::mem::forget(self);
+        marks
+    }
+}
+
+impl Drop for GroundListing {
+    fn drop(&mut self) {
+        if self.0 {
+            GROUND_MARKS.with(|m| *m.borrow_mut() = None);
+        }
     }
 }
 

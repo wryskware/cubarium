@@ -919,6 +919,11 @@ pub mod oracle {
         CrownsSplice => "crowns_splice",
         BeaconsSplice => "beacons_splice",
         ForageSplice => "forage_splice",
+        // PLANT-SPREAD F: the vines' faces filed by their roots' slices, kept up to date, against
+        // a fresh filing; the animals' grid ground patched from the listed ground, against
+        // the whole comparison.
+        VineSlices => "vine_slices",
+        GroundListed => "ground_listed",
         // M5: old routed straight-line choice versus the nearest water by walk.
         WaterChoice => "water_choice",
     }
