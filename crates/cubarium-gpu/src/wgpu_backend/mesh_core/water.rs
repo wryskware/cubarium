@@ -300,18 +300,22 @@ impl MeshPipelines {
                 bind_group_layouts: &[Some(&self.world_layout), Some(&self.cam_layout), Some(group2), Some(rt)],
                 immediate_size: 0,
             });
-            gpu.validated("water rtx shade", || {
-                Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
-                    label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
-                    layout: Some(&layout),
-                    module: &modules[usize::from(ms)],
-                    entry_point: Some(["waterShade", "waterExtra", "waterScreen"][kind as usize]),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    cache: gpu.disk_pipeline_cache(),
-                }))
+            // APP-LEAK: a ray-query compile waits its turn (`pipeline_cache::ray_query_turn`);
+            // a cold `waterExtra` holds gigabytes of the driver's for minutes on a 3070.
+            crate::pipeline_cache::ray_query_turn(|| {
+                gpu.validated("water rtx shade", || {
+                    Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+                        label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
+                        layout: Some(&layout),
+                        module: &modules[usize::from(ms)],
+                        entry_point: Some(["waterShade", "waterExtra", "waterScreen"][kind as usize]),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &constants,
+                            ..Default::default()
+                        },
+                        cache: gpu.disk_pipeline_cache(),
+                    }))
+                })
             })
         };
         let built = std::thread::scope(|s| {

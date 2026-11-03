@@ -417,6 +417,12 @@ pub fn plant_hw_source_for(feed_life: bool) -> Result<String> {
 /// own switches, PLANT_MODELS set). Blocks for as long as the driver takes.
 #[cfg(feature = "rtx")]
 pub(crate) fn build_plant_hw_shade(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool) -> Result<PlantHwShade> {
+    // APP-LEAK: its ray-query pipelines compile in one turn (`pipeline_cache::ray_query_turn`).
+    crate::pipeline_cache::ray_query_turn(|| build_plant_hw_shade_now(gpu, world_layout, spec, wrap_z))
+}
+
+#[cfg(feature = "rtx")]
+fn build_plant_hw_shade_now(gpu: &Gpu, world_layout: &wgpu::BindGroupLayout, spec: Specialization, wrap_z: bool) -> Result<PlantHwShade> {
     gpu.validated("core plant shade (hardware sun)", || {
         let feed_life = spec.0[shader::FEED_LIFE];
         let source = plant_hw_source_for(feed_life)?;
