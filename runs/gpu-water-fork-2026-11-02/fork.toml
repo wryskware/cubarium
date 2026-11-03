@@ -1,0 +1,26 @@
+# GPU water fork A/B: same ecological source, CPU base versus GPU tip.
+# Requested baseline: acd80538c9a381ee5ebfb141a0c06aaeeb4dfc86.
+# BEFORE SUBMISSION: repin BOTH arms to the same commit containing the fork plumbing
+# and config/studies/gpu-water/terrarium-wide.toml. acd80538 lacks both, so it cannot
+# run this fork. Keep both arms identical in source; only the backend config differs.
+# Read with scripts/studies/fork_read.py read JOB_DIR against the A/A noise band.
+kind = "ab"
+name = "fork-gpu-water"
+config_path = "config/desktop/terrarium-wide.toml"
+hours = 3
+threads = 3
+segment_min = 20
+early_read = false
+est_h = 3
+expect = ["world.water_backend"]
+start_library = { ages = [240, 720] }
+
+[arms.base]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "acd80538c9a381ee5ebfb141a0c06aaeeb4dfc86"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium"
+commit = "acd80538c9a381ee5ebfb141a0c06aaeeb4dfc86"
+config = "/home/wrysk/wryskware/cubarium/config/studies/gpu-water/terrarium-wide.toml"
+gpu = "5090"

@@ -27,19 +27,25 @@ def arms(**named):
 
 
 class OneArmWorldKnob(unittest.TestCase):
+    def assertWorldArgs(self, per_arm, expected):
+        self.assertTrue(per_arm)
+        for name, args in per_arm.items():
+            with self.subTest(arm=name):
+                self.assertEqual(args, expected)
+
     def test_a_knob_only_the_tip_has_is_accepted_and_adds_no_load_argument(self):
-        self.assertEqual(library.world_check(arms(tip={"world.new_knob": 7}), GROWN), DRIFT_ARGS)
+        self.assertWorldArgs(library.world_check(arms(tip={"world.new_knob": 7}), GROWN), DRIFT_ARGS)
 
     def test_a_knob_only_the_baseline_has_is_accepted(self):
         # The tip's binary is the older one: the same pair, the other way round.
         fresh = {"main": {**MAIN, "world.new_knob": 7}, "tip": dict(MAIN)}
-        self.assertEqual(library.world_check(fresh, GROWN), DRIFT_ARGS)
+        self.assertWorldArgs(library.world_check(fresh, GROWN), DRIFT_ARGS)
 
     def test_a_one_arm_knob_the_save_already_holds_at_the_arm_s_value_is_accepted(self):
         for value, held in [(7, 7), (0.3, 0.1 + 0.2)]:  # equal, and equal to rounding
             with self.subTest(value=value):
                 fresh = arms(tip={"world.new_knob": value})
-                self.assertEqual(library.world_check(fresh, {**GROWN, "world.new_knob": held}), DRIFT_ARGS)
+                self.assertWorldArgs(library.world_check(fresh, {**GROWN, "world.new_knob": held}), DRIFT_ARGS)
 
     def test_a_one_arm_knob_the_save_holds_at_another_value_is_refused(self):
         with self.assertRaisesRegex(library.LibraryError, "world.new_knob"):
@@ -56,7 +62,7 @@ class OneArmWorldKnob(unittest.TestCase):
 
     def test_every_arm_is_checked_against_the_baseline(self):
         # A third arm with the newer knob beside a second without it: both pairs are one-arm.
-        self.assertEqual(library.world_check(arms(old={}, tip={"world.new_knob": 7}), GROWN), DRIFT_ARGS)
+        self.assertWorldArgs(library.world_check(arms(old={}, tip={"world.new_knob": 7}), GROWN), DRIFT_ARGS)
         # ...and a third arm that moves a shared key is refused even when the second is fine.
         with self.assertRaisesRegex(library.LibraryError, "main/bad"):
             library.world_check(arms(tip={"world.new_knob": 7}, bad={"world.width": 9}), GROWN)
@@ -67,10 +73,10 @@ class OneArmWorldKnob(unittest.TestCase):
             library.world_check(fresh, {**GROWN, "world.width": 9})
         # No drift at all: no load arguments.
         same = {**GROWN, "world.water_sleep.enabled": True, "world.free_flow_deadband": 1e-4}
-        self.assertEqual(library.world_check(fresh, same), [])
+        self.assertWorldArgs(library.world_check(fresh, same), [])
 
     def test_non_world_keys_never_count(self):
-        self.assertEqual(library.world_check(arms(tip={"flora.new_rate": 3, "flora.rate": 5}), GROWN), DRIFT_ARGS)
+        self.assertWorldArgs(library.world_check(arms(tip={"flora.new_rate": 3, "flora.rate": 5}), GROWN), DRIFT_ARGS)
 
 
 if __name__ == "__main__":

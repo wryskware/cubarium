@@ -200,23 +200,21 @@ impl Gpu {
         }
         let instance = wgpu::Instance::new(desc);
         let wanted = std::env::var("CUBARIUM_GPU").ok().filter(|n| !n.is_empty()).map(|n| n.to_lowercase());
-        let mut adapter = None;
-        if let Some(name) = &wanted {
-            adapter = instance
+        let adapter = if let Some(name) = &wanted {
+            instance
                 .enumerate_adapters(wgpu::Backends::VULKAN)
                 .await
                 .into_iter()
-                .find(|a| a.get_info().name.to_lowercase().contains(name));
-        }
-        let adapter = match adapter {
-            Some(a) => a,
-            None => instance
+                .find(|a| a.get_info().name.to_lowercase().contains(name))
+                .with_context(|| format!("no Vulkan adapter matches CUBARIUM_GPU={name}"))?
+        } else {
+            instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     ..Default::default()
                 })
                 .await
-                .context("request a Vulkan adapter")?,
+                .context("request a Vulkan adapter")?
         };
         let info = adapter.get_info();
         ensure!(info.device_type != wgpu::DeviceType::Cpu, "{} is a software adapter", info.name);

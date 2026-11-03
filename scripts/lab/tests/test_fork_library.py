@@ -110,6 +110,12 @@ def source_run(root, seed, minutes, status, census_minute=None, founders="5"):
 class PublishTests(unittest.TestCase):
     """The library lists only saves whose run passed liveness through their minute."""
 
+    def assertWorldArgs(self, per_arm, expected):
+        self.assertTrue(per_arm)
+        for name, args in per_arm.items():
+            with self.subTest(arm=name):
+                self.assertEqual(args, expected)
+
     def setUp(self):
         import tempfile
         self.temp = tempfile.TemporaryDirectory(prefix=".lib-test-", dir=test_lab.REPO)
@@ -143,7 +149,7 @@ class PublishTests(unittest.TestCase):
         fresh = {"main": {"world.water_sleep.enabled": True, "world.free_flow_deadband": 1e-4, "world.width": 8}}
         grown = {"world.water_sleep.enabled": False, "world.free_flow_deadband": 1e-6, "world.width": 8,
                  "world.gone": 1}
-        self.assertEqual(library.world_check(fresh, grown), ["water_deadband=0.0001", "water_sleep=on"])
+        self.assertWorldArgs(library.world_check(fresh, grown), ["water_deadband=0.0001", "water_sleep=on"])
         with self.assertRaisesRegex(library.LibraryError, "library needs a regrow.*world.width"):
             library.world_check(fresh, dict(grown, **{"world.width": 9}))
         with self.assertRaisesRegex(library.LibraryError, "found fresh"):
@@ -151,7 +157,7 @@ class PublishTests(unittest.TestCase):
         # A world knob newer than main: only the tip's dump has it, the save lacks it, the tip's
         # load takes its own default. That pair is the knob's A/B, so it is accepted.
         newer = dict(fresh, tip={**fresh["main"], "world.slow_water_every": 20})
-        self.assertEqual(library.world_check(newer, grown), ["water_deadband=0.0001", "water_sleep=on"])
+        self.assertWorldArgs(library.world_check(newer, grown), ["water_deadband=0.0001", "water_sleep=on"])
         # ...but not when the library's save already carries that key at another value.
         with self.assertRaisesRegex(library.LibraryError, "found fresh"):
             library.world_check(newer, dict(grown, **{"world.slow_water_every": 1}))
@@ -218,8 +224,8 @@ class ForkTests(test_lab.LabCase):
             save = str(self.generation / f"s{seed}/m000240")
             self.assertEqual(loads, {"main": [f"load={save}"], "branch": [f"load={save}"]})
             # The save holds speed 1 (main's default when it grew); the branch's binary defaults to 2.
-            self.assertEqual(json.loads((out / "main/fork" / f"{unit}.json").read_text()), [])
-            self.assertEqual(json.loads((out / "branch/fork" / f"{unit}.json").read_text()), ["set=fauna.speed=2"])
+            self.assertEqual(json.loads((out / "main/fork" / f"{unit}.json").read_text()), ["water_backend=cpu"])
+            self.assertEqual(json.loads((out / "branch/fork" / f"{unit}.json").read_text()), ["set=fauna.speed=2", "water_backend=cpu"])
             ran = tomllib.loads((out / "early/branch" / f"s{unit}" / "params.toml").read_text())
             self.assertEqual(ran["fauna"]["speed"], 2)
             self.assertEqual(tasks[f"continuation-branch-s{unit}"][0], "done")

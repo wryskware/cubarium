@@ -69,9 +69,9 @@
 //! refused: the save fixes the world, climate and day clock included. A rate changed on a
 //! branch from a save shows a transient away from the save's state first, not the new
 //! rate's equilibrium — an arm about the equilibrium is founded under its own config.
-//! Saved-start water probes alone may use `water_sleep=on|off` and
-//! `water_deadband=CELLS`: these call the existing numerics setters and wake all columns.
-//! Both settings are written into the resolved parameter set and subsequent checkpoints.
+//! Saved-start water probes alone may use `water_sleep=on|off`,
+//! `water_deadband=CELLS` and `water_backend=cpu|gpu`: these call the world setters.
+//! The settings are written into the resolved parameter set and subsequent checkpoints.
 //!
 //! ```text
 //! cargo run --release -p cubarium --example voxel_census -- 6 preset=default save=runs/h6
@@ -280,9 +280,10 @@ fn main() {
     // (`cubarium_voxel_sim::staged`).
     let args = staged::resume_args(&raw, FOUNDING_ONLY).unwrap_or_else(|e| panic!("{e}"));
     assert!(
-        !args.iter().any(|a| a.starts_with("water_sleep=") || a.starts_with("water_deadband="))
-            || args.iter().any(|a| a.starts_with("load=")),
-        "water_sleep= and water_deadband= require load=; fresh arms use config= or set="
+        !args.iter().any(|a| {
+            a.starts_with("water_sleep=") || a.starts_with("water_deadband=") || a.starts_with("water_backend=")
+        }) || args.iter().any(|a| a.starts_with("load=")),
+        "water_sleep=, water_deadband= and water_backend= require load=; fresh arms use config= or set="
     );
     // Training, search and experiment runs take the coarse water (`water_every=`).
     cubarium_voxel_sim::experiment_args(&args);
@@ -2002,6 +2003,14 @@ fn load_run(
     };
     let (mut world, flora, mut fauna, minute) = (saved.world, saved.flora, saved.fauna, saved.minute);
     for arg in args {
+        if let Some(value) = arg.strip_prefix("water_backend=") {
+            let backend = match value {
+                "cpu" => cubarium_voxel::WaterBackend::Cpu,
+                "gpu" => cubarium_voxel::WaterBackend::Gpu,
+                _ => panic!("water_backend= needs cpu or gpu"),
+            };
+            world.set_water_backend(backend);
+        }
         if let Some(value) = arg.strip_prefix("water_sleep=") {
             let enabled = match value {
                 "on" => true,
