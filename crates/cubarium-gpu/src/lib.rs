@@ -40,6 +40,9 @@ pub mod memory;
 #[cfg(test)]
 #[forbid(unsafe_code)]
 mod figures_order_tests;
+#[cfg(test)]
+#[forbid(unsafe_code)]
+mod ray_query_gate_tests;
 #[forbid(unsafe_code)]
 pub mod palette;
 #[forbid(unsafe_code)]
