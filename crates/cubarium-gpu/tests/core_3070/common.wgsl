@@ -25,7 +25,7 @@ var<private> WATER_ON: bool; var<private> STAMPED: bool; var<private> PLANTS_PAS
 var<private> SHADOWS: bool; var<private> LIT: bool; var<private> EDGE_MODE: u32;
 var<private> RC_SEEN: u32; var<private> RC_STEPS: u32; var<private> RC_WSTEPS: u32;
 var<private> RC_DEPTH: f32; var<private> RC_TLAS: u32; var<private> RC_TLAS_MARCH: u32;
-var<private> RC_XHITS: u32; var<private> RC_MIRROR_END: vec4<f32>;
+var<private> RC_XHITS: u32; var<private> RC_MIRROR_END: vec4<f32>; var<private> RC_EMIT: vec3<f32>;
 var<private> row: array<u32, 128>; var<private> pos: u32;
 @group(0) @binding(0) var<storage, read_write> results: array<array<u32, 128>>;
 fn word(v: u32) { row[pos] = v; pos++; }

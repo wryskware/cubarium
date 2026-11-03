@@ -435,15 +435,24 @@ fn rcCrease(o: vec3<i32>, U: vec3<i32>, V: vec3<i32>, du: i32, dv: i32) -> f32 {
     let inR = du >= S - b;
     let inH = dv < b;
     let inLo = dv >= S - b;
+    // WATER-RQ: the eight neighbours from one call (a module copies a call's body into every
+    // place it is called from, and every light holds a crease).
     var k = 0.0;
-    if (inL) { k = max(k, rcOcc(o - U)); }
-    if (inR) { k = max(k, rcOcc(o + U)); }
-    if (inH) { k = max(k, rcOcc(o + V)); }
-    if (inLo) { k = max(k, rcOcc(o - V)); }
-    if (inL && inLo) { k = max(k, rcOcc(o - U - V)); }
-    if (inR && inLo) { k = max(k, rcOcc(o + U - V)); }
-    if (inL && inH) { k = max(k, rcOcc(o - U + V)); }
-    if (inR && inH) { k = max(k, rcOcc(o + U + V)); }
+    for (var i = 0; i < 8; i++) {
+        var on = false;
+        var t = vec3(0);
+        switch (i) {
+            case 0: { on = inL; t = -U; }
+            case 1: { on = inR; t = U; }
+            case 2: { on = inH; t = V; }
+            case 3: { on = inLo; t = -V; }
+            case 4: { on = inL && inLo; t = -U - V; }
+            case 5: { on = inR && inLo; t = U - V; }
+            case 6: { on = inL && inH; t = -U + V; }
+            default: { on = inR && inH; t = U + V; }
+        }
+        if (on) { k = max(k, rcOcc(o + t)); }
+    }
     return 1.0 - u.lightK.w * k;
 }
 
@@ -461,6 +470,11 @@ fn rcSky(o: vec3<i32>) -> f32 {
 
 // `rcSkyCut(o)` as cast for the cut's level into the per-cell image (SKY-CUT); cast here
 // where the image holds a negative value (the per-pixel reference) or not this cell.
+// WATER-RQ: this and `rcSkyCut` keep main's form (two calls here; the zenith and two rays per
+// azimuth written out there), not water-rq's one call and 17-ray loop: the 5090 (615.71.09)
+// hangs on all three loop forms nested (this fan, `rcCrease`'s neighbours, `rcLights`); see
+// runs/water-rq-2026-11-03/hang/. Dropping this one keeps the most of the RTX 3070's cold
+// compile win of the three.
 fn rcSkyCutAt(o: vec3<i32>) -> f32 {
     if (o.y < 0 || (!WRAP_Z && o.z < 0)) { return rcSkyCut(o); }
     let v = skyCut[(u32(wrapZ(o.z)) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
@@ -500,6 +514,9 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
 // What the slicer's cut adds to open cell `o`'s sky plane: the weighted share of the plane's
 // 17-ray fan (`RAY_FAN`: the zenith, eight azimuths at 60 and at 30 degrees, weighted by
 // their sines) from the cell's floor that only terrain above the cut blocks.
+// WATER-RQ: main's form (the zenith, then each azimuth's two rays written out), not one 17-ray
+// loop: the 5090 (615.71.09) hangs on all three loop forms nested; see
+// runs/water-rq-2026-11-03/hang/ and `rcSkyCutAt`.
 fn rcSkyCut(o: vec3<i32>) -> f32 {
     let p = vec3(f32(o.x) + 0.5, f32(o.y), f32(o.z) + 0.5);
     var opened = select(0.0, 1.0, rcSkyRay(p, vec3(0.0, 1.0, 0.0)) == 2);
@@ -536,6 +553,45 @@ fn rcTopLight(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, pc: vec3<f32>, canopy
     let pt = vec3(pc.x, f32(c.y + 1), pc.z) - vec3<f32>(n) * (0.5 / f32(S));
     let up = vec3(0, 1, 0);
     return rcLit(base, c, up, rcFrame(c, up, pt), canopy);
+}
+
+// WATER-RQ: a face's own light (`rcLit` of `ownBase` under `ownCanopy`, `wantOwn`) and its
+// top's (`rcTopLight` of `topBase` under `topCanopy`, `wantTop`), the top's first where
+// `topFirst`, from one call of `rcLit`: a module copies a call's whole light (its sun, a ray
+// query on the hardware, sky fan and creases) into every place it is called from, and the
+// RTX 3070's compiler pays for each copy. Unwanted lights are left 0 (`!LIT`: as those two).
+struct RcLights {
+    own: vec3<f32>,
+    top: vec3<f32>,
+}
+fn rcLights(ownBase: vec3<f32>, topBase: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, ownCanopy: f32,
+            topCanopy: f32, wantOwn: bool, wantTop: bool, topFirst: bool) -> RcLights {
+    var out: RcLights;
+    out.own = vec3(0.0);
+    out.top = vec3(0.0);
+    if (!LIT) {
+        if (wantOwn) { out.own = ownBase; }
+        if (wantTop) { out.top = blockLit(topBase, roofShade(roofGap(c.x, c.y, c.z))); }
+    } else {
+        let lights = select(0, 1, wantOwn) + select(0, 1, wantTop);
+        for (var i = 0; i < lights; i++) {
+            let isTop = wantTop && select(i == 1 || !wantOwn, i == 0, topFirst);
+            var b = ownBase;
+            var ln = n;
+            var lf = f;
+            var canopy = ownCanopy;
+            if (isTop) {
+                let pt = vec3(f.pc.x, f32(c.y + 1), f.pc.z) - vec3<f32>(n) * (0.5 / f32(S));
+                b = topBase;
+                ln = vec3(0, 1, 0);
+                lf = rcFrame(c, ln, pt);
+                canopy = topCanopy;
+            }
+            let l = rcLit(b, c, ln, lf, canopy);
+            if (isTop) { out.top = l; } else { out.own = l; }
+        }
+    }
+    return out;
 }
 
 // --- the edge rules ------------------------------------------------------------------------
@@ -585,11 +641,20 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         body = body * (1.0 + faceGrain(xw, c.y, zw, f.du, f.dv + 100 * f.k) * (u.roofK.z / 0.04));
     }
     let o = c + n;
+    // A side's edge rows that lean toward the top's light: the riser, the rim.
+    let edged = side && !(EDGE_MODE == 0u || n.y < 0);
+    let riser = edged && openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
+    let rimRow = edged && !riser && f.dv == 0 && openUp;
     var own: vec3<f32>;
+    var lit = vec3(0.0);
     if (LIT) {
-        own = rcLit(body, c, n, f, canopyAt(o.x, o.z, c.y));
+        // WATER-RQ: the face's light and the top's from one call (`rcLights`).
+        let ls = rcLights(body, body, c, n, f, canopyAt(o.x, o.z, c.y), canopyAt(c.x, c.z, c.y), true, riser || rimRow, false);
+        own = ls.own;
+        lit = ls.top;
     } else {
         own = select(body, blockLit(body, roofShade(roofGap(c.x, c.y, c.z))), n.y > 0);
+        if (riser || rimRow) { lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y)); }
     }
     let zq = rcHazeZ(f, n);
     // One `return` (CORE-3070: see rcProbeFrom).
@@ -600,15 +665,12 @@ fn rcSolidFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, d: vec3<f32>
         if (f.du == 0 && !rcSolid(c - f.U)) { wSide = max(wSide, rcEdgeW(-f.U, d)); }
         if (f.du == S - 1 && !rcSolid(c + f.U)) { wSide = max(wSide, rcEdgeW(f.U, d)); }
         if (wSide > 0.0) { s.bands |= 2u; }
-        let riser = openUp && rcInZ(o.z) && !rcSolid(o) && rcSolid(o - up);
         if (riser) {
-            let lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y));
             let t = select(0.0, f32(f.dv) / f32(S - 1), S > 1);
             let slope = mix(lit, own, u.shadeB.z * t);
             s.bands |= 4u;
             s.rgb = hazed(mix(slope, slope * u.shadeB.x, wSide), rcHaze(zq + f32(n.z) * t));
-        } else if (f.dv == 0 && openUp) {
-            let lit = rcTopLight(body, c, n, f.pc, canopyAt(c.x, c.z, c.y));
+        } else if (rimRow) {
             let rim = mix(own, lit, u.shadeA.w);
             s.bands |= 1u;
             s.rgb = hazed(mix(rim, lit, wSide), rcHaze(zq));   // the rim, then the chamfer
@@ -733,36 +795,41 @@ fn rcGlyphFace(c: vec3<i32>, n: vec3<i32>, v: vec4<u32>, f: RcFace, rgb: ptr<fun
         cf = canopyAt(o.x, o.z, c.y);
         ct = canopyAt(c.x, c.z, c.y);
     }
-    var col: vec3<f32>;
-    if (top || n.y < 0) {
-        let own = rcLit(base, c, n, f, ct);
-        col = own;
+    // WATER-RQ: the face's own light and a side's top light (taken first, of the base before
+    // the tone's changes) from one call (`rcLights`).
+    let side = !(top || n.y < 0);
+    var rim = false;
+    var canopy = ct;
+    let topBase = base;
+    if (side) {
+        let above = rcCell(c + vec3(0, 1, 0));
+        let coveredUp = rcSolid(c + vec3(0, 1, 0)) || (isBlockPart(partOf(above)) && !softMark(above));
+        rim = tone == 2 && !coveredUp;
+        if (tone == 1) {
+            base *= u.shadeB.x;
+        } else if (tone == 4 || tone == 5) {
+            base = mix(base, stylePigment(0, v).rgb, u.plantB.x);
+            if (tone == 5) { base *= mix(1.0, u.plantA.w, rcCrownEdge(c, f)); }
+        } else if (tone >= 16 && tone <= 31) {
+            base *= 0.5 + f32(tone & 15) / 16.0;
+        }
+        canopy = cf;
+    }
+    let ls = rcLights(base, topBase, c, n, f, canopy, ct, !side || tone != 3, side && (rim || tone == 3), true);
+    let own = ls.own;
+    let tl = ls.top;
+    var col = own;
+    if (!side) {
         if (tone == 1) {
             col *= mix(1.0, u.plantA.w, rcCrownEdge(c, f));
         } else if (tone >= 32 && tone <= 47) {
             let gain = 0.5 + f32(tone & 15) / 16.0;
             col = mix(col, own / u.plantA.x * gain, u.shadeB.y);
         }
+    } else if (tone == 3) {
+        col = tl;
     } else {
-        let above = rcCell(c + vec3(0, 1, 0));
-        let coveredUp = rcSolid(c + vec3(0, 1, 0)) || (isBlockPart(partOf(above)) && !softMark(above));
-        let rim = tone == 2 && !coveredUp;
-        var tl = vec3(0.0);
-        if (rim || tone == 3) { tl = rcTopLight(base, c, n, f.pc, ct); }
-        if (tone == 3) {
-            col = tl;
-        } else {
-            if (tone == 1) {
-                base *= u.shadeB.x;
-            } else if (tone == 4 || tone == 5) {
-                base = mix(base, stylePigment(0, v).rgb, u.plantB.x);
-                if (tone == 5) { base *= mix(1.0, u.plantA.w, rcCrownEdge(c, f)); }
-            } else if (tone >= 16 && tone <= 31) {
-                base *= 0.5 + f32(tone & 15) / 16.0;
-            }
-            let fc = rcLit(base, c, n, f, cf);
-            col = select(fc, mix(fc, tl, u.plantA.z), rim);
-        }
+        col = select(own, mix(own, tl, u.plantA.z), rim);
     }
     *rgb = hazed(col * keep + eAdd, hz);
     return true;
