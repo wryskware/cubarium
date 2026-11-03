@@ -344,6 +344,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 
 - **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
   "turn on the gpu water by default now and if something goes wrong we can adjust then".
+- **GPU water's 64-bit maths by hand on 32-bit halves** (2026-11-03, after two driver u64 miscompiles in two days,
+  the 5090's min/div and the 3070's floored subtraction, the latter flooding wardian): "yeah do 1" — no native u64
+  in the water's kernels, so no card or driver's emulation can be trusted wrong.
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
