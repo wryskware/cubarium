@@ -496,8 +496,79 @@ pub fn count(count: Count) -> u64 {
     COUNTS[count.index()].load(Ordering::Relaxed)
 }
 
+/// **Named spots** (PLANT-SPREAD E): ad hoc timed blocks named by a string, for finding a
+/// phase's parts without a [`Phase`] each ([`crate::voxel_spot!`]). Measurement only.
+pub mod spot {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    static SPOTS: Mutex<Vec<(&'static str, u64, u64)>> = Mutex::new(Vec::new());
+
+    /// One spot's timing, booked on drop.
+    pub struct SpotTimer {
+        name: &'static str,
+        at: Instant,
+    }
+
+    pub fn start(name: &'static str) -> SpotTimer {
+        SpotTimer { name, at: Instant::now() }
+    }
+
+    impl Drop for SpotTimer {
+        fn drop(&mut self) {
+            book(self.name, self.at.elapsed().as_nanos() as u64);
+        }
+    }
+
+    fn book(name: &'static str, ns: u64) {
+        let mut spots = SPOTS.lock().unwrap_or_else(|e| e.into_inner());
+        match spots.iter_mut().find(|s| s.0 == name) {
+            Some(s) => {
+                s.1 += ns;
+                s.2 += 1;
+            }
+            None => spots.push((name, ns, 1)),
+        }
+    }
+
+    /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]).
+    pub struct Seq {
+        name: &'static str,
+        at: Instant,
+    }
+
+    pub fn seq(name: &'static str) -> Seq {
+        Seq { name, at: Instant::now() }
+    }
+
+    impl Seq {
+        pub fn next(&mut self, name: &'static str) {
+            let now = Instant::now();
+            book(self.name, now.duration_since(self.at).as_nanos() as u64);
+            self.name = name;
+            self.at = now;
+        }
+    }
+
+    impl Drop for Seq {
+        fn drop(&mut self) {
+            book(self.name, self.at.elapsed().as_nanos() as u64);
+        }
+    }
+
+    /// Every spot timed since the last [`reset`]: name, nanoseconds, calls.
+    pub fn read() -> Vec<(&'static str, u64, u64)> {
+        SPOTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn reset() {
+        SPOTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// Forget everything: what a warm-up is separated from the measured window with.
 pub fn reset() {
+    spot::reset();
     for p in Phase::ALL {
         NANOS[p.index()].store(0, Ordering::Relaxed);
         CALLS[p.index()].store(0, Ordering::Relaxed);

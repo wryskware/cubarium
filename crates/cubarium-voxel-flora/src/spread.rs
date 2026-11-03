@@ -384,6 +384,13 @@ pub(crate) fn slices_of(config: &FloraConfig) -> u32 {
     config.plant_slices.clamp(1, config.step_every.max(1))
 }
 
+impl FloraConfig {
+    /// The slices the plant step spreads over (PLANT-SPREAD): 1 for the whole step.
+    pub fn spread_slices(&self) -> u32 {
+        slices_of(self)
+    }
+}
+
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with
 /// `tick mod step_every = ⌊k · step_every / slices⌋`, so with one slice the whole step
 /// keeps today's tick (a multiple of `step_every`).

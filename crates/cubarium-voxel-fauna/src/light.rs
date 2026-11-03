@@ -371,6 +371,11 @@ pub struct Beacons {
     /// off. 0 for a glowcap; 1 for a hand-placed (test) beacon.
     scent: Vec<f64>,
     index: Option<BeaconNode>,
+    /// PLANT-SPREAD E: on a spread plant step, the fixed-shape index instead
+    /// ([`crate::beacon_grid`]), patched with the slice's splices; the world's
+    /// `(width, depth, voxel_m)` it is laid on, `None` on a whole plant step.
+    grid: Option<crate::beacon_grid::BeaconGrid>,
+    grid_dims: Option<(u32, u32, f64)>,
     /// FAUNA-MAPS M2 (PLANT-CLOCK): where the plant layer's change list stood at the last read.
     /// While the build's key holds and the list reaches back to
     /// it, a new tick re-reads only the built entries whose stand or vine faces it names: every
@@ -701,6 +706,13 @@ impl Beacons {
             return;
         }
         self.stamp = Some(stamp);
+        // PLANT-SPREAD E: a spread plant step's beacons are indexed by cells; a change of mode
+        // builds afresh.
+        let dims = (fv.config.spread_slices() > 1).then_some((view.config.width, view.config.depth, view.config.voxel_m));
+        if dims != self.grid_dims {
+            self.grid_dims = dims;
+            self.key = None;
+        }
         let key = BuildKey::of(view, fv, nectar_full);
         // The cover read last, too: a view built by hand over another is read whole.
         let cover_at = fv.cover as *const cubarium_voxel_flora::Cover as usize;
@@ -724,7 +736,12 @@ impl Beacons {
                 if ok && crate::maps::clock_oracle_on() {
                     let (list, scent, _, _) = Beacons::build_sourced(view, fv, nectar_full);
                     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-                    let same = list == self.list && bits(&scent) == bits(&self.scent);
+                    let grid_same = match (&self.grid, self.grid_dims) {
+                        (Some(g), Some((w, d, v))) => g.same_as(&self.built, &self.built_scent, w, d, v),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    let same = list == self.list && bits(&scent) == bits(&self.scent) && grid_same;
                     crate::maps::clock_book(crate::maps::ClockOracle::BeaconsSplice, same);
                 }
                 if ok {
@@ -763,6 +780,10 @@ impl Beacons {
         } else if self.key == Some(key) && self.live_update(fv, nectar_full) {
             self.whole += 1;
             self.touch = touch;
+            if self.grid.is_some() {
+                // The shares read whole: the cells read whole too.
+                self.reindex();
+            }
             return;
         }
         self.touch = touch;
@@ -843,6 +864,10 @@ impl Beacons {
                 }
             }
         }
+        if let Some(g) = self.grid.as_mut() {
+            let rescored: Vec<u32> = changed.iter().map(|&i| i as u32).collect();
+            g.patch(&self.built, &self.built_scent, None, &[], &rescored);
+        }
         if moved {
             self.relist();
         } else {
@@ -868,6 +893,11 @@ impl Beacons {
         }
         let n = self.built.len();
         let old_stand = self.stand_sources;
+        // PLANT-SPREAD E: each old entry's new place (`u32::MAX` dropped) and the new entries,
+        // for the cells' patch.
+        let grid = self.grid.is_some();
+        let mut remap: Vec<u32> = if grid { vec![u32::MAX; n] } else { Vec::new() };
+        let mut added: Vec<u32> = Vec::new();
         let mut built = Vec::with_capacity(n + 16);
         let mut scent = Vec::with_capacity(n + 16);
         let mut sources = Vec::with_capacity(n + 16);
@@ -877,7 +907,10 @@ impl Beacons {
             Source::Stand { at, .. } => at,
             _ => unreachable!("stand sources lead"),
         };
-        let keep = |k: usize, shift: i64, built: &mut Vec<Beacon>, scent: &mut Vec<f64>, sources: &mut Vec<Source>, live: &mut Vec<u32>| {
+        let keep = |k: usize, shift: i64, built: &mut Vec<Beacon>, scent: &mut Vec<f64>, sources: &mut Vec<Source>, live: &mut Vec<u32>, remap: &mut Vec<u32>| {
+            if grid {
+                remap[k] = built.len() as u32;
+            }
             let mut src = self.sources[k];
             if let Source::Stand { at, .. } = &mut src {
                 *at = (i64::from(*at) + shift) as u32;
@@ -890,7 +923,7 @@ impl Beacons {
         let mut shift = 0i64;
         for sp in splices.list() {
             while k < old_stand && at(&self.sources[k]) < sp.old {
-                keep(k, shift, &mut built, &mut scent, &mut sources, &mut live);
+                keep(k, shift, &mut built, &mut scent, &mut sources, &mut live, &mut remap);
                 k += 1;
             }
             while k < old_stand && (at(&self.sources[k]) as usize) < sp.old_range().end {
@@ -898,6 +931,9 @@ impl Beacons {
             }
             for i in sp.new_range() {
                 if let Some((b, q, src)) = Beacons::stand_beacon(view, fv, nectar_full, i) {
+                    if grid {
+                        added.push(built.len() as u32);
+                    }
                     built.push(b);
                     scent.push(q);
                     sources.push(src);
@@ -907,12 +943,12 @@ impl Beacons {
             shift = i64::from(sp.new) + i64::from(sp.new_len) - i64::from(sp.old) - i64::from(sp.old_len);
         }
         while k < old_stand {
-            keep(k, shift, &mut built, &mut scent, &mut sources, &mut live);
+            keep(k, shift, &mut built, &mut scent, &mut sources, &mut live, &mut remap);
             k += 1;
         }
         let new_stand = built.len();
         for k in old_stand..n {
-            keep(k, 0, &mut built, &mut scent, &mut sources, &mut live);
+            keep(k, 0, &mut built, &mut scent, &mut sources, &mut live, &mut remap);
         }
         // The vine blooms' entries moved by the change in stand entries.
         let moved = new_stand as i64 - old_stand as i64;
@@ -925,7 +961,10 @@ impl Beacons {
         self.live = live;
         self.stand_sources = new_stand;
         self.relist();
-        self.reindex();
+        match self.grid.as_mut() {
+            Some(g) => g.patch(&self.built, &self.built_scent, Some(&remap), &added, &[]),
+            None => self.reindex(),
+        }
         true
     }
 
@@ -1032,7 +1071,16 @@ impl Beacons {
     }
 
     fn reindex(&mut self) {
-        self.index = BeaconNode::build_parallel(&self.built, &self.built_scent, (0..self.built.len()).collect(), crate::par::pool_threads());
+        match self.grid_dims {
+            Some((w, d, v)) => {
+                self.index = None;
+                self.grid = Some(crate::beacon_grid::BeaconGrid::build(&self.built, &self.built_scent, w, d, v));
+            }
+            None => {
+                self.grid = None;
+                self.index = BeaconNode::build_parallel(&self.built, &self.built_scent, (0..self.built.len()).collect(), crate::par::pool_threads());
+            }
+        }
     }
 
     /// Local candidates for a finite light radius, in the beacon order (indices into `list`).
@@ -1041,6 +1089,8 @@ impl Beacons {
         let mut out = Vec::new();
         if let Some(index) = &self.index {
             index.within(p, ring, radius, &mut out);
+        } else if let Some(g) = &self.grid {
+            g.within(p, ring, radius, &mut out);
         }
         out.sort_unstable();
         out.into_iter().filter_map(|i| self.live_at(i)).collect()
@@ -1076,20 +1126,17 @@ impl Beacons {
         let level = |share: f64, r: f64| {
             rate * share * amp * crate::scent::bessel_k0(r.max(voxel_m) / spread)
         };
+        let score = |i: usize| {
+            let Some(share) = self.live_flower_share(i) else { return 0.0 };
+            let b = &self.built[i];
+            let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
+            let dy = b.y_m - p.1;
+            level(share, (dx * dx + dy * dy + dz * dz).sqrt())
+        };
         if let Some(index) = &self.index {
-            index.strongest(
-                &|node| level(node.max_share, node.distance(p, ring)),
-                &|i| {
-                    let Some(share) = self.live_flower_share(i) else { return 0.0 };
-                    let b = &self.built[i];
-                    let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
-                    let dy = b.y_m - p.1;
-                    level(share, (dx * dx + dy * dy + dz * dz).sqrt())
-                },
-                threshold,
-                limit,
-                &mut out,
-            );
+            index.strongest(&|node| level(node.max_share, node.distance(p, ring)), &score, threshold, limit, &mut out);
+        } else if let Some(g) = &self.grid {
+            g.strongest(&|a| level(a.max_share, a.distance(p, ring)), &score, threshold, limit, &mut out);
         }
         // Built order and `list` order agree, so ranking ties break as a fresh build's.
         let mut indices: Vec<_> = out.into_iter().filter_map(|(_, i)| self.live_at(i)).collect();
@@ -1101,19 +1148,26 @@ impl Beacons {
         voxel_m: f64, amp: f64, spread: f64, rate: f64, threshold: f64, floor: f64) -> bool {
             let ring = ring.into();
         if floor <= 0.0 { return true; }
-        let Some(index) = &self.index else { return false; };
         let level = |share: f64, r: f64| rate * share * amp * crate::scent::bessel_k0(r.max(voxel_m) / spread);
-        index.reaches(&|node| {
-            let distance = node.distance(p, ring);
-            if level(node.max_share, distance) <= threshold { 0.0 }
-            else { level(node.sum_share, distance) }
-        }, &|i| {
+        let score = |i: usize| {
             let Some(share) = self.live_flower_share(i) else { return 0.0 };
             let b = &self.built[i];
             let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
             let dy = b.y_m - p.1;
             level(share, (dx * dx + dy * dy + dz * dz).sqrt())
-        }, threshold, floor)
+        };
+        if let Some(g) = &self.grid {
+            return g.reaches(&|a| {
+                let distance = a.distance(p, ring);
+                if level(a.max_share, distance) <= threshold { 0.0 } else { level(a.sum_share, distance) }
+            }, &score, threshold, floor);
+        }
+        let Some(index) = &self.index else { return false; };
+        index.reaches(&|node| {
+            let distance = node.distance(p, ring);
+            if level(node.max_share, distance) <= threshold { 0.0 }
+            else { level(node.sum_share, distance) }
+        }, &score, threshold, floor)
     }
 
     pub(crate) fn flower_source(&self, i: usize, rate: f64) -> ((f64, f64, f64), f64) {

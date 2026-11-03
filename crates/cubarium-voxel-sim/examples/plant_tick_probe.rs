@@ -107,6 +107,11 @@ fn main() {
             .filter(|&&p| !all || profile::nanos(p) > 100_000)
             .map(|&p| format!("\"{p:?}\":{:.3}", profile::nanos(p) as f64 / 1e6))
             .collect();
+        // PLANT-SPREAD E: the named spots timed this tick (`voxel_spot!`), as "@name".
+        let parts: Vec<String> = parts
+            .into_iter()
+            .chain(profile::spot::read().into_iter().map(|(name, ns, _)| format!("\"@{name}\":{:.3}", ns as f64 / 1e6)))
+            .collect();
         let flora = profile::nanos(Phase::FloraStep) as f64 / 1e6;
         flora_sum += flora;
         flora_max = flora_max.max(flora);

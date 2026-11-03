@@ -48,6 +48,8 @@ pub mod act_profile;
 pub mod perception;
 pub mod scent;
 pub mod light;
+/// PLANT-SPREAD E: the beacons' fixed-shape index on a spread plant step.
+pub(crate) mod beacon_grid;
 pub use light::{Beacon, BeaconKind};
 pub mod vigil;
 pub use perception::{Percept, Track};
