@@ -31,9 +31,6 @@ pub struct GpuLeg {
     rooms: Vec<u32>,
     /// Options for a new state (sized from the world when `None`).
     opts: Option<Options>,
-    /// What the uploads' snaps rounded away so far, units (`water::gpu::snap`): the world's
-    /// water stays within half a unit of what the CPU wrote, however many cells go up.
-    snap_carry: f64,
     /// The open budget's rain a sky cell, the fraction of a unit `rain_open_units` floored away,
     /// carried from tick to tick (so the rain over a run is the CPU's to a unit a column).
     rain_carry: f64,
@@ -70,7 +67,6 @@ impl GpuLeg {
             key: None,
             rooms: Vec::new(),
             opts: None,
-            snap_carry: 0.0,
             rain_carry: 0.5,
             ticks: 0,
             uploads: 0,
@@ -129,7 +125,7 @@ impl GpuLeg {
             let terrain = Terrain::from_masks(geo.grid, geo.void, geo.soil, geo.sky);
             self.terrain = geo.version;
             self.infil = bridge::infiltration(w);
-            let fills = bridge::fills(w, &mut self.snap_carry);
+            let fills = bridge::fills(w);
             let (q, speed) = bridge::pipe_state(w);
             let c = w.config();
             let opts = self.opts.unwrap_or_else(|| {
@@ -166,12 +162,12 @@ impl GpuLeg {
             };
             self.water.as_mut().expect("a state").set_infiltration(infil)?;
         }
-        match bridge::writes(w, self.key, &mut self.snap_carry) {
+        match bridge::writes(w, self.key) {
             bridge::Writes::Cells { groups, pairs } if 3 * groups.len() + 2 * pairs.len() <= self.water.as_ref().expect("a state").options().wcap as usize => {
                 Ok((groups, pairs))
             }
             _ => {
-                let fills = bridge::fills(w, &mut self.snap_carry);
+                let fills = bridge::fills(w);
                 let (q, speed) = bridge::pipe_state(w);
                 self.water.as_mut().expect("a state").upload_all(&fills, &q, speed)?;
                 self.uploads += 1;

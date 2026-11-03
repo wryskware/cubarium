@@ -7,8 +7,8 @@
 //!
 //! The claim is the closed budget's law, not a run's output: under a closed budget water only
 //! moves between the world's stores, so every tick the world's whole water is what it began
-//! with, and the ledger's residual stays at rounding (both to 1e-9 of the world's water: the
-//! snaps carry their rounding, so the GPU's fixed point adds at most half a unit in all). Then,
+//! with, and the ledger's residual stays at rounding (both to 1e-9 of the world's water: under
+//! the closed budget the uploads' snaps to whole units are booked through the sky). Then,
 //! loosely, the GPU's standing water is the CPU's (the lateral exchange runs in a different
 //! order, so a fraction of a cell, never the world's water again).
 //!
