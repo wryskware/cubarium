@@ -89,13 +89,13 @@ fn rain_plan() {
     let taken = load_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI);
     store_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI, 0lu);
     var left = load_u64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI);
-    left = left - min(taken, left);
+    left = left - min64(taken, left);
     store_u64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI, left);
     add_u64(G_RAIN_GOT_LO, G_RAIN_GOT_HI, taken);
     let n = u64(atomicLoad(&glob[G_RAIN_N]));
     var share = 0lu;
     if n > 0lu && (round == 0u || (taken > 0lu && atomicLoad(&glob[G_RAIN_SHARE]) > 0u)) {
-        share = min(left / n, u64(ONE));
+        share = min64(div64(left, n), u64(ONE));
     }
     atomicStore(&glob[G_RAIN_SHARE], u32(share));
 }
@@ -234,7 +234,7 @@ fn emerge(c: u32, row: u32, want: u64) -> u64 {
             break;
         }
         let f = free[y * P.plane + c];
-        let t = u32(min(left, u64(ONE - min(f, ONE))));
+        let t = u32(min64(left, u64(ONE - min(f, ONE))));
         if t > 0u {
             put(c, y, f, f + t);
             left = left - u64(t);
@@ -308,7 +308,7 @@ fn spring() {
                     }
                     j = j + 1u;
                 }
-                let share = want / u64(n);
+                let share = div64(want, u64(n));
                 for (var m = 0u; m < n; m = m + 1u) {
                     got = got + emerge(pool[m], min(top[m], P.height - 1u), share);
                 }

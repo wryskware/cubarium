@@ -393,16 +393,16 @@ fn limit(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tot = ve + vn + vw + vs;
         if tot > avail_u {
             var excess = tot - avail_u;
-            var t = min(ve, excess);
+            var t = min64(ve, excess);
             ve = ve - t;
             excess = excess - t;
-            t = min(vn, excess);
+            t = min64(vn, excess);
             vn = vn - t;
             excess = excess - t;
-            t = min(vw, excess);
+            t = min64(vw, excess);
             vw = vw - t;
             excess = excess - t;
-            t = min(vs, excess);
+            t = min64(vs, excess);
             vs = vs - t;
         }
     }

@@ -212,7 +212,8 @@ impl GpuLeg {
                     evap_units: tick.evap_units,
                     placed,
                     got: std::mem::take(&mut tick.got),
-                    unplaced: std::mem::take(&mut tick.unplaced),
+                    // Kept on the tick too (small): the audit books the pipes against them.
+                    unplaced: tick.unplaced.clone(),
                     unplaced_rest: tick.unplaced_rest,
                     q: std::mem::take(&mut tick.q),
                     speed: tick.speed,
@@ -253,11 +254,12 @@ impl GpuLeg {
             groups,
             pairs,
         };
-        let mut tick = {
+        let tick = {
             let mut mirror = bridge::mirror(w);
             water.tick(&self.gpu, &input, |i, u| mirror.put(i, u))?
         };
-        let got = std::mem::take(&mut tick.placed);
+        // Kept on the tick too (small): the audit books the spring against it.
+        let got = tick.placed.clone();
         let mut placed = vec![0u64; plan.sources.len()];
         for s in 0..substeps {
             for k in 0..kept as usize {

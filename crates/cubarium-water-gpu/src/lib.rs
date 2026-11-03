@@ -290,9 +290,16 @@ impl Gpu {
     }
 }
 
+/// The u64 helpers every kernel's u64 min, max and division go through (GPU-WATER-RAIN), on
+/// their own: `tests/gpu_int64.rs` holds them against the CPU on the device.
+pub fn int64_source() -> &'static str {
+    include_str!("shaders/int64.wgsl")
+}
+
 /// The WGSL, as one module.
 pub fn shader_source() -> String {
     [
+        include_str!("shaders/int64.wgsl"),
         include_str!("shaders/common.wgsl"),
         include_str!("shaders/surface.wgsl"),
         include_str!("shaders/fall.wgsl"),

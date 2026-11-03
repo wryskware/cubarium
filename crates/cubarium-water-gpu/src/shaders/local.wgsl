@@ -264,7 +264,7 @@ fn drive_pass(c: u32, src: u32) {
                 if n == NONE || !has_wet(n, y) {
                     continue;
                 }
-                h = max(h, drive_in(n, y, src));
+                h = max64(h, drive_in(n, y, src));
             }
             drive_put(1u - src, s, h);
             s = s + 1u;
@@ -349,7 +349,7 @@ fn walk_total(n: u32, y: u32, q: u64) -> u64 {
         }
         let room = ONE - min(free[at * P.plane + n], ONE);
         if room > 0u {
-            let t = min(left, u64(room));
+            let t = min64(left, u64(room));
             placed = placed + t;
             left = left - t;
         }
@@ -397,7 +397,7 @@ fn row_offers(c: u32, y: u32) -> Offers {
             there = head(c, y - 1u);
         }
         if here > there && room > 0u {
-            let qd = min(units_of(cap_flux(FLOW * drop_cells(here, there))), u64(room));
+            let qd = min64(units_of(cap_flux(FLOW * drop_cells(here, there))), u64(room));
             o.down = u32(qd);
         }
     }
@@ -504,14 +504,14 @@ fn emit(c: u32, y: u32, n: u32, r: u32, e: u32, mode: u32) {
         let p = u64(atomicLoad(&acc[slot_at(st) + 2u]));
         if p > room {
             let at = u64(atomicAdd(&acc[slot_at(st) + 3u], e));
-            m = u32((at + u64(e)) * room / p - at * room / p);
+            m = u32(div64((at + u64(e)) * room, p) - div64(at * room, p));
         }
     } else {
         // Over 2^32 units proposed into one cell (never seen): shared by granules, each move
         // still at most its own proposal, the sum at most the room.
         let at = u64(atomicAdd(&acc[slot_at(st) + 3u], v));
-        let share = (at + u64(v)) * room / u64(g) - at * room / u64(g);
-        m = u32(min(share, u64(e)));
+        let share = div64((at + u64(v)) * room, u64(g)) - div64(at * room, u64(g));
+        m = u32(min64(share, u64(e)));
     }
     if m == 0u {
         return;
@@ -535,7 +535,7 @@ fn walk_emit(c: u32, y: u32, n: u32, q: u64, k: f32, budget: ptr<function, u32>,
         }
         let room = ONE - min(free[at * P.plane + n], ONE);
         if room > 0u {
-            let t = min(left, u64(room));
+            let t = min64(left, u64(room));
             left = left - t;
             let e = min(min(u32(ceil(f32(t) * k)), u32(t)), *budget);
             *budget = *budget - e;
