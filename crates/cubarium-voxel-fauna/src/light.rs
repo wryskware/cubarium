@@ -385,6 +385,9 @@ pub struct Beacons {
     stand_sources: usize,
     /// Every vine bloom member's `(slot, entry)`, by slot.
     by_slot: Vec<(u32, u32)>,
+    /// PLANT-SPREAD F: the cover's [`cubarium_voxel_flora::Cover::reshapes`] at the last build
+    /// or listed read.
+    reshapes: Option<u64>,
     /// Statistics: ticks read from the change list, and ticks read whole.
     pub(crate) listed: u64,
     pub(crate) whole: u64,
@@ -806,6 +809,7 @@ impl Beacons {
 
     /// Take a full build: every entry live, `list` the build itself.
     fn set_built(&mut self, list: Vec<Beacon>, scent: Vec<f64>, sources: Vec<Source>) {
+        self.reshapes = None;
         self.live = (0..list.len() as u32).collect();
         self.list = list.clone();
         self.scent = scent.clone();
@@ -871,11 +875,26 @@ impl Beacons {
             _ => u32::MAX,
         };
         // PLANT-SPREAD F: on a spread step the vines step too: the blooms are read afresh
-        // whenever a face moved, and only the stands are read entry by entry.
-        let blooms_afresh = self.grid.is_some() && !listed.faces.is_empty();
+        // when a face was covered or cleared (slots and blooms may have moved), a listed face
+        // came into flower outside the built blooms, or a built bloom did more than give up
+        // nectar (a face left flower, it filled); then only the stands are read entry by
+        // entry. A withdrawal is read entry by entry as before, and a listed face out of
+        // flower moved nothing a beacon reads.
+        let blooms_afresh = self.grid.is_some()
+            && !listed.faces.is_empty()
+            && (self.reshapes != Some(fv.cover.reshapes())
+                || listed.faces.iter().any(|&s| {
+                    let from = self.by_slot.partition_point(|&(t, _)| t < s);
+                    let mut built = self.by_slot[from..].iter().take_while(|&&(t, _)| t == s).peekable();
+                    match built.peek() {
+                        None => fv.cover.in_slot(s as usize).is_none_or(|f| f.spur == cubarium_voxel_flora::SpurPhase::Flower),
+                        Some(_) => built.any(|&(_, i)| !self.bloom_gave_only(fv, nectar_full, i as usize)),
+                    }
+                }));
         if blooms_afresh {
             self.rebuild_blooms(view, fv, nectar_full);
         }
+        self.reshapes = Some(fv.cover.reshapes());
         let stands = &self.sources[..self.stand_sources];
         let mut entries: Vec<u32> = Vec::new();
         for &si in listed.stands.iter() {
@@ -1008,6 +1027,28 @@ impl Beacons {
             None => self.reindex(),
         }
         true
+    }
+
+    /// Whether bloom entry `i`'s faces did no more than give up nectar since it was built or
+    /// last read ([`Beacons::reread`] would not fall back).
+    fn bloom_gave_only(&self, fv: &FloraView<'_>, nectar_full: f64, i: usize) -> bool {
+        let Source::Bloom { first, len } = self.sources[i] else { return true };
+        let full = nectar_full;
+        let mut held = 0.0;
+        for &(slot, face) in &self.members[first as usize..(first + len) as usize] {
+            let Some(cf) = fv.cover.in_slot(slot as usize) else { return false };
+            if cf.face != face || cf.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                return false;
+            }
+            if cf.in_flower() {
+                held += cf.nectar;
+            }
+        }
+        if !(held > 0.0) {
+            return true;
+        }
+        let q = if full > 0.0 { (held / full).max(0.0) } else { 1.0 };
+        self.live[i] != u32::MAX && q <= self.built_scent[i]
     }
 
     /// Built entry `i` read again at its source, as [`Beacons::live_update`] reads it: `None`

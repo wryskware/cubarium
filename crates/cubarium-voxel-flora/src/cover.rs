@@ -535,9 +535,11 @@ struct VineAux {
 #[derive(Clone, Debug, Default)]
 struct Runtime {
     built: bool,
-    /// Wall-face slots in `Cover::faces` by x column, shared by immutable queries.
-    /// Invalidated whenever a face is added or removed (the only moves of a slot);
-    /// ownership and stocks change neither geometry nor slots.
+    /// Wall-face slots in `Cover::faces` by x column, shared by immutable queries. Stepping
+    /// whole, invalidated whenever a face is added or removed (the only moves of a slot); on
+    /// a spread step (PLANT-SPREAD F: faces move every tick) patched on insertion and slot
+    /// swaps instead, its lists then in no fixed order. Ownership and stocks change neither
+    /// geometry nor slots.
     wall_columns: std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>,
     /// FAUNA-GROW: the same wall-face slots by cell of [`WALL_CELL`] × [`WALL_CELL`] columns
     /// (`(x / WALL_CELL, z / WALL_CELL)`), patched on face insertion and slot swaps so
@@ -576,6 +578,8 @@ struct Runtime {
     /// The slots whose record a spread step moved (a stock a reader reads, or the face held
     /// there), for the change list ([`Cover::take_listed`]). Only on a spread step.
     listed: Vec<u32>,
+    /// Faces covered and cleared since the layer was built ([`Cover::reshapes`]).
+    reshapes: u64,
 }
 
 /// The vines and their covered faces: dense records with an FxHash index keyed by face,
@@ -702,6 +706,14 @@ impl Cover {
     /// the end. A slot names a face only until a face is added or removed.
     pub fn in_slot(&self, slot: usize) -> Option<&CoveredFace> {
         self.faces.get(slot)
+    }
+
+    /// **How many times a face was covered or cleared** since this layer was built or loaded
+    /// (PLANT-SPREAD F): unchanged, the slots hold the same faces and the blooms are cut as
+    /// before, so a reader of the listed slots ([`crate::Touched`]) knows only their stocks
+    /// moved. Never saved.
+    pub fn reshapes(&self) -> u64 {
+        self.rt.reshapes
     }
 
     /// How many faces are covered.
@@ -880,11 +892,18 @@ impl Cover {
     }
 
     fn add_face(&mut self, cf: CoveredFace, dist: u32, parent: Option<Face>) {
-        self.rt.wall_columns.take();
+        self.rt.reshapes += 1;
+        if self.rt.slicing.is_none() {
+            self.rt.wall_columns.take();
+        }
         let slot = self.faces.len() as u32;
         if !cf.face.dir.is_underside() {
             if let Some(cells) = self.rt.wall_cells.get_mut() {
                 cells.entry((cf.face.x / WALL_CELL, cf.face.z / WALL_CELL)).or_default().push(slot);
+            }
+            // PLANT-SPREAD F: patched like the cells (faces are covered on every spread step).
+            if let Some(columns) = self.rt.wall_columns.get_mut() {
+                columns.entry(cf.face.x).or_default().push(slot);
             }
         }
         if let Some(flowers) = self.rt.flower_slots.get_mut() {
@@ -909,7 +928,10 @@ impl Cover {
 
     /// Remove the record in `slot`, swapping the last one in; returns it.
     fn remove_slot(&mut self, slot: usize) -> CoveredFace {
-        self.rt.wall_columns.take();
+        self.rt.reshapes += 1;
+        if self.rt.slicing.is_none() {
+            self.rt.wall_columns.take();
+        }
         let faces = &self.faces;
         self.rt.blooms.swap_remove(slot as u32, faces[slot].face, |s| faces[s as usize].face);
         let last = self.faces.len() - 1;
@@ -923,6 +945,20 @@ impl Cover {
             }
             if slot != last && !moved.dir.is_underside() {
                 if let Some(bucket) = cells.get_mut(&(moved.x / WALL_CELL, moved.z / WALL_CELL)) {
+                    for s in bucket { if *s == last as u32 { *s = slot as u32; } }
+                }
+            }
+        }
+        if let Some(columns) = self.rt.wall_columns.get_mut() {
+            let removed = self.faces[slot].face;
+            let moved = self.faces[last].face;
+            if !removed.dir.is_underside() {
+                if let Some(bucket) = columns.get_mut(&removed.x) {
+                    bucket.retain(|&s| s != slot as u32);
+                }
+            }
+            if slot != last && !moved.dir.is_underside() {
+                if let Some(bucket) = columns.get_mut(&moved.x) {
                     for s in bucket { if *s == last as u32 { *s = slot as u32; } }
                 }
             }
