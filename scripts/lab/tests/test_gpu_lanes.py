@@ -162,6 +162,37 @@ class NamedLaneTests(guard.GuardCase):
             self.assertEqual(task.gpu, gpu)
             self.assertEqual(bool(launch["gpu_watch_unit"]), gpu == "5080")
 
+    def launch_env(self, name, **spec):
+        spec = dict(kind="command", argv=["true"], **spec)
+        apply_spec(spec, self.d.ctx)
+        self.job(name, **spec)
+        job = self.d.job(name)
+        self.d.add_tasks(job, self.d.kinds["command"].plan(job, self.d.ctx))
+        job = self.d.job(name)
+        view = next(iter(job.tasks.values()))
+        launch, _, _ = self.d.prepare(job, view, view.task, self.d.host("desktop"), -1, Recorder())
+        return launch["env"]
+
+    def test_gpu_water_opens_only_on_a_gpu_lane_and_names_the_lane_card(self):
+        # GPU-WATER-DEFAULT: off a lane the kill switch is forced, even over the spec's own "on".
+        for index, env in enumerate(({}, {"CUBARIUM_WATER_GPU": "on"})):
+            got = self.launch_env(f"cpu{index}", env=env)
+            self.assertEqual(got["CUBARIUM_WATER_GPU"], "off")
+            self.assertNotIn("CUBARIUM_GPU", got)
+        # Compute lanes always name their own card for the water's agent guard: a spec's name never wins.
+        for index, gpu in enumerate((True, "5090")):
+            got = self.launch_env(f"lane{index}", gpu=gpu, vram_gb=2)
+            self.assertEqual(got["CUBARIUM_GPU"], "5090")
+            self.assertNotEqual(got.get("CUBARIUM_WATER_GPU"), "off")
+        got = self.launch_env("named", gpu="5090", vram_gb=2, env={"CUBARIUM_GPU": "RTX 5090"})
+        self.assertEqual(got["CUBARIUM_GPU"], "5090")
+        # The display card's lane keeps the water on the CPU unless the spec asks for it.
+        got = self.launch_env("display", gpu="5080", vram_gb=2, env={"CUBARIUM_GPU": "5080"})
+        self.assertEqual(got["CUBARIUM_WATER_GPU"], "off")
+        got = self.launch_env("display-on", gpu="5080", vram_gb=2, env={"CUBARIUM_WATER_GPU": "on"})
+        self.assertEqual(got["CUBARIUM_WATER_GPU"], "on")
+        self.assertEqual(got["CUBARIUM_GPU"], "5080")
+
     def test_task_local_watcher_kills_its_own_unit_and_daemon_recovers_cause(self):
         self.running("display", "t", 1, gpu="5080", vram_gb=2)
         self.running("compute", "t", 1, gpu=True)

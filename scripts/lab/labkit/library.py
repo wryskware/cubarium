@@ -305,8 +305,9 @@ def world_check(fresh, library_fresh):
     Returns {arm: load arguments}; raises LibraryError for a world they cannot match."""
     names = list(fresh)
     world = {n: {k: v for k, v in values.items() if k.startswith("world.")} for n, values in fresh.items()}
-    # CPU is deliberately omitted from Rust's serialized world config. An absent backend
-    # must still override a GPU save when another arm or the library names the backend.
+    # Binaries before GPU-WATER-DEFAULT omit a CPU backend from the world config; since then
+    # every dump names it. An absent backend (an older binary's CPU) must still override a GPU
+    # save when another arm or the library names the backend.
     if any("world.water_backend" in v for v in [*world.values(), library_fresh]):
         for values in world.values():
             values.setdefault("world.water_backend", "cpu")

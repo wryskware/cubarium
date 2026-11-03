@@ -227,7 +227,8 @@ def resolved_values(data, arm):
                     container[key] = named(container[key], aliases)
         arm["registry_aliases"] = dict(founders=lineages, foods=foods)
     values = flatten(data)
-    # Rust omits the CPU enum variant when serializing world configs.
+    # Binaries before GPU-WATER-DEFAULT omit the CPU backend from world configs (since then
+    # every dump names it).
     if "world" in data:
         values.setdefault("world.water_backend", "cpu")
     return values

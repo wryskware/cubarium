@@ -8,7 +8,7 @@ change yet.
 **Where it stands.** The GPU water opens **its own** headless Vulkan device today
 (`cubarium_water_gpu::Gpu::open`, `crates/cubarium-water-gpu/src/lib.rs`), on the high-performance
 adapter or the one `CUBARIUM_GPU` names, from the sim's water leg, only when
-`world.water_backend = "gpu"` (default `cpu`). The renderer still reads the CPU mirror (the world's
+`world.water_backend = "gpu"` (the default since GPU-WATER-DEFAULT, below). The renderer still reads the CPU mirror (the world's
 own `free`), so nothing is shared between the two devices. This note lists what a move onto the
 shared device would take, if one is wanted (zero-copy water for the water shade is the only reason
 found so far).
@@ -16,6 +16,21 @@ found so far).
 Not yet measured: the first GPU run is labd job `1102-081419-gpu-water-d-evidence-17e3`. Its
 `vram_bytes` (the agreement bench's summary, `runs/gpu-water-d-2026-11-02/evidence/job/run/report.txt`)
 replaces the World 5 estimate in (c).
+
+**GPU-WATER-DEFAULT (2026-11-02, Wrysk: "turn on the gpu water by default now and if something
+goes wrong we can adjust then").** `gpu` is the default, and every config and save now writes
+`water_backend` (cpu or gpu), so a document without the key is from before the flip and loads as
+the GPU. Three runs open no device and step the water on the CPU, said once
+(`crates/cubarium-water-gpu/src/guard.rs`, checked by `Gpu::open` before any wgpu instance
+exists): `CUBARIUM_WATER_GPU=off`; an agent's run (`CLAUDECODE=1`, which labd sets on every task, or
+any `CODEX_*`) that does not name a card with `CUBARIUM_GPU`; and a test binary (`target/*/deps/`,
+or `NEXTEST`) without `CUBARIUM_WATER_GPU_TESTS=1`. labd (`scripts/lab/labkit/daemon.py`, `prepare`)
+sets the kill switch on every task off a GPU lane and on the 5080 lane unless the spec asks for
+`CUBARIUM_WATER_GPU=on`, and names the lane's card in `CUBARIUM_GPU` on the 5090 and 3070 lanes. An
+A/B whose arms all resolve to GPU water and none takes the 5090 lane runs both on the CPU; one
+that would run the backends differently still needs every GPU arm on the lane
+(`scripts/lab/labkit/kinds/ab.py`). Wrysk's own launches (no agent variables) open the
+high-performance adapter, as before.
 
 ## (a) Features
 

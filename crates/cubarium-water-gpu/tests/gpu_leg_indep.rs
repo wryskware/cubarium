@@ -570,7 +570,7 @@ fn a_gpu_run_saves_as_plain_cpu_state() {
     assert_eq!(back.config().water_backend, WaterBackend::Gpu);
     w.set_water_backend(WaterBackend::Cpu);
     let plain = w.save();
-    assert!(!contains(&plain, b"water_backend"), "a cpu world's save writes no backend key");
+    assert!(contains(&plain, b"water_backend") && contains(&plain, b"cpu"), "a cpu world's save names its backend");
     let mut back = World::load(&plain).expect("loads");
     assert_eq!(back.config().water_backend, WaterBackend::Cpu);
     // The same water, bit for bit, and the same books.
