@@ -191,7 +191,8 @@ impl Driver {
         self.pack_posted();
     }
 
-    fn pack_posted(&self) {
+    /// Return the existing CPU-pack counter's delta from the worker that did the pack.
+    fn pack_posted(&self) -> u64 {
         let mut snap = self
             .host
             .shared
@@ -203,6 +204,7 @@ impl Driver {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
+                    let before = crate::sink::gpu::voxel::CPU_PACKS.with(|c| c.get());
                     let mut packed = self.host.shared.pack_snapshot(&mut snap, &mut None);
                     if matches!(packed, Packed::AwaitingLight) {
                         // The CPU fallback bakes its sky off-thread. Cross that bake's
@@ -216,10 +218,11 @@ impl Driver {
                     }
                     assert!(matches!(packed, Packed::Done));
                     self.host.shared.lane.done(snap);
+                    crate::sink::gpu::voxel::CPU_PACKS.with(|c| c.get() - before)
                 })
                 .join()
-                .unwrap();
-        });
+                .unwrap()
+        })
     }
 
     fn frame(&self) -> Option<HostedFrame> {

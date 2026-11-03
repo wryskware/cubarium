@@ -76,32 +76,45 @@ fn period(d: &mut Driver, live: &Live, now: f64) {
         true,
         Driver::clock(live),
     );
-    d.pack_posted();
+    let packs = d.pack_posted();
+    if d.hook.fed {
+        assert_eq!(packs, 0, "fed period packs nothing on the pack worker");
+    }
 }
 
-// Fixed submissions, with a GPU readback barrier after each one, including fallback.
+// Fixed presentation attempts, with a readback barrier once a frame has been submitted.
 // No elapsed-time deadline, readiness loop, sleep or wall-clock-derived fixture state.
 fn draw(d: &Driver, live: &Live) -> HostedFrame {
     let mut last = None;
     for _ in 0..6 {
-        if let Some(frame) = d.frame() {
+        let presented = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.frame()));
+        assert!(presented.is_ok(), "a period must present without panicking");
+        if let Some(frame) = presented.unwrap() {
             last = Some(frame);
         }
         let g = d.host.shared.sink.lock().unwrap();
         let sink = &g.as_ref().unwrap().sink;
-        if let Some(core) = &sink.core {
+        if sink.frames > 0
+            && let Some(core) = &sink.core
+        {
             core.0.read_surface(&sink.gpu).unwrap();
         }
     }
     let frame = last.expect("six submitted frames must produce a picture");
-    assert_eq!(frame.tick, live.world.tick(), "picture adopted this period");
+    // Frame time is the presentation clock; snapshot adoption is checked separately.
+    let frame_tick = (d.now * f64::from(cubarium_voxel::TICK_HZ)).floor() as u64;
+    assert_eq!(frame.tick, frame_tick, "picture uses the explicit frame clock");
     let g = d.host.shared.sink.lock().unwrap();
     let state = g.as_ref().unwrap();
     assert_eq!(
         frame.generation, state.generation,
         "picture belongs to this install"
     );
-    assert_eq!(state.sink.staged_tick, Some(live.world.tick()));
+    assert_eq!(
+        state.sink.staged_tick,
+        Some(Driver::clock(live).tick),
+        "picture adopted the snapshot posted by this period"
+    );
     assert_eq!(frame.rgba.len(), (SIZE.0 * SIZE.1 * 4) as usize);
     frame
 }
@@ -310,10 +323,11 @@ fn fallback_period_coalescing_preserves_every_terrain_edit() {
     );
 }
 
-fn click(d: &Driver, live: &Live, pixel: usize) -> FreePick {
+fn click(d: &Driver, pixel: usize) -> FreePick {
     let at = (pixel as u32 % SIZE.0, pixel as u32 / SIZE.0);
     d.host.free_set_pointer(Some(at), 0.0);
-    draw(d, live);
+    // A pointer-only update can deliver a pick without redrawing the paused picture.
+    d.frames(3);
     let pick = d
         .host
         .free_pick()
@@ -351,7 +365,7 @@ fn fallback_period_picks_name_terrain_and_live_animals() {
         })
         .expect("visible soil away from the animal");
     let expected = hits[ground].as_ref().unwrap().cell;
-    let pick = click(&d, &live, ground);
+    let pick = click(&d, ground);
     assert_eq!(pick.hit.unwrap().cell, expected);
     assert_eq!(pick.animal, None, "terrain must not pick the nearby animal");
     assert_eq!(pick.stand, None);
@@ -374,7 +388,7 @@ fn fallback_period_picks_name_terrain_and_live_animals() {
         })
         .expect("visible animal silhouette");
     assert_eq!(
-        click(&d, &live, body).animal,
+        click(&d, body).animal,
         Some(id),
         "visible body names its live animal"
     );
@@ -431,6 +445,21 @@ fn fallback_period_fully_fed_install_and_periods_do_no_cpu_pack() {
         before,
         "fed install packs nothing"
     );
+    let scratch = d
+        .host
+        .shared
+        .pack_side
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .master()
+        .len();
+    let c = live.world.config();
+    assert!(
+        scratch < (c.width * c.height * c.depth) as usize,
+        "fed install keeps only a placeholder, not a CPU world volume"
+    );
     for (i, material) in [Material::Rock, Material::Soil].into_iter().enumerate() {
         block(&mut live, material);
         period(&mut d, &live, 10.0 + i as f64 * 10.0);
@@ -442,7 +471,7 @@ fn fallback_period_fully_fed_install_and_periods_do_no_cpu_pack() {
         );
         let g = d.host.shared.sink.lock().unwrap();
         assert!(g.as_ref().unwrap().sink.feed_world.is_some());
-        assert!(
+        assert_eq!(
             d.host
                 .shared
                 .pack_side
@@ -451,8 +480,9 @@ fn fallback_period_fully_fed_install_and_periods_do_no_cpu_pack() {
                 .as_ref()
                 .unwrap()
                 .master()
-                .is_empty(),
-            "fully fed periods must not manufacture a CPU volume"
+                .len(),
+            scratch,
+            "fully fed periods must not expand the CPU placeholder"
         );
     }
 }
