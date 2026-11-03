@@ -12,6 +12,17 @@
 // are what is left. `tests/gpu_int64.rs` holds these helpers and the builtins against the
 // CPU on the device and names any builtin that differs. Every u64 min, max and division in
 // the water's kernels goes through here.
+//
+// WARDIAN-FLOOD (2026-11-03): on the RTX 3070 (NVIDIA 615.78.08) a u64 subtraction floored at
+// zero comes out wrong in every form a compiler can read as one saturating subtraction:
+// `a - min64(a, b)`, `a - min64(b, a)`, `a - select(a, b, b < a)` and
+// `if b >= a { 0 } else { a - b }` (the high half garbage, or the low half copied into it, or
+// 0). The rain's `left - min64(taken, left)` kept the reservation's low half and gained a high
+// one (0x70874214_370cdc87 for 923,589,767 units), so its share was a whole cell and every sky
+// cell filled to its room (+52,000 cells a tick on wardian's World 2); the pipes' excess trim
+// broke the same way. A plain `a - b`, min64 alone and the same subtraction on u32 halves read
+// true there (`tests/gpu_int64.rs`). So every u64 subtraction floored at zero goes through
+// `sub_floor64`, which works on the halves.
 
 fn min64(a: u64, b: u64) -> u64 {
     if a < b {
@@ -25,6 +36,20 @@ fn max64(a: u64, b: u64) -> u64 {
         return a;
     }
     return b;
+}
+
+// `a - b` floored at 0 (`a - min(a, b)`), on u32 halves with the borrow written out.
+fn sub_floor64(a: u64, b: u64) -> u64 {
+    let al = u32(a & 0xfffffffflu);
+    let ah = u32(a >> 32u);
+    let bl = u32(b & 0xfffffffflu);
+    let bh = u32(b >> 32u);
+    if bh > ah || (bh == ah && bl >= al) {
+        return 0lu;
+    }
+    let lo = al - bl;
+    let hi = ah - bh - select(0u, 1u, bl > al);
+    return u64(lo) | (u64(hi) << 32u);
 }
 
 // `a / b`, floored (0 for `b == 0`). Both under 2^32: the u32 division; otherwise binary long

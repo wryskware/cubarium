@@ -493,6 +493,8 @@ pub struct Tick {
     pub kernels: Vec<f64>,
     /// The water audit ([`Options::audit`]).
     pub audit: Option<Audit>,
+    /// The device's `glob` words as read back (diagnostic: the tick's counters raw).
+    pub glob: Vec<u32>,
 }
 
 /// **Where the device's water went in one tick** ([`Options::audit`]): its total at the tick's
@@ -1364,6 +1366,7 @@ impl GpuWater {
             t.cmax = g(G_CMAX);
             t.tmax = g(G_TMAX);
             t.speed = f32::from_bits(g(G_SPEED));
+            t.glob = (0..GLOB_WORDS).map(g).collect();
             if self.opts.audit {
                 t.audit = Some(Audit {
                     start: g64(G_AUDIT_START),

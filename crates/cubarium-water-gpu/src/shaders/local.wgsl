@@ -351,7 +351,7 @@ fn walk_total(n: u32, y: u32, q: u64) -> u64 {
         if room > 0u {
             let t = min64(left, u64(room));
             placed = placed + t;
-            left = left - t;
+            left = sub_floor64(left, u64(room));
         }
         at = at + 1u;
     }
@@ -536,7 +536,7 @@ fn walk_emit(c: u32, y: u32, n: u32, q: u64, k: f32, budget: ptr<function, u32>,
         let room = ONE - min(free[at * P.plane + n], ONE);
         if room > 0u {
             let t = min64(left, u64(room));
-            left = left - t;
+            left = sub_floor64(left, u64(room));
             let e = min(min(u32(ceil(f32(t) * k)), u32(t)), *budget);
             *budget = *budget - e;
             emit(c, y, n, at, e, mode);

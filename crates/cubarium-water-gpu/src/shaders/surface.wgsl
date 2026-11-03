@@ -89,7 +89,7 @@ fn rain_plan() {
     let taken = load_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI);
     store_u64(G_RAIN_TAKEN_LO, G_RAIN_TAKEN_HI, 0lu);
     var left = load_u64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI);
-    left = left - min64(taken, left);
+    left = sub_floor64(left, taken);
     store_u64(G_RAIN_LEFT_LO, G_RAIN_LEFT_HI, left);
     add_u64(G_RAIN_GOT_LO, G_RAIN_GOT_HI, taken);
     let n = u64(atomicLoad(&glob[G_RAIN_N]));
@@ -234,10 +234,11 @@ fn emerge(c: u32, row: u32, want: u64) -> u64 {
             break;
         }
         let f = free[y * P.plane + c];
-        let t = u32(min64(left, u64(ONE - min(f, ONE))));
+        let room = u64(ONE - min(f, ONE));
+        let t = u32(min64(left, room));
         if t > 0u {
             put(c, y, f, f + t);
-            left = left - u64(t);
+            left = sub_floor64(left, room);
         }
         y = y + 1u;
     }
