@@ -191,7 +191,8 @@ impl Driver {
         self.pack_posted();
     }
 
-    fn pack_posted(&self) {
+    /// Return the existing CPU-pack counter's delta from the worker that did the pack.
+    fn pack_posted(&self) -> u64 {
         let mut snap = self
             .host
             .shared
@@ -203,15 +204,25 @@ impl Driver {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    assert!(matches!(
-                        self.host.shared.pack_snapshot(&mut snap, &mut None),
-                        Packed::Done
-                    ));
+                    let before = crate::sink::gpu::voxel::CPU_PACKS.with(|c| c.get());
+                    let mut packed = self.host.shared.pack_snapshot(&mut snap, &mut None);
+                    if matches!(packed, Packed::AwaitingLight) {
+                        // The CPU fallback bakes its sky off-thread. Cross that bake's
+                        // completion barrier, then retry the same snapshot as pack_main does.
+                        assert!(
+                            self.host.shared.pack_side.lock().unwrap().as_mut().unwrap()
+                                .wait_sky(Duration::from_secs(5)),
+                            "the fallback sky bake completed"
+                        );
+                        packed = self.host.shared.pack_snapshot(&mut snap, &mut None);
+                    }
+                    assert!(matches!(packed, Packed::Done));
                     self.host.shared.lane.done(snap);
+                    crate::sink::gpu::voxel::CPU_PACKS.with(|c| c.get() - before)
                 })
                 .join()
-                .unwrap();
-        });
+                .unwrap()
+        })
     }
 
     fn frame(&self) -> Option<HostedFrame> {
@@ -887,6 +898,53 @@ fn rf_switch_independent_disabled_feed_keeps_cpu_drawing() {
     assert!(visible > 0, "fallback delivered a headless picture");
 }
 
+/// The CPU fallback still has an encoder, but periods must carry CPU styles and texels.
+#[test]
+fn hosted_fallback_period_with_encoder_presents() {
+    let Some(mut d) = Driver::new("fallback-period") else {
+        panic!("fallback period test requires a GPU");
+    };
+    let mut live = Live::new(Topology::Ring);
+    NO_FEED.with(|c| c.set(true));
+    d.install(&live);
+    NO_FEED.with(|c| c.set(false));
+    assert!(!d.hook.fed, "fixture uses the CPU fallback");
+    assert!(d.host.shared.pack_side.lock().unwrap().as_ref().unwrap().encoder().is_some());
+    {
+        let guard = d.host.shared.sink.lock().unwrap();
+        let sink = &guard.as_ref().unwrap().sink;
+        assert!(sink.feed_world.is_none());
+        let info = sink.gpu.adapter.get_info();
+        eprintln!("FALLBACK-PERIOD GPU: {} ({:04x}:{:04x})", info.name, info.vendor, info.device);
+        assert!(!info.name.contains("5080"), "display GPU is forbidden");
+        if std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!") {
+            assert_eq!((info.vendor, info.device), (0x10de, 0x2b85));
+        }
+    }
+    d.frames(10);
+    let before = d.host.shared.sink.lock().unwrap().as_ref().unwrap().sink.packer.delta.master.clone();
+    live.edit(8, 8, Material::Rock);
+    d.hook.period(&live.world, &live.flora, &live.fauna, true, Driver::clock(&live));
+    d.pack_posted();
+    // Run the production presenter directly: before the fix this panics in adopt's
+    // style copy, rather than timing out waiting for a crashed presenter thread.
+    let mut visible = 0;
+    for _ in 0..10 {
+        if let Some(frame) = d.frame() {
+            assert!(frame.rgba.chunks_exact(4).map(|p| (p[0], p[1], p[2])).collect::<BTreeSet<_>>().len() > 1);
+            visible += 1;
+        }
+    }
+    assert!(visible > 0, "the first fallback period delivered a picture");
+    let expected = d.host.shared.pack_side.lock().unwrap().as_ref().unwrap().master().to_vec();
+    let guard = d.host.shared.sink.lock().unwrap();
+    let sink = &guard.as_ref().unwrap().sink;
+    assert_eq!(sink.staged_tick, Some(live.world.tick()));
+    assert!(sink.split().unwrap().lists_staged > 1, "the period was adopted");
+    assert_ne!(sink.packer.delta.master, before, "the terrain edit reached the presenter");
+    assert_eq!(sink.packer.delta.master, expected, "the presenter holds the CPU pack's texels");
+}
+
 #[test]
 fn rf_switch_independent_limit_refusal_keeps_cpu_drawing() {
     let scale = super::super::super::feed_world::FEED_MAX_S + 1;
@@ -1405,3 +1463,6 @@ fn rf_w5_plants_in_list_and_past_the_cap_by_view() {
 
 #[path = "animal_pick_independent.rs"]
 mod animal_pick_independent;
+
+#[path = "fallback_period_independent.rs"]
+mod fallback_period_independent;
