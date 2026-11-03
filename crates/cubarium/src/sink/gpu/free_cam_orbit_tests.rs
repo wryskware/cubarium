@@ -183,3 +183,6 @@ fn a_pick_names_the_pivot_only_for_its_own_pixel() {
     assert_eq!(p.pivot_for((PRESS.0, PRESS.1 + 40)), None);
     assert_eq!(pick(PRESS, None).pivot_for(PRESS), Some(None), "sky: no pivot, and that is an answer");
 }
+
+// Independent pass: expectations live separately from the implementation tests.
+include!("free_cam_pivot_independent_tests.rs");

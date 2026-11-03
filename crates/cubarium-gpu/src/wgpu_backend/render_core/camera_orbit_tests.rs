@@ -102,3 +102,6 @@ fn orbit_about_the_focus_is_a_plain_orbit() {
         }
     }
 }
+
+// Independent pass: expectations live separately from the implementation tests.
+include!("camera_pivot_independent_tests.rs");
