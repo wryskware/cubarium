@@ -22,7 +22,17 @@ opened the project.
 
 ```sh
 scripts/run-game.sh            # the session's GPU, and this host's run CPUs
+scripts/run-game.sh -- --screensaver                    # fullscreen, resumes what Continue would
+scripts/run-game.sh -- --screensaver "World 2"          # a slot under the saves root
+scripts/run-game.sh -- --screensaver ~/saves/my-world   # a save folder anywhere
 ```
+
+Screensaver mode skips the title menu and runs the world fullscreen, the cursor hidden while
+the mouse rests. Esc still opens the menu. Quitting saves the world into its autosave first,
+as it always does: the menu's Quit, closing the window, or SIGTERM / SIGINT (systemd's stop).
+Naming a manual snapshot resumes it, and its progress goes to that world's autosave, so the
+snapshot itself stays as it was. A save folder's parent becomes the saves root for that run.
+wardian's display mode (`config/wardian/cubarium.service`) runs this.
 
 The launcher keeps the app to the CPUs the host profile names (`RUN_CPUS` in
 `config/hosts/$(hostname).env`: the V-cache chiplet, 0-7,16-23, on the desktop), as

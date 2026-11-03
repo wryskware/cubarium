@@ -25,7 +25,15 @@ extends Node
 ## ring or disarms its brush before anything else here. Off, today's view is untouched.
 ##
 ## Command line (after `--`): `--saves DIR` (the slots' root, default `user://saves`),
-## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up).
+## `--no-autoload` (accepted for older launchers; startup always waits), `--new` (open the picker at start-up),
+## `--screensaver [SAVE]` (see below).
+##
+## **Screensaver mode** (`--screensaver`): fullscreen, and straight into a running world with no
+## title menu: the save Continue would open, or SAVE, a slot name under the saves root or a save
+## folder's path (its parent folder becomes the saves root for the run). The cursor hides while
+## the mouse rests. Everything else is the normal app: Esc opens the menu, and quitting (the
+## menu, closing the window, SIGTERM or SIGINT) saves the world into its autosave first. With
+## no save to resume, or one that fails to load, it stays on the title menu with a notice.
 
 const WindowFit := preload("res://ui/window_fit.gd")
 const WorldViews := preload("res://ui/world_views.gd")
@@ -61,11 +69,17 @@ const LOADING_DRAW_WAIT_S := 180.0
 ## UI-LOAD: past this wait for the first frame, the screen adds that the view is still being
 ## prepared, so a cold warm-up doesn't look stuck.
 const LOADING_NOTE_S := 20.0
+## SCREENSAVER: the cursor hides after the mouse has rested this long over the world.
+const CURSOR_REST_S := 3.0
 
 ## Set before the node enters the tree (tests, pictures), or from the command line.
 var saves_root := ""
 var autoload := true
 var start_new := false
+var screensaver := false
+## The screensaver's save: "" for the one Continue opens, a slot name, or a save folder's path.
+var screensaver_save := ""
+var _mouse_moved_ms := 0
 ## Where the shell keeps its own small settings (last slot, founding times, the Settings
 ## tab's choices).
 var settings_path := SETTINGS
@@ -142,6 +156,8 @@ var _hovered := -1
 
 func _ready() -> void:
 	_read_args()
+	if screensaver and DisplayServer.get_name() != "headless":
+		get_window().mode = Window.MODE_FULLSCREEN
 	WindowFit.fit_window(get_window())
 	_actions()
 	get_tree().auto_accept_quit = false
@@ -153,6 +169,8 @@ func _ready() -> void:
 	if table is Dictionary:
 		for a in table.get("animals", []):
 			species[a["name"]] = a["label"]
+	if screensaver:
+		_screensaver_root()
 	if saves_root == "":
 		saves_root = ProjectSettings.globalize_path("user://saves")
 	saves = Saves.new(saves_root)
@@ -189,6 +207,8 @@ func _ready() -> void:
 	open_menu()
 	if start_new:
 		open_picker()
+	elif screensaver:
+		_start_screensaver.call_deferred()
 
 
 func _read_args() -> void:
@@ -202,6 +222,35 @@ func _read_args() -> void:
 				autoload = false
 			"--new":
 				start_new = true
+			"--screensaver":
+				screensaver = true
+				if i + 1 < args.size() and not args[i + 1].begins_with("--"):
+					screensaver_save = args[i + 1]
+
+
+## A screensaver save given as a path (it holds a "/"): its parent folder becomes the saves
+## root and its own name the slot. A relative path is the launching shell's (Godot's
+## `--path` moves the working directory into game/, but leaves `PWD`).
+func _screensaver_root() -> void:
+	if "/" not in screensaver_save:
+		return
+	var path := screensaver_save.rstrip("/")
+	if not path.is_absolute_path():
+		var from := OS.get_environment("PWD")
+		path = (from if from != "" else ProjectSettings.globalize_path("res://")).path_join(path)
+	path = path.simplify_path()
+	saves_root = path.get_base_dir()
+	screensaver_save = path.get_file()
+
+
+## SCREENSAVER: open the screensaver's save the way Continue does (the loading screen, then
+## the world running with every screen closed); a failed load comes back to the title menu.
+func _start_screensaver() -> void:
+	var slot := screensaver_save if screensaver_save != "" else _last_slot()
+	if slot == "":
+		notices.add("Screensaver: there is no save to resume. Start a new world first.", true)
+		return
+	load_slot(slot)
 
 
 ## The shell's input actions, made here so the project file stays package A's.
@@ -421,6 +470,8 @@ func _remember_slot(name: String) -> void:
 # --- Input --------------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_mouse_moved_ms = Time.get_ticks_msec()
 	# UI-LOAD: the loading screen takes every input; nothing behind it hears a key, a button
 	# or the mouse.
 	if loading.visible:
@@ -670,6 +721,19 @@ func _process(delta: float) -> void:
 		colony_seen = has_world() and _has_colonists()
 		_sync_colony_mode()
 	colony.visible = colony.active and not overlay_open()
+	if screensaver:
+		_rest_cursor()
+
+
+## SCREENSAVER: hide the cursor while it rests over the world; any movement or a screen
+## shows it. A captured or confined mouse (a camera's) is left alone.
+func _rest_cursor() -> void:
+	if Input.mouse_mode not in [Input.MOUSE_MODE_VISIBLE, Input.MOUSE_MODE_HIDDEN]:
+		return
+	var resting := Time.get_ticks_msec() - _mouse_moved_ms >= int(CURSOR_REST_S * 1000.0)
+	var want := Input.MOUSE_MODE_HIDDEN if resting and not overlay_open() else Input.MOUSE_MODE_VISIBLE
+	if Input.mouse_mode != want:
+		Input.mouse_mode = want
 
 
 # --- Colony mode --------------------------------------------------------------------
