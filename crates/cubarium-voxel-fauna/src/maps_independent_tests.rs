@@ -271,6 +271,7 @@ fn maps_real_ticks_remain_exact_while_food_regrows_seeds_land_and_support_dies()
     });
     let victim = flora.view().stands[0].site;
     let generation = flora.view().crowns.generation();
+    let epoch = flora.view().crowns.spread_epoch();
     let mut ate = false;
     let mut regrew = false;
     for tick in 1..=40 {
@@ -292,7 +293,9 @@ fn maps_real_ticks_remain_exact_while_food_regrows_seeds_land_and_support_dies()
     }
     assert!(ate && regrew, "fixture must exercise eating and subsequent growth");
     assert!(flora.view().ledger.propagule_landed[Species::Lanternberry.index()] > 0.0, "fixture must actually propagate");
-    assert!(flora.view().crowns.generation() > generation);
+    // The layer moved under the readers: a whole step refreshes the crowns (a new generation),
+    // a spread one closes epochs (PLANT-SPREAD F: no slice refreshes them whole).
+    assert!(flora.view().crowns.generation() > generation || flora.view().crowns.spread_epoch() > epoch);
     assert!(flora.view().stand_at(victim).is_none(), "support edit must remove the plant");
 }
 

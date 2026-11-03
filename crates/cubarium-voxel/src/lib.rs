@@ -28,6 +28,36 @@ macro_rules! voxel_phase {
     }};
 }
 
+/// Time a block as the named spot `$name` ([`profile::spot`]), with the `profile` feature
+/// on; the body alone without it. Measurement only.
+#[macro_export]
+macro_rules! voxel_spot {
+    ($name:expr, $body:block) => {{
+        #[cfg(feature = "profile")]
+        let _spot = $crate::profile::spot::start($name);
+        $body
+    }};
+}
+
+/// Start a sequence of named spots `$v` at `$name` ([`profile::spot::Seq`]), with the
+/// `profile` feature on; nothing without it. Measurement only.
+#[macro_export]
+macro_rules! voxel_seq {
+    ($v:ident, $name:expr) => {
+        #[cfg(feature = "profile")]
+        let mut $v = $crate::profile::spot::seq($name);
+    };
+}
+
+/// Book sequence `$v`'s spot so far and time `$name` from here ([`voxel_seq!`]).
+#[macro_export]
+macro_rules! voxel_seq_next {
+    ($v:ident, $name:expr) => {
+        #[cfg(feature = "profile")]
+        $v.next($name);
+    };
+}
+
 /// Time the rest of the enclosing block as a terrain refresh of reader `$reader`
 /// (`profile::Reader`), with the `profile` feature; nothing without it. `voxel_reader!(R,
 /// whole)` books it as a global rebuild.

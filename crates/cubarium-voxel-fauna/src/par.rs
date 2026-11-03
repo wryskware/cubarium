@@ -40,3 +40,13 @@ pub(crate) fn ranges(n: usize, threads: usize, min: usize) -> Vec<std::ops::Rang
         .filter(|r| !r.is_empty() || n == 0)
         .collect()
 }
+
+/// The compute pool's workers when it is up (the host stepped with more than one thread), else
+/// one: for a caller handed no thread count ([`crate::light`]'s beacon tree, PLANT-SPREAD D).
+pub(crate) fn pool_threads() -> usize {
+    #[cfg(feature = "parallel")]
+    if let Some(pool) = bevy_tasks::ComputeTaskPool::try_get() {
+        return pool.thread_num().max(1);
+    }
+    1
+}

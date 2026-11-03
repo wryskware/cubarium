@@ -596,6 +596,9 @@ mod bellwing_lure_tests;
 #[path = "../grow2_index_tests.rs"]
 mod grow2_index_tests;
 #[cfg(test)]
+#[path = "../plant_spread_indep_tests.rs"]
+mod plant_spread_indep_tests;
+#[cfg(test)]
 #[path = "../lure_dusk_tests.rs"]
 mod lure_dusk_tests;
 

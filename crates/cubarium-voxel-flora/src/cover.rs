@@ -475,6 +475,10 @@ struct FaceExtra {
     front: u32,
     /// BFS visit stamp.
     seen: u32,
+    /// PLANT-SPREAD F: on a spread step, the slice the owner's root steps with and this
+    /// slot's place in that slice's list ([`Slicing`]); [`NO_SLICE`] when not filed.
+    slice: u16,
+    pos: u32,
 }
 
 impl FaceExtra {
@@ -488,8 +492,24 @@ impl FaceExtra {
             voxel: UNRESOLVED,
             front: UNRESOLVED,
             seen: 0,
+            slice: NO_SLICE,
+            pos: 0,
         }
     }
+}
+
+/// A slot filed in no slice's list.
+const NO_SLICE: u16 = u16::MAX;
+
+/// **The faces by the slice that steps them** (PLANT-SPREAD F, vines by root): a vine and
+/// every face it owns step with the slice its root's column falls in
+/// ([`crate::spread::SliceMap::slice_of`]). Per slice, the slots its vines own, in no fixed
+/// order; kept up to date as faces are covered, cleared and change owner, and laid afresh
+/// when the map changes. Never saved.
+#[derive(Clone, Debug)]
+struct Slicing {
+    map: crate::spread::SliceMap,
+    faces: Vec<Vec<u32>>,
 }
 
 /// Per-vine working state, aligned with `Cover::vines`.
@@ -515,9 +535,11 @@ struct VineAux {
 #[derive(Clone, Debug, Default)]
 struct Runtime {
     built: bool,
-    /// Wall-face slots in `Cover::faces` by x column, shared by immutable queries.
-    /// Invalidated whenever a face is added or removed (the only moves of a slot);
-    /// ownership and stocks change neither geometry nor slots.
+    /// Wall-face slots in `Cover::faces` by x column, shared by immutable queries. Stepping
+    /// whole, invalidated whenever a face is added or removed (the only moves of a slot); on
+    /// a spread step (PLANT-SPREAD F: faces move every tick) patched on insertion and slot
+    /// swaps instead, its lists then in no fixed order. Ownership and stocks change neither
+    /// geometry nor slots.
     wall_columns: std::sync::OnceLock<FxHashMap<u32, Vec<u32>>>,
     /// FAUNA-GROW: the same wall-face slots by cell of [`WALL_CELL`] × [`WALL_CELL`] columns
     /// (`(x / WALL_CELL, z / WALL_CELL)`), patched on face insertion and slot swaps so
@@ -548,6 +570,16 @@ struct Runtime {
     /// ([`VineConfig::seep_drinker`]). Diagnostics; the ledger's `transpired_m3` holds both.
     session_root_m3: f64,
     session_seep_m3: f64,
+    /// PLANT-SPREAD F: the faces by slice, on a spread step ([`Slicing`]); `None` stepping whole.
+    slicing: Option<Slicing>,
+    /// The slice stepping now and its vines (indices into `Cover::vines`, ascending), from
+    /// [`prep_slice`] to the end of [`grow`]; `None` when every vine steps.
+    stepping: Option<(u32, Vec<u32>)>,
+    /// The slots whose record a spread step moved (a stock a reader reads, or the face held
+    /// there), for the change list ([`Cover::take_listed`]). Only on a spread step.
+    listed: Vec<u32>,
+    /// Faces covered and cleared since the layer was built ([`Cover::reshapes`]).
+    reshapes: u64,
 }
 
 /// The vines and their covered faces: dense records with an FxHash index keyed by face,
@@ -674,6 +706,14 @@ impl Cover {
     /// the end. A slot names a face only until a face is added or removed.
     pub fn in_slot(&self, slot: usize) -> Option<&CoveredFace> {
         self.faces.get(slot)
+    }
+
+    /// **How many times a face was covered or cleared** since this layer was built or loaded
+    /// (PLANT-SPREAD F): unchanged, the slots hold the same faces and the blooms are cut as
+    /// before, so a reader of the listed slots ([`crate::Touched`]) knows only their stocks
+    /// moved. Never saved.
+    pub fn reshapes(&self) -> u64 {
+        self.rt.reshapes
     }
 
     /// How many faces are covered.
@@ -852,11 +892,18 @@ impl Cover {
     }
 
     fn add_face(&mut self, cf: CoveredFace, dist: u32, parent: Option<Face>) {
-        self.rt.wall_columns.take();
+        self.rt.reshapes += 1;
+        if self.rt.slicing.is_none() {
+            self.rt.wall_columns.take();
+        }
         let slot = self.faces.len() as u32;
         if !cf.face.dir.is_underside() {
             if let Some(cells) = self.rt.wall_cells.get_mut() {
                 cells.entry((cf.face.x / WALL_CELL, cf.face.z / WALL_CELL)).or_default().push(slot);
+            }
+            // PLANT-SPREAD F: patched like the cells (faces are covered on every spread step).
+            if let Some(columns) = self.rt.wall_columns.get_mut() {
+                columns.entry(cf.face.x).or_default().push(slot);
             }
         }
         if let Some(flowers) = self.rt.flower_slots.get_mut() {
@@ -873,11 +920,18 @@ impl Cover {
         if let Some(vi) = vine_at(&self.vines, cf.owner) {
             self.rt.aux[vi].faces += 1;
         }
+        if self.rt.slicing.is_some() {
+            self.file_slot(slot as usize);
+            self.rt.listed.push(slot);
+        }
     }
 
     /// Remove the record in `slot`, swapping the last one in; returns it.
     fn remove_slot(&mut self, slot: usize) -> CoveredFace {
-        self.rt.wall_columns.take();
+        self.rt.reshapes += 1;
+        if self.rt.slicing.is_none() {
+            self.rt.wall_columns.take();
+        }
         let faces = &self.faces;
         self.rt.blooms.swap_remove(slot as u32, faces[slot].face, |s| faces[s as usize].face);
         let last = self.faces.len() - 1;
@@ -895,6 +949,20 @@ impl Cover {
                 }
             }
         }
+        if let Some(columns) = self.rt.wall_columns.get_mut() {
+            let removed = self.faces[slot].face;
+            let moved = self.faces[last].face;
+            if !removed.dir.is_underside() {
+                if let Some(bucket) = columns.get_mut(&removed.x) {
+                    bucket.retain(|&s| s != slot as u32);
+                }
+            }
+            if slot != last && !moved.dir.is_underside() {
+                if let Some(bucket) = columns.get_mut(&moved.x) {
+                    for s in bucket { if *s == last as u32 { *s = slot as u32; } }
+                }
+            }
+        }
         if let Some(flowers) = self.rt.flower_slots.get_mut() {
             flowers.remove(&(slot as u32));
             if flowers.remove(&(last as u32)) && slot != last { flowers.insert(slot as u32); }
@@ -902,6 +970,17 @@ impl Cover {
         if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
             flowers.remove(&(slot as u32));
             if flowers.remove(&(last as u32)) && slot != last { flowers.insert(slot as u32); }
+        }
+        if self.rt.slicing.is_some() {
+            self.unfile_slot(slot);
+            if slot != last {
+                let (k, p) = (self.rt.extra[last].slice, self.rt.extra[last].pos);
+                if let Some(list) = self.rt.slicing.as_mut().and_then(|sl| sl.faces.get_mut(usize::from(k))) {
+                    list[p as usize] = slot as u32;
+                }
+            }
+            self.rt.listed.push(slot as u32);
+            self.rt.listed.push(last as u32);
         }
         let cf = self.faces.swap_remove(slot);
         self.rt.extra.swap_remove(slot);
@@ -934,6 +1013,132 @@ impl Cover {
 
     fn slot_of(&self, f: Face) -> Option<usize> {
         self.rt.index.get(&f).map(|&s| s as usize)
+    }
+
+    // ------------------------------------------------------------ PLANT-SPREAD F: slices
+
+    /// The slice that steps a face owned by `owner` (its root's column), or, for a face whose
+    /// owner is gone, the face's own column.
+    fn owner_slice(&self, map: &crate::spread::SliceMap, owner: VineId, face: Face) -> u16 {
+        let (x, z) = match vine_at(&self.vines, owner) {
+            Some(vi) => (self.vines[vi].root.x, self.vines[vi].root.z),
+            None => (face.x, face.z),
+        };
+        map.slice_of(x, z) as u16
+    }
+
+    /// File `slot` in its owner's slice's list (slicing on, the slot filed nowhere).
+    fn file_slot(&mut self, slot: usize) {
+        let Some(map) = self.rt.slicing.as_ref().map(|sl| sl.map.clone()) else { return };
+        let k = self.owner_slice(&map, self.faces[slot].owner, self.faces[slot].face);
+        let Some(sl) = self.rt.slicing.as_mut() else { return };
+        let list = &mut sl.faces[usize::from(k)];
+        self.rt.extra[slot].slice = k;
+        self.rt.extra[slot].pos = list.len() as u32;
+        list.push(slot as u32);
+    }
+
+    /// Take `slot` out of its slice's list.
+    fn unfile_slot(&mut self, slot: usize) {
+        let (k, p) = (self.rt.extra[slot].slice, self.rt.extra[slot].pos as usize);
+        let Some(list) = self.rt.slicing.as_mut().and_then(|sl| sl.faces.get_mut(usize::from(k))) else { return };
+        list.swap_remove(p);
+        if let Some(&moved) = list.get(p) {
+            self.rt.extra[moved as usize].pos = p as u32;
+        }
+        self.rt.extra[slot].slice = NO_SLICE;
+    }
+
+    /// `slot`'s face changes owner to `to`, and with it, maybe, its slice.
+    fn set_owner(&mut self, slot: usize, to: VineId) {
+        self.faces[slot].owner = to;
+        if let Some(map) = self.rt.slicing.as_ref().map(|sl| sl.map.clone()) {
+            if self.owner_slice(&map, to, self.faces[slot].face) != self.rt.extra[slot].slice {
+                self.unfile_slot(slot);
+                self.file_slot(slot);
+            }
+        }
+    }
+
+    /// Step by the slices of `map` from now: the faces filed by their owners' roots (laid
+    /// afresh when the map is another).
+    fn slice_by(&mut self, map: &crate::spread::SliceMap) {
+        if self.rt.slicing.as_ref().is_some_and(|sl| sl.map == *map) {
+            return;
+        }
+        self.rt.slicing = Some(Slicing { map: map.clone(), faces: vec![Vec::new(); map.count() as usize] });
+        for x in &mut self.rt.extra {
+            x.slice = NO_SLICE;
+        }
+        for s in 0..self.faces.len() {
+            self.file_slot(s);
+        }
+    }
+
+    #[cfg_attr(not(feature = "profile"), allow(dead_code))]
+    /// Whether the slices' lists are a fresh filing's (as sets) and every slot knows its place
+    /// (PLANT-SPREAD F, the oracle's `vine_slices` and tests).
+    pub(crate) fn slicing_matches(&self) -> bool {
+        let Some(sl) = &self.rt.slicing else { return true };
+        let mut fresh: Vec<Vec<u32>> = vec![Vec::new(); sl.faces.len()];
+        for (s, cf) in self.faces.iter().enumerate() {
+            fresh[usize::from(self.owner_slice(&sl.map, cf.owner, cf.face))].push(s as u32);
+        }
+        sl.faces.iter().zip(&fresh).all(|(kept, want)| {
+            let mut kept = kept.clone();
+            kept.sort_unstable();
+            kept == *want
+        }) && sl.faces.iter().enumerate().all(|(k, list)| {
+            list.iter().enumerate().all(|(p, &s)| {
+                let x = &self.rt.extra[s as usize];
+                usize::from(x.slice) == k && x.pos as usize == p
+            })
+        })
+    }
+
+    /// Step whole from now: no lists kept.
+    fn unslice(&mut self) {
+        self.rt.slicing = None;
+        self.rt.stepping = None;
+        self.rt.listed.clear();
+    }
+
+    /// The slots slice `k`'s vines own now, ascending.
+    fn slice_slots(&self, k: u32) -> Vec<u32> {
+        let mut out = self.rt.slicing.as_ref().and_then(|sl| sl.faces.get(k as usize)).cloned().unwrap_or_default();
+        out.sort_unstable();
+        out
+    }
+
+    /// The vines stepping now, ascending indices (every vine stepping whole).
+    fn stepping_vines(&self) -> Vec<usize> {
+        match &self.rt.stepping {
+            Some((_, vines)) => vines.iter().map(|&v| v as usize).collect(),
+            None => (0..self.vines.len()).collect(),
+        }
+    }
+
+    /// Every slot `id` owns, ascending: its slice's list on a spread step, else a scan.
+    fn slots_owned(&self, id: VineId) -> Vec<usize> {
+        match &self.rt.slicing {
+            Some(sl) => {
+                let Some(vi) = vine_at(&self.vines, id) else { return Vec::new() };
+                let r = self.vines[vi].root;
+                let k = sl.map.slice_of(r.x, r.z) as usize;
+                let mut out: Vec<usize> = sl.faces[k].iter().map(|&s| s as usize).filter(|&s| self.faces[s].owner == id).collect();
+                out.sort_unstable();
+                out
+            }
+            None => self.slots_of(id),
+        }
+    }
+
+    /// **The slots a spread step moved** since the last call (PLANT-SPREAD F), for the change
+    /// list: a face whose leaf, spur, nectar, beads or visits changed, and both slots of every
+    /// cover and clearing (the slot a face left or took, and the last slot swapped into it).
+    /// Possibly repeated; a slot at or past [`Cover::face_count`] names a record gone.
+    pub(crate) fn take_listed(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.rt.listed)
     }
 
     /// Breadth-first walk over the faces `owner` owns, from `start`, in visit order:
@@ -1407,6 +1612,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         ..
     } = flora;
     cover.ensure_built(config.vine_bloom_shape());
+    cover.unslice();
     if cover.faces.is_empty() && cover.vines.is_empty() {
         return;
     }
@@ -1546,6 +1752,167 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
     }
 }
 
+/// **[`prep`] for one slice of a spread step** (PLANT-SPREAD F, vines by root): the vines
+/// whose root's column steps with slice `k` of `map`, and their faces, wherever those lie.
+/// The same work in the same order as [`prep`], over them alone: a root support gone, faces
+/// no longer eligible, the lights still to read, and the leaf and light totals; then the
+/// fresh walks of those of them a contest, a dropped runner or a sister left to walk again.
+/// Every other vine is as its own slice's last step left it.
+pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::SliceMap, k: u32) {
+    let Flora {
+        config,
+        cover,
+        ledger,
+        sky,
+        ..
+    } = flora;
+    cover.ensure_built(config.vine_bloom_shape());
+    cover.slice_by(map);
+    cover.rt.stepping = Some((k, Vec::new()));
+    if cover.faces.is_empty() && cover.vines.is_empty() {
+        return;
+    }
+    let view = world.view();
+    let c = view.config;
+    let vc = &config.latticevine;
+    let e = vc.energy_density;
+    let mine_vine = |v: &Vine| map.slice_of(v.root.x, v.root.z) == k;
+
+    if cover.rt.light_version != Some(view.terrain_version) {
+        cubarium_voxel::voxel_reader!(VineLight, whole);
+        for x in &mut cover.rt.extra {
+            x.light = f64::NAN;
+            x.litter = None;
+        }
+        cover.rt.light_version = Some(view.terrain_version);
+    }
+
+    // A vine whose root support is gone (or built over) dies whole.
+    let mut vi = 0;
+    while vi < cover.vines.len() {
+        let v = cover.vines[vi];
+        if !mine_vine(&v)
+            || view.is_support(v.root.x as i64, v.root.y, v.root.z)
+                && !view.material_at(v.root.x as i64, v.root.y, v.root.z).is_built()
+        {
+            vi += 1;
+            continue;
+        }
+        for s in cover.slots_owned(v.id).into_iter().rev() {
+            let cf = cover.remove_slot(s);
+            book_removed(ledger, e, cf.organic(vc));
+            ledger.vine_faces_lost += 1;
+        }
+        book_removed(ledger, e, v.reserve);
+        ledger.removed_mineral_out += v.mineral;
+        cover.remove_vine(vi);
+        ledger.vine_deaths += 1;
+    }
+
+    // Faces that stopped being eligible go the same way (highest slot first, so no slot
+    // still to clear moves).
+    let mut gone: Vec<usize> = Vec::new();
+    for s in cover.slice_slots(k) {
+        let s = s as usize;
+        let f = cover.faces[s].face;
+        let x = &mut cover.rt.extra[s];
+        if x.voxel == UNRESOLVED {
+            x.voxel = if f.x < c.width && f.y < c.height && f.z < c.depth {
+                c.index(f.x as i64, f.y, f.z) as u32
+            } else {
+                UNRESOLVED - 1
+            };
+            x.front =
+                front_in(c, f).map_or(UNRESOLVED - 1, |(a, b, d)| c.index(a as i64, b, d) as u32);
+        }
+        let ok = x.voxel < UNRESOLVED - 1
+            && x.front < UNRESOLVED - 1
+            && view.material[x.voxel as usize].is_solid()
+            && !view.material[x.voxel as usize].is_built()
+            && view.material[x.front as usize] == Material::Air
+            && view.free[x.front as usize] < view.config.standing_support_fill;
+        if !ok {
+            gone.push(s);
+        }
+    }
+    for &s in gone.iter().rev() {
+        let cf = cover.remove_slot(s);
+        book_removed(ledger, e, cf.organic(vc));
+        ledger.vine_faces_lost += 1;
+    }
+    let mine = cover.slice_slots(k);
+    let stepping: Vec<u32> = (0..cover.vines.len() as u32).filter(|&vi| mine_vine(&cover.vines[vi as usize])).collect();
+
+    let need_light: Vec<u32> = mine.iter().copied().filter(|&s| cover.rt.extra[s as usize].light.is_nan()).collect();
+    if !need_light.is_empty() {
+        let key = |f: Face| {
+            front_in(c, f).and_then(|(x, y, z)| (y >= 1).then_some(Site { x, y: y - 1, z }))
+        };
+        let mut missing: Vec<Site> = need_light
+            .iter()
+            .filter_map(|&s| key(cover.faces[s as usize].face))
+            .filter(|k| sky.binary_search_by_key(k, |e| e.0).is_err())
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if !missing.is_empty() {
+            #[cfg(feature = "profile")]
+            cubarium_voxel::profile::add(
+                cubarium_voxel::profile::Count::SkyRays,
+                missing.len() as u64,
+            );
+            sky.extend(
+                missing
+                    .iter()
+                    .map(|&k| (k, view.sky_visibility(k.x as i64, k.y, k.z))),
+            );
+            sky.sort_by_key(|e| e.0);
+        }
+        for &s in &need_light {
+            let f = cover.faces[s as usize].face;
+            let sv = key(f).map_or(0.0, |k| step::sky_at(sky, &view, k));
+            cover.rt.extra[s as usize].light = face_light(vc, f.dir, sv);
+        }
+    }
+
+    // The walks this slice's vines are owed; every other vine keeps its own for its slice.
+    cover.rt.dirty.sort_unstable();
+    cover.rt.dirty.dedup();
+    let (walk_now, later): (Vec<VineId>, Vec<VineId>) = std::mem::take(&mut cover.rt.dirty)
+        .into_iter()
+        .filter(|&id| vine_at(&cover.vines, id).is_some())
+        .partition(|&id| vine_at(&cover.vines, id).is_some_and(|vi| mine_vine(&cover.vines[vi])));
+    cover.rt.dirty = later;
+    for &vi in &stepping {
+        let a = &mut cover.rt.aux[vi as usize];
+        a.leaf = 0.0;
+        a.light_leaf = 0.0;
+    }
+    let any_dirty = !walk_now.is_empty();
+    for &s in &mine {
+        let s = s as usize;
+        let cf = &cover.faces[s];
+        let x = &mut cover.rt.extra[s];
+        x.green0 = cf.leafiness > 0.0;
+        if any_dirty && walk_now.binary_search(&cf.owner).is_ok() {
+            x.dist = FAR;
+            x.parent = None;
+        }
+        if let Some(vi) = vine_at(&cover.vines, cf.owner) {
+            let a = &mut cover.rt.aux[vi];
+            a.leaf += cf.leafiness;
+            a.light_leaf += x.light * cf.leafiness;
+        }
+    }
+    let mut walk = Vec::new();
+    for id in walk_now {
+        if let Some(vi) = vine_at(&cover.vines, id) {
+            cover.walk_vine(c, vi, &mut walk);
+        }
+    }
+    cover.rt.stepping = Some((k, stepping));
+}
+
 /// The drink's read for the vines: each root box's mean available water and moisture
 /// ramp, the vine's demand, and that demand shared over the box's cells as
 /// `(voxel, vine index, want)` in vine order. With [`VineConfig::seep_drinker`] on, the
@@ -1569,7 +1936,8 @@ pub(crate) fn drink_wants(
     if vc.seep_drinker {
         return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt);
     }
-    for vi in 0..cover.vines.len() {
+    // PLANT-SPREAD F: on a spread step, the slice's vines ([`prep_slice`]).
+    for vi in cover.stepping_vines() {
         // A stand's root box and read. The vine has no aeration rule, so no cell counts
         // as saturated.
         let (water, band, _) = step::read_root_box(
@@ -1646,8 +2014,15 @@ fn seep_wants(
     // Every root box, read once and kept (concatenated) for its share below.
     let mut cells: Vec<usize> = Vec::new();
     let mut stock: Vec<f64> = Vec::new();
-    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(n);
-    for (vi, a) in acc.iter_mut().enumerate() {
+    let mut spans: Vec<(usize, usize)> = vec![(0, 0); n];
+    // PLANT-SPREAD F: on a spread step, the slice's vines and their faces ([`prep_slice`]).
+    let vines = cover.stepping_vines();
+    let slots: Vec<usize> = match &cover.rt.stepping {
+        Some((k, _)) => cover.slice_slots(*k).into_iter().map(|s| s as usize).collect(),
+        None => (0..cover.faces.len()).collect(),
+    };
+    for &vi in &vines {
+        let a = &mut acc[vi];
         let (water, band, _) = step::read_root_box(
             view,
             cover.vines[vi].root,
@@ -1662,12 +2037,13 @@ fn seep_wants(
         let at = cells.len();
         cells.extend_from_slice(box_);
         stock.extend_from_slice(drinkable);
-        spans.push((at, cells.len()));
+        spans[vi] = (at, cells.len());
     }
     // The faces: each one's wall read, demand and split.
     let mats = &view.config.materials;
     let mut face_wants: Vec<(u32, u32, f64)> = Vec::new();
-    for (s, cf) in cover.faces.iter().enumerate() {
+    for &s in &slots {
+        let cf = &cover.faces[s];
         let Some(vi) = vine_at(&cover.vines, cf.owner) else {
             continue;
         };
@@ -1697,7 +2073,8 @@ fn seep_wants(
             face_wants.push((i as u32, vi as u32, to_wall));
         }
     }
-    for (vi, a) in acc.iter().enumerate() {
+    for &vi in &vines {
+        let a = &acc[vi];
         let aux = &mut cover.rt.aux[vi];
         aux.mu = if aux.light_leaf > 0.0 {
             a.light_eff / aux.light_leaf
@@ -1754,6 +2131,13 @@ pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64, seep: bool)
 /// After the drink's split: the vines' `drank_m3`.
 pub(crate) fn drink_done(flora: &mut Flora) {
     let cover = &mut flora.cover;
+    if cover.rt.stepping.is_some() {
+        // PLANT-SPREAD F: the slice's vines only; every other one's is its own last step's.
+        for vi in cover.stepping_vines() {
+            cover.vines[vi].drank_m3 = cover.rt.aux[vi].drank;
+        }
+        return;
+    }
     for (v, a) in cover.vines.iter_mut().zip(&cover.rt.aux) {
         v.drank_m3 = a.drank;
     }
@@ -1761,7 +2145,12 @@ pub(crate) fn drink_done(flora: &mut Flora) {
 
 /// After the stands grow: dormancy, the economy, the per-face pass, contests, starvation,
 /// spread and sisters.
-pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, span: u64) {
+///
+/// PLANT-SPREAD F: on a spread step, the slice's vines ([`prep_slice`]) and their faces, and
+/// the contests over their faces; `bloom_tick` keys a bloom's start (the plant tick, or on a
+/// spread step the clock's own: the same for every slice of one clock, so a bloom whose
+/// faces belong to vines of several slices still starts on one clock).
+pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, span: u64, bloom_tick: u64) {
     let tick = flora.tick;
     let dt = climate.dt;
     let view = world.view();
@@ -1782,8 +2171,12 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let e = vc.energy_density;
     let thr = vc.contest_threshold;
 
+    let stepping = cover.stepping_vines();
+    let slice = cover.rt.stepping.as_ref().map(|(k, _)| *k);
+    let listing = cover.rt.slicing.is_some();
+
     // ---- 1. dormancy and the economy, per vine
-    for vi in 0..cover.vines.len() {
+    for &vi in &stepping {
         let a = cover.rt.aux[vi];
         let v = &mut cover.vines[vi];
         if v.water < vc.dry_water {
@@ -1880,6 +2273,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let fall = dt / vc.leaf_fall_s;
     let mut litter: Vec<(Site, f64)> = Vec::new();
     let world_seed = c.seed;
+    let slots: Vec<usize> = match slice {
+        Some(k) => cover.slice_slots(k).into_iter().map(|s| s as usize).collect(),
+        None => (0..cover.faces.len()).collect(),
+    };
     {
         let Cover {
             vines,
@@ -1888,7 +2285,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             rt,
             ..
         } = cover;
-        for s in 0..faces.len() {
+        for s in slots {
             let owner = faces[s].owner;
             let Some(vi) = vine_at(vines, owner) else {
                 continue;
@@ -1913,6 +2310,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             let f = &mut faces[s];
             let (face, root) = (f.face, v.root);
             let before = f.leafiness;
+            let was = (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits);
 
             if a.leaf_scale < 1.0 && f.leafiness > 0.0 {
                 let kept = f.leafiness * a.leaf_scale;
@@ -1961,7 +2359,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                         // (`kb ^ tick`), neighbouring blooms would meet the same keys a few
                         // ticks apart and start nearly together.
                         let (ka, kb, kc) = bloom.key();
-                        let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), tick);
+                        let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), bloom_tick);
                         if rng.unit() < start_p {
                             let per_face = v.reserve / f64::from(a.faces.max(1));
                             if per_face >= vc.spur_reserve_min {
@@ -2080,6 +2478,11 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
                     if f.spur == SpurPhase::Flower { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
                 }
             }
+            if listing
+                && (f.leafiness.to_bits() != before.to_bits() || (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits) != was)
+            {
+                rt.listed.push(s as u32);
+            }
 
             // A face that crossed below the threshold this tick, or a weak one whose slot on
             // the contest wheel is due.
@@ -2096,6 +2499,14 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
 
     // ---- 3. contests
     let mut queue = std::mem::take(&mut cover.contest_queue);
+    if let Some(k) = slice {
+        // PLANT-SPREAD F: the faces the slice's vines own; the rest wait for their own.
+        let (mine, later): (Vec<Face>, Vec<Face>) = queue.into_iter().filter(|&f| cover.slot_of(f).is_some()).partition(|&f| {
+            cover.slot_of(f).is_some_and(|s| u32::from(cover.rt.extra[s].slice) == k)
+        });
+        queue = mine;
+        cover.contest_queue = later;
+    }
     queue.sort_unstable();
     queue.dedup();
     for f in queue {
@@ -2103,12 +2514,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     }
 
     // ---- 4. starving vines lose their outermost runner
-    let starving: Vec<VineId> = cover
-        .vines
+    let starving: Vec<VineId> = stepping
         .iter()
-        .zip(&cover.rt.aux)
-        .filter(|(_, a)| a.starving)
-        .map(|(v, _)| v.id)
+        .filter(|&&vi| cover.rt.aux[vi].starving)
+        .map(|&vi| cover.vines[vi].id)
         .collect();
     for id in starving {
         drop_outermost(cover, c, &view, id, vc, &mut litter, ledger);
@@ -2117,9 +2526,9 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
 
     // ---- 5. spread and sisters, for the vines due on the spread wheel
     let spread_period = cubarium_voxel::ticks_at_least_one(vc.spread_check_s);
-    let due: Vec<VineId> = cover
-        .vines
+    let due: Vec<VineId> = stepping
         .iter()
+        .map(|&vi| &cover.vines[vi])
         .filter(|v| {
             !v.dormant && step::due_in_window(step::mix(v.id), tick, span, spread_period)
         })
@@ -2130,9 +2539,13 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     }
 
     // ---- 6. a vine with no faces left is dead: its reserve falls at its root
+    // (PLANT-SPREAD F: on a spread step, the slice's own; a vine of another slice a contest
+    // left bare dies on its slice's step.)
+    let stepping_ids: Option<Vec<VineId>> = slice.map(|_| stepping.iter().map(|&vi| cover.vines[vi].id).collect());
     let mut vi = 0;
     while vi < cover.vines.len() {
-        if cover.rt.aux[vi].faces > 0 {
+        let mine = stepping_ids.as_ref().is_none_or(|ids| ids.binary_search(&cover.vines[vi].id).is_ok());
+        if cover.rt.aux[vi].faces > 0 || !mine {
             vi += 1;
             continue;
         }
@@ -2144,6 +2557,14 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             ground[gi].mineral += v.mineral;
         }
         ledger.vine_deaths += 1;
+    }
+    // The slice's vine indices name nothing past its step.
+    if let Some(k) = slice {
+        cover.rt.stepping = Some((k, Vec::new()));
+        #[cfg(feature = "profile")]
+        if cubarium_voxel::profile::oracle::on() {
+            cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::VineSlices, cover.slicing_matches());
+        }
     }
 }
 
@@ -2204,7 +2625,7 @@ fn contest(cover: &mut Cover, c: &WorldConfig, f: Face, thr: f64, ledger: &mut F
         return;
     };
     let to = cover.vines[vi].id;
-    cover.faces[slot].owner = to;
+    cover.set_owner(slot, to);
     cover.rt.aux[owner_vi].faces -= 1;
     cover.rt.aux[vi].faces += 1;
     let x = &mut cover.rt.extra[slot];
@@ -2233,7 +2654,7 @@ fn drop_outermost(
     let Some(vi) = vine_at(&cover.vines, id) else {
         return;
     };
-    let slots = cover.slots_of(id);
+    let slots = cover.slots_owned(id);
     for &s in &slots {
         cover.rt.extra[s].dist = FAR;
         cover.rt.extra[s].parent = None;
@@ -2395,7 +2816,7 @@ fn root_sister(
     for (s, d, p) in walk {
         let s = s as usize;
         if d < cover.rt.extra[s].dist {
-            cover.faces[s].owner = id;
+            cover.set_owner(s, id);
             cover.rt.aux[vi].faces -= 1;
             cover.rt.aux[sister_vi].faces += 1;
             let x = &mut cover.rt.extra[s];
@@ -2429,8 +2850,6 @@ impl Flora {
     /// nothing is booked in; the lot's mineral goes to the site's pool (a vine holds
     /// none). `false` leaves the lot banked.
     pub(crate) fn germinate_vine_seed(&mut self, world: &World, site: Site) -> bool {
-        // Not a take: the change list begins afresh (FAUNA-MAPS M2).
-        self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
         let Ok(gi) = self.ground.binary_search_by_key(&site, |g| g.site) else {
@@ -2472,6 +2891,10 @@ impl Flora {
         let Some(first) = first else {
             return false;
         };
+        // Not a take: the change list begins afresh (FAUNA-MAPS M2). Only when a vine comes up
+        // (PLANT-SPREAD D): a spread step checks banked lots every tick, and a refused one
+        // moved nothing.
+        self.crowns.touched.restart();
         let leafiness = ((lot.organic - vc.runner_mass) / vc.leaf_mass).clamp(0.0, 1.0);
         let reserve = (lot.organic - vc.runner_mass - leafiness * vc.leaf_mass).max(0.0);
         let cover = &mut self.cover;

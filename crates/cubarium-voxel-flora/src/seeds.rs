@@ -33,6 +33,7 @@
 //! that passes the gates, with probability [`SpeciesConfig::clonal_share`]) or **one
 //! seed**, landed by the species' [`Dispersal`] mode ([`landing`]).
 
+use crate::spread::Active;
 use cubarium_voxel::{DT, VoxelView, World};
 use rustc_hash::FxHashSet;
 
@@ -339,26 +340,36 @@ pub(crate) fn schedule(flora: &mut Flora, site: Site) {
 /// A plant step of `span` ticks ([`FloraConfig::step_every`]) runs the checks of every
 /// tick inside it, each on its own tick, so every banked site is still checked once per
 /// period; the shower's end is read once per step.
+///
+/// A spread step (PLANT-SPREAD, [`crate::spread`]) checks only its slice's sites, each
+/// still on its own tick of the window; the shower's end is the one the clock noted
+/// ([`Flora::shower_end`]) when it falls inside this slice's window.
 pub(crate) fn seed_bank(
     flora: &mut Flora,
     world: &World,
     span: u64,
+    act: &Active,
     mut cols: Option<&mut crate::columns::StandColumns>,
 ) {
     let last = flora.tick;
-    let view = world.view();
-    let raining = view.is_raining();
-    let flush = flora.was_raining && !raining;
-    flora.was_raining = raining;
+    let flush = if act.is_all() {
+        let view = world.view();
+        let raining = view.is_raining();
+        let flush = flora.was_raining && !raining;
+        flora.was_raining = raining;
+        flush
+    } else {
+        flora.shower_end.is_some_and(|t| t + span > last && t <= last)
+    };
     for t in last.saturating_sub(span) + 1..=last {
-        seed_bank_at_with(flora, world, t, flush && t == last, cols.as_deref_mut());
+        seed_bank_at_with(flora, world, t, flush && t == last, act, cols.as_deref_mut());
     }
 }
 
 /// [`seed_bank`]'s checks due on tick `tick`, and every bank's lottery on `flush`.
 #[cfg(test)]
-fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool) {
-    seed_bank_at_with(flora, world, tick, flush, None);
+fn seed_bank_at(flora: &mut Flora, world: &World, tick: u64, flush: bool, act: &Active) {
+    seed_bank_at_with(flora, world, tick, flush, act, None);
 }
 
 /// [`seed_bank_at`] through the step's column index, when there is one.
@@ -367,6 +378,7 @@ fn seed_bank_at_with(
     world: &World,
     tick: u64,
     flush: bool,
+    act: &Active,
     mut cols: Option<&mut crate::columns::StandColumns>,
 ) {
     ensure_wheel(flora);
@@ -382,6 +394,7 @@ fn seed_bank_at_with(
         attempts,
         death_log,
         field,
+        spread_edits,
         ..
     } = flora;
     let field = &*field;
@@ -395,6 +408,12 @@ fn seed_bank_at_with(
     // the wheel here, and its arm with it: an arm is a seed's, and a seed landing later
     // must win its own draw.
     let mut due_sites = std::mem::take(&mut bank_wheel[slot]);
+    // Another slice's sites wait in the bucket for their own slice's step.
+    if !act.is_all() {
+        let (mine, theirs): (Vec<Site>, Vec<Site>) = due_sites.into_iter().partition(|s| act.has(*s));
+        due_sites = mine;
+        bank_wheel[slot] = theirs;
+    }
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
@@ -410,17 +429,20 @@ fn seed_bank_at_with(
     }
 
     if flush {
-        let every: Vec<usize> = (0..ground.len())
+        let every: Vec<usize> = act
+            .ground(ground)
+            .into_iter()
+            .map(|gi| gi as usize)
             .filter(|&gi| !ground[gi].seeds.is_empty())
             .collect();
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &every, daylight,
-            attempts.as_deref_mut(), death_log, field, cols.as_deref_mut(),
+            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(),
         );
     } else {
         germinate(
             config, tick, world_seed, &view, stands, ground, ledger, sky, &due, daylight,
-            attempts.as_deref_mut(), death_log, field, cols.as_deref_mut(),
+            attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(),
         );
     }
     for &gi in &due {
@@ -499,7 +521,8 @@ fn germinate(
     mut trace: Option<&mut AttemptTrace>,
     death_log: &mut Vec<DeathRecord>,
     field: &crate::GroundCover,
-    mut cols: Option<&mut crate::columns::StandColumns>,
+    edits: &mut Option<crate::spread::StandEdits>,
+    cols: Option<&mut crate::columns::StandColumns>,
 ) {
     use crate::columns::find as find_in;
     let traced = trace.as_ref().map(|t| t.species);
@@ -700,6 +723,7 @@ fn germinate(
             && !recruit
         {
             let cover = stands.remove(si);
+            crate::spread::removed(edits, &[si]);
             touched.push(cover.site);
             die(config, view, &cover, ground, ledger, DeathCause::Overtopped, death_log);
             ledger.overtopped[cover.species.index()] += 1;
@@ -728,18 +752,11 @@ fn germinate(
         ledger.establishments += 1;
         ledger.seeds_germinated[species.index()] += 1;
     }
-    crate::step::insert_sorted(config, stands, born);
+    let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
+    let at = crate::step::insert_sorted_at(config, stands, born);
+    crate::spread::inserted(edits, stands, &at);
     // A recruit taller than its cover at birth (a short mat) holds the face at once.
-    match cols.as_deref_mut() {
-        // In `settle` mode: after the step's first full pass, only the touched faces can need
-        // settling (nothing else on the list moved or grew since).
-        Some(c) if c.settle_touched && c.settled => crate::step::settle_places_at(config, stands, ledger, &mut touched),
-        Some(c) => {
-            crate::step::settle_places(config, stands, ledger);
-            c.settled = true;
-        }
-        None => crate::step::settle_places(config, stands, ledger),
-    }
+    crate::step::settle_places_at(config, stands, ledger, &sites, edits);
     if let Some(c) = cols {
         let mut xs: Vec<u32> = touched.iter().map(|s| s.x).collect();
         c.repair(stands, &mut xs);
@@ -1072,13 +1089,14 @@ fn plan_propagation(
     view: &VoxelView<'_>,
     ground: &[Ground],
     stands: &[Stand],
+    donors: &[u32],
     sky: &[(Site, f64)],
     tick: u64,
     dt: f64,
     daylight: f64,
     threads: usize,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
-    plan_propagation_with(config, view, ground, stands, sky, tick, dt, daylight, threads, None)
+    plan_propagation_with(config, view, ground, stands, donors, sky, tick, dt, daylight, threads, None)
 }
 
 /// [`plan_propagation`] through the step's column index, when there is one.
@@ -1088,6 +1106,7 @@ fn plan_propagation_with(
     view: &VoxelView<'_>,
     ground: &[Ground],
     stands: &[Stand],
+    donors: &[u32],
     sky: &[(Site, f64)],
     tick: u64,
     dt: f64,
@@ -1096,13 +1115,13 @@ fn plan_propagation_with(
     cols: Option<&crate::columns::StandColumns>,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
     crate::step::for_chunks(
-        stands.len(),
+        donors.len(),
         threads,
         &mut Vec::new(),
         Vec::new,
         |range, scratch| {
             let mut plans = Vec::new();
-            for si in range {
+            for si in range.map(|m| donors[m] as usize) {
                 let donor = &stands[si];
                 if donor.cured {
                     continue;
@@ -1270,9 +1289,12 @@ fn pick_runner(
 ///
 /// A mode that finds no site at all this step (a void column under a wind seed) leaves
 /// the package in the parcel for the next plant step.
+///
+/// A spread step (PLANT-SPREAD) sends only its slice's donors' packages; they land wherever
+/// they fall.
 #[cfg(test)]
-pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize) {
-    propagate_with(flora, world, dt, threads, None);
+pub(crate) fn propagate(flora: &mut Flora, world: &World, dt: f64, threads: usize, act: &Active) {
+    propagate_with(flora, world, dt, threads, act, None);
 }
 
 /// [`propagate`] through the step's column index, when there is one.
@@ -1281,6 +1303,7 @@ pub(crate) fn propagate_with(
     world: &World,
     dt: f64,
     threads: usize,
+    act: &Active,
     cols: Option<&crate::columns::StandColumns>,
 ) {
     ensure_wheel(flora);
@@ -1294,6 +1317,7 @@ pub(crate) fn propagate_with(
         sky,
         bank_wheel,
         death_log,
+        spread_edits,
         ..
     } = flora;
     let tick = *tick;
@@ -1303,12 +1327,13 @@ pub(crate) fn propagate_with(
     let daylight = world.life_daylight();
     let mut daughters: Vec<Daughter> = Vec::new();
     let mut claimed = FxHashSet::default();
+    let donors = crate::spread::mine(act, spread_edits, stands);
     let plans = plan_propagation_with(
-        config, &view, ground, stands, sky, tick, dt, daylight, threads, cols,
+        config, &view, ground, stands, &donors, sky, tick, dt, daylight, threads, cols,
     );
     let mut plans = plans.iter().flatten().peekable();
 
-    for si in 0..stands.len() {
+    for si in donors.iter().map(|&si| si as usize) {
         let plan = plans.next_if(|(i, _)| *i == si).map(|(_, plan)| plan);
         let donor = stands[si];
         let sc = config.species(donor.species);
@@ -1472,6 +1497,7 @@ pub(crate) fn propagate_with(
                 || find_stand(config, stands, d.site, FaceLayer::Under).is_err())
         {
             let cover = stands.remove(si);
+            crate::spread::removed(spread_edits, &[si]);
             die(
                 config,
                 &view,
@@ -1538,8 +1564,10 @@ pub(crate) fn propagate_with(
             via: Via::Runner,
         });
     }
-    crate::step::insert_sorted(config, stands, born);
-    crate::step::settle_places(config, stands, ledger);
+    let sites: Vec<Site> = born.iter().map(|b| b.site).collect();
+    let at = crate::step::insert_sorted_at(config, stands, born);
+    crate::spread::inserted(spread_edits, stands, &at);
+    crate::step::settle_places_at(config, stands, ledger, &sites, spread_edits);
 }
 
 /// Whether a runner of `species` may root on a face `cover` holds: the species roots
@@ -3556,7 +3584,7 @@ mod torus_tests {
             flora.ledger.seeded_energy_in += stock * flora.config.bloomcrown.energy_density;
             for tick in 0..128 {
                 flora.tick = tick;
-                propagate(&mut flora, &world, 1.0, 1);
+                propagate(&mut flora, &world, 1.0, 1, &crate::spread::Active::all());
                 let v = flora.view();
                 assert!((v.organic() - v.ledger.expected_organic()).abs() < 1e-9, "{mode:?} tick {tick}: organic");
                 assert!((v.mineral() - v.ledger.expected_mineral()).abs() < 1e-9, "{mode:?} tick {tick}: mineral");

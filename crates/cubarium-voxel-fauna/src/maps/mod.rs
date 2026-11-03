@@ -92,6 +92,13 @@ pub(crate) enum ClockOracle {
     /// A frozen nectar smell's lures from the stage's [`crate::light::BodyLights`], against the
     /// roster's.
     NectarLures,
+    /// PLANT-SPREAD C: the beacons after a spread plant step's splices, against a full build.
+    BeaconsSplice,
+    /// PLANT-SPREAD C: the forage index's plant kinds after splices, against a full build.
+    ForageSplice,
+    /// PLANT-SPREAD F: the occupancy grid when its ground was read from the change list's
+    /// sites (a spread step's listed ground), against a rebuild.
+    GroundListed,
 }
 
 /// Whether the oracles run (never without the profile feature).
@@ -110,6 +117,9 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
             ClockOracle::BeaconsPatch => Check::BeaconsPatch,
             ClockOracle::BloomHit => Check::BloomHit,
             ClockOracle::NectarLures => Check::NectarLures,
+            ClockOracle::BeaconsSplice => Check::BeaconsSplice,
+            ClockOracle::ForageSplice => Check::ForageSplice,
+            ClockOracle::GroundListed => Check::GroundListed,
         };
         cubarium_voxel::profile::oracle::book(check, same);
     }

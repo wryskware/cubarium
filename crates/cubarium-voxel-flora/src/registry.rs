@@ -437,6 +437,12 @@ fn rows() -> Vec<Row> {
         r("flora.step_every", "ticks", Range::at_least(1.0), "the plant clock: one plant step per this many world ticks")
             .grade("N")
             .prov("numerics"),
+        r("flora.plant_slices", "slices", Range::at_least(1.0), "the plant step spread: slices of the world stepped one per clock tick (1 = whole)")
+            .grade("N")
+            .prov("numerics"),
+        r("flora.plant_slice_tile", "columns", nonneg, "the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle")
+            .grade("N")
+            .prov("numerics"),
         r("flora.upkeep_q10", "x per 10 C", positive, "Q10 of plant upkeep around the climate's mean").search(1.0, 4.0),
         r("flora.wind_tries", "tries", Range::at_least(1.0), "a wind seed's draws before the donor keeps its package")
             .search(1.0, 16.0),

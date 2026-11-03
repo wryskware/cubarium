@@ -328,6 +328,15 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   The solver's full set, forked in the sim, boomed capgnawers (+35–77 % in 3 h) and starved bellwings
   (−30–50 % fullness); asked whether to take only the meat digestion (80–90 % kept) and Veilhound pieces
   and test those, Wrysk (2026-11-02): "sure".
+  That test froze 3 of 8 packs hungry and asleep: the solver had raised the Veilhound's reserve to 2.25 bodies,
+  and the rules' fixed lines (out of starving above 0.9 body, pups fed above about 1.1-1.35) were never reached.
+  Asked whether to hold the solver to a store of one body or less instead of rewriting those lines as shares
+  of the store, Wrysk (2026-11-03): "yah do 1" (the store stays at most one body).
+- **Wandering snails may dry out** (2026-11-03, after the wander fork showed about 1 drying death per 50-100 snails
+  per real hour on older worlds, none before): "yeah keep the snails i guess. i mean idk what else wed do".
+- **Healing is paid from the reserve only** (2026-11-03): wounds heal from the body reserve above a quarter full;
+  fat (fuel) never pays, since tissue repair needs protein. Asked to keep that or let fat count, Wrysk: "go with
+  your option 1" (keep it).
 
 - **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
   "turn on the gpu water by default now and if something goes wrong we can adjust then".
