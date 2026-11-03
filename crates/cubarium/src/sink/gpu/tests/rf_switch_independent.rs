@@ -1460,3 +1460,6 @@ fn rf_w5_plants_in_list_and_past_the_cap_by_view() {
 
 #[path = "animal_pick_independent.rs"]
 mod animal_pick_independent;
+
+#[path = "fallback_period_independent.rs"]
+mod fallback_period_independent;
