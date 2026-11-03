@@ -617,7 +617,7 @@ fn founder_rows() -> Vec<Row> {
         r("pack.litter_interval_s", "s", nonneg, "the breeder's litters are at least this far apart").optional().prov("decision"),
         r("pack.independence_age_s", "s", nonneg, "a pup cannot strike until this age").optional().prov("decision"),
         r("pack.provision_reserve_fraction", "fraction of reserve cap", fraction, "an adult at the den provisions a pup while its reserve is above this").optional().prov("decision"),
-        r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS: 2x the giver's best reserve gain (Veilhound 1.6e-4 = 0.58 body/h against 0.29 on carrion), the top of option 2's 1-2x because regurgitation shares it").optional().prov("derived"),
+        r("pack.provision_rate_per_s", "org-units/s per unit giver body", nonneg, "the provisioning transfer, both the regurgitated meal and the reserve fallback; CARE-COSTS band of 1-2x the giver's best reserve gain; Veilhound 8.8e-5 = 0.32 body/h (web-solve-c, Wrysk 2026-11-03; was 1.6e-4)").optional().prov("derived"),
         r("pack.provision_efficiency", "fraction", fraction, "share of a transfer the pup receives; the rest is respired").optional().prov("decision"),
         r("pack.territory_radius_m", "m", nonneg, "a pack never paths within this of another pack's den").optional().prov("decision"),
         r("pack.flank_offset_m", "m", nonneg, "flankers go this far either side of the target").optional(),
