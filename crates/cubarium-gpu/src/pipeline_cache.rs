@@ -421,14 +421,17 @@ pub(crate) fn compile_turn<R>(create: impl FnOnce() -> R) -> R {
 /// render cores warm, took the 15 GB host's app past 14 GB RSS and 13 GB swap until
 /// systemd-oomd killed it, before any finished or reached a cache, every restart again.
 /// Every ray-query pipeline (the mesh sun's, the water's, the plants') is created through here.
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))] // ray queries exist only with `rtx`
 pub(crate) fn ray_query_turn<R>(create: impl FnOnce() -> R) -> R {
     ray_query_turn_of(&RAY_QUERY_TURNS, ray_query_compiles(), create)
 }
 
 /// The ray-query compiles running and the condition a waiter sleeps on, for [`ray_query_turn`].
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))] // ray queries exist only with `rtx`
 static RAY_QUERY_TURNS: Turns = Turns { running: Mutex::new(0), freed: std::sync::Condvar::new() };
 
 /// A counting gate: how many hold a turn, and the condition the next waits on.
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))] // ray queries exist only with `rtx`
 pub(crate) struct Turns {
     running: Mutex<usize>,
     freed: std::sync::Condvar,
@@ -443,6 +446,7 @@ impl Turns {
 
 /// [`ray_query_turn`] on `turns` with at most `limit` (at least one) holders at once. The turn
 /// is given back when `create` returns or unwinds.
+#[cfg_attr(not(feature = "rtx"), allow(dead_code))] // ray queries exist only with `rtx`
 pub(crate) fn ray_query_turn_of<R>(turns: &Turns, limit: usize, create: impl FnOnce() -> R) -> R {
     struct Held<'a>(&'a Turns);
     impl Drop for Held<'_> {
