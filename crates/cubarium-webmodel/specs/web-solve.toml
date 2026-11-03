@@ -222,7 +222,10 @@ what = "how intake scales with body: lower, the young eat more for their size"
 [[gene]]
 name = "reserve@chorister"
 path = "fauna.founders.chorister.core.reserve_cap"
-what = "reserve capacity, fraction of body"
+# At most one body (Wrysk 2026-11-03, "yah do 1"): the Veilhound's starving and pup-feeding lines are fixed
+# fractions of body, so a store above one body left packs hungry and asleep (fork 1102-212415).
+range = [0.2, 1.0]
+what = "reserve capacity, fraction of body (at most one body)"
 
 [[gene]]
 name = "yield_carrion@littershredder"
