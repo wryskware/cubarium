@@ -329,6 +329,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   (−30–50 % fullness); asked whether to take only the meat digestion (80–90 % kept) and Veilhound pieces
   and test those, Wrysk (2026-11-02): "sure".
 
+- **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
+  "turn on the gpu water by default now and if something goes wrong we can adjust then".
+
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
   throughout the day". Slowing plants was rejected ("i dont want to watch it like its a house
