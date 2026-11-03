@@ -334,6 +334,9 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   of the store, Wrysk (2026-11-03): "yah do 1" (the store stays at most one body).
 - **Wandering snails may dry out** (2026-11-03, after the wander fork showed about 1 drying death per 50-100 snails
   per real hour on older worlds, none before): "yeah keep the snails i guess. i mean idk what else wed do".
+- **Healing is paid from the reserve only** (2026-11-03): wounds heal from the body reserve above a quarter full;
+  fat (fuel) never pays, since tissue repair needs protein. Asked to keep that or let fat count, Wrysk: "go with
+  your option 1" (keep it).
 
 - **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
   "turn on the gpu water by default now and if something goes wrong we can adjust then".
