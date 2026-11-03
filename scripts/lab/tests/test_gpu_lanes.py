@@ -179,13 +179,13 @@ class NamedLaneTests(guard.GuardCase):
             got = self.launch_env(f"cpu{index}", env=env)
             self.assertEqual(got["CUBARIUM_WATER_GPU"], "off")
             self.assertNotIn("CUBARIUM_GPU", got)
-        # Compute lanes name their own card for the water's agent guard, unless the spec named one.
+        # Compute lanes always name their own card for the water's agent guard: a spec's name never wins.
         for index, gpu in enumerate((True, "5090")):
             got = self.launch_env(f"lane{index}", gpu=gpu, vram_gb=2)
             self.assertEqual(got["CUBARIUM_GPU"], "5090")
             self.assertNotEqual(got.get("CUBARIUM_WATER_GPU"), "off")
         got = self.launch_env("named", gpu="5090", vram_gb=2, env={"CUBARIUM_GPU": "RTX 5090"})
-        self.assertEqual(got["CUBARIUM_GPU"], "RTX 5090")
+        self.assertEqual(got["CUBARIUM_GPU"], "5090")
         # The display card's lane keeps the water on the CPU unless the spec asks for it.
         got = self.launch_env("display", gpu="5080", vram_gb=2, env={"CUBARIUM_GPU": "5080"})
         self.assertEqual(got["CUBARIUM_WATER_GPU"], "off")

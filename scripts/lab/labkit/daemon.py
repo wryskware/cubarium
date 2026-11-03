@@ -2473,13 +2473,13 @@ class Daemon:
             validate_gpu(task.gpu, task.vram_gb, env, task.gpu_share)
             env["MESA_VK_DEVICE_SELECT"] = GPU_DEVICES[gpu_lane(task.gpu)]
             # GPU-WATER-DEFAULT: the GPU water opens only a named card under labd (taskwrap sets
-            # CLAUDECODE=1; cubarium_water_gpu::guard). Unnamed, a lane task names its own card.
-            # The display card's lane keeps the water on the CPU unless the spec asks for it
-            # (CUBARIUM_WATER_GPU=on): its vram_gb budgets never counted the water's.
+            # CLAUDECODE=1; cubarium_water_gpu::guard). A lane task's card is always its lane's,
+            # whatever the spec names (a spec naming the display card on the 5090 lane would
+            # otherwise open the 5080). The display card's lane keeps the water on the CPU unless
+            # the spec asks for it (CUBARIUM_WATER_GPU=on): its vram_gb budgets never counted the water's.
             if gpu_lane(task.gpu) == "5080" and task.env.get("CUBARIUM_WATER_GPU") != "on":
                 env["CUBARIUM_WATER_GPU"] = "off"
-            elif not env.get("CUBARIUM_GPU"):
-                env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
+            env["CUBARIUM_GPU"] = gpu_lane(task.gpu)
         else:
             # Off a GPU lane the water steps on the CPU, whatever the spec asks: no device opens.
             env["CUBARIUM_WATER_GPU"] = "off"
