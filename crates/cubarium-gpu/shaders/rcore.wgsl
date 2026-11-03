@@ -470,14 +470,15 @@ fn rcSky(o: vec3<i32>) -> f32 {
 
 // `rcSkyCut(o)` as cast for the cut's level into the per-cell image (SKY-CUT); cast here
 // where the image holds a negative value (the per-pixel reference) or not this cell.
-// WATER-RQ: the fan cast from one place (a module copies a call's whole fan, 17 marches, into
-// every place it is called from; the RTX 3070's compiler pays for each copy).
+// WATER-RQ: this and `rcSkyCut` keep main's form (two calls here; the zenith and two rays per
+// azimuth written out there), not water-rq's one call and 17-ray loop: the 5090 (615.71.09)
+// hangs on all three loop forms nested (this fan, `rcCrease`'s neighbours, `rcLights`); see
+// runs/water-rq-2026-11-03/hang/. Dropping this one keeps the most of the RTX 3070's cold
+// compile win of the three.
 fn rcSkyCutAt(o: vec3<i32>) -> f32 {
-    var v = -1.0;
-    if (!(o.y < 0 || (!WRAP_Z && o.z < 0))) {
-        v = skyCut[(u32(wrapZ(o.z)) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
-    }
-    if (v < 0.0) { v = rcSkyCut(o); }
+    if (o.y < 0 || (!WRAP_Z && o.z < 0)) { return rcSkyCut(o); }
+    let v = skyCut[(u32(wrapZ(o.z)) * u32(H) + u32(o.y)) * u32(W) + u32(wrapX(o.x))];
+    if (v < 0.0) { return rcSkyCut(o); }
     return v;
 }
 
@@ -513,26 +514,17 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
 // What the slicer's cut adds to open cell `o`'s sky plane: the weighted share of the plane's
 // 17-ray fan (`RAY_FAN`: the zenith, eight azimuths at 60 and at 30 degrees, weighted by
 // their sines) from the cell's floor that only terrain above the cut blocks.
-// WATER-RQ: the 17 rays from one call, in the same order (a module copies a call's march
-// into every place it is called from).
+// WATER-RQ: main's form (the zenith, then each azimuth's two rays written out), not one 17-ray
+// loop: the 5090 (615.71.09) hangs on all three loop forms nested; see
+// runs/water-rq-2026-11-03/hang/ and `rcSkyCutAt`.
 fn rcSkyCut(o: vec3<i32>) -> f32 {
     let p = vec3(f32(o.x) + 0.5, f32(o.y), f32(o.z) + 0.5);
-    var opened = 0.0;
-    for (var i = 0; i < 17; i++) {
-        var d = vec3(0.0, 1.0, 0.0);
-        var w = 1.0;
-        if (i > 0) {
-            let phi = f32((i - 1) >> 1u) * 0.7853981633974483;
-            let h = vec2(cos(phi), sin(phi));
-            if (((i - 1) & 1) == 0) {
-                d = vec3(0.5 * h.x, 0.8660254037844386, 0.5 * h.y);
-                w = 0.8660254037844386;
-            } else {
-                d = vec3(0.8660254037844386 * h.x, 0.5, 0.8660254037844386 * h.y);
-                w = 0.5;
-            }
-        }
-        if (rcSkyRay(p, d) == 2) { opened += w; }
+    var opened = select(0.0, 1.0, rcSkyRay(p, vec3(0.0, 1.0, 0.0)) == 2);
+    for (var a = 0; a < 8; a++) {
+        let phi = f32(a) * 0.7853981633974483;
+        let h = vec2(cos(phi), sin(phi));
+        if (rcSkyRay(p, vec3(0.5 * h.x, 0.8660254037844386, 0.5 * h.y)) == 2) { opened += 0.8660254037844386; }
+        if (rcSkyRay(p, vec3(0.8660254037844386 * h.x, 0.5, 0.8660254037844386 * h.y)) == 2) { opened += 0.5; }
     }
     return opened / (1.0 + 8.0 * (0.8660254037844386 + 0.5));
 }
