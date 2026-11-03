@@ -2029,3 +2029,7 @@ mod reflex_independent_tests;
 #[cfg(test)]
 #[path = "water_fields_indep_tests.rs"]
 mod water_fields_indep_tests;
+
+#[cfg(test)]
+#[path = "snail_wander_indep_tests.rs"]
+mod snail_wander_indep_tests;
