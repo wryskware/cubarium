@@ -24,8 +24,14 @@ serde_json = "1"
 # The map population digest `P#` (`found::intent::digest`).
 sha2 = "0.10"
 rustc-hash.workspace = true
+# GPU-WATER-D: `world.water_backend = "gpu"` steps the water's substeps on the GPU.
+cubarium-water-gpu = { workspace = true, optional = true }
 
 [features]
+default = ["gpu-water"]
+# GPU-WATER-D: the GPU water backend (`cubarium-water-gpu`). Off, `water_backend = "gpu"` runs
+# the CPU and says so once.
+gpu-water = ["dep:cubarium-water-gpu"]
 # Forwarded to the three layers so a profiling build of the schedule times the same
 # phases the three-call sequence does. Measurement only.
 profile = [
@@ -61,3 +67,7 @@ required-features = ["profile"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "column_probe"
+required-features = ["profile"]

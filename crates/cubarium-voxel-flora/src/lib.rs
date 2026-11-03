@@ -62,6 +62,8 @@ mod seed_marks_tests;
 #[cfg(test)]
 mod overtop_covers_tests;
 #[cfg(test)]
+mod column_index_tests;
+#[cfg(test)]
 mod carrion_tests;
 #[cfg(test)]
 mod spread_tests;
@@ -103,6 +105,8 @@ mod film_tests;
 #[cfg(test)]
 mod fragment_index_tests;
 mod seeds;
+/// Per-column stand lookups and touched-face settling (`flora.column_index`).
+mod columns;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
@@ -3553,10 +3557,27 @@ pub enum Provision {
     AtCreation,
 }
 
+/// Plant-step lookup and settling strategy. All modes produce the same plant results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnIndex {
+    /// Binary searches, slab scans, and a full settle on each seed-bank tick.
+    Off,
+    /// Indexed stand and canopy lookups, with a full settle on each seed-bank tick.
+    Index,
+    /// Indexed lookups and, after one full pass, settling only touched faces.
+    #[default]
+    Settle,
+}
+
 /// Everything the plant layer runs from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FloraConfig {
+    /// Unitless execution mode: `off`, `index`, or `settle` (default).
+    /// Selects equivalent stand lookups and seed-bank settling strategies.
+    #[serde(default)]
+    pub column_index: ColumnIndex,
     pub bloomcrown: SpeciesConfig,
     pub umbrellafrond: SpeciesConfig,
     pub springturf: SpeciesConfig,
@@ -3926,6 +3947,7 @@ fn default_groundcover_founder_cover() -> f64 {
 impl Default for FloraConfig {
     fn default() -> FloraConfig {
         FloraConfig {
+            column_index: ColumnIndex::default(),
             bloomcrown: SpeciesConfig::bloomcrown(),
             umbrellafrond: SpeciesConfig::umbrellafrond(),
             springturf: SpeciesConfig::springturf(),

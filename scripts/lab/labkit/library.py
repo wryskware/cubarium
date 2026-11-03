@@ -33,8 +33,10 @@ import tomllib
 REPO = Path(__file__).resolve().parents[3]
 # Census columns that are the world's state at a minute (identical on a load's first row).
 STATE_PREFIXES = ("stands_", "animals_", "founders_")
-# World numerics a load can still change (voxel_census `water_sleep=`, `water_deadband=`).
-WORLD_LOAD_ARGS = {"world.water_sleep.enabled": "water_sleep", "world.free_flow_deadband": "water_deadband"}
+# World settings supported by voxel_census beside load=. Only the backend may differ by arm.
+WORLD_LOAD_ARGS = {"world.water_sleep.enabled": "water_sleep", "world.free_flow_deadband": "water_deadband",
+                   "world.water_backend": "water_backend"}
+ARM_WORLD_KEYS = {"world.water_backend"}
 
 
 class LibraryError(ValueError):
@@ -297,13 +299,24 @@ def world_check(fresh, library_fresh):
 
     fresh: {arm: flattened fresh values}, baseline first. library_fresh: the library's own
     fresh dump, flattened. A key the library's dump lacks is newer than the library, and a
-    load fills it from the arm binary's default, as a fresh run would.
-    Returns the load arguments both arms add; raises LibraryError for a world they cannot match."""
+    load fills it from the arm binary's default, as a fresh run would. Likewise a key only one
+    arm's dump has is a knob newer than the other arm's binary: the save lacks it, so that arm's
+    load takes its own default, and the pair compares exactly that (a new world knob's A/B).
+    Returns {arm: load arguments}; raises LibraryError for a world they cannot match."""
     names = list(fresh)
     world = {n: {k: v for k, v in values.items() if k.startswith("world.")} for n, values in fresh.items()}
+    # CPU is deliberately omitted from Rust's serialized world config. An absent backend
+    # must still override a GPU save when another arm or the library names the backend.
+    if any("world.water_backend" in v for v in [*world.values(), library_fresh]):
+        for values in world.values():
+            values.setdefault("world.water_backend", "cpu")
     base = world[names[0]]
     for name in names[1:]:
-        changed = sorted(k for k in base.keys() | world[name].keys() if not same(base.get(k), world[name].get(k)))
+        changed = sorted(k for k in base.keys() & world[name].keys() if not same(base[k], world[name][k]))
+        # A one-arm key the library's save already holds would load as the saved value, not the arm's.
+        changed += sorted(k for k in world[name].keys() ^ base.keys()
+                          if k in library_fresh and not same(library_fresh[k], {**base, **world[name]}[k]))
+        changed = [k for k in changed if k not in ARM_WORLD_KEYS]
         if changed:
             raise LibraryError(f"arms {names[0]}/{name} differ in world config ({', '.join(changed[:8])}"
                                f"{' ...' if len(changed) > 8 else ''}): a save fixes the world (set=world.* is "
@@ -314,11 +327,21 @@ def world_check(fresh, library_fresh):
         raise LibraryError("library needs a regrow: main's world config has moved since it grew ("
                            + ", ".join(f"{k}: {library_fresh[k]!r} -> {base[k]!r}" for k in stuck[:8])
                            + "); a loaded world keeps its saved world config")
-    args = []
-    for key in drift:
-        value = base[key]
-        args.append(f"{WORLD_LOAD_ARGS[key]}={('on' if value else 'off') if isinstance(value, bool) else literal(value)}")
-    return args
+    per_arm = {}
+    for name, values in world.items():
+        args = []
+        for key in drift:
+            if key in ARM_WORLD_KEYS:
+                continue
+            value = values.get(key, base[key])
+            args.append(f"{WORLD_LOAD_ARGS[key]}={('on' if value else 'off') if isinstance(value, bool) else literal(value)}")
+        if "world.water_backend" in values:
+            backend = values["world.water_backend"]
+            if backend not in ("cpu", "gpu"):
+                raise LibraryError(f"arm {name}: water_backend must be cpu or gpu")
+            args.append(f"water_backend={backend}")
+        per_arm[name] = args
+    return per_arm
 
 
 def sets_for(fresh, loaded):

@@ -1182,18 +1182,64 @@ pub(super) fn retract_action<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: us
 /// ([`crate::Mobility::thirsty`], [`crate::Mobility::ashore`]) walks to the nearest support
 /// face with standing water within its lineage's `water_search_m`, at most its step up
 /// above its own face. A heuristic world query, not a sense (as the shallows reflex is).
-/// `None` when it is not thirsty ashore or no water is in reach.
+/// With no reachable water it holds a random walking leg, if enabled.
 pub(super) fn water_reflex<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
     if !fauna.animal(i).mobility.thirsty {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
         return None;
     }
-    to_water(fauna, i, view, fv)
+    if let Some(go) = to_water(fauna, i, view, fv) {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
+        return Some(go);
+    }
+    water_wander(fauna, i, view, fv)
+}
+
+/// Plain water-search wander: a seeded random bearing to a held support face, using
+/// the same route walker and press/shun bookkeeping as every amphibious reflex.
+fn water_wander<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>,
+) -> Option<(Actions, Option<u64>)> {
+    let a = fauna.animal(i);
+    let phys = *fauna.layer().config.founder(a.founder?);
+    let am = phys.amphibious.filter(|am| am.on_land)?;
+    let leg = am.water_wander_leg_m;
+    if !(leg > 0.0) || !a.mobility.ashore || !a.mobility.thirsty
+        || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some()
+        || a.mobility.retract_ticks > 0 || a.state == State::Asleep
+    {
+        fauna.me_mut(i).mobility.water_wander_goal = None;
+        return None;
+    }
+    if let Some(goal) = a.mobility.water_wander_goal.filter(|&s| s != a.site) {
+        if let Some(go) = walk_to_face(fauna, i, view, fv, &[goal], leg, 0.0) {
+            return Some(go);
+        }
+    }
+    fauna.me_mut(i).mobility.water_wander_goal = None;
+    let mut rng = cubarium_voxel::KeyedRng::keyed(
+        u64::from_le_bytes(*b"waterleg"), view.config.seed, a.id, fauna.layer().tick,
+    );
+    // FACE_TRIES is the existing route-query budget, not an ecological parameter.
+    for _ in 0..FACE_TRIES {
+        let heading = rng.unit() * std::f64::consts::TAU;
+        let Some(goal) = crate::flight::support_below(view,
+            a.pose.x + leg * heading.sin(), a.pose.z + leg * heading.cos(),
+            a.pose.y_m + phys.step_up_m,
+        ) else { continue };
+        if goal == a.site { continue }
+        if let Some(go) = walk_to_face(fauna, i, view, fv, &[goal], leg, 0.0) {
+            fauna.me_mut(i).mobility.water_wander_goal = Some(goal);
+            return Some(go);
+        }
+    }
+    None
 }
 
 /// The water reflex's walk: an amphibious body allowed on land, ashore on the ground and
-/// free, to the nearest support face with standing water within `water_search_m` that it
-/// can walk to ([`walk_to_face`]; SNAIL-STUCK).
-pub(super) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
+/// free. M5's ripple-snail reads its nearest standing water by bounded walk distance;
+/// an off-graph body retains the recovery walk ([`walk_to_face`]; SNAIL-STUCK).
+pub(crate) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>) -> Option<(Actions, Option<u64>)> {
     let a = &fauna.animal(i);
     let founder = a.founder?;
     let phys = fauna.layer().core().config.founder(founder);
@@ -1201,8 +1247,58 @@ pub(super) fn to_water<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, v
     if !a.mobility.ashore || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some() {
         return None;
     }
+    if let Some(go) = field_walk(fauna, i, view, fv, am.water_search_m, false) {
+        // Before a thirsty wander, try the recovery walk too. Other shore walks and
+        // the disabled-wander arm retain the field's authoritative empty answer.
+        if go.is_some() || !a.mobility.thirsty || !(am.water_wander_leg_m > 0.0) {
+            return go;
+        }
+    }
     let faces = water_faces(&fauna.layer(), i, view, am.water_search_m, |_| true, FACE_TRIES);
     walk_to_face(fauna, i, view, fv, &faces, am.water_search_m, 0.0)
+}
+
+/// M5's frozen field walk. Outer None means no prepared field or an off-graph
+/// body: keep the existing recovery walk. Inner None means no resource in reach.
+fn field_walk<L: crate::own::Rules + ?Sized>(
+    fauna: &mut L, i: usize, view: &VoxelView<'_>, fv: &cubarium_voxel_flora::FloraView<'_>,
+    reach: f64, land: bool,
+) -> Option<Option<(Actions, Option<u64>)>> {
+    let a = fauna.animal(i);
+    let founder = a.founder?;
+    if founder != Founder::RippleSnail || !fauna.layer().config.maps.water_fields { return None }
+    let field = fauna.layer().maps.water.0.clone().filter(|f| f.current(view))?;
+    let graph = fauna.routes(view, founder);
+    if !field.on_graph(&graph) { return None }
+    let phys = *fauna.layer().config.founder(founder);
+    let body = phys.body_at(a.body);
+    let v = view.config.voxel_m;
+    let r = body.footprint_radius();
+    let from = graph.node_under(view, a.site, (a.pose.x, a.pose.z), r, body.headroom_voxels(v),
+        phys.step_limits(v), phys.wade_depth_m(&body), (r / v).ceil().max(0.0) as u32)?;
+    let bound = crate::maps::water::steps(fauna.layer().config.teachers.route_detour, reach, v);
+    let shunned = fauna.walk_shunned(a.id, founder);
+    let path = field.path_avoiding(from, land, bound, &shunned);
+    #[cfg(feature = "profile")]
+    if !land && cubarium_voxel::profile::oracle::on() {
+        let faces = water_faces(&fauna.layer(), i, view, reach, |_| true, FACE_TRIES);
+        let cands: Vec<_> = faces.iter().map(|&s| (0.0, FaunaCore::walk_key_face(s), s)).collect();
+        let old = glider::walk_target(fauna, i, view, fv, &cands, reach, 0.0).map(|(_, k)| cands[k].2);
+        let new = path.as_ref().and_then(|p| p.last()).map(|&j| graph.faces[j]);
+        let old_steps = old.and_then(|s| graph.face(s)).and_then(|j| graph.path(from, j, bound)).map(|p| (p.len() - 1) as u32);
+        let new_steps = path.as_ref().map(|p| (p.len() - 1) as u32);
+        cubarium_voxel::profile::oracle::water_choice(old == new, old_steps, new_steps);
+    }
+    #[cfg(not(feature = "profile"))]
+    let _ = fv;
+    let Some(path) = path else { return Some(None) };
+    let goal = *path.last().expect("a path includes its start");
+    let key = FaunaCore::walk_key_face(graph.faces[goal]);
+    let aim = graph.waypoint(&path, (a.pose.x, a.pose.z), glider::ROUTE_LOOKAHEAD);
+    Some(aim.map(|(x,z)| {
+        let (dx,dz) = view.config.wrap_m().delta((a.pose.x, a.pose.z), (x,z));
+        (glider::walk_toward(&a, dx, dz, 0.0), Some(key))
+    }))
 }
 
 /// **SNAIL-STUCK: an amphibious body's walk to a face**, for its own reflexes (the water
@@ -1681,10 +1777,14 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     let reach = am.roam_search_m;
     let water_margin = phys.water_margin_m;
     let ashore = m.ashore;
-    let (mut film_faces, mut near) = super::reflex_scan::RoamFilm::new(view, fv)
-        .candidates(view, a, &am, water_margin, !ashore);
     #[cfg(feature = "profile")]
-    if cubarium_voxel::profile::oracle::on() {
+    let _roam_scope = crate::act_profile::Context::enter(Some(founder));
+    let field = fauna.layer().maps.water.0.clone().filter(|f|
+        founder == Founder::RippleSnail && fauna.layer().config.maps.water_fields && f.current(view));
+    let (mut film_faces, mut near) = super::reflex_scan::RoamFilm::with_field(view, fv, field.as_deref())
+        .candidates(view, a, &am, water_margin, !ashore && field.is_none());
+    #[cfg(feature = "profile")]
+    if field.is_none() && cubarium_voxel::profile::oracle::on() {
         let old = roam_faces(view, fv, a, &am, water_margin, false);
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::RoamFaces,
             old.0 == film_faces && (ashore || old.1 == near));
@@ -1698,6 +1798,13 @@ pub(super) fn roam_reflex<L: crate::own::Rules + ?Sized>(
     }
     if ashore {
         return None;
+    }
+    if let Some(go) = field_walk(fauna, i, view, fv, reach, true) {
+        return go;
+    }
+    // A cache unavailable to an off-graph body still uses the recovery scan.
+    if field.is_some() {
+        near = super::reflex_scan::RoamFilm::new(view, fv).candidates(view, a, &am, water_margin, true).1;
     }
     near.sort_by(|p, q| p.0.total_cmp(&q.0));
     let near: Vec<Site> = near.into_iter().map(|(_, s)| s).collect();
@@ -1918,3 +2025,11 @@ pub(crate) fn shallows_target<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: u
 #[cfg(test)]
 #[path = "reflex_independent_tests.rs"]
 mod reflex_independent_tests;
+
+#[cfg(test)]
+#[path = "water_fields_indep_tests.rs"]
+mod water_fields_indep_tests;
+
+#[cfg(test)]
+#[path = "snail_wander_indep_tests.rs"]
+mod snail_wander_indep_tests;

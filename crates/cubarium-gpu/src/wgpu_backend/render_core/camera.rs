@@ -24,6 +24,10 @@ pub const REACH_PAST_FOCUS: f32 = 1200.0;
 #[path = "camera_zoom_tests.rs"]
 mod zoom_tests;
 
+#[cfg(test)]
+#[path = "camera_orbit_tests.rs"]
+mod orbit_tests;
+
 pub type Vec3 = [f32; 3];
 /// Column-major (`m[c][r]`), as WGSL's `mat4x4<f32>` takes it.
 pub type Mat4 = [[f32; 4]; 4];
@@ -31,7 +35,6 @@ pub type Mat4 = [[f32; 4]; 4];
 fn add(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
-#[cfg_attr(not(test), allow(dead_code))]
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -142,6 +145,33 @@ impl CoreCamera {
     pub fn orbit(&mut self, dyaw: f32, dpitch: f32) {
         self.yaw_deg = (self.yaw_deg + dyaw).rem_euclid(360.0);
         self.pitch_deg = (self.pitch_deg + dpitch).clamp(PITCH_MIN, PITCH_MAX);
+    }
+
+    /// ORBIT-PIVOT (Wrysk, 2026-11-02: "when you right click, a ray is cast to whatever terrain
+    /// youre mouse is on and thats what the camera orbits around"): [`Self::orbit`], with the
+    /// whole camera turned rigidly about `pivot` instead of about the focus. The focus moves to
+    /// `pivot + R (focus - pivot)`, `R` the turn from the old basis to the new one (the tilt
+    /// held in range first, so `R` is the turn actually made); the zoom is kept. `pivot` then
+    /// stays on its pixel, in perspective and orthographic alike.
+    pub fn orbit_about(&mut self, pivot: Vec3, dyaw: f32, dpitch: f32) {
+        let rel = self.focus_from(pivot);
+        self.orbit(dyaw, dpitch);
+        self.set_focus_from(pivot, rel);
+    }
+
+    /// The focus as seen from `pivot` in the camera's own frame: `focus - pivot` along its
+    /// right, up and forward.
+    pub fn focus_from(&self, pivot: Vec3) -> Vec3 {
+        let (f, r, u) = self.basis();
+        let d = sub(self.focus, pivot);
+        [dot(d, r), dot(d, u), dot(d, f)]
+    }
+
+    /// Put the focus at `rel` (right, up, forward in the camera's frame, as
+    /// [`Self::focus_from`] gives it) from `pivot`.
+    pub fn set_focus_from(&mut self, pivot: Vec3, rel: Vec3) {
+        let (f, r, u) = self.basis();
+        self.focus = add(pivot, add(add(scale(r, rel[0]), scale(u, rel[1])), scale(f, rel[2])));
     }
 
     /// Zoom by `factor` (under 1 moves in), held in its range.

@@ -504,6 +504,8 @@ saving is measured per call and the serial-lane arithmetic matches to 1 %.
    walks to the water it can reach soonest. This is an ecology-behaviour change.
    **Suggestion: yes.** It is the more natural choice and the same reach. The fork census decides
    whether thirst numbers move.
+   **Wrysk's call, 2026-11-02: yes** ("use (1) for the snails"). Stage 5 is being built (branch
+   `water-fields`).
 
 ## 8. For whoever builds stage 1
 

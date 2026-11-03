@@ -235,6 +235,7 @@ fn side(c: &cubarium_voxel::Config) -> PackSide {
         whole_done: 0,
         spare: Vec::new(),
         encoder: None,
+        fed: false,
         held_lists: None,
         feed_now: f64::NEG_INFINITY,
     }

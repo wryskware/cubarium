@@ -15,6 +15,7 @@ members = [
     "crates/cubarium-voxel-colony",
     "crates/cubarium-voxel-sim",
     "crates/cubarium-rules",
+    "crates/cubarium-water-gpu",
     "crates/cubarium-webmodel",
     "crates/cubarium-observatory",
     "crates/cubarium-session",
@@ -44,6 +45,7 @@ cubarium-voxel-fauna = { path = "crates/cubarium-voxel-fauna" }
 cubarium-voxel-colony = { path = "crates/cubarium-voxel-colony" }
 cubarium-voxel-sim = { path = "crates/cubarium-voxel-sim" }
 cubarium-rules = { path = "crates/cubarium-rules" }
+cubarium-water-gpu = { path = "crates/cubarium-water-gpu" }
 cubarium-webmodel = { path = "crates/cubarium-webmodel" }
 cubarium-observatory = { path = "crates/cubarium-observatory" }
 cubarium-session = { path = "crates/cubarium-session" }

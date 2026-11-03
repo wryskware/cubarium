@@ -407,6 +407,12 @@ pub struct FounderPhysiology {
     /// `None` uses `teachers.give_up_fraction`; `Some(0)` disables giving up.
     #[serde(default)]
     pub give_up_fraction: Option<f64>,
+    /// CARE-COSTS: this lineage's healing cost, organic per unit of wound per unit of body.
+    /// `None` uses [`crate::PredationConfig::heal_cost`]. Real injury raises a body's own
+    /// resting metabolism by a share, so a lineage whose upkeep per body sits far from the
+    /// shared cost's (the Veilhound's) carries its own.
+    #[serde(default)]
+    pub heal_cost: Option<f64>,
     /// **LS-ROAM, the patch against elsewhere** (`crate::forage`): a heuristic body
     /// still-feeding also gives the patch up when its bites' trailing offer falls under this
     /// times its own remembered intake while foraging (`teachers.give_up_memory_s`), a
@@ -901,8 +907,13 @@ pub struct Pack {
     /// An adult at the den passes reserve to the hungriest pup there while its reserve is
     /// above this fraction of its reserve cap. 0.6.
     pub provision_reserve_fraction: f64,
-    /// The provisioning transfer, organic units per second per unit of the giver's body.
-    /// A placeholder.
+    /// The provisioning transfer, organic units per second per unit of the giver's body; it
+    /// caps both paths, the regurgitated meal and the reserve fallback. CARE-COSTS (Wrysk
+    /// 2026-11-02, option 2): about 1–2× the giver's best reserve gain, as real mothers fund
+    /// lactation from extra intake (2–4× non-breeding, Hammond & Diamond 1997) rather than by
+    /// draining. The Veilhound's 1.6e-4 (0.58 body/h) is 2× its best gain at a full stomach of
+    /// carrion (0.29 body/h): the top of the band, because the regurgitated meal shares the
+    /// rate and a real wolf regurgitates in minutes (a full 0.2-body stomach passes in 21 min).
     pub provision_rate_per_s: f64,
     /// The share of a transfer the pup receives; the rest is respired. 0.7.
     pub provision_efficiency: f64,
@@ -1260,7 +1271,7 @@ impl Pack {
         litter_interval_s: 3.0 * 7200.0,
         independence_age_s: CHORISTER_INDEPENDENCE_S,
         provision_reserve_fraction: 0.6,
-        provision_rate_per_s: 0.01,
+        provision_rate_per_s: 1.6e-4,
         provision_efficiency: 0.7,
         territory_radius_m: 10.0,
         flank_offset_m: 1.5,
@@ -1647,6 +1658,10 @@ pub struct Amphibious {
     pub lethal_fraction: f64,
     /// How far its return reflex looks for water, metres (a world query, not a sense).
     pub water_search_m: f64,
+    /// Length of a held wander leg when thirsty ashore with no reachable water, metres.
+    /// 0 disables the wander. A blocked leg is abandoned by the usual walk shun rule.
+    #[serde(default = "default_water_wander_leg_m")]
+    pub water_wander_leg_m: f64,
     /// A looming shadow or a threat's tremor makes it **retract** for this long, seconds:
     /// it stops and closes, eating nothing.
     pub retract_hold_s: f64,
@@ -1710,6 +1725,10 @@ pub struct Amphibious {
     /// ... within this horizontal distance, metres.
     #[serde(default = "default_graze_search_m")]
     pub graze_search_m: f64,
+}
+
+const fn default_water_wander_leg_m() -> f64 {
+    2.0
 }
 
 fn default_egg_search_m() -> f64 {
@@ -1785,6 +1804,7 @@ impl Amphibious {
         lethal_fraction: 1.25,
         // Its own short world: a few metres of a pond's margin.
         water_search_m: 4.0,
+        water_wander_leg_m: default_water_wander_leg_m(),
         // A snail stays in its shell some seconds after a shadow passes.
         retract_hold_s: 8.0,
         // A closed shell and operculum halve a hit.
@@ -2462,6 +2482,10 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
+                // CARE-COSTS: healing at full speed is +30 % of its awake upkeep (4.17e-6 per body
+                // per second): 0.3 × 4.17e-6 / wound_heal_per_s 4.63e-5. The capgnawer and the
+                // colony share that upkeep and inherit it.
+                heal_cost: Some(0.027),
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
@@ -2584,6 +2608,7 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
+                heal_cost: None,
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
@@ -2701,6 +2726,7 @@ impl FounderPhysiology {
                 larva_bite_half_stock: None,
                 larva_sight_m: 0.0,
                 give_up_fraction: None,
+                heal_cost: None,
                 give_up_vs_memory: 0.0,
                 foliage_handling: 1.0,
                 strip_exponent: 0.0,
@@ -2990,6 +3016,9 @@ impl FounderPhysiology {
                     // the marginal value theorem's rule; its stands offered twice the filling
                     // rate, so the gut-only threshold never moved it.
                     give_up_vs_memory: 1.0,
+                    // CARE-COSTS: +30 % of its awake upkeep (5.56e-6 per body per second) at full
+                    // healing speed, 0.3 × 5.56e-6 / 4.63e-5; the shared 0.072 would be +60 %.
+                    heal_cost: Some(0.036),
                     ..grazer
                 }
             }
@@ -3096,6 +3125,9 @@ impl FounderPhysiology {
                     motor_respiration_per_s: DAILY_BELLWING / DAY_S,
                     // Nectar: k 0.03, τ 30 s (many small sips).
                     gut: Gut::of(0.03, 30.0),
+                    // CARE-COSTS: the shared heal cost (+16 % of its 2.08e-5 upkeep), not the
+                    // littershredder's.
+                    heal_cost: None,
                     ..shredder
                 }
             }
@@ -3482,6 +3514,9 @@ impl FounderPhysiology {
                     // Film: k 0.012, τ 120 s. The young's gut runs faster per unit of body
                     // (YOUNG-GROWTH-2).
                     gut: Gut { mass_exponent: SMALL_YOUNG_GUT_MASS_EXPONENT, ..Gut::of(0.012, 120.0) },
+                    // CARE-COSTS: +30 % of its awake upkeep (2.78e-6 per body per second) at full
+                    // healing speed, 0.3 × 2.78e-6 / 4.63e-5.
+                    heal_cost: Some(0.018),
                     ..shredder
                 }
             }

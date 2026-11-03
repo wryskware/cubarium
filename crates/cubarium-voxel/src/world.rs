@@ -1302,6 +1302,10 @@ pub struct World {
     /// version 0 under a fresh identity.
     #[serde(skip)]
     pub(crate) solid_log: crate::edit_log::SolidLog,
+    /// **A cache, not state** (GPU-WATER-D): while the GPU water backend runs the tick's rain,
+    /// what the weather reserved for it ([`crate::water::gpu::SkyCapture`]); `None` otherwise.
+    #[serde(skip)]
+    pub(crate) sky_capture: Option<crate::water::gpu::SkyCapture>,
 }
 
 /// The value of an empty [`SkyMemo`] slot: no visibility (a fraction of weights in
@@ -1813,6 +1817,7 @@ impl World {
             lake_datum_y: None,
             pipe_flow: crate::water::PipeFlow::default(),
             spring_tick_m3: 0.0,
+            sky_capture: None,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -1976,6 +1981,7 @@ impl World {
             lake_datum_y: None,
             pipe_flow: crate::water::PipeFlow::default(),
             spring_tick_m3: 0.0,
+            sky_capture: None,
             wet: crate::sparse::CellSet::default(),
             void_runs: VoidRuns::default(),
             solid: SolidColumns::default(),
@@ -2354,6 +2360,13 @@ impl World {
         self.water_sleep.state.reset();
     }
 
+    /// GPU-WATER-D: which backend steps the water's substeps (`Config::water_backend`) on a
+    /// built world. A numerics switch like the sleep's: the state is the same either way.
+    pub fn set_water_backend(&mut self, backend: crate::WaterBackend) {
+        self.config.water_backend = backend;
+        self.water_sleep.state.reset();
+    }
+
     /// Set the exchange's deadband (`Config::free_flow_deadband`, SLEEPING-WATER-R2) on a
     /// built world, and wake every water column. A numerics switch: what a paired probe
     /// flips on one of two clones.
@@ -2371,6 +2384,20 @@ impl World {
     /// [`World::water_every`] in a training one.
     pub fn water_due(&self) -> bool {
         self.water_every <= 1 || self.tick.is_multiple_of(u64::from(self.water_every))
+    }
+
+    /// Whether this tick runs the slow water phases — drainage and the water table
+    /// ([`Config::slow_water_every`]): a water step ([`World::water_due`]) that is
+    /// one in `slow_water_every` of them. Every water step when the knob is 1.
+    pub fn slow_water_due(&self) -> bool {
+        let every = self.config.slow_water_every.max(1);
+        self.water_due() && (every == 1 || (self.tick / u64::from(self.water_every.max(1))).is_multiple_of(u64::from(every)))
+    }
+
+    /// How many water steps one run of the slow water phases covers
+    /// ([`Config::slow_water_every`], at least 1).
+    pub fn slow_water_steps(&self) -> u32 {
+        self.config.slow_water_every.max(1)
     }
 
     /// The seconds one coarse water step covers: [`crate::DT`] exactly in a live world.

@@ -30,10 +30,12 @@ Every (arm, seed, age) loads the same listed save of the library (runs/checkpoin
 "<seed>a<age>". Preflight probes each save with each arm's binary: a refused save aborts with
 "library needs a regrow"; each arm then gets the set= lines that take the save's plant and
 animal config to the arm's own fresh resolution (a code default the tip changed would otherwise
-run main's saved value), proved by a second probe. A world difference between arms is refused
-(found fresh); main's world drift since the library grew is refused too, except the two water
-numerics a load can set (water_sleep=, water_deadband=). The early stage (early_minute, default
-5) ends in the identity tripwire: each run loaded its save (path, minute, the first row's
+run main's saved value), proved by a second probe. Only world.water_backend may differ
+between arms; other world differences are refused (found fresh). Main's world drift is
+refused too, except the water settings a load can set (water_sleep=, water_deadband=,
+water_backend=). An arm resolving to GPU water must declare gpu = "5090"; its tasks share
+that lane with a 1 GiB budget and explicit device selection. Preflight probes disable GPU use.
+The early stage (early_minute, default 5) ends in the identity tripwire: each run loaded its save (path, minute, the first row's
 counts), ran its arm's binary, and resolved exactly its arm's parameters. An arm's `threads`
 overrides the spec's (an A/A by thread count is allowed: the fork noise band).
 """
@@ -48,7 +50,7 @@ import sys
 import threading
 import tomllib
 
-from ..core import Abort, Kind, Spawn, SpecError, Task
+from ..core import Abort, Kind, Spawn, SpecError, Task, GPU_DEVICES
 from .. import library
 from ..stops import BAND_STOP
 
@@ -95,6 +97,8 @@ class AB(Kind):
                 raise SpecError(f"arm name {name!r} is unsafe or reserved")
             if not isinstance(arm, dict) or "tree" not in arm:
                 raise SpecError(f"arm {name} needs a tree")
+            if arm.get("gpu", False) not in (False, "5090"):
+                raise SpecError(f'arm {name}: gpu must be "5090" or false')
             if arm.get("pinned"):
                 continue
             tree = ctx.path(spec, arm["tree"])
@@ -183,6 +187,7 @@ class AB(Kind):
                 root = job.out / stage / name / f"s{seed}"
                 arm = spec["arms"][name]
                 threads = self.threads_of(spec, name)
+                gpu = arm.get("gpu") == "5090"
                 relative = Path(arm["config"]).relative_to(arm["tree"]) if arm.get("config") else Path(spec["config_path"])
                 config = job.out / name / "source" / relative
                 files = {str(job.out / name): "{job}/" + name}
@@ -210,6 +215,10 @@ class AB(Kind):
                 tasks.append(Task(name=f"{stage}-{name}-s{seed}", argv=argv, threads=threads,
                                   mem_gb=spec["mem_gb"], l3=True, arch=job.state.get("arch", ctx.arch),
                                   hosts=spec.get("hosts"), needs=list(spec.get("needs", [])), files=files,
+                                  gpu="5090" if gpu else False, gpu_share=gpu,
+                                  vram_gb=1 if gpu else None,
+                                  env={"MESA_VK_DEVICE_SELECT": GPU_DEVICES["5090"], "CUBARIUM_GPU": "5090",
+                                       "CUBARIUM_WATER_GPU": "on"} if gpu else {},
                                   outputs=str(root),
                                   stdout=str(root / "census.csv"), stderr=str(root / "err.log"),
                                   inputs=[binaries[name][7:-1]] if binaries[name].startswith("{input:") else [],
@@ -275,6 +284,10 @@ class AB(Kind):
                 by_threads = len({self.threads_of(spec, n) for n in arms}) > 1
                 manifest["diff"] = abtool.preflight(job.out, resolved, spec["expect"], ctx.run_study,
                                                     spec["slot_base"], allow_identical=by_threads)
+                for name, arm in resolved.items():
+                    values = abtool.resolved_values(tomllib.loads((job.out / name / "expanded.toml").read_text()), arm)
+                    if values.get("world.water_backend") == "gpu" and arms[name].get("gpu") != "5090":
+                        raise abtool.GuardError(f'arm {name}: GPU water requires gpu = "5090"')
                 if spec.get("start_library") is not None:
                     manifest["fork"] = self.fork_preflight(job, ctx, resolved)
                 abtool.save_manifest(job.out, manifest)
@@ -295,14 +308,14 @@ class AB(Kind):
         grown = dict(tree=arms[baseline]["tree"], commit=lib["commit"])
         library_fresh = abtool.resolved_values(tomllib.loads((generation / "expanded.toml").read_text()), grown)
         world_args = library.world_check(fresh, library_fresh)
-        if world_args:
-            print(f"fork: main's water numerics moved since the library grew; every arm loads with "
-                  f"{' '.join(world_args)}", flush=True)
-        world_keys = [k for k in library.WORLD_LOAD_ARGS if any(a.startswith(library.WORLD_LOAD_ARGS[k] + "=")
-                                                              for a in world_args)]
         prefix = abtool.prefix(ctx.run_study, spec["slot_base"])
         plan = {}
         for name, arm in arms.items():
+            arm_world_args = world_args[name]
+            world_keys = [k for k, arg in library.WORLD_LOAD_ARGS.items()
+                          if any(a.startswith(arg + "=") for a in arm_world_args)]
+            if arm_world_args:
+                print(f"fork {name}: loads with {' '.join(arm_world_args)}", flush=True)
             folder = job.out / name / "fork"
             folder.mkdir(parents=True, exist_ok=True)
             for unit, save in lib["saves"].items():
@@ -314,7 +327,7 @@ class AB(Kind):
                     raise abtool.GuardError(f"library needs a regrow: arm {name}'s binary ({arm['commit'][:8]}) "
                                             f"refuses save {save['dir']}: {error}") from error
                 sets = library.sets_for(fresh[name], abtool.resolved_values(data, arm))
-                extra = sets + world_args
+                extra = sets + arm_world_args
                 self.fork_args(job, name, unit).write_text(json.dumps(extra, indent=0) + "\n")
                 proved = folder / f"{unit}.params.toml"
                 command = prefix + [arm["binary"], "0", f"load={save['dir']}", *extra, f"params={proved}", "threads=1"]
@@ -326,7 +339,7 @@ class AB(Kind):
                 if wrong:
                     raise abtool.GuardError(f"arm {name} save {unit}: set= cannot bring {len(wrong)} keys to the "
                                             f"arm's own resolution ({', '.join(wrong[:8])}); found fresh")
-                plan.setdefault(name, {})[unit] = dict(sets=len(sets), world=world_args, save=save["dir"],
+                plan.setdefault(name, {})[unit] = dict(sets=len(sets), world=arm_world_args, save=save["dir"],
                                                        params=str(proved))
             print(f"fork {name}: {plan[name][next(iter(plan[name]))]['sets']} set= lines over the library's "
                   f"config ({generation.name})", flush=True)

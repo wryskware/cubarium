@@ -37,7 +37,35 @@ impl Topology {
 /// The fields of [`Config`] that a config writes only when they are not their default
 /// (`skip_serializing_if`), for a save's reader ([`crate::savedoc::from_doc_skipping`]): the
 /// default config's own document lacks them, so they are named to be kept.
-pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
+pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes", "water_backend"];
+
+/// **What steps the free water** (GPU-WATER-D, Wrysk 2026-11-02: "yes do it"),
+/// `[world] water_backend = "cpu" | "gpu"`. The CPU, the default, is written by no config or
+/// save (`skip_serializing_if`), so every world reads and writes exactly as before the field
+/// existed. `gpu` runs the tick's substep loop — rain, evaporation, infiltration, fall, the
+/// pipes, the local exchange and the spring's share — as compute shaders in `u32` fixed point
+/// (`cubarium-water-gpu`), with one readback a tick into the world's own water, which stays the
+/// state every reader and every save sees; soil drainage, the table, the outlet and the lake
+/// drain stay on the CPU. Where no adapter has what it needs (`SHADER_INT64`), or the world
+/// asks for something it does not run (coarse training water, pipes off), the CPU steps the
+/// water and says so once. Numerics, not ecology: both backends run one rule, statistically
+/// alike (not bit for bit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterBackend {
+    /// `cubarium_voxel::water`'s own phases on the CPU's threads.
+    #[default]
+    Cpu,
+    /// The GPU's (`cubarium-water-gpu`), falling back to the CPU where it cannot run.
+    Gpu,
+}
+
+impl WaterBackend {
+    /// Whether this is the CPU (serde skips it: a CPU world's config writes no key).
+    pub fn is_cpu(&self) -> bool {
+        *self == WaterBackend::Cpu
+    }
+}
 
 /// The shallowest torus [`Config::validate`] accepts, in voxels of depth. Every `z` walk in
 /// the world goes through [`cubarium_rules::wrap::Wrap`], whose spans are the whole axis once
@@ -211,6 +239,20 @@ pub struct Config {
     /// a trickle, not a siphon. A share of the cell, so it means the same on any voxel
     /// size. [`Config::outlet_m3_per_s`] stays the ceiling.
     pub outlet_weir_per_tick: f64,
+    /// **The slow water clock** (WATER-CPU, 2026-11-02): drainage and the water table
+    /// run on one water step in this many, each covering that many steps' time at the
+    /// same per-second rates, as the plant step runs
+    /// on its own clock. Every transfer is between stores and booked as before, so the
+    /// clock conserves exactly. Pore space can fill between drain runs, so incoming water
+    /// can pond before the next drain frees room. 20 at 20 ticks a second is once a second; 1 runs them every
+    /// water step, as before. Numerics, not ecology: soil drains over minutes and the table
+    /// over hours. The outlet and lake floor drain run every water step so inflow between
+    /// slow ticks can still pass through the sill.
+    pub slow_water_every: u32,
+    /// **Which processor steps the free water**: [`WaterBackend`], `[world] water_backend =
+    /// "cpu" | "gpu"`. CPU by default, and then written by no config or save.
+    #[serde(skip_serializing_if = "WaterBackend::is_cpu")]
+    pub water_backend: WaterBackend,
     /// The original ridge generator's shape numbers: `[world.ridge]`.
     pub ridge: crate::recipe::RidgeShape,
     /// Where the spring is placed, as a share of the ring along from the lowest ground
@@ -520,6 +562,8 @@ impl Default for Config {
             pipes: Pipes::default(),
             standing_support_fill: 0.5,
             outlet_weir_per_tick: 0.05,
+            slow_water_every: 20,
+            water_backend: WaterBackend::Cpu,
             ridge: crate::recipe::RidgeShape::default(),
             spring_offset_fraction: 0.125,
             spring_depth_fraction: 0.5,

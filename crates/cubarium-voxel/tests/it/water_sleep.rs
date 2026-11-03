@@ -534,16 +534,20 @@ fn serial_and_parallel_drivers_sleep_and_wake_the_same_columns() {
     }
     let mut b = a.clone();
     let (mut serial, mut parallel) = (Serial::default(), Parallel::new(3));
-    for s in 0..160 {
+    // Every flow stirs under these knobs, and a column the pipes feed is moved (WATER-CPU: the
+    // local exchange no longer clears the pipes' `took`), so the sloshing pools come to exact
+    // rest only once their momentum has died: about 1,700 substeps here. The nudges and the
+    // dig come after that, so they wake sleepers rather than columns that never slept.
+    for s in 0..2000 {
         match s {
-            60 => {
+            1800 => {
                 for w in [&mut a, &mut b] {
                     for x in [0i64, 63, 64, 128, 199] {
                         nudge(w, x, 0.2);
                     }
                 }
             }
-            90 => {
+            1850 => {
                 for w in [&mut a, &mut b] {
                     // x = 127 is rock ((127 + 3) % 5 == 0) and on the edge of chunk 1.
                     for y in 1..6 {

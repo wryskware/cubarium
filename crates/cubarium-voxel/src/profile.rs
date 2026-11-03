@@ -848,6 +848,8 @@ pub mod oracle {
         CrownsSplice => "crowns_splice",
         BeaconsSplice => "beacons_splice",
         ForageSplice => "forage_splice",
+        // M5: old routed straight-line choice versus the nearest water by walk.
+        WaterChoice => "water_choice",
     }
 
     impl Check {
@@ -874,6 +876,33 @@ pub mod oracle {
     pub fn book(check: Check, same: bool) {
         CHECKED[check as usize].fetch_add(1, Ordering::Relaxed);
         DIFFER[check as usize].fetch_add(u64::from(!same), Ordering::Relaxed);
+    }
+
+    static WATER_GAP: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    static WATER_PAIRS: AtomicU64 = AtomicU64::new(0);
+    static WATER_OLD_ONLY: AtomicU64 = AtomicU64::new(0);
+    static WATER_NEW_ONLY: AtomicU64 = AtomicU64::new(0);
+
+    /// M5: for differing targets, old minus new walk steps. Missing routes are
+    /// counted separately, never treated as zero-length walks.
+    pub fn water_choice(same: bool, old: Option<u32>, new: Option<u32>) {
+        book(Check::WaterChoice, same);
+        if same { return }
+        match (old, new) {
+            (Some(a), Some(b)) => {
+                WATER_GAP.fetch_add(i64::from(a) - i64::from(b), Ordering::Relaxed);
+                WATER_PAIRS.fetch_add(1, Ordering::Relaxed);
+            }
+            (Some(_), None) => { WATER_OLD_ONLY.fetch_add(1, Ordering::Relaxed); }
+            (None, Some(_)) => { WATER_NEW_ONLY.fetch_add(1, Ordering::Relaxed); }
+            _ => {}
+        }
+    }
+
+    /// [different finite pairs, summed old-minus-new steps, old only, new only].
+    pub fn water_walk_gap() -> [i64; 4] {
+        [WATER_PAIRS.load(Ordering::Relaxed) as i64, WATER_GAP.load(Ordering::Relaxed),
+            WATER_OLD_ONLY.load(Ordering::Relaxed) as i64, WATER_NEW_ONLY.load(Ordering::Relaxed) as i64]
     }
 
     /// `[checks, differences]` for `check`, since the start.

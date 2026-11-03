@@ -244,7 +244,9 @@ and build job goes through `scripts/lab/lab submit SPEC`.
 
 ### GPU lanes — Wrysk, 2026-10-23
 
-`gpu = true` (or `gpu = "5090"`) selects the desktop's RTX 5090, one task at a time.
+`gpu = true` (or `gpu = "5090"`) selects the desktop's RTX 5090: exclusive by default; small jobs
+may share it with `gpu_share = true` and a declared `vram_gb` peak; timing runs are always exclusive
+(Wrysk, 2026-11-02: "fix").
 `gpu = "5080"` selects the display GPU and must declare a positive `vram_gb` peak budget.
 labd sets the selected device's `MESA_VK_DEVICE_SELECT` and refuses a conflicting spec env.
 Each named lane holds its slot even while paused or frozen. Timing work needing a quiet GPU

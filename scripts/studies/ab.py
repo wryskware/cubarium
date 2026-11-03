@@ -226,7 +226,11 @@ def resolved_values(data, arm):
                 if isinstance(container.get(key), list):
                     container[key] = named(container[key], aliases)
         arm["registry_aliases"] = dict(founders=lineages, foods=foods)
-    return flatten(data)
+    values = flatten(data)
+    # Rust omits the CPU enum variant when serializing world configs.
+    if "world" in data:
+        values.setdefault("world.water_backend", "cpu")
+    return values
 
 
 def parameter_probe(command, target, log):
@@ -239,7 +243,10 @@ def parameter_probe(command, target, log):
     """
     with log.open("w") as stderr:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=stderr)
+                                   stdout=subprocess.DEVNULL, stderr=stderr,
+                                   # Probes run outside a GPU reservation. The dump precedes
+                                   # Sim construction, but termination can race its GPU opener.
+                                   env=os.environ | {"CUBARIUM_WATER_GPU": "off"})
         try:
             deadline = time.monotonic() + 20
             while True:

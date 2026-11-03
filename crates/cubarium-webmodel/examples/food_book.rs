@@ -98,10 +98,15 @@ fn mineral_path(food: Food) -> (&'static str, &'static str) {
     }
 }
 
-/// **Healing** one tick (`crates/cubarium-voxel-fauna/src/step/maintenance.rs:1346-1349`):
+/// **Healing** one tick (`crates/cubarium-voxel-fauna/src/step/maintenance.rs` `heal`):
 /// a wound heals at `wound_heal_per_s`, each unit costing `heal_cost × body` out of the
-/// reserve; a reserve that cannot pay heals only as far as it can. Returns (healed, paid).
-fn heal_tick(heal_cost: f64, wound_heal_per_s: f64, body: f64, reserve: f64, wound: f64) -> (f64, f64) {
+/// reserve above the healing floor (`available`: the reserve less `heal_reserve_floor ×` its
+/// cap); a reserve that cannot pay heals only as far as it can. Returns (healed, paid).
+fn heal_tick(heal_cost: f64, wound_heal_per_s: f64, body: f64, available: f64, wound: f64) -> (f64, f64) {
+    let reserve = available;
+    if !(reserve > 0.0) {
+        return (0.0, 0.0);
+    }
     let unit = heal_cost * body;
     let mut healed = wound.min(wound_heal_per_s * DT);
     if unit > 0.0 && healed * unit > reserve {
@@ -120,6 +125,11 @@ struct Typical {
 
 /// One tick's digestion of a full stomach of `food` into an empty reserve and fuel, per
 /// second: (raw digested, to reserve, to fuel, respired as digestion heat, to dung).
+/// The lineage's heal cost (CARE-COSTS): its own override, else the shared one.
+fn heal_cost_of(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params) -> f64 {
+    ph.heal_cost.unwrap_or(p.fauna.predation.heal_cost)
+}
+
 fn full_stomach_tick(ph: &FounderPhysiology, body: f64, food: Food, mineral: f64) -> [f64; 5] {
     let k = ph.gut.capacity(body);
     let mut b = Body { body, ..Body::default() };
@@ -181,7 +191,9 @@ fn size_rows(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, bod
     let nursing = if ph.nursing.on() { ph.nursing.nurse_rate_per_s * body } else { 0.0 };
     let provision = ph.pack.map_or(0.0, |k| k.provision_rate_per_s * body);
     let pred = &p.fauna.predation;
-    let (_, heal_paid) = heal_tick(pred.heal_cost, pred.wound_heal_per_s, body, cap, 1.0);
+    let heal_cost = heal_cost_of(ph, p);
+    let heal_floor = pred.heal_reserve_floor * cap;
+    let (_, heal_paid) = heal_tick(heal_cost, pred.wound_heal_per_s, body, cap - heal_floor, 1.0);
     let heal_rate = heal_paid / DT;
     let share = |cost: f64, surplus: f64| if cost > 0.0 { num(cost / surplus) } else { json!(0.0) };
     let clutch = r.full_clutch(cap);
@@ -224,8 +236,9 @@ fn size_rows(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, bod
             "provision_received": rate(provision * ph.pack.map_or(0.0, |k| k.provision_efficiency), day),
         },
         "healing": {
-            "cost_per_wound": pred.heal_cost * body,
-            "cost_per_wound_share_of_full_reserve": num(pred.heal_cost * body / cap),
+            "cost_per_wound": heal_cost * body,
+            "cost_per_wound_share_of_full_reserve": num(heal_cost * body / cap),
+            "reserve_floor": heal_floor,
             "heal_rate_wound": rate(pred.wound_heal_per_s, day),
             "cost_at_full_speed": rate(heal_rate, day),
             "hours_to_heal_half_wound": num(0.5 / pred.wound_heal_per_s / 3600.0),
@@ -385,9 +398,11 @@ fn probes(ph: &FounderPhysiology, p: &cubarium_voxel_sim::params::Params, minera
     let mut r = Body { body: adult, reserve: 0.1 * cap, fuel: 0.05 * adult, brood: 0.08 * cap, ..Body::default() };
     let (paid, from_body) = laws::respire(sc, &mut r, 0.1 * cap + 0.05 * adult + 0.01 * adult);
     let pred = &p.fauna.predation;
-    let unit_tick = pred.heal_cost * adult * pred.wound_heal_per_s * DT;
-    let (healed, heal_paid) = heal_tick(pred.heal_cost, pred.wound_heal_per_s, adult, 0.25 * unit_tick, 0.5);
-    let (healed_small, heal_paid_small) = heal_tick(pred.heal_cost, pred.wound_heal_per_s, adult, cap, 1e-7);
+    let heal_cost = heal_cost_of(ph, p);
+    let heal_floor = pred.heal_reserve_floor * cap;
+    let unit_tick = heal_cost * adult * pred.wound_heal_per_s * DT;
+    let (healed, heal_paid) = heal_tick(heal_cost, pred.wound_heal_per_s, adult, 0.25 * unit_tick, 0.5);
+    let (healed_small, heal_paid_small) = heal_tick(heal_cost, pred.wound_heal_per_s, adult, cap - heal_floor, 1e-7);
     json!({
         "digest_near_full": digests,
         "grow_young": [built_young, g.body, g.reserve],
@@ -521,7 +536,11 @@ fn main() {
         }
         let pred = &p.fauna.predation;
         i.knob(&dump, "wound_heal_per_s", "fauna.predation.wound_heal_per_s", pred.wound_heal_per_s);
-        i.knob(&dump, "heal_cost", "fauna.predation.heal_cost", pred.heal_cost);
+        match ph.heal_cost {
+            Some(c) => i.knob(&dump, "heal_cost", &at("heal_cost"), c),
+            None => i.knob(&dump, "heal_cost", "fauna.predation.heal_cost", pred.heal_cost),
+        }
+        i.knob(&dump, "heal_reserve_floor", "fauna.predation.heal_reserve_floor", pred.heal_reserve_floor);
         let life = &p.fauna.life;
         for (k, v) in [
             ("lifespan_shape", life.lifespan_shape), ("lifespan_draw_min", life.lifespan_draw_min),

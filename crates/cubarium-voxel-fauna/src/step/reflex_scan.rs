@@ -1,17 +1,22 @@
-//! Local film queries in the original scan order. A query borrows the current plant
-//! view and builds no global index. Ashore, columns with no edible film need no water
-//! or moisture checks; swimmers collect wet-bank candidates in the same pass.
+//! Film queries in the original column scan order. M5 reads the ripple-snail's
+//! frozen support/water/moisture/edibility facts, then scores live edible film.
+//! Without a prepared field, the local scan borrows the current plant view.
 
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FloraView, Site};
 
 pub(super) struct RoamFilm<'a, 'v> {
     fv: &'a FloraView<'v>,
+    field: Option<&'a crate::maps::water::WaterField>,
 }
 
 impl<'a, 'v> RoamFilm<'a, 'v> {
     pub(super) fn new(_view: &VoxelView<'_>, fv: &'a FloraView<'v>) -> Self {
-        Self { fv }
+        Self { fv, field: None }
+    }
+
+    pub(super) fn with_field(_view: &VoxelView<'_>, fv: &'a FloraView<'v>, field: Option<&'a crate::maps::water::WaterField>) -> Self {
+        Self { fv, field }
     }
 
     #[cfg(test)]
@@ -54,6 +59,12 @@ impl<'a, 'v> RoamFilm<'a, 'v> {
                 );
                 let d = (ddx * ddx + ddz * ddz).sqrt();
                 if !(d <= am.roam_search_m && d > 0.0) {
+                    continue;
+                }
+                if let Some(field) = self.field {
+                    let Some(s) = field.film_face(x as u32, z, top) else { continue };
+                    let film = self.fv.edible_film_at(s);
+                    if film > 0.0 { film_faces.push((film / d, s)); }
                     continue;
                 }
                 let Some(y) = view.highest_support_in(x, z, 0, top) else {
@@ -125,6 +136,81 @@ mod tests {
             swimmer,
             super::super::controllers::roam_faces(&view, &fv, a, &am, 0.0, false)
         );
+    }
+
+    #[test]
+    fn water_fields_film_facts_match_current_scores_and_keep_live_depletion() {
+        let mut world = crate::reflex_test_support::flat(Topology::Torus);
+        let mut flora = crate::reflex_test_support::plants();
+        crate::reflex_test_support::seed_land_film(&mut world, &mut flora);
+        let mut fauna = crate::reflex_test_support::snail(&world, 0, 0);
+        let view = world.view();
+        crate::maps::water::warm(&mut fauna, &view, &flora.view());
+        let a = &fauna.animals()[0];
+        let phys = fauna.config.founder(Founder::RippleSnail);
+        let am = phys.amphibious.unwrap();
+        let field = fauna.maps.water.0.as_deref();
+        let fv = flora.view();
+        let cached = RoamFilm::with_field(&view, &fv, field).faces(&view, a, &am, phys.water_margin_m);
+        let old = RoamFilm::new(&view, &fv).faces(&view, a, &am, phys.water_margin_m);
+        assert!(!old.is_empty());
+        assert_eq!(cached, old, "seams, scan order and exact film/metre scores");
+        let eaten = cached[0].1;
+        flora.take_film(eaten, 1.0e9);
+        let fv = flora.view();
+        let cached = RoamFilm::with_field(&view, &fv, field).faces(&view, a, &am, phys.water_margin_m);
+        assert!(!cached.iter().any(|(_,s)| *s == eaten), "a cached edible bit cannot restore eaten film");
+    }
+
+    #[test]
+    #[ignore = "study: run by name with ROAM_CHECKPOINT"]
+    fn saved_roam_walk_split() {
+        use std::time::Instant;
+        let dir = std::path::PathBuf::from(std::env::var_os("ROAM_CHECKPOINT").unwrap());
+        let read = |name| std::fs::read(dir.join(name)).unwrap();
+        let world = World::load(&read("world.bin")).unwrap();
+        let flora = cubarium_voxel_flora::snapshot::decode_in_world(&read("flora.bin"), &world).unwrap();
+        let mut fauna = Fauna::load(&read("fauna.bin")).unwrap();
+        let (view, fv) = (world.view(), flora.view());
+        let mut queries = Vec::new();
+        let mut scan = std::time::Duration::ZERO;
+        for (i, a) in fauna.animals().iter().enumerate() {
+            let Some(f) = a.founder else { continue };
+            let phys = fauna.config.founder(f);
+            let Some(am) = phys.amphibious.filter(|am| am.on_land && am.roam_search_m > 0.0) else { continue };
+            if a.mobility.thirsty || a.mobility.retract_ticks > 0 || a.eating
+                || a.mobility.mode != crate::MobilityMode::Ground || a.attached.is_some()
+                || a.state == crate::State::Asleep { continue }
+            let at = Instant::now();
+            let (mut food, mut banks) = RoamFilm::new(&view, &fv).candidates(&view, a, &am, phys.water_margin_m, !a.mobility.ashore);
+            scan += at.elapsed();
+            food.sort_by(|p, q| q.0.total_cmp(&p.0));
+            banks.sort_by(|p, q| p.0.total_cmp(&q.0));
+            queries.push((i, f, am.roam_search_m, a.mobility.ashore,
+                food.into_iter().map(|(_, s)| s).collect::<Vec<_>>(),
+                banks.into_iter().map(|(_, s)| s).collect::<Vec<_>>()));
+        }
+        for &(_, f, ..) in &queries { fauna.routes(&view, f); }
+        let at = Instant::now();
+        #[cfg(feature = "profile")]
+        let mut profile = crate::act_profile::Window::default();
+        let mut took = 0;
+        for (i, _f, reach, ashore, food, banks) in &queries {
+            #[cfg(feature = "profile")]
+            let _scope = crate::act_profile::Context::enter(Some(*_f));
+            let mut go = fauna.lane(|f| super::super::controllers::walk_to_face(f, *i, &view, &fv, food, *reach, 0.0));
+            if go.is_none() && !ashore {
+                go = fauna.lane(|f| super::super::controllers::walk_to_face(f, *i, &view, &fv, banks, *reach, 0.0));
+            }
+            took += usize::from(go.is_some());
+        }
+        let walk = at.elapsed();
+        #[cfg(feature = "profile")]
+        profile.report(0, 1);
+        eprintln!("roam-split eligible={} took={} scan_ms={:.6} route_walk_ms={:.6} route_share={:.6}",
+            queries.len(), took, scan.as_secs_f64()*1000.0, walk.as_secs_f64()*1000.0,
+            walk.as_secs_f64() / (walk + scan).as_secs_f64());
+        assert!(!queries.is_empty(), "save must exercise roam");
     }
 
     #[test]

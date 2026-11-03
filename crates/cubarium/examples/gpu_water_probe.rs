@@ -1,0 +1,224 @@
+//! GPU-WATER-D timing probe: per-phase ms/tick of an app save loaded the way the app loads it
+//! (`prepare_loaded`, `ready_sim`, outlet opened under a closed budget), stepped headless with
+//! the water on the CPU or the GPU backend (`world.water_backend`, set after the load). WATER-CPU's
+//! `water_awake_probe` (branch water-cpu-probe-base, never merged), cut down to the timing arms,
+//! with the GPU leg's numbers: the readback wait, GPU time, upload and scatter, and per kernel
+//! with `CUBARIUM_WATER_GPU_PROFILE=1`.
+//!
+//! ```text
+//! gpu_water_probe save=DIR arm=NAME backend=cpu|gpu [threads=10] [rain=dry|steady|none]
+//!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
+//! ```
+//!
+//! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`.
+
+#![recursion_limit = "256"]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Result, ensure};
+use cubarium_session::{SimParams, create, prepare_loaded};
+use cubarium_voxel::profile::{self, Phase};
+use cubarium_voxel::weather::RainMode;
+use cubarium_voxel::{Command, WaterBackend};
+use cubarium_voxel_fauna::TICK_HZ;
+use cubarium_voxel_sim::{GpuRan, Sim};
+use serde_json::{Value, json};
+
+fn arg(args: &[String], key: &str) -> Option<String> {
+    args.iter().find_map(|a| a.strip_prefix(&format!("{key}=")).map(str::to_string))
+}
+
+fn keep_raining(sim: &mut Sim, pulse_m3: f64) {
+    let world = sim.world_mut();
+    if world.weather().mode() != RainMode::Clear {
+        return;
+    }
+    if world.config().closed_water_budget && world.atmosphere_m3() < 50.0 {
+        world.apply(Command::AddAtmosphere { volume_m3: 500.0 });
+    }
+    if !world.force_rain(RainMode::Downpour) && world.tick() % u64::from(TICK_HZ) == 0 {
+        world.apply(Command::RainPulse { volume_m3: pulse_m3 / 60.0 });
+    }
+}
+
+fn keep_dry(sim: &mut Sim) {
+    let world = sim.world_mut();
+    if world.weather().mode() != RainMode::Clear {
+        world.force_rain(RainMode::Clear);
+    }
+}
+
+fn phase_ms(ticks: u64) -> BTreeMap<String, f64> {
+    Phase::ALL
+        .into_iter()
+        .filter(|&p| profile::nanos(p) > 0)
+        .map(|p| (format!("{p:?}"), profile::nanos(p) as f64 / 1e6 / ticks as f64))
+        .collect()
+}
+
+/// The GPU leg's numbers summed over a window.
+#[derive(Default)]
+struct Gpu {
+    ticks: u64,
+    not_gpu: u64,
+    wall_ms: f64,
+    wait_ms: f64,
+    gpu_ms: f64,
+    upload_ms: f64,
+    scatter_ms: f64,
+    deltas: u64,
+    writes: u64,
+    bytes: u64,
+    resyncs: u64,
+    full_refresh: u64,
+    short: u64,
+    kernels: Vec<f64>,
+}
+
+impl Gpu {
+    fn add(&mut self, sim: &Sim) {
+        let b = sim.water_backend();
+        let Some(t) = b.last.as_ref().filter(|_| b.ran == GpuRan::Yes) else {
+            self.not_gpu += 1;
+            return;
+        };
+        self.ticks += 1;
+        self.wall_ms += t.wall_ms;
+        self.wait_ms += t.wait_ms;
+        self.gpu_ms += t.gpu_ms;
+        self.upload_ms += t.upload_ms;
+        self.scatter_ms += t.scatter_ms;
+        self.deltas += u64::from(t.deltas);
+        self.writes += u64::from(t.writes);
+        self.bytes += t.bytes;
+        self.resyncs += u64::from(t.resyncs);
+        self.full_refresh += u64::from(t.full_refresh);
+        self.short += t.short;
+        if self.kernels.len() < t.kernels.len() {
+            self.kernels.resize(t.kernels.len(), 0.0);
+        }
+        for (k, v) in self.kernels.iter_mut().zip(&t.kernels) {
+            *k += v;
+        }
+    }
+
+    fn json(&self) -> Value {
+        let n = self.ticks.max(1) as f64;
+        let names = cubarium_voxel_sim::water_gpu::GpuWater::kernel_names();
+        let kernels: BTreeMap<&str, f64> = names.iter().copied().zip(self.kernels.iter().map(|v| v / n)).filter(|(_, v)| *v > 0.0).collect();
+        json!({"gpu_ticks": self.ticks, "cpu_ticks": self.not_gpu, "leg_wall_ms": self.wall_ms / n,
+            "readback_wait_ms": self.wait_ms / n, "gpu_ms": self.gpu_ms / n, "upload_ms": self.upload_ms / n,
+            "scatter_ms": self.scatter_ms / n, "deltas": self.deltas as f64 / n, "writes": self.writes as f64 / n,
+            "readback_bytes": self.bytes as f64 / n, "resyncs": self.resyncs, "full_refresh": self.full_refresh,
+            "short_units": self.short, "kernel_ms": kernels})
+    }
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let save = PathBuf::from(arg(&args, "save").expect("save=DIR"));
+    let arm = arg(&args, "arm").unwrap_or_else(|| "arm".into());
+    let backend = match arg(&args, "backend").as_deref() {
+        Some("gpu") => WaterBackend::Gpu,
+        Some("cpu") | None => WaterBackend::Cpu,
+        Some(other) => anyhow::bail!("backend={other}: cpu|gpu"),
+    };
+    let get = |k: &str, d: f64| arg(&args, k).map_or(d, |s| s.parse::<f64>().expect(k));
+    let threads = get("threads", 10.0) as usize;
+    let warm = get("warm_ticks", 600.0) as u64;
+    let ticks = get("ticks", 2400.0) as u64;
+    let window = (get("window", 300.0) as u64).max(1);
+    let max_wall_s = get("max_wall_s", 180.0);
+    let pulse_m3 = get("pulse_m3", 2621.44);
+    let rain = arg(&args, "rain").unwrap_or_else(|| "dry".into());
+    ensure!(matches!(rain.as_str(), "none" | "dry" | "steady"), "rain=none|dry|steady");
+
+    cubarium_voxel::set_thread_override(threads);
+    cubarium_voxel_sim::prepare_compute_pool(threads);
+    let exec = SimParams { threads, ..SimParams::default() };
+    let t_load = Instant::now();
+    let prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
+    let load_s = t_load.elapsed().as_secs_f64();
+    let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
+    create::set_water_every(&mut sim, exec.water_every);
+    create::open_closed_outlet(&mut sim);
+    if !sim.world().config().water_sleep.enabled {
+        let mut s = sim.world().config().water_sleep;
+        s.enabled = true;
+        sim.world_mut().set_water_sleep(s);
+    }
+    sim.world_mut().set_water_backend(backend);
+    let c = sim.world().config().clone();
+    println!(
+        "{}",
+        json!({"kind": "start", "arm": arm, "backend": format!("{backend:?}"), "save": save, "threads": threads,
+            "sim_threads": sim.config().threads, "overlap": sim.config().overlap,
+            "size": [c.width, c.height, c.depth], "tick": sim.world().tick(), "load_s": load_s, "rain": rain,
+            "substeps": c.water_substeps, "slow_water_every": c.slow_water_every,
+            "profile_kernels": std::env::var("CUBARIUM_WATER_GPU_PROFILE").ok()})
+    );
+    let step = |sim: &mut Sim| {
+        match rain.as_str() {
+            "steady" => keep_raining(sim, pulse_m3),
+            "dry" => keep_dry(sim),
+            _ => {}
+        }
+        sim.step();
+    };
+    let t_warm = Instant::now();
+    for _ in 0..warm {
+        step(&mut sim);
+    }
+    let warm_s = t_warm.elapsed().as_secs_f64();
+    println!(
+        "{}",
+        json!({"kind": "warmed", "arm": arm, "warm_s": warm_s, "warm_ms_per_tick": warm_s * 1e3 / warm.max(1) as f64,
+            "device": sim.water_backend().device(), "gpu_off": sim.water_backend().is_off()})
+    );
+    let mut total_ns: BTreeMap<String, f64> = BTreeMap::new();
+    let (mut measured, mut wall) = (0u64, 0f64);
+    let mut all = Gpu::default();
+    let mut index = 0;
+    while measured < ticks {
+        let n = window.min(ticks - measured);
+        profile::reset();
+        let mut gpu = Gpu::default();
+        let t = Instant::now();
+        for _ in 0..n {
+            step(&mut sim);
+            gpu.add(&sim);
+            all.add(&sim);
+        }
+        let w = t.elapsed().as_secs_f64();
+        let phases = phase_ms(n);
+        for (k, v) in &phases {
+            *total_ns.entry(k.clone()).or_default() += v * n as f64;
+        }
+        measured += n;
+        wall += w;
+        println!(
+            "{}",
+            json!({"kind": "window", "arm": arm, "window": index, "tick_end": sim.world().tick(), "ticks": n,
+                "wall_s": w, "ms_per_tick": w * 1e3 / n as f64, "rain_mode": format!("{:?}", sim.world().weather().mode()),
+                "phases_ms_per_tick": phases, "gpu": gpu.json(), "wet_cells": sim.world().wet_cells()})
+        );
+        index += 1;
+        if wall > max_wall_s {
+            break;
+        }
+    }
+    let per: BTreeMap<String, f64> = total_ns.iter().map(|(k, v)| (k.clone(), v / measured as f64)).collect();
+    let p = |k: &str| per.get(k).copied().unwrap_or(0.0);
+    println!(
+        "{}",
+        json!({"kind": "summary", "arm": arm, "backend": format!("{backend:?}"), "rain": rain,
+            "ms_per_tick": wall * 1e3 / measured.max(1) as f64, "water_leg": p("WaterLeg"), "fauna": p("FaunaStep"),
+            "flora": p("FloraStep"), "measured_ticks": measured, "wall_s": wall, "load_s": load_s, "warm_s": warm_s,
+            "phases_ms_per_tick": per, "gpu": all.json(), "gpu_off": sim.water_backend().is_off(),
+            "device": sim.water_backend().device()})
+    );
+    Ok(())
+}

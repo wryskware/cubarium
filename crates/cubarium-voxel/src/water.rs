@@ -482,6 +482,9 @@ fn open_water_cell_walk(w: &World, x: i64, z: u32) -> Option<usize> {
     None
 }
 
+// GPU-WATER-D: the GPU backend's side of the world (`cubarium-water-gpu` drives it).
+pub mod gpu;
+
 // ---------------------------------------------------------------- the tick
 
 /// Make a world's active sets trustworthy before any phase iterates them.
@@ -520,6 +523,9 @@ fn ensure_sets(world: &mut World) {
 /// rain, evaporation, infiltration and fall — every tick as always, and the lateral and
 /// groundwater phases — the exchange, drainage, the water table, the spring and the
 /// outlet — on one tick in `every`, at `every` ticks' worth of their rates.
+///
+/// Drainage and the water table run on the slow water clock on top of that
+/// ([`slow_phases`], [`Config::slow_water_every`]).
 pub fn step(world: &mut World, threads: usize) {
     let due = world.water_due();
     begin(world);
@@ -541,12 +547,27 @@ pub fn step(world: &mut World, threads: usize) {
             }
         });
         if due {
-            drain(world, threads);
-            water_table(world, threads);
-            spring(world);
-            outlet(world);
+            slow_phases(world, threads);
         }
     });
+}
+
+/// The phases after the substeps, on a water step: drainage and the water table, the
+/// spring, then the outlet. The spring and outlet run every water step; drainage and the
+/// table only on the slow water clock ([`World::slow_water_due`]), each run covering
+/// [`World::slow_water_steps`] steps' time. With `slow_water_every` 1 this is exactly
+/// `drain`, `water_table`, `spring`, `outlet`. `cubarium-voxel-sim`'s schedule calls this
+/// too, so the two keep one order.
+pub fn slow_phases(world: &mut World, threads: usize) {
+    let slow = world.slow_water_due().then(|| world.slow_water_steps());
+    if let Some(n) = slow {
+        drain_over(world, threads, n);
+        water_table_over(world, threads, n);
+    }
+    spring(world);
+    // The sill can be re-fed between water steps. Batching its withdrawals would cap
+    // export at one cell per slow period, regardless of the configured weir rate.
+    outlet(world);
 }
 
 /// The tick's weather and rain ([`crate::weather`]): the clock and the temperature
@@ -566,6 +587,11 @@ pub fn rain(w: &mut World) {
 pub(crate) fn prescribed_rain(w: &mut World) {
     let per_column = w.config.rain_m_per_s * DT * w.config.cell_area();
     if per_column <= 0.0 {
+        return;
+    }
+    // GPU-WATER-D: the GPU backend spreads it ([`gpu::SkyCapture`]).
+    if let Some(cap) = w.sky_capture.as_mut() {
+        cap.open_m3_per_cell = per_column;
         return;
     }
     let mut credited = 0.0;
@@ -701,6 +727,20 @@ pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64)
         w.atmosphere_m3 -= event_vapour;
         w.ledger.atmosphere_out += reserved;
         w.ledger.cloud_rain += from_cloud;
+
+        // GPU-WATER-D: the GPU backend spreads the reservation over the sky cells and refunds
+        // what they refused at its readback ([`gpu::SkyCapture`]); until then it reads as fallen.
+        if let Some(cap) = w.sky_capture.as_mut() {
+            cap.reserved_m3 += reserved;
+            cap.from_cloud_m3 += from_cloud;
+            let event_fell = if from_cloud > 0.0 { event_cloud + event_vapour } else { reserved };
+            let sky_m2 = targets.len() as f64 * w.config.cell_area();
+            return Fell {
+                event_m3: event_fell,
+                cloud_m3: own,
+                cloud_m_per_s: own / (DT * sky_m2),
+            };
+        }
 
         let mut left = reserved;
         let mut credited = 0.0;
@@ -1019,6 +1059,13 @@ fn sleep_begin(w: &mut World) -> bool {
 /// The named spring is untouched and still one cell with its own conductance: it is the
 /// world's one *feature*, while this is the ambient boundary the whole world sits on.
 pub fn water_table(w: &mut World, threads: usize) {
+    water_table_over(w, threads, 1);
+}
+
+/// [`water_table`] as one step covering `steps` water steps' time (the slow water clock,
+/// [`slow_phases`]): the seepage at `steps` times its per-step volume, each site still
+/// capped at the table's level.
+pub fn water_table_over(w: &mut World, threads: usize, steps: u32) {
     // Measurement only; an early return skips `after` before anything has moved.
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::WaterTable);
@@ -1054,7 +1101,7 @@ pub fn water_table(w: &mut World, threads: usize) {
                 break;
             }
         }
-        taken += seep(w, &t, charged - taken);
+        taken += seep(w, &t, charged - taken, w.water_dt() * f64::from(steps.max(1)));
         w.aquifer_m3 = (charged - taken).max(0.0);
     });
     #[cfg(feature = "profile")]
@@ -1063,14 +1110,13 @@ pub fn water_table(w: &mut World, threads: usize) {
 
 /// The seepage half of [`water_table`] over the seep sites under the table's seep rows, in
 /// index order, out of `budget` m³. Returns what it took.
-fn seep(w: &mut World, t: &Table, budget: f64) -> f64 {
+fn seep(w: &mut World, t: &Table, budget: f64, dt: f64) -> f64 {
     let plane = w.config.width as usize * w.config.depth as usize;
     let height = w.config.height as usize;
     let sites = std::mem::take(&mut w.seep_sites);
     let sites = sites.ensure(w);
     // Sites are in index order, so those under the seep rows are a prefix.
     let end = sites.cells.partition_point(|&i| (i as usize) < t.seep_top * plane);
-    let dt = w.water_dt();
     let voxel = w.config.voxel_volume();
     let mats = w.config.materials;
     let mut taken = 0.0;
@@ -2685,11 +2731,19 @@ fn bucket_columns<R: Send>(w: &mut World, threads: usize, f: impl Fn(&mut Bucket
 /// column, so the columns split across `threads`; what they hand the aquifer is summed in
 /// column order.
 pub fn drain(w: &mut World, threads: usize) {
+    drain_over(w, threads, 1);
+}
+
+/// [`drain`] as one step covering `steps` water steps' time (the slow water clock,
+/// [`slow_phases`]): each layer passes up to `steps` times its per-step flux.
+/// Only pore water present now can drain. This does not recover infiltration refused
+/// between drain runs when the pores were full, or replay intervening layer transfers.
+pub fn drain_over(w: &mut World, threads: usize, steps: u32) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Drain);
     crate::voxel_phase!(Drain, {
         ensure_sets(w);
-        let dt = w.water_dt();
+        let dt = w.water_dt() * f64::from(steps.max(1));
         let t = Table::new(
             w.config.aquifer_head_m(w.aquifer_m3),
             w.config.voxel_m,
@@ -2872,6 +2926,11 @@ fn spring_substep(w: &mut World) -> Vec<usize> {
 /// at the lake's declared cell over its pool as the spring's is. An internal transfer, as the
 /// head-driven seep is; what could not be placed stays in the aquifer. The volume placed.
 fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
+    raised_feed_deliver(w, frac, cols, &mut spring_emerge)
+}
+
+/// [`raised_feed`] through `deliver` (GPU-WATER-D: the GPU backend records the wants instead).
+fn raised_feed_deliver(w: &mut World, frac: f64, cols: &mut Vec<usize>, deliver: &mut SpringDelivery<'_>) -> f64 {
     let mut placed = 0.0;
     for k in 0..w.config.raised_lakes.len() {
         let lake = w.config.raised_lakes[k];
@@ -2884,7 +2943,7 @@ fn raised_feed(w: &mut World, frac: f64, cols: &mut Vec<usize>) -> f64 {
             break;
         }
         let want = (lake.feed_m3_per_s * w.water_dt() * frac).min(spare);
-        let got = spring_emerge(w, lake.cell(), want, cols);
+        let got = deliver(w, lake.cell(), want, cols);
         w.aquifer_m3 -= got;
         placed += got;
     }
@@ -3212,7 +3271,7 @@ fn stream_m3_per_s(w: &World) -> f64 {
 ///
 /// Run inside the outlet phase, so `cubarium-voxel-sim`'s schedule keeps its chain of
 /// public phases. Internal both ways, so the ledger has nothing to book.
-fn lake_drain(w: &mut World) {
+fn lake_drain(w: &mut World, dt: f64) {
     let n = w.lake_drain.len();
     let k = w.config.lake_drain_m2_per_s;
     if n == 0 || k <= 0.0 {
@@ -3233,7 +3292,7 @@ fn lake_drain(w: &mut World) {
             top += 1;
         }
         let surface_m = (top as f64 + w.free[at(w, top)].clamp(0.0, 1.0)) * vm;
-        let flow = share * (surface_m - table_m) * w.water_dt();
+        let flow = share * (surface_m - table_m) * dt;
         if flow > 0.0 {
             // Down: taken off the top of the column.
             let mut left = flow;
@@ -3267,64 +3326,137 @@ fn outlet_trace() -> bool {
 }
 
 pub fn outlet(w: &mut World) {
-    // Measurement only; an early return skips `after` before anything has moved.
+    outlet_over(w, 1);
+}
+
+/// Replay `steps` outlet water steps on the water currently present (at least one).
+/// Recompute the lake/aquifer heads, weir head and rate ceiling after every transfer;
+/// scaling a single withdrawal can empty a cell that per-step draws would leave wet.
+/// This cannot replay intervening inflow or exchange, so the live schedules call
+/// [`outlet`] every water step, even when drainage and the water table are batched.
+pub fn outlet_over(w: &mut World, steps: u32) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Outlet);
     crate::voxel_phase!(Outlet, {
-        lake_drain(w);
-        if !w.outlet_open {
-            return;
+        for _ in 0..steps.max(1) {
+            lake_drain(w, w.water_dt());
+            outlet_step(w);
         }
-        let Some((x, y, z)) = w.outlet_cell else {
-            return;
-        };
-        if y >= w.config.height || z >= w.config.depth {
-            return;
-        }
-        let i = w.config.index(x as i64, y, z);
-        let want = w.config.outlet_m3_per_s * w.water_dt();
-        if outlet_trace() && w.free[i] > 0.0 {
-            let c = &w.config;
-            let plane = c.width as usize * c.depth as usize;
-            let at = |j: usize| w.free.get(j).copied().unwrap_or(0.0);
-            let solid_below = i >= plane && w.material[i - plane].is_solid();
-            eprintln!(
-                "TRACE tick {} sill ({x},{y},{z}) free {:.5} floor_solid {solid_below} | \
-                 below {:.5} above {:.5} x- {:.5} x+ {:.5} z+ {:.5}",
-                w.tick,
-                w.free[i],
-                if i >= plane { at(i - plane) } else { 0.0 },
-                at(i + plane),
-                at(c.index(x as i64 - 1, y, z)),
-                at(c.index(x as i64 + 1, y, z)),
-                c.index_at(x as i64, y, i64::from(z) + 1).map_or(0.0, at),
-            );
-        }
-        // **A weir, not a straw.** `outlet_m3_per_s` is a hard 0.05, which on `small` is
-        // 1.28 voxels a tick: once any water reaches the sill it empties its own cell and
-        // whatever the exchange levels back into it, tick after tick, and the lake goes
-        // with it. Measured on the panel's seed: 0.687 m³ exported against 0.012 m³ of
-        // stream, and with the stream off — no disturbance to reach the sill at all —
-        // nothing left and the lake held 99 % (T6).
-        //
-        // So the sill passes what a weir passes: a discharge that falls away with the
-        // head over it, `free^1.5`, which is a trickle for a film and a real flow for a
-        // brim-full cell. `outlet_m3_per_s` stays as the ceiling, so nothing is ever
-        // faster than it was. A sill the water does not reach still exports nothing,
-        // which is the whole contract.
-        let head = w.free[i].clamp(0.0, 1.0);
-        // Per tick, so a coarse training step passes `water_every` ticks' worth.
-        let weir = w.config.outlet_weir_per_tick
-            * head
-            * head.sqrt()
-            * w.config.voxel_volume()
-            * f64::from(w.water_every());
-        let lost = take_free(w, i, want.min(weir));
-        w.ledger.outlet_out += lost;
-        release(w, lost);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
+}
+
+/// The weir's withdrawal in one water step; the lake drain has already run.
+fn outlet_step(w: &mut World) {
+    if !w.outlet_open {
+        return;
+    }
+    let Some((x, y, z)) = w.outlet_cell else {
+        return;
+    };
+    if y >= w.config.height || z >= w.config.depth {
+        return;
+    }
+    let i = w.config.index(x as i64, y, z);
+    let want = w.config.outlet_m3_per_s * w.water_dt();
+    if outlet_trace() && w.free[i] > 0.0 {
+        let c = &w.config;
+        let plane = c.width as usize * c.depth as usize;
+        let at = |j: usize| w.free.get(j).copied().unwrap_or(0.0);
+        let solid_below = i >= plane && w.material[i - plane].is_solid();
+        eprintln!(
+            "TRACE tick {} sill ({x},{y},{z}) free {:.5} floor_solid {solid_below} | \
+             below {:.5} above {:.5} x- {:.5} x+ {:.5} z+ {:.5}",
+            w.tick,
+            w.free[i],
+            if i >= plane { at(i - plane) } else { 0.0 },
+            at(i + plane),
+            at(c.index(x as i64 - 1, y, z)),
+            at(c.index(x as i64 + 1, y, z)),
+            c.index_at(x as i64, y, i64::from(z) + 1).map_or(0.0, at),
+        );
+    }
+    // **A weir, not a straw.** `outlet_m3_per_s` is a hard 0.05, which on `small` is
+    // 1.28 voxels a tick: once any water reaches the sill it empties its own cell and
+    // whatever the exchange levels back into it, tick after tick, and the lake goes
+    // with it. Measured on the panel's seed: 0.687 m³ exported against 0.012 m³ of
+    // stream, and with the stream off — no disturbance to reach the sill at all —
+    // nothing left and the lake held 99 % (T6).
+    //
+    // So the sill passes what a weir passes: a discharge that falls away with the
+    // head over it, `free^1.5`, which is a trickle for a film and a real flow for a
+    // brim-full cell. `outlet_m3_per_s` stays as the ceiling, so nothing is ever
+    // faster than it was. A sill the water does not reach still exports nothing,
+    // which is the whole contract.
+    let head = w.free[i].clamp(0.0, 1.0);
+    // A coarse training water step covers `water_every` ticks.
+    let weir = w.config.outlet_weir_per_tick
+        * head
+        * head.sqrt()
+        * w.config.voxel_volume()
+        * f64::from(w.water_every());
+    let lost = take_free(w, i, want.min(weir));
+    w.ledger.outlet_out += lost;
+    release(w, lost);
+}
+
+#[cfg(test)]
+mod outlet_tests {
+    use super::*;
+
+    #[test]
+    fn outlet_over_replays_each_transfer_with_the_current_heads() {
+        for n in [0u32, 1, 8, 20] {
+            for every in [1, 3] {
+                for open in [false, true] {
+                    for head in [0.0, 1.0] {
+                        for ceiling in [1e-4, 1.0] {
+                            let mut lump = World::empty(Config {
+                                width: 1,
+                                height: 4,
+                                depth: 1,
+                                voxel_m: 0.25,
+                                initial_aquifer_head_m: head,
+                                aquifer_porosity: 1.0,
+                                lake_drain_m2_per_s: 0.1,
+                                outlet_weir_per_tick: 0.2,
+                                outlet_m3_per_s: ceiling,
+                                closed_water_budget: true,
+                                ..Config::default()
+                            });
+                            lump.set_water_every(every);
+                            lump.lake_drain = vec![(0, 1, 0)];
+                            lump.set_outlet_cell(Some((0, 1, 0)));
+                            lump.apply(Command::SetOutlet { open });
+                            let v = 0.8 * lump.config.voxel_volume();
+                            lump.apply(Command::AddWater {
+                                x: 0,
+                                y: 1,
+                                z: 0,
+                                volume_m3: v,
+                            });
+                            let before = lump.view().stored_m3();
+                            let mut each = lump.clone();
+                            outlet_over(&mut lump, n);
+                            for _ in 0..n.max(1) {
+                                outlet(&mut each);
+                            }
+                            assert!(
+                                lump.save() == each.save(),
+                                "n={n}, every={every}, open={open}, head={head}, ceiling={ceiling}"
+                            );
+                            assert!(
+                                (lump.view().stored_m3() - before).abs() > 0.0 || !open,
+                                "fixture: an open outlet exports water"
+                            );
+                            assert!(lump.view().total_residual().abs() <= 1e-12);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- commands

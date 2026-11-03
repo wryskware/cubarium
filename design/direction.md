@@ -141,6 +141,30 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
   second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
   could have a big payout, even in game".
+- **Plant neighbour lookups, 2026-11-02:** after the block-layout test came out slower at every size, he asked about
+  per-plant neighbour lists ("since theyre not really going to move"); shown they would cost ~100 MB and that a
+  per-column index (~1–2 MB) plus stable plant ids avoids rebuilds on add/remove, he approved a spike of the
+  column index on the slow phases first: "yeah sounds worth trying".
+- **Full GPU water, 2026-11-02:** shown CPU fixes at 38 ms dry / 76 ms downpour (tick 57 / 96 ms vs the 50 ms real
+  time needs) and the spike's 0.3 ms vs 5.7 ms, he chose to build the full substep loop on the GPU now, AMD compile
+  check first, CPU water kept as the fallback: "yes do it." The AMD check is a data point, not a gate: "if it doesnt work i dont
+  necessarily want to stop the effort ... we might need to go back later to support older hardware."
+- **Sim speed, 2026-11-02.** Plants: spread the 2 s plant step over its 40 ticks ("yeah do 1"), with
+  dependent updates incremental: "do the other dependent updates incrementally with the plant updates
+  rather than having sections of the world that are out of sync with eachother"; slices are "random tiles
+  and try to optimize for memory", plants stored in sized blocks (block size from a spike, predicted from
+  L2+L3). Animals: "sorting animals into blocks might not be worth the extra work, especially since they
+  move. but we should probably be storing like 'whos in this block' by ID like minecraft does". Bellwings
+  stay at 0.05 s: "k drop bellwing. maybe keep an eye on it in future profile runs. especially if theres
+  like a bellwing swarm". GPU water: a spike first ("yeah do 2"); "i dont mind if we use CUDA first. we
+  could also do that thing where we write rust transpiled gpu code". Snails pick water by walk distance
+  ("use (1) for the snails").
+- **Ripple-snail water choice** (2026-11-02): "use (1) for the snails" on shared-maps
+  §7: choose standing water by walking distance, so a thirsty snail takes the pond it can
+  reach soonest rather than the straight-line nearer pond across a ridge. Implemented in
+  WATER-FIELDS (M5); the film facts refresh on their own timer, independent of plant slices.
+  No water in reach (2026-11-02): asked whether a thirsty snail with no water within its search
+  range should go looking, Wrysk: "yeah sure have it wander".
 - **Groundcover look** (2026-10-31, on `art/gen/runs/groundcover-2026-10-27/look-{density,young-tree}.png`):
   "theres literally no difference visually on any row from a/b". So the cheapest, already-built options: whole
   tufts placed by per-face density on their own face (no 3×3/5×5 window), and the tuft stays drawn under young
@@ -291,6 +315,22 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   random; the whole body moves; no idle reads as feeding.
 
 ## Ecology targets and balance
+
+- **Nursing, pup-feeding and healing at what an animal can earn, from real biology** (2026-11-02, on the Food
+  Book finding that all three run 4–124× above the giver's surplus and stop only at a reserve floor, or at empty
+  for healing): "yeah we can do option 2 i guess. we should try to match more realistic numbers from biology."
+  Transfers at about the giver's surplus (real lactation: intake 2–4× non-breeding), healing at about +10–50 %
+  of upkeep over game days, healing stopping at a reserve floor. He finds the Food Book's numbers impossible
+  to read ("theres so mnay numbers in the book") and asked whether the web model could be solved as an
+  optimisation problem; shown the plan (rates only, inside their ranges; biology yardsticks as limits;
+  coexistence as the goal; a derivative-free search; a short table of changes plus the yardsticks no numbers
+  can meet, which point at rules), he said "go ahead".
+  The solver's full set, forked in the sim, boomed capgnawers (+35–77 % in 3 h) and starved bellwings
+  (−30–50 % fullness); asked whether to take only the meat digestion (80–90 % kept) and Veilhound pieces
+  and test those, Wrysk (2026-11-02): "sure".
+
+- **GPU water on by default** (2026-11-02, after it agreed with the CPU on World 5 and cut the tick 30–40 %):
+  "turn on the gpu water by default now and if something goes wrong we can adjust then".
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it

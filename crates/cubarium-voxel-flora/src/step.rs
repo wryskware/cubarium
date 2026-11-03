@@ -549,8 +549,17 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             crate::film::step(flora, world, &open, climate.daylight, film_steps, &act)
         });
     }
-    cubarium_voxel::voxel_phase!(SeedBank, { crate::seeds::seed_bank(flora, world, span, &act) });
-    cubarium_voxel::voxel_phase!(Propagate, { crate::seeds::propagate(flora, world, dt, threads, &act) });
+    // Build the configured column index inside the seed bank's time and keep it
+    // through propagation's reads. `off` retains searches, scans and full settling.
+    let cols = cubarium_voxel::voxel_phase!(SeedBank, {
+        let c = world.config();
+        let mut cols = crate::columns::StandColumns::for_step(flora.config.column_index, &flora.stands, c.width, c.depth);
+        crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut());
+        cols
+    });
+    cubarium_voxel::voxel_phase!(Propagate, {
+        crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref())
+    });
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
     cubarium_voxel::voxel_phase!(Propagate, { crate::groundcover_spread::step(flora, world, span, dt) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
@@ -4827,6 +4836,23 @@ pub(crate) fn establishes(
     species: Species,
     daylight: f64,
 ) -> Establish {
+    establishes_with(view, sky, ground, stands, config, site, species, daylight, None)
+}
+
+/// [`establishes`], reading the shaders through the step's column index when there is one
+/// ([`crate::columns`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn establishes_with(
+    view: &VoxelView<'_>,
+    sky: &mut Vec<(Site, f64)>,
+    ground: &[Ground],
+    stands: &[Stand],
+    config: &FloraConfig,
+    site: Site,
+    species: Species,
+    daylight: f64,
+    cols: Option<&crate::columns::StandColumns>,
+) -> Establish {
     let sc = config.species(species);
     if sc.trophic == Trophic::Photo && daylight <= 0.0 {
         return Establish::Gates;
@@ -4837,7 +4863,7 @@ pub(crate) fn establishes(
     if !g.passes() {
         return Establish::Gates;
     }
-    if !canopy_pays(config, view, ground, stands, site, species, visibility, &g) {
+    if !canopy_pays(config, view, ground, stands, site, species, visibility, &g, cols) {
         return Establish::Canopy;
     }
     Establish::Yes
@@ -4988,13 +5014,14 @@ pub(crate) fn canopy_pays(
     species: Species,
     visibility: f64,
     gates: &Gates,
+    cols: Option<&crate::columns::StandColumns>,
 ) -> bool {
     let sc = config.species(species);
     if sc.trophic != Trophic::Photo || !(sc.establish_light_margin > 0.0) {
         return true;
     }
     let newborn = crate::seeds::newborn_stand(config, site, species);
-    let l_eff = canopy_light(config, stands, view, visibility, &newborn);
+    let l_eff = canopy_light_with(config, stands, view, visibility, &newborn, cols);
     let mu = gates.mean_water.map_or(0.0, |m| sc.moisture_at(m));
     let n = match ground.binary_search_by_key(&site, |g| g.site) {
         Ok(gi) => ground[gi].mineral,
@@ -5006,7 +5033,7 @@ pub(crate) fn canopy_pays(
 
 /// The farthest any stand's foliage can reach sideways, in whole cells of `voxel_m`: the
 /// widest crown radius any species reaches at any size, times its widest layer.
-fn shade_reach(config: &FloraConfig, voxel_m: f64) -> i64 {
+pub(crate) fn shade_reach(config: &FloraConfig, voxel_m: f64) -> i64 {
     Species::ALL
         .iter()
         .map(|&sp| {
@@ -5041,6 +5068,20 @@ pub(crate) fn canopy_light(
     open: f64,
     receiver: &Stand,
 ) -> f64 {
+    canopy_light_with(config, stands, view, open, receiver, None)
+}
+
+/// [`canopy_light`], with each x-slab's stands in the window's rows read through the column
+/// index when enabled: the same stands in the same order, so the
+/// same sum.
+pub(crate) fn canopy_light_with(
+    config: &FloraConfig,
+    stands: &[Stand],
+    view: &VoxelView<'_>,
+    open: f64,
+    receiver: &Stand,
+    cols: Option<&crate::columns::StandColumns>,
+) -> f64 {
     let voxel_m = view.config.voxel_m;
     let width = view.config.width;
     let wrap = view.config.wrap();
@@ -5064,35 +5105,62 @@ pub(crate) fn canopy_light(
     // replaces (CONTEST).
     let shares_face = !config.species(receiver.species).ground_cover;
     let mut theirs: Vec<Shade> = Vec::with_capacity(4);
+    let mut visit = |s: &Stand| {
+        if (s.site == receiver.site && !(shares_face && same_face_shades(s, receiver)))
+            || wrap.dz(z0, i64::from(s.site.z)).abs() > reach
+        {
+            return;
+        }
+        let sc = config.species(s.species);
+        // The envelope first: a crown whose top is not above the receiver's lowest
+        // layer shades none of it.
+        if f64::from(s.site.y) + sc.crown_height(s.wood, voxel_m) < lowest {
+            return;
+        }
+        theirs.clear();
+        shade_layers_into(config, s, voxel_m, &mut theirs);
+        for (k, layer) in mine.iter().enumerate() {
+            for above in &theirs {
+                let f = shade_share(above.band(), layer.band());
+                if !(f > 0.0) {
+                    continue;
+                }
+                let dx = wrapped_delta(above.x, layer.x, f64::from(width));
+                let dz = wrapped_delta(above.z, layer.z, z_period);
+                if dx * dx + dz * dz > above.radius * above.radius {
+                    continue;
+                }
+                over[k] += f * above.depth;
+            }
+        }
+    };
+    // Column index: the rows the dz filter can pass (every row, when the window wraps onto
+    // itself); a slab's stands in them, ascending, are the scan's survivors in its order.
+    let rows: Option<Vec<u32>> = cols.and_then(|c| {
+        let d = i64::from(c.depth());
+        (2 * reach + 1 < d).then(|| {
+            wrap.z_interval(z0 - reach, z0 + reach).map_or_else(Vec::new, |span| span.iter().collect())
+        })
+    });
+    let mut gathered: Vec<u32> = Vec::new();
     for x in xs {
-        let a = stands.partition_point(|s| s.site.x < x);
-        let b = a + stands[a..].partition_point(|s| s.site.x <= x);
-        for s in &stands[a..b] {
-            if (s.site == receiver.site && !(shares_face && same_face_shades(s, receiver)))
-                || wrap.dz(z0, i64::from(s.site.z)).abs() > reach
-            {
-                continue;
+        match (cols, &rows) {
+            (Some(c), Some(rows)) => {
+                c.gather(x, rows, &mut gathered);
+                for &i in &gathered {
+                    visit(&stands[i as usize]);
+                }
             }
-            let sc = config.species(s.species);
-            // The envelope first: a crown whose top is not above the receiver's lowest
-            // layer shades none of it.
-            if f64::from(s.site.y) + sc.crown_height(s.wood, voxel_m) < lowest {
-                continue;
+            (Some(c), None) => {
+                for s in &stands[c.slab(x)] {
+                    visit(s);
+                }
             }
-            theirs.clear();
-            shade_layers_into(config, s, voxel_m, &mut theirs);
-            for (k, layer) in mine.iter().enumerate() {
-                for above in &theirs {
-                    let f = shade_share(above.band(), layer.band());
-                    if !(f > 0.0) {
-                        continue;
-                    }
-                    let dx = wrapped_delta(above.x, layer.x, f64::from(width));
-                    let dz = wrapped_delta(above.z, layer.z, z_period);
-                    if dx * dx + dz * dz > above.radius * above.radius {
-                        continue;
-                    }
-                    over[k] += f * above.depth;
+            (None, _) => {
+                let a = stands.partition_point(|s| s.site.x < x);
+                let b = a + stands[a..].partition_point(|s| s.site.x <= x);
+                for s in &stands[a..b] {
+                    visit(s);
                 }
             }
         }
