@@ -2,7 +2,7 @@
 //! booking, the local rule's shared room, the rain's carry and share, and the u64 helpers, each
 //! against a conservation law or a hand-worked case.
 //!
-//! The GPU halves need a GPU with SHADER_INT64 and run only with `CUBARIUM_WATER_GPU_TESTS=1`
+//! The GPU halves need a GPU and run only with `CUBARIUM_WATER_GPU_TESTS=1`
 //! (labd's 5090 lane); without it they skip. Each fixture is checked on the CPU first (that
 //! half always runs), so a skipped GPU half still says the fixture means what the test needs.
 //!
@@ -624,10 +624,6 @@ const PROBE: &str = r#"
 @group(0) @binding(0) var<storage, read> cases: array<vec4<u32>>;
 @group(0) @binding(1) var<storage, read_write> out: array<vec2<u32>>;
 
-fn split(v: u64) -> vec2<u32> {
-    return vec2<u32>(u32(v & 0xfffffffflu), u32(v >> 32u));
-}
-
 @compute @workgroup_size(64)
 fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
     let k = gid.x;
@@ -635,11 +631,11 @@ fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let e = cases[k];
-    let a = u64(e.x) | (u64(e.y) << 32u);
-    let b = u64(e.z) | (u64(e.w) << 32u);
-    out[k * 3u] = split(div64(a, b));
-    out[k * 3u + 1u] = split(min64(a, b));
-    out[k * 3u + 2u] = split(max64(a, b));
+    let a = W64(e.x, e.y);
+    let b = W64(e.z, e.w);
+    out[k * 3u] = div64(a, b);
+    out[k * 3u + 1u] = min64(a, b);
+    out[k * 3u + 2u] = max64(a, b);
 }
 "#;
 
@@ -685,7 +681,7 @@ fn the_u64_helpers_hold_at_their_edges() {
     }
     let src = format!("{}\n{PROBE}", cubarium_water_gpu::int64_source());
     let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_INT64)
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     if !gpu_tests() {

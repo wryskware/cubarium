@@ -47,7 +47,7 @@ pub const SKIPPED_FIELDS: &[&str] = &["topology", "raised_lakes"];
 /// pipes, the local exchange and the spring's share — as compute shaders in `u32` fixed point
 /// (`cubarium-water-gpu`), with one readback a tick into the world's own water, which stays the
 /// state every reader and every save sees; soil drainage, the table, the outlet and the lake
-/// drain stay on the CPU. Where no adapter has what it needs (`SHADER_INT64`), or the world
+/// drain stay on the CPU. Where no adapter has what it needs (Vulkan, 12 storage buffers), or the world
 /// asks for something it does not run (coarse training water, pipes off), the CPU steps the
 /// water and says so once. Numerics, not ecology: both backends run one rule, statistically
 /// alike (not bit for bit). The device is never opened by an agent's or labd's run that has

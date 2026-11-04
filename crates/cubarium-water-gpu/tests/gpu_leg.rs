@@ -1,6 +1,6 @@
 //! GPU-WATER-D: the GPU leg against the CPU's water rules on small worlds.
 //!
-//! These need a GPU with SHADER_INT64: they run with `CUBARIUM_WATER_GPU_TESTS=1` (labd's 5090
+//! These need a GPU: they run with `CUBARIUM_WATER_GPU_TESTS=1` (labd's 5090
 //! lane: `cargo nextest run -p cubarium-water-gpu --lib --tests`) and skip without it, so a
 //! plain `cargo test` on a machine without the device stays green. With the variable set, no
 //! device is a failure.

@@ -26,7 +26,7 @@
 //!   pool levels as on the CPU. On a device that still miscompiled the limiter's floored
 //!   subtraction, a garbage excess either stops the flow or overdraws a column.
 //!
-//! The GPU halves need SHADER_INT64 and run only with `CUBARIUM_WATER_GPU_TESTS=1`; without it
+//! The GPU halves run only with `CUBARIUM_WATER_GPU_TESTS=1`; without it
 //! they skip. Each fixture is checked on the CPU first (that half always runs).
 
 use std::time::Duration;
@@ -58,10 +58,7 @@ fn probe(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let e = cases[k];
-    let a = u64(e.x) | (u64(e.y) << 32u);
-    let b = u64(e.z) | (u64(e.w) << 32u);
-    let d = sub_floor64(a, b);
-    out[k] = vec2<u32>(u32(d & 0xfffffffflu), u32(d >> 32u));
+    out[k] = sub_floor64(W64(e.x, e.y), W64(e.z, e.w));
 }
 "#;
 
@@ -229,7 +226,7 @@ fn sub_floor64_is_saturating_sub_on_every_edge_class() {
 
     let src = format!("{}\n{PROBE}", cubarium_water_gpu::int64_source());
     let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SHADER_INT64)
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
         .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     if !gpu_tests() {

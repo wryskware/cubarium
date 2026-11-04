@@ -1,6 +1,6 @@
 //! GPU-WATER-D, the independent test pass: the GPU leg against laws and hand-worked fixtures.
 //!
-//! The GPU halves need a GPU with SHADER_INT64 and run only with `CUBARIUM_WATER_GPU_TESTS=1`
+//! The GPU halves need a GPU and run only with `CUBARIUM_WATER_GPU_TESTS=1`
 //! (labd's 5090 lane); without it they skip. Every test first runs its fixture on the CPU and
 //! checks the fixture means what the test needs (that half always runs, no device needed), so
 //! a skipped GPU half still says the fixture is sound.

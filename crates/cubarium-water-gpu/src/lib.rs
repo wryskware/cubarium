@@ -14,8 +14,9 @@
 //! **Fixed point** ([`ONE`]): free water is a u32 count of 2^30 units to the cell. Every
 //! transfer is an integer debited and credited identically, so the water is conserved exactly;
 //! what leaves or enters is counted (rain, evaporation, infiltration, the springs, what a full
-//! column could not take) and booked by the CPU. Volumes over a cell are u64, so the device
-//! needs `SHADER_INT64`.
+//! column could not take) and booked by the CPU. Volumes over a cell are 64-bit, written in the
+//! WGSL as u32 halves with the carries by hand (`int64.wgsl`, WATER-U32: no native u64, which two
+//! NVIDIA drivers miscompiled), so the device needs no `SHADER_INT64`.
 //!
 //! **The one sync**: each tick ends with a compaction of every cell the tick wrote into a list
 //! of (cell, fill) pairs, copied back with the tick's totals and scattered into the caller's
@@ -166,8 +167,8 @@ impl Terrain {
 }
 
 /// A headless, compute-only wgpu device: Vulkan, the adapter `CUBARIUM_GPU` names (a substring
-/// of its name) or the high-performance one, with `SHADER_INT64`, [`STORAGE_BUFFERS`] storage
-/// buffers a stage, the adapter's buffer sizes and its timestamp features.
+/// of its name) or the high-performance one, with [`STORAGE_BUFFERS`] storage buffers a stage,
+/// the adapter's buffer sizes and its timestamp features.
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -219,11 +220,6 @@ impl Gpu {
         };
         let info = adapter.get_info();
         ensure!(info.device_type != wgpu::DeviceType::Cpu, "{} is a software adapter", info.name);
-        ensure!(
-            adapter.features().contains(wgpu::Features::SHADER_INT64),
-            "{} lacks SHADER_INT64 (the water's u64 volumes and heads)",
-            info.name
-        );
         let limits = adapter.limits();
         ensure!(
             limits.max_storage_buffers_per_shader_stage >= STORAGE_BUFFERS,
@@ -232,7 +228,7 @@ impl Gpu {
             limits.max_storage_buffers_per_shader_stage
         );
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let features = wgpu::Features::SHADER_INT64 | (adapter.features() & stamps);
+        let features = adapter.features() & stamps;
         let required_limits = wgpu::Limits {
             max_buffer_size: limits.max_buffer_size,
             max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
@@ -289,8 +285,8 @@ impl Gpu {
     }
 }
 
-/// The u64 helpers every kernel's u64 min, max and division go through (GPU-WATER-RAIN), on
-/// their own: `tests/gpu_int64.rs` holds them against the CPU on the device.
+/// The 64-bit helpers on u32 halves (`W64`) every kernel's 64-bit quantity goes through
+/// (WATER-U32), on their own: `tests/gpu_int64.rs` holds them against the CPU on the device.
 pub fn int64_source() -> &'static str {
     include_str!("shaders/int64.wgsl")
 }
