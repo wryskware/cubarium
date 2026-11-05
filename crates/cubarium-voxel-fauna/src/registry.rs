@@ -233,6 +233,8 @@ fn founder_rows() -> Vec<Row> {
         r("larva.founding_emerge_per_h", "adults/h", nonneg, "LARVA: founding cohorts are sized for this many adults emerging an hour").optional(),
         r("larva.founding_hosts", "hosts", nonneg, "LARVA: the this many hosts offering the most leaf now take the founding cohorts, each in proportion to its leaf").optional(),
         r("larva.starve_s", "s", nonneg, "LARVA-FIX: a hatched larva whose leaf does not pay its upkeep this long dies (early-instar caterpillars die in ~1-3 days unfed of a 2-4-week larval period; recalled)").optional(),
+        r("larva.cover_full", "share", fraction, "BW-COVER (Wrysk 2026-11-04): the share of a full crown's larvae (eggs included) no searching eater finds; every larva eater (seedporter, colony, browser) finds only the rest; background loss untouched; vines carry none; 0.7 a plausible start, not measured").optional(),
+        r("larva.cover_shape", "exponent", Range::positive(), "BW-COVER: cover = cover_full x fullness^this, fullness a crown's foliage over alpha x W; 2 thins cover faster than leaf (half a crown hides a quarter), 1 linear").optional(),
         r("dispersal.group_max", "bodies", nonneg, "closed-world dispersal: a transitioning young leaves when its pack or herd's established members plus itself exceed this; dependent young never count, and at adult only grown members (body at or past birth_body) count (VH-STAY)"),
         r("dispersal.enabled", "switch", fraction, "closed-world dispersal switch (false by default; true enables it)").optional(),
         r("dispersal.at", "transition", nonneg, "closed-world dispersal transition: adult (breeding size) or independent (pack pup age)").optional(),
