@@ -1,0 +1,27 @@
+# BW-COVER check (Wrysk 2026-11-04, "you can do your suggestion"): crowns only plus cover in thick
+# foliage. Do bellwings build up on leafy trees, strip them, and then get eaten as the crowns thin,
+# with the colonies fed? Same shape as BW-CROWNS (wide world, colonies on, seeds 1-2, 20 game h):
+# main c283fabad (vine fall back) vs tip 66fed8fb5. Prediction and reader:
+# runs/bw-cover-2026-11-04/{prediction.md,read_cover.py}.
+#   scripts/lab/lab submit config/lab/specs/bw-cover.toml
+kind = "ab"
+name = "bw-cover"
+out = "/home/wrysk/wryskware/cubarium/runs/bw-cover-2026-11-04/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 20
+threads = 3
+mem_gb = 4
+segment_min = 20
+early_minute = 20
+stall_min = 30
+est_h = 20
+expect_metric = ["larvae_vine"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-cover"
+commit = "c283fabad"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-cover"
+commit = "66fed8fb5"
