@@ -142,7 +142,7 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   4 sounds good": (1) rain soaks into the ground where the soil can take it, only runoff moves; (2) the shared
   maps; (3) a slow clock for slow systems, bellwings deciding at the walkers' rate, soil water and upkeep once a
   second; then (4) tiles that use every core, or water on the GPU: "water moving to gpu might be something that
-  could have a big payout, even in game".
+  could have a big payout, even in game". 2026-11-05, with the water on the GPU by default: "yeah measure it first" = time steady rain against dry on main with the GPU water before building (1); if rain is within about 10 % of dry, drop (1).
 - **Plant neighbour lookups, 2026-11-02:** after the block-layout test came out slower at every size, he asked about
   per-plant neighbour lists ("since theyre not really going to move"); shown they would cost ~100 MB and that a
   per-column index (~1–2 MB) plus stable plant ids avoids rebuilds on add/remove, he approved a spike of the
