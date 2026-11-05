@@ -274,7 +274,7 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
   follow the Veilhounds' loss ("we should really find out whether the bellwing boom was really
   because the veilhounds dissapeared"). The 24 h run says they don't. On how: "C sounds okay" =
   larvae on tree crowns only for now (vines regrow too fast to strip), and Wrysk's vine split returns
-  once vines pay for being eaten. Lanternjaws: "feel like we should fix the lanterjaw birth rate"
+  once vines pay for being eaten. 2026-11-04, after the crowns-only run (bellwings held at 20-45 adults, most crown larvae eaten by seedporters and tree-guard colonies; runs/bw-crowns-2026-10-27/reading.txt): "you can do your suggestion" = crowns only, plus cover in thick foliage: larvae deep in a dense crown are harder for predators to find, and larvae on a thin or stripped crown are easy to find, so bellwings build up on big leafy trees, strip them, and are eaten as the crowns thin (boom and bust through the host). Lanternjaws: "feel like we should fix the lanterjaw birth rate"
   (most eggs die unhatched). "yes do A": a hatchling with no host in reach at dusk goes looking
   for one nearby, and lives free as a scavenger if it finds none. The adult-nearby hatch block goes
   off: "im not sure adult nearby is something we still need tbh. seems like the population is
