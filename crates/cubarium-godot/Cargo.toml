@@ -16,7 +16,7 @@ cubarium-session = { workspace = true }
 # and the app's setting allows them; the march otherwise.
 cubarium = { path = "../cubarium", features = ["rtx"] }
 # Adapter preference: the renderer opens the GPU Godot draws on.
-cubarium-gpu = { path = "../cubarium-gpu", features = ["rtx", "frame-handoff"] }
+cubarium-gpu = { path = "../cubarium-gpu", features = ["rtx"] }
 cubarium-observatory = { path = "../cubarium-observatory", default-features = false }
 # gdext, pinned. 0.5.5 ships the Godot 4.7 API (`api-4-7`), the version at /usr/bin/godot,
 # so no custom API generation is needed.
@@ -26,6 +26,9 @@ serde = { version = "1", features = ["derive"] }
 rustc-hash = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
+# FRAME-HANDOFF (frames to Godot's GPU without the CPU) shares memory through opaque fds:
+# Unix only. Windows builds show frames the CPU way.
+cubarium-gpu = { path = "../cubarium-gpu", features = ["rtx", "frame-handoff"] }
 # Safe signal saves queue Unix signals for a worker thread.
 signal-hook = "0.3"
 

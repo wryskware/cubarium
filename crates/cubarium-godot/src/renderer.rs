@@ -10,9 +10,17 @@ use std::sync::Arc;
 use cubarium::sink::gpu::voxel::hosted::{Hosted, HostedFrame, HostedOptions, StillLighting};
 use cubarium::voxel::figure::{FigureMotion, Movement};
 use cubarium::voxel::effects::ParticleLevel;
+#[cfg(unix)]
 use cubarium_gpu::handoff::{FrameHandoff, Show};
+#[cfg(unix)]
 use cubarium_gpu::handoff_pool::HandoffPool;
+#[cfg(unix)]
 use cubarium_gpu::handoff_vk::{GodotDevice, Probe};
+/// FRAME-HANDOFF shares memory through opaque fds, so it is Unix only: elsewhere (Windows)
+/// the handoff methods are not registered, the view sees no `handoff_enable`, and frames come
+/// as bytes.
+#[cfg(not(unix))]
+type HandoffPool = ();
 use godot::classes::RenderingServer;
 use godot::prelude::*;
 
@@ -90,7 +98,9 @@ pub struct WorldRenderer {
     /// FRAME-HANDOFF: the shared slots frames come in instead of bytes ([`Self::handoff_enable`]),
     /// and the negative control that gives each slot back the moment it is taken (before
     /// Godot's GPU copied it: the verify mode should see torn frames).
+    #[cfg_attr(not(unix), allow(dead_code))]
     handoff: Option<Arc<HandoffPool>>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     early_release: bool,
     bridge: FrameBridge,
     test_frame: Option<HostedFrame>,
@@ -214,6 +224,7 @@ impl WorldRenderer {
     /// `handoff_release` once that frame has finished on its GPU.
     #[func]
     fn take_frame(&mut self) -> Variant {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut frame = if let Some(h) = &self.hosted {
             let Some(f) = h.take_frame() else { return Variant::nil() };
             f
@@ -223,6 +234,7 @@ impl WorldRenderer {
             return Variant::nil();
         };
         let mut d = VarDictionary::new();
+        #[cfg(unix)]
         if let Some(t) = frame.handoff.take()
             && let Some(p) = &self.handoff
             && t.show() == Show::Shown
@@ -906,6 +918,7 @@ impl WorldRenderer {
                 d.set("rss_mib", rss as f64 / (1u64 << 20) as f64);
             }
         }
+        #[cfg(unix)]
         if let Some(p) = &self.handoff {
             let hs = p.stats();
             d.set("handoff_gpu_frames", hs.gpu_frames as i64);
@@ -928,6 +941,7 @@ impl WorldRenderer {
     /// well (to compare); `check_frames` the self-check's frames; `early` is the negative
     /// control (each slot given back as it is taken). Returns "" or why not (then frames keep
     /// coming as bytes).
+    #[cfg(unix)]
     #[func]
     #[allow(clippy::too_many_arguments)]
     fn handoff_enable(&mut self, instance: i64, physical: i64, device: i64, queue: i64, family: i64, verify: bool, check_frames: i64, early: bool) -> GString {
@@ -959,6 +973,7 @@ impl WorldRenderer {
     /// (`ours_*`): `name`, `api`, `memory_fd_listed`/`_enabled`, `semaphore_fd_listed`/
     /// `_enabled`, `timeline_enabled`, `exportable`, `importable`, `uuid` (device, driver); and
     /// `same_gpu`.
+    #[cfg(unix)]
     #[func]
     fn handoff_probe(&self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -992,6 +1007,7 @@ impl WorldRenderer {
     /// `texture_create_from_extension`, clear and copy from once, then `handoff_armed` when
     /// that frame finished on the GPU); `retire` (generations whose textures to free now, then
     /// `handoff_forget` each once a later frame finished); `failed` (said once); or {}.
+    #[cfg(unix)]
     #[func]
     fn handoff_service(&mut self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -1016,6 +1032,7 @@ impl WorldRenderer {
 
     /// Generation `generation` is wrapped and its arming frame finished on Godot's GPU (`ok`),
     /// or Godot could not wrap it (the handoff turns off).
+    #[cfg(unix)]
     #[func]
     fn handoff_armed(&self, generation: i64, ok: bool) {
         if let Some(p) = &self.handoff {
@@ -1024,6 +1041,7 @@ impl WorldRenderer {
     }
 
     /// The Godot frame that copied `slot` of `generation` for `serial` finished on its GPU.
+    #[cfg(unix)]
     #[func]
     fn handoff_release(&self, generation: i64, slot: i64, serial: i64) -> bool {
         let (Some(p), Ok(slot)) = (&self.handoff, usize::try_from(slot)) else { return false };
@@ -1031,6 +1049,7 @@ impl WorldRenderer {
     }
 
     /// Generation `generation`'s textures are freed and a later frame finished on Godot's GPU.
+    #[cfg(unix)]
     #[func]
     fn handoff_forget(&self, generation: i64) {
         if let Some(p) = &self.handoff {
@@ -1040,6 +1059,7 @@ impl WorldRenderer {
 
     /// The view compared a self-check frame's slot with its bytes: the same, or not (then the
     /// handoff turns off and frames come as bytes).
+    #[cfg(unix)]
     #[func]
     fn handoff_checked(&self, same: bool) {
         if let Some(p) = &self.handoff {
@@ -1048,6 +1068,7 @@ impl WorldRenderer {
     }
 
     /// Turn the handoff off for good: frames come as bytes from the next one on.
+    #[cfg(unix)]
     #[func]
     fn handoff_disable(&self, why: GString) {
         if let Some(p) = &self.handoff {
@@ -1056,6 +1077,7 @@ impl WorldRenderer {
     }
 
     /// "none" (not asked), "starting", "arming", "checking", "on", or "off: why".
+    #[cfg(unix)]
     #[func]
     fn handoff_state(&self) -> GString {
         GString::from(self.handoff.as_ref().map_or_else(|| "none".to_string(), |p| p.state()).as_str())
