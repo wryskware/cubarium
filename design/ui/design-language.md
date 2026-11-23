@@ -194,6 +194,19 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Mockup: `design/ui/round5/index.html`, blocked mark B (now its default); the three side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/marks-abc-closeup.png` and `marks-abc.png` (not in git).
 
+- **The map editor is floating pieces with a folding panel.** Wrysk, 2026-11-23, on round 5's three map editor looks
+  (A as today, B the bottom bar in the shared parts, C floating pieces): "sure do C. probably should use consistent
+  UI motifs though".
+  - The full-width bottom bar becomes two boxes at the bottom left: the stage with its tools (list rows with
+    keycaps), and the brush size with Undo and Redo. The tabbed panel at the top right is narrower. Tab folds the
+    panel, and a box at the bottom right keeps the warning count while it is folded.
+  - The panel shows the state chips, the warning as one warm notice row, Rebuild / Add water, Pause and speed, and
+    the world's water as one big number. The books and dev lines leave the panel (dev numbers go to the dev menu).
+  - Consistent motifs ("probably should", a leaning): option D in the mockup draws the same layout in the bracket
+    frames of the HUD and the plan view. Not yet confirmed as the reading Wrysk meant.
+  - Mockup: `design/ui/round5/index.html`, map editor C and D; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-cd.png`, all of A to C in `mapeditor-abc.png` (not in git).
+
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".

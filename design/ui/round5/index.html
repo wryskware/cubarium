@@ -241,7 +241,7 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
   <div class="ctl">Colonists page (new) <div class="seg" data-k="colp"><button data-v="a">A · Table + detail</button><button data-v="b">B · Rows open in place</button><button data-v="c">C · Roster cards</button><button data-v="all">All</button></div></div>
   <div class="ctl">Plan view: chrome <div class="seg" data-k="cy"><button data-v="a">A · Side panel</button><button data-v="b">B · Bottom bar</button><button data-v="c">C · Cyber-native</button><button data-v="all">All</button></div></div>
   <div class="ctl">Plan view: what you're doing <div class="seg" data-k="cym"><button data-v="build">Building</button><button data-v="beacon">Placing a beacon</button><button data-v="orders">Orders overview</button></div></div>
-  <div class="ctl">Map editor <div class="seg" data-k="me"><button data-v="a">A · Current (capture)</button><button data-v="b">B · Shared parts</button><button data-v="c">C · Floating pieces</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Map editor <div class="seg" data-k="me"><button data-v="a">A · Current (capture)</button><button data-v="b">B · Shared parts</button><button data-v="c">C · Floating pieces</button><button data-v="d">D · In bracket frames</button><button data-v="all">All</button></div></div>
   <h3>Page</h3>
   <div class="ctl">Placeholder tags <div class="seg" data-k="ph"><button data-v="on">Shown</button><button data-v="off">Hidden</button></div></div>
   <div class="legend">Every screen is a 1920 × 1080 frame, scaled to fit; <b>click a frame for 1:1</b> (again to fit). Everything decided (D-0006, rounds 2–4: notched lines, dithered bands, scrim, lit dots, three type roles, palette tokens, focus glow, round 4's controls, the pause hub and the tabbed page, layout D for the map editor) is copied as it is. <b>Where no look is decided, or a style change might help, the screen shows labelled options; the look is yours.</b> Layout of function is a proposal too. Anything drawn plainly for the mockup is tagged <b>placeholder</b>. Sample words and numbers only. Choices stay in this browser.</div>
@@ -925,16 +925,16 @@ const CY={a:['A · Side panel','The decided notched, dithered panel down the lef
 // ======================================================================================
 function meCurrent(){return `<div class="screen"><img class="world${PH('real capture, map editor today (map-editor-3-real-3, 2026-10-24)','b')}" src="assets/map-editor-current.jpg" alt="" style="position:absolute"></div>`;}
 const ME_TOOLS=()=>[['hose','Hose','H','on'],['drain','Drain','J'],['spring','Spring','K']];
-function mePanel(x,y,w,compact){
-  return `<div class="fr main fill-dither" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;padding:20px 22px 24px;display:flex;flex-direction:column;gap:16px">
-    <nav class="tabs fr">${['Terrain','Water','Life','Checks','Map'].map((t,i)=>`<span class="tab lt${i===1?' on':''}" style="${compact?'padding:0 12px':''}">${i===1?lit(t):t}</span>`).join('')}</nav>
+function mePanel(x,y,w,compact,cy){
+  return `<div class="${cy?'':'fr main fill-dither'}" style="position:absolute;left:${x}px;top:${y}px;width:${w}px;${cy?'gap:12px;':'padding:20px 22px 24px;gap:16px;'}display:flex;flex-direction:column">
+    <nav class="tabs ${cy?'brk':'fr'}" style="${cy?'background:'+BR('var(--accent)','14px')+',rgba(5,3,20,var(--bka,.66))':''}">${['Terrain','Water','Life','Checks','Map'].map((t,i)=>`<span class="tab lt${i===1?' on':''}" style="${compact?'padding:0 12px':''}">${i===1?lit(t):t}</span>`).join('')}</nav>${cy?'<div class="brk" style="padding:18px 20px 22px;display:flex;flex-direction:column;gap:16px">':''}
     <div class="inl" style="gap:10px;flex-wrap:wrap"><span class="chip" style="min-height:34px;font-size:var(--t3)">Water</span><span class="chip" style="min-height:34px;font-size:var(--t3);color:var(--warm)">Stale</span><span class="chip on" style="min-height:34px;font-size:var(--t3)">Running 1×</span></div>
     <div class="inl" style="align-items:flex-start;gap:14px;padding:12px 14px;background:rgba(253,162,67,.10);box-shadow:inset 6px 0 0 0 var(--warm)"><span style="width:10px;height:10px;background:var(--warm);margin-top:8px;flex:none"></span><span class="small" style="white-space:normal">Brushes faded 0.519 m³ of water. Rebuild to restore it.</span></div>
     <div class="inl" style="gap:16px">${btn('primary','Rebuild','R')}${btn('secondary','Add water','',' off')}</div>
     <div class="inl" style="gap:16px">${btn('secondary','Pause','P')}${cycle(['0.5×','1×','2×','4×','8×'],1,250)}</div>
     <div class="hsep"></div>
     <div class="fld"><span class="lt lbl">World water</span><div class="inl" style="gap:12px;align-items:baseline"><span class="big">3 060</span><span class="small">m³</span></div></div>
-    <dl class="facts r${PH('the books as facts rows; dev numbers move to the dev menu','b')}" style="position:relative"><dt class="lt">Brushed in</dt><dd>+0.000 m³</dd><dt class="lt">Residual</dt><dd>${M}0.000 m³</dd><dt class="lt">As of</dt><dd>tick 986</dd></dl></div>`;
+    <dl class="facts r${PH('the books as facts rows; dev numbers move to the dev menu','b')}" style="position:relative"><dt class="lt">Brushed in</dt><dd>+0.000 m³</dd><dt class="lt">Residual</dt><dd>${M}0.000 m³</dd><dt class="lt">As of</dt><dd>tick 986</dd></dl>${cy?'</div>':''}</div>`;
 }
 function meB(){
   const bar=`<div class="fr fill-dither${PH('bottom bar: the decided dithered panel band with a notched top line (today a flat navy strip)','')}" style="position:absolute;left:0;right:0;bottom:0;height:${st.tool==='b'?172:160}px;padding:16px 32px;display:flex;align-items:center;gap:26px;box-shadow:0 -3px 0 0 var(--panel),0 0 48px rgba(176,55,196,.30)">
@@ -954,9 +954,20 @@ function meC(){
   const hide=`<div class="band fr${PH('proposal: Tab folds the panel away; this box stays with the warning count','br')}" style="right:32px;bottom:32px;padding:8px 18px;gap:14px"><span class="lt" style="color:var(--warm)">1 warning</span><span class="vsep" style="margin:4px 0"></span><span class="lt inl" style="gap:10px;color:var(--ink2);white-space:nowrap">${key('Tab')}Fold panel</span></div>`;
   return shellScreen(circle+mePanel(1256,32,632,true).replace('<dl class="facts r','<dl style="display:none" class="facts r')+pieces+hide,MAP,false);
 }
+// D (2026-11-23): C's layout in the bracket frames of the HUD and the plan view ("probably should use consistent UI motifs though")
+function meD(){
+  const f='display:flex;align-items:center;';
+  const pieces=`<div class="abs" style="left:24px;bottom:24px;display:flex;gap:14px;align-items:flex-end">
+    <div class="brk" style="${f}gap:20px;padding:16px 20px"><div class="fld"><span class="lt" style="color:var(--accent)">Water</span><span class="note">Stage 2 of 3</span></div><span class="vsep"></span>${tset(ME_TOOLS(),'',st.tool==='c'?'':'flex-wrap:nowrap')}</div>
+    <div class="brk" style="${f}gap:24px;padding:16px 22px"><div class="fld"><span class="lt lbl">Brush</span>${slider(['1','2','4','8','16'],2,240)}</div><span class="vsep"></span><div class="inl" style="gap:12px">${btn('secondary','Undo','Z')}${btn('secondary','Redo','Y','off')}</div></div></div>`;
+  const circle=`<div class="abs" style="left:520px;top:470px;width:180px;height:100px;border:3px solid rgba(255,181,71,.7);border-radius:50%"></div><div style="position:absolute;left:606px;top:516px">${POINTER}</div>`;
+  const hide=`<div class="brk" style="position:absolute;right:24px;bottom:24px;${f}gap:14px;padding:10px 18px"><span class="lt" style="color:var(--warm)">1 warning</span><span class="vsep" style="margin:4px 0"></span><span class="lt inl" style="gap:10px;color:var(--ink2);white-space:nowrap">${key('Tab')}Fold panel</span></div>`;
+  return shellScreen(circle+mePanel(1264,24,632,true,true).replace('<dl class="facts r','<dl style="display:none" class="facts r')+pieces+hide,MAP,false);
+}
 const ME={a:['A · Current (capture)','The map editor as it runs today (layout D, as picked): flat navy bottom bar, dev lines and warnings in large Gridlite in the panel.',meCurrent],
   b:['B · Layout D in the shared parts','Same places as today; the bar becomes the dithered panel band, tools use the shared tool buttons, warnings become a warm notice row in Pixelify, the books become facts rows with the big Gridlite number, dev lines leave.',meB],
-  c:['C · Floating pieces','Layout D broken into floating tab-bar boxes so more map shows: stage + tools, brush + history, and the panel narrower; Tab folds the panel to a small box.',meC]};
+  c:['C · Floating pieces','Layout D broken into floating tab-bar boxes so more map shows: stage + tools, brush + history, and the panel narrower; Tab folds the panel to a small box.',meC],
+  d:['D · Floating pieces in bracket frames','C’s layout (Wrysk’s pick) in the bracket frames of the HUD and the plan view: the tab strip in its own frame, the panel under it, the tool rows, and the frame backing of the bar’s switch.',meD]};
 
 // ======================================================================================
 // page
@@ -984,7 +995,7 @@ const SCREENS=[
  {id:'cyber',name:'6 · The cyber plan view (building and beacons)',sub:'Every building, plan piece and beacon is placed here (Wrysk, 2026-10-26). Shown: the build menu (buildings, workbench locked until crafting, plan pieces by material), a <b>white</b> ghost following the cursor, a <b>blocked</b> ghost, <b>amber</b> placed-but-unbuilt ghosts with priority dots, a drone arc, a bracketed colonist; beacons with radius ring, Until, crew; the orders overview. <b>Enter and leave: Tab, or the Plan view / Build / Beacon tool buttons in the HUD; Leave plan view or Tab or Esc to go back</b> (proposal). The view’s look itself is a stand-in.',
   frames:()=>(st.cy==='all'?['a','b','c']:[st.cy]).map(k=>[CY[k][0]+' — '+CY[k][1],()=>CY[k][2](st.cym),'cyber-'+k+'-'+st.cym])},
  {id:'me',name:'7 · Map editor',sub:'<span class="kept">Layout D is kept (bottom bar, tabbed panel).</span> A is today’s real look; B and C are style options that bring it into the shared parts. The water stage is shown, as in the capture.',
-  frames:()=>(st.me==='all'?['a','b','c']:[st.me]).map(k=>[ME[k][0]+' — '+ME[k][1],ME[k][2],'mapeditor-'+k])},
+  frames:()=>(st.me==='all'?['a','b','c','d']:[st.me]).map(k=>[ME[k][0]+' — '+ME[k][1],ME[k][2],'mapeditor-'+k])},
 ];
 const native=new Set();
 function render(){
@@ -1020,7 +1031,7 @@ const SHOTS={parts,
   'populations-a':()=>tabbedShell('pop',popA()),'populations-b':()=>tabbedShell('pop',popB()),'populations-c':()=>tabbedShell('pop',popC()),
   summon,'hud-a':hudA,'hud-b':hudB,'hud-c':hudC,
   'hud-d-rest':()=>hudD(false),'hud-d-busy':()=>hudD(true),'hud-e-rest':()=>hudE(false),'hud-e-busy':()=>hudE(true),'hud-f-rest':()=>hudF(false),'hud-f-busy':()=>hudF(true),
-  'colonists-a':colPageA,'colonists-b':colPageB,'colonists-c':colPageC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC};
+  'colonists-a':colPageA,'colonists-b':colPageB,'colonists-c':colPageC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC,'mapeditor-d':meD};
 for(const k of ['a','b','c'])for(const m of ['build','beacon','orders'])SHOTS[`cyber-${k}-${m}`]=()=>CY[k][2](m);
 const hp=new URLSearchParams(location.hash.slice(1));
 if(hp.has('shot')){document.body.classList.add('shot');document.querySelector('.bar').style.display='none';

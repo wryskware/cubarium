@@ -596,6 +596,8 @@ ambient piece stays a mode.
   this, especially if we implement controller use" = list rows with a keycap; readable shortcut keys matter more
   than icon-first tools, and controller use is a possibility ("if"). The colour of blocked and refused, from a
   hot pink X, a new red X and a warm "!": "B" = a red X in a new colour (#FF4F6E) kept for those two states.
+  The map editor, from today's look, the bottom bar restyled, and floating pieces with a folding panel: "sure do
+  C. probably should use consistent UI motifs though" = floating pieces; the screens should share their motifs.
 
 ## Ideas not decided
 
