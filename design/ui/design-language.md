@@ -138,6 +138,19 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Open, not yet asked: how dark the backing behind a frame is over busy terrain (the mockup's text is hard to
     read there), and the scanner corner (a minimap or scan readout, not designed).
 
+- **The colony HUD is the rail layout, in cyber frames.** Wrysk, 2026-11-23, on round 5's second HUD round (D cyber
+  dock, E calm corners, F rail): "i think i prefer F". Earlier the same day: "im leaning towards the cyber look but
+  like its definitely a little too busy", and "i dont love the colonist chips; i think a table format like in C is
+  better, particularly because it can then be scrollable or even later sorted by various things".
+  - At rest: the tools frame top left, the clock top right, a narrow rail down the right with every colonist's id,
+    job and trouble mark, and the AI log as one line at the bottom right.
+  - Picking a colonist slides the rail out to the full table (id, doing, hunger, rest, fear, mark). The animal
+    panel and order card show only while something is picked; the log opens to its last lines on demand.
+  - Mockup: `design/ui/round5/index.html`, HUD option F; sheets `art/gen/runs/ui-round5-2026-10-26/sheets/
+    hud-def-rest.png` and `hud-def-busy.png` (not in git).
+  - Open: sorting the table (a proposal on the mockup), the keys that open the log and the rail, the size of the
+    need dots at 1080p, and how the rail scrolls past about 18 colonists.
+
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".

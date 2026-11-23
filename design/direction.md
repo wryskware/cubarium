@@ -584,7 +584,9 @@ ambient piece stays a mode.
   busy". The colonists as a table, not chips: "i dont love the colonist chips; i think a table format like in C
   is better, particularly because it can then be scrollable or even later sorted by various things." And a
   page for them: "probably going to need to have a Colonists page/manu somewhere anyway to manage them outside
-  of just getting a quick status view." Next: a calmer cyber HUD round with the table, and a Colonists page.
+  of just getting a quick status view." After a calmer cyber round (D cyber dock, E calm corners, F rail): "i think
+  i prefer F" = the rail: every colonist's id, job and mark in a narrow rail at rest, sliding out to the full
+  table when one is picked. Spec in `design/ui/design-language.md`, Layout notes.
 
 ## Ideas not decided
 
