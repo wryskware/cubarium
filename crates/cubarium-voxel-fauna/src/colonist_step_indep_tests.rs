@@ -375,15 +375,15 @@ fn wide_clearance_cannot_select_between_two_landing_faces() {
     c.route_line_clearance_m = c.route_clearance_m;
     c.founders[COL.index()].adult_height_m = V;
     // From layer 4 the two faces at 2 and 6 tie. The motor picks 6.
-    // From 2 the return to 4 works. A reversible edge to 2 would lie.
-    let mut world = ground(Topology::Torus, |x, _| if x < X { FLOOR } else { FLOOR - 2 });
+    // The edge owner at 2 can walk to 4. Only checking its reverse rejects the edge.
+    let mut world = ground(Topology::Torus, |x, _| if x >= X { FLOOR } else { FLOOR - 2 });
     for z in 0..DEPTH {
-        world.apply(Command::SetMaterial { x: i64::from(X), y: FLOOR + 2, z, material: Material::Rock });
+        world.apply(Command::SetMaterial { x: i64::from(X - 1), y: FLOOR + 2, z, material: Material::Rock });
     }
     let graph = cached_graph(&world, &c);
-    let a = site(X - 1, FLOOR, Z);
-    let lower = site(X, FLOOR - 2, Z);
-    let upper = site(X, FLOOR + 2, Z);
+    let a = site(X, FLOOR, Z);
+    let lower = site(X - 1, FLOOR - 2, Z);
+    let upper = site(X - 1, FLOOR + 2, Z);
     assert!(graph.face(lower).is_some());
     assert!(held_walk(&world, &c, COL, cruise(&c, COL), lower, a, 0.0).0);
     assert!(linked(&graph, a, upper) && linked(&graph, upper, a));
