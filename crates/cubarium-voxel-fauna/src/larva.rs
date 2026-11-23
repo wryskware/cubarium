@@ -483,7 +483,9 @@ pub(crate) fn may_hold_hidden_larvae(fv: &FloraView<'_>, host: crate::treecheck:
 
 /// The stand of host id `id` on `site`, if it still stands there.
 fn host_stand<'a>(fv: &FloraView<'a>, site: Site, id: u64) -> Option<&'a Stand> {
-    fv.stand_in(site, FaceLayer::Plant).filter(|s| s.id == id)
+    fv.stands_on(site)
+        .iter()
+        .find(|s| s.id == id && matches!(s.place, FaceLayer::Plant | FaceLayer::Under))
 }
 
 /// A crown's lowest foliage bottom and its top, metres above the world floor.
@@ -690,7 +692,7 @@ fn respire(l: &mut crate::FaunaLedger, o: f64, e: f64, maintenance: bool) {
 /// What the host offers this step: its leafy vine faces with their leaf, or the stand.
 enum Offer {
     Vine(Vec<(VineFace, f64)>),
-    Stand(Site),
+    Stand(Site, FaceLayer),
 }
 
 /// **The field's tick** (inside [`crate::step`]'s reproduction, births on): on each larva
@@ -781,7 +783,7 @@ fn step_host(
             LarvaHost::Stand(id) => match host_stand(&fv, host.site, id).inspect(|s| host.crown_fullness = crown_fullness(&fv, s)) {
                 Some(s) if stand_hosts(&fv, s) => {
                     let mat = s.material();
-                    (true, Some(Offer::Stand(s.site)), if mat > 0.0 { s.mineral / mat } else { 0.0 })
+                    (true, Some(Offer::Stand(s.site, s.place)), if mat > 0.0 { s.mineral / mat } else { 0.0 })
                 }
                 Some(_) => (true, None, 0.0),
                 None => (false, None, 0.0),
@@ -999,7 +1001,7 @@ fn drop_host(fauna: &mut crate::live::Cx<'_>, flora: &mut Flora, host: HostLarva
 /// proportion to their leaf ([`Flora::crop`]).
 fn take_leaf(flora: &mut Flora, offer: &Offer, want: f64) -> Taken {
     match offer {
-        Offer::Stand(site) => flora.take_foliage_by_insects(*site, want).map(|t| t.taken).unwrap_or_default(),
+        Offer::Stand(site, place) => flora.take_foliage_by_insects_in(*site, *place, want).map(|t| t.taken).unwrap_or_default(),
         Offer::Vine(faces) => {
             let sum: f64 = faces.iter().map(|(_, l)| *l).sum();
             let mut got = Taken::default();

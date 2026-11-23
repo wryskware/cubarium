@@ -578,6 +578,47 @@ fn a_hosts_death_drops_its_larvae_to_litter() {
     layers_close(&fauna, &flora);
 }
 
+#[test]
+fn an_understorey_host_feeds_its_larvae_until_the_stand_is_gone() {
+    let world = world(40, 64, 16);
+    let mut fc = flora_config();
+    fc.bloomcrown.crown_height_m = [3.0; 2];
+    fc.vaulttree.crown_height_m = [1.0; 2];
+    let site = Site { x: 20, y: 2, z: 8 };
+    let mut flora = Flora::new(fc.clone());
+    assert!(flora.apply(&world, FloraCommand::Seed {
+        x: 20, z: 8, species: Plant::Bloomcrown, wood: fc.bloomcrown.wood_max,
+    }));
+    assert!(flora.apply(&world, FloraCommand::SeedBeneath {
+        site, species: Plant::Vaulttree, wood: fc.vaulttree.wood_max,
+    }));
+    let fv = flora.view();
+    let tree = *fv.understorey_at(site).expect("fixture: the lower crown");
+    let top_leaf = fv.stand_at(site).unwrap().foliage;
+    assert!(crate::larva::stand_hosts(&fv, &tree));
+
+    let mut fauna = Fauna::new(with_larva(|t| {
+        t.death_per_s = 0.0;
+        t.crowd_death_per_s = 0.0;
+    }));
+    let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
+    let age = incubation(&fauna) + DT;
+    let host = LarvaHost::Stand(tree.id);
+    put(&mut fauna, host, site, None, (15.0, egg, age));
+    field_step(&mut fauna, &world, &mut flora);
+    let fv = flora.view();
+    let eaten = tree.foliage - fv.understorey_at(site).unwrap().foliage;
+    assert!(eaten > 0.0);
+    close(ledger(&fauna).leaf_vaulttree, eaten, "feeding withdraws from the host's crown");
+    assert_eq!(fv.stand_at(site).unwrap().foliage, top_leaf);
+    assert_eq!(ledger(&fauna).died_host, 0.0);
+
+    let remaining = fauna.view().larvae.host(host).unwrap().count();
+    assert!(flora.apply(&world, FloraCommand::Clear { x: 20, z: 8 }));
+    field_step(&mut fauna, &world, &mut flora);
+    close(ledger(&fauna).died_host, remaining, "host loss follows removal");
+}
+
 /// **A standing host that offers no leaf keeps its larvae, which starve; a host that is gone
 /// drops them** (LARVA-FIX). A vine stripped of every leaf, and a vaulttree stripped of its
 /// edible foliage, keep their hatched larvae: they lose tissue to upkeep each step and die
