@@ -698,7 +698,7 @@ fn main() -> Result<()> {
             for (h, site) in hosts {
                 if sim.fauna().view().larvae.host(h).is_none() {
                     let cohort = cubarium_voxel_fauna::larva::Cohort { count: 20.0, organic: 1.0, mineral: 0.01, energy: 1.0, age_s: 1.0, unfed_s: 0.0, mother: None };
-                    sim.fauna_mut().introduce_larvae(Founder::Bellwing, h, site, None, cohort);
+                    sim.fauna_mut().introduce_larvae_on(&f, Founder::Bellwing, h, site, None, cohort);
                     fed += 1;
                 }
                 if homes.contains(&h) || gs.len() + added >= 150 {

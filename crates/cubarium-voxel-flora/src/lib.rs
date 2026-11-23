@@ -7311,7 +7311,12 @@ impl Flora {
     /// induced browse defence: larvae feeding every few seconds would otherwise hold it at
     /// its ceiling, and the defence answers a browser's bites.
     pub fn take_foliage_by_insects(&mut self, site: Site, want: f64) -> Option<TakenFoliage> {
-        self.withdraw_foliage(site, FaceLayer::Plant, want, None, false)
+        self.take_foliage_by_insects_in(site, FaceLayer::Plant, want)
+    }
+
+    /// The same insect withdrawal off the plant in `place`.
+    pub fn take_foliage_by_insects_in(&mut self, site: Site, place: FaceLayer, want: f64) -> Option<TakenFoliage> {
+        self.withdraw_foliage(site, place, want, None, false)
     }
 
     /// **Sap from the plant's reserve** (COLONY C2, `design/colony-plan-2026-10-18.md` §3,

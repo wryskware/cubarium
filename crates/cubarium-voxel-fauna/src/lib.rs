@@ -211,6 +211,7 @@ mod larva_tests;
 mod bw_crowns_indep_tests;
 #[cfg(test)]
 mod bw_cover_tests;
+#[cfg(test)] mod bw_hosts_indep_tests;
 #[cfg(test)]
 mod bw_cover_indep_tests;
 #[cfg(test)]
@@ -4917,8 +4918,16 @@ impl Fauna {
         *self.census_readout_mut() = enabled.then(CensusReadout::default);
     }
 
-    /// Put one cohort of `lineage`'s larvae on `host` (an introduction, booked
-    /// `introduced_*`): for tests, tools and editors.
+    /// Take and reset the laying interval, enabling collection on the first call.
+    pub fn sample_larva_laying(&mut self) -> larva::LayingSample {
+        let mut core = self.edit_core();
+        let census = core.larva_laying.get_or_insert_with(Default::default);
+        census.held_by.clear();
+        std::mem::take(&mut census.sample)
+    }
+
+    /// Insert a synthetic cohort without a flora layer, for fixtures. Use
+    /// [`Self::introduce_larvae_on`] when the cohort has a live host.
     pub fn introduce_larvae(
         &mut self,
         lineage: Founder,
@@ -4927,7 +4936,20 @@ impl Fauna {
         anchor: Option<cubarium_voxel_flora::Face>,
         cohort: larva::Cohort,
     ) {
-        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort);
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort, None);
+    }
+
+    /// Introduce a cohort on a live host, initializing its cover from the flora.
+    pub fn introduce_larvae_on(
+        &mut self,
+        flora: &Flora,
+        lineage: Founder,
+        host: larva::LarvaHost,
+        site: Site,
+        anchor: Option<cubarium_voxel_flora::Face>,
+        cohort: larva::Cohort,
+    ) {
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort, Some(flora));
     }
 
     /// An animal layer on a **valid** config. Panics with the offending field named if
@@ -5401,6 +5423,8 @@ pub struct FaunaCore {
     lay_refusals_by_founder: live::Books<[[u64; LAY_GATES.len()]; Founder::COUNT]>,
     #[serde(skip)]
     census_readout: live::Books<Option<CensusReadout>>,
+    #[serde(skip)]
+    larva_laying: Option<larva::LayingCensus>,
     /// Whether paid births run in [`step`]. Defaults to **true**, which is the live world's
     /// rule and changes nothing. An isolated arena sets it false
     /// (`design/voxel-senses-phase1-plan.md`, "Frozen arena contract"); a fresh episode
@@ -7272,6 +7296,7 @@ impl FaunaCore {
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
             census_readout: live::Books::new(None),
+            larva_laying: None,
             births_enabled: true,
             controllers: FounderControllers::default(),
             grid_scratch: senses::LiveGrid::default(),
@@ -9111,7 +9136,7 @@ cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
     vectors [anchored_aside, colony_events, clutches, seed_voids, pack_events, calls, packs]
     maps [last_call]
-    fields [config, larvae, census_readout, controllers, grid_scratch, factories,
+    fields [config, larvae, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
         beacons, carcass_sites, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });

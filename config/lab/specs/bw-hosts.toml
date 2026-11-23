@@ -1,0 +1,18 @@
+# BW-HOSTS diagnostic on the BW-COVER tip (wide world, both seeds, colonies on).
+# Read the retained early and continuation checkpoints. No ticks, resume, or rule edits.
+# Read records from the task's stdout.log. Pass a checkpoint from another minute to
+# the same binary when a save is available; the original run kept only these boundaries.
+name = "bw-hosts"
+kind = "command"
+binary = { tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-hosts", commit = "bw-hosts", name = "bw_host_crowns", package = "cubarium-voxel-sim", example = "bw_host_crowns" }
+argv = [
+  "{bin}",
+  "/home/wrysk/wryskware/cubarium/runs/bw-cover-2026-11-04/lab/early/tip/s1/run/ckpt",
+  "/home/wrysk/wryskware/cubarium/runs/bw-cover-2026-11-04/lab/early/tip/s2/run/ckpt",
+  "/home/wrysk/wryskware/cubarium/runs/bw-cover-2026-11-04/lab/continuation/tip/s1/run/ckpt",
+  "/home/wrysk/wryskware/cubarium/runs/bw-cover-2026-11-04/lab/continuation/tip/s2/run/ckpt",
+]
+threads = 1
+mem_gb = 4
+est_h = 0.05
+timeout_h = 0.075

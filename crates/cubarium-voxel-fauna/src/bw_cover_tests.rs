@@ -101,7 +101,7 @@ fn fullness_now(flora: &Flora, id: u64) -> f64 {
     crate::larva::crown_fullness(&fv, s)
 }
 
-/// A tree with 40 hatched larvae, one field step taken so the host has read its crown.
+/// A tree with 40 hatched larvae after one field step.
 fn scene(shape: f64) -> (World, Flora, Fauna, LarvaHost, f64) {
     let world = world();
     let mut flora = flora();
@@ -109,8 +109,8 @@ fn scene(shape: f64) -> (World, Flora, Fauna, LarvaHost, f64) {
     let mut fauna = Fauna::new(config(shape));
     let c = hatched(&fauna, 40.0);
     fauna.introduce_larvae(BW, LarvaHost::Stand(id), site, None, c);
-    let full = fullness_now(&flora, id);
     turn(&mut fauna, &world, &mut flora);
+    let full = fullness_now(&flora, id);
     (world, flora, fauna, LarvaHost::Stand(id), full)
 }
 
@@ -133,6 +133,25 @@ fn cover_is_zero_on_a_stripped_crown_and_cover_full_on_a_full_one_along_its_curv
         assert!(v >= prev, "cover never falls as the crown fills");
         prev = v;
     }
+}
+
+#[test]
+fn a_new_crown_host_has_cover_and_its_field_step_includes_the_leaf_eaten() {
+    let world = world();
+    let mut flora = flora();
+    let (site, id) = tree(&mut flora, &world);
+    let host = LarvaHost::Stand(id);
+    let mut fauna = Fauna::new(config(2.0));
+    let c = hatched(&fauna, 40.0);
+    fauna.introduce_larvae_on(&flora, BW, host, site, None, c);
+    let full = fullness_now(&flora, id);
+    let t = fauna.config().founder(BW).larva.unwrap();
+    let (seen, _) = crate::larva::visible(&fauna, host).unwrap();
+    assert!((seen - c.count * (1.0 - crate::larva::cover(&t, full))).abs() < 1e-9);
+    turn(&mut fauna, &world, &mut flora);
+    let after = fullness_now(&flora, id);
+    assert!(after < full, "fixture: the larvae ate leaf");
+    assert_eq!(fauna.view().larvae.host(host).unwrap().crown_fullness, after);
 }
 
 #[test]
