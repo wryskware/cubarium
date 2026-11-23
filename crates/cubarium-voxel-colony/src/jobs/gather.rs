@@ -609,3 +609,7 @@ pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, sites: Vec<Site>) -> R
     }
     crate::offer(fauna, DesignationKind::Gather { sites }, None, true)
 }
+
+#[cfg(test)]
+#[path = "gather_tests.rs"]
+mod tests;
