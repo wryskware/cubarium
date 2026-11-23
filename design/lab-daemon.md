@@ -503,6 +503,21 @@ tests: `tests/test_pause_gpu.py`.
   and CPU work continue. Rules, sources and commands: `scripts/lab/README.md`
   (GPU); code `labkit/gpuguard.py`; tests `tests/test_gpu_guard.py`.
 
+### Releasing idle ComfyUI memory
+
+A local host's optional `evict` list contains entries with `name`, `kind = "comfyui"`, an
+HTTP base `url`, and an optional `gpu` lane. The desktop uses it when live RAM stalls a
+task or a task needs the 5090. labd checks that both ComfyUI queues are empty immediately
+before asking it to unload models and release memory, at most once per entry per minute.
+Pending tasks show the result in their wait reason as the worker completes. Each release
+attempt has an `evict-release` event, with free VRAM readings in bytes when available for GPU requests.
+
+HTTP runs on labd's worker pool with up to two seconds per call. Pending-task requests
+run asynchronously. Before a GPU launch, labd can spend up to seven seconds total in a
+scheduling pass on the handoff, including up to five seconds of VRAM sampling after the
+request. The existing GPU guard decides admission. An unavailable or busy ComfyUI, a failed
+request, or an unchanged VRAM reading lets an admitted task launch.
+
 ## Execution, restart, reconcile
 
 Every task runs `labkit/taskwrap.py LAUNCH.json`, which:

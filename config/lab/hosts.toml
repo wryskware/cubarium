@@ -82,6 +82,9 @@ gpus = 2              # two devices; shared tasks use budgets; true = 5090
 # Its 2 s watchdog kills the unit below 1.5 GiB free; Xid holds only the affected lane.
 gpu_lanes = ["5090", "5080"]
 gpu_pci_buses = { "5090" = "0000:01:00", "5080" = "0000:03:00" } # nvidia-smi PCI bus IDs
+# Ask idle ComfyUI to release memory when labd needs live RAM or the 5090.
+# Wrysk, 2026-11-23: "yeah build both, 15 min is fine"
+evict = [{ name = "comfyui", kind = "comfyui", url = "http://127.0.0.1:8188", gpu = "5090" }]
 reserve_mem_gb = 2    # live MemAvailable must keep this free after a placement (Wrysk 2026-10-12: 12 → 2)
 idle = true           # SCHED_IDLE + nice 19 for every task (= chrt -i 0 nice -n 19)
 external_load = true  # subtract load labd does not own (loadavg - labd's threads)

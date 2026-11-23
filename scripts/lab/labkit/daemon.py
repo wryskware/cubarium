@@ -10,7 +10,7 @@ while it is down; on start the first poll reconciles them from their rc.json fil
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime
 import fcntl
 import glob
@@ -41,6 +41,7 @@ from .preempt import Preemption, frozen_info, frozen_seconds, operator_end, own_
 from .store import TERMINAL, Events, Store, atomic_write, new_id, read_events
 from . import budget
 from .ec2 import Ec2Pool, estimate
+from .evict import Evictions
 from .gpuguard import GpuGuard, apply_spec, task_signals
 from .history import History
 from .learn import Learner, task_out
@@ -170,6 +171,7 @@ class Daemon:
         self.clock = clock
         self.log = log or (lambda message: print(message, file=sys.__stdout__, flush=True))
         self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="labd")
+        self.evictions = Evictions(self.pool, self.events.emit, self.log)
         # Transfers: one stage per remote host at a time (the home line is the bottleneck) and
         # at most [lab] fetch_workers output mirrors; results come back through self.done.
         self.fetch_limit = max(1, int(self.inv.get("fetch_workers", 3)))
@@ -1679,6 +1681,7 @@ class Daemon:
                 + sum(stage.task.threads for stage in self.staging.values() if stage.host == host.name))
 
     def schedule(self):
+        self.evictions.begin()
         self.local_load()
         self.learner.refresh()
         self.learn_memo.clear()
@@ -1887,15 +1890,18 @@ class Daemon:
                             and (not task.l3 or h.groups)]
                 if not eligible and any(h.up and could_ever_fit(task, h) for h in closed):
                     host = next(h for h in closed if h.up and could_ever_fit(task, h))
-                    self.store.update("tasks", key, reason=guard_reasons[host.name])
+                    reason = guard_reasons[host.name]
+                    self.store.update("tasks", key, reason=reason + self.gpu_evict_note(
+                        row, task, host, usage[host.name], live_mem, reason))
                 elif not eligible and barred:
                     # Pinned to hosts that lack labd's toolchain: say so instead of waiting silently.
                     self.store.update("tasks", key, reason=f"waiting for labd's toolchain: {barred}")
                 elif eligible and all(gpu_waiting(task, h, usage[h.name]) for h in eligible):
                     # Only the GPU is taken: holding CPUs for it would stall CPU work for nothing.
-                    self.store.update("tasks", key, reason=(self.gpu.idle_reason(task, eligible[0])
-                                      or f"waiting for the GPU on {eligible[0].name}")
-                                      + (f"; {note}" if note else ""))
+                    host = eligible[0]
+                    reason = self.gpu.idle_reason(task, host) or f"waiting for the GPU on {host.name}"
+                    self.store.update("tasks", key, reason=reason + (f"; {note}" if note else "")
+                                      + self.gpu_evict_note(row, task, host, usage[host.name], live_mem, reason))
                 elif eligible and task.quick:
                     # Quick tasks hold no reservation: their pool turns over within the time cap.
                     self.store.update("tasks", key, reason=f"waiting for {task.threads} threads on "
@@ -1906,9 +1912,11 @@ class Daemon:
                     reservable = [h for h in eligible if h.kind != "local" or
                                   task.mem_gb <= live_mem + usage[h.name].mem - h.reserve_mem_gb]
                     if not reservable:
+                        host = eligible[0]
                         self.store.update("tasks", key,
-                                          reason=f"waiting for {task.mem_gb:g} GB live memory on {eligible[0].name}"
-                                          + (f"; {note}" if note else ""))
+                                          reason=f"waiting for {task.mem_gb:g} GB live memory on {host.name}"
+                                          + (f"; {note}" if note else "")
+                                          + self.evictions.ask(host, row["job"], task.name, "live-memory"))
                         continue
                     cpu_reservable = [h for h in reservable if fits(task, h, Usage()) is not None]
                     if not cpu_reservable:
@@ -1943,6 +1951,17 @@ class Daemon:
         self.reservations = reservations
         self.history.waits(self.clock())
         self.preempt.thaw_pass(self.usage)
+
+    def gpu_evict_note(self, row, task, host, usage, live_mem, reason):
+        lane = gpu_lane(task.gpu)
+        if host.kind != "local" or not any(config.gpu == lane for config in host.evict):
+            return ""
+        # Fault holds, probe errors and the display's Godot guard cannot be helped by an unload.
+        if (reason.startswith((f"waiting for {lane} VRAM:", "waiting for the GPU on ",
+                               "waiting for an earlier exclusive GPU task on ", "waiting behind exclusive "))
+                and fits(replace(task, gpu=False, gpu_share=False), host, usage, live_mem) is not None):
+            return self.evictions.ask(host, row["job"], task.name, "gpu-wait", lane, task.vram_gb)
+        return ""
 
     def job_places(self, job_id, name):
         """(host, group) of a job's other tasks that run, ran or are staging: a same-host job's anchor."""
@@ -2269,6 +2288,8 @@ class Daemon:
         if reason:
             self.store.update("tasks", dict(job=job_id, name=task.name), reason=reason)
             return False
+        if task.gpu:
+            self.evictions.ask(host, job_id, task.name, "gpu-launch", gpu_lane(task.gpu), task.vram_gb)
         self.fence_fetch(dict(job=job_id, name=task.name))
         launcher = self.launchers[host.name]
         unit = unit_name(job_id, task.name)
