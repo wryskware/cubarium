@@ -142,7 +142,12 @@ def main():
         if expected and subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip() != expected:
             raise RuntimeError('worktree HEAD changed since submission')
         if args.phase == 'prepare':
-            shutil.copytree(ROOT.parent / 'cubarium/game/fonts', ROOT / 'game/fonts', dirs_exist_ok=True)
+            # The fonts are untracked, so a worktree has none: copy the main checkout's, wherever this
+            # tree sits (the main checkout owns the common git dir).
+            common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=ROOT, text=True).strip()
+            fonts = Path(common).parent / 'game/fonts'
+            if fonts.resolve() != (ROOT / 'game/fonts').resolve():
+                shutil.copytree(fonts, ROOT / 'game/fonts', dirs_exist_ok=True)
             shutil.copytree(SAVE, Path(env['RENDER_BENCH_SAVES']) / SLOT, dirs_exist_ok=True)
             # The extension builder imports headlessly. Bound this Godot invocation too.
             wrapper = out / 'godot-bounded'
