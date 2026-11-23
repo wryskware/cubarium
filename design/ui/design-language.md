@@ -172,6 +172,17 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     selected. Wrysk, 2026-11-23, on tab only / own screen from the HUD / tab plus shortcut: "C works". The key is
     not chosen.
 
+- **A tool button is a list row with a keycap.** Wrysk, 2026-11-23, on round 5's three tool buttons (A chip + key,
+  B glyph tile, C list row): "i like C the most too i think. B is great but C keeps the shortcut keys more readable
+  which i think is more important for a game like this, especially if we implement controller use".
+  - A row holds a glyph, the tool's name and its key in a keycap at the right. The selected tool uses the
+    selected-row look (the hot bar at the left and the dithered row). A locked tool is dimmed and has no keycap.
+  - Used for the HUD's tools (Brush, Plan view, Build, Beacon) and the plan view's buildings and plan pieces.
+  - The readable key is the reason for the pick: keep the keycap at full size wherever a tool is listed, and leave
+    room for a controller prompt in the same place.
+  - Mockup: `design/ui/round5/index.html`, tool buttons C (now its default); the three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/tools-abc-closeup.png` and `tools-abc.png` (not in git).
+
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".

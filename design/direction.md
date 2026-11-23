@@ -591,7 +591,10 @@ ambient piece stays a mode.
   three layouts (table + detail, rows that open in place, roster cards): "i think A is best" = the full table on
   the left and the picked colonist's detail in a panel on the right. Its home, from tab only, its own screen from
   the HUD, or the tab plus a shortcut: "C works" = a fourth tab in the tabbed page, and the rail opens it straight
-  onto the picked colonist.
+  onto the picked colonist. Tool buttons, from chip + key, glyph tile and list row: "i like C the most too i
+  think. B is great but C keeps the shortcut keys more readable which i think is more important for a game like
+  this, especially if we implement controller use" = list rows with a keycap; readable shortcut keys matter more
+  than icon-first tools, and controller use is a possibility ("if").
 
 ## Ideas not decided
 
