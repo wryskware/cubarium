@@ -1140,7 +1140,10 @@ pub(super) fn lay(
             let (dx, dz) = view.config.wrap_m().delta((a.pose.x, a.pose.z), (x * v, z * v));
             census.sample.distance_m += dx.hypot(dz);
             census.sample.clutches += 1;
-            census.held_by.remove(&a.id);
+            // An adult that waited and then laid within one interval was not held in it.
+            if census.held_by.remove(&a.id) {
+                census.sample.held = census.sample.held.saturating_sub(1);
+            }
         }
         crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
         fauna.ledger_mut().eggs_laid += u64::from(eggs);
