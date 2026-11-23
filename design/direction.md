@@ -587,7 +587,9 @@ ambient piece stays a mode.
   of just getting a quick status view." After a calmer cyber round (D cyber dock, E calm corners, F rail): "i think
   i prefer F" = the rail: every colonist's id, job and mark in a narrow rail at rest, sliding out to the full
   table when one is picked. Spec in `design/ui/design-language.md`, Layout notes. The backing behind the bracket
-  frames (plan view and HUD), from 66 %, 82 % and 94 % dark side by side: "B" = 82 %.
+  frames (plan view and HUD), from 66 %, 82 % and 94 % dark side by side: "B" = 82 %. The Colonists page, from
+  three layouts (table + detail, rows that open in place, roster cards): "i think A is best" = the full table on
+  the left and the picked colonist's detail in a panel on the right.
 
 ## Ideas not decided
 

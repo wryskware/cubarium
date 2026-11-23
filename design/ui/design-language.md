@@ -157,6 +157,18 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Open: sorting the table (a proposal on the mockup), the keys that open the log and the rail, the size of the
     need dots at 1080p, and how the rail scrolls past about 18 colonists.
 
+- **The Colonists page is a table with a detail panel.** Wrysk, 2026-11-23, on round 5's three Colonists page
+  layouts (A table + detail, B rows open in place, C roster cards): "i think A is best". The page answers Wrysk's
+  earlier "probably going to need to have a Colonists page/manu somewhere anyway to manage them outside of just
+  getting a quick status view".
+  - Left: the full colonist table (id, doing, order, carrying, hunger, rest, fear, status), scrolling under a fixed
+    header. Right: the picked colonist's panel: order and progress, carrying, needs, last latrine visit, its lines
+    from the AI log, and Follow.
+  - Mockup: `design/ui/round5/index.html`, Colonists page option A; all three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/colonists-abc.png` (not in git).
+  - Not in the game, and still proposals on the mockup: sorting by a column, temperament, Rename and Priorities.
+  - Open, not yet asked: where the page lives (the mockup shows it as a fourth tab, Colonists, in the tabbed page).
+
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".

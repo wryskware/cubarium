@@ -251,7 +251,7 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
 // ======================================================================================
 // state
 // ======================================================================================
-let st={tool:'a',mark:'a',title:'all',tabp:'pop',pop:'all',hud:'def',hst:'both',colp:'all',bk:'b',cy:'all',cym:'build',me:'all',ph:'on'};
+let st={tool:'a',mark:'a',title:'all',tabp:'pop',pop:'all',hud:'def',hst:'both',colp:'a',bk:'b',cy:'all',cym:'build',me:'all',ph:'on'};
 const KEY='cub-ui-r5';
 try{Object.assign(st,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){}
 function save(){if(document.body.classList.contains('shot'))return;try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}
