@@ -1,0 +1,25 @@
+# BW-HOSTS-FIX: compare corrected host accounting against the BW-COVER merge.
+# Both arms use their own wide-world config with the default tree-guard colonies on.
+# Read paired seed rows at game minute 120 before the 18-hour continuation.
+kind = "ab"
+name = "bw-hosts-fix"
+out = "/home/wrysk/wryskware/cubarium/runs/bw-hosts-fix/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 20
+threads = 3
+mem_gb = 4
+segment_min = 20
+early_minute = 120
+stall_min = 30
+est_h = 20
+expect_metric = ["larvae_vaulttree", "larvae_vine", "larva_leaf_eaten", "larva_eaten_crown"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-hosts"
+commit = "4c13938de"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-hosts"
+# labd resolves the branch to its exact commit at submit, including this spec.
+commit = "bw-hosts"
