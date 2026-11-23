@@ -129,6 +129,15 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     - From a pause-menu shortcut, the world runs while the page is open, unless the player paused it with Select or P.
     - Back in the pause menu, it's paused again.
 
+- **The plan view uses cyber-native frames.** Wrysk, 2026-11-23, on round 5's three plan view layouts (side panel,
+  bottom bar, cyber-native frames): "yeah i really like the cyber-frames".
+  - Translucent bracket frames, no dithered panels in this view: the tabs (Build, Beacons, Orders) along the top, the
+    tool list in a frame on the left, the picked tool's settings in a frame on the right under the telemetry.
+  - Mockup: `design/ui/round5/index.html`, plan view option C; all three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/cyber-layout-abc.png` (not in git).
+  - Open, not yet asked: how dark the backing behind a frame is over busy terrain (the mockup's text is hard to
+    read there), and the scanner corner (a minimap or scan readout, not designed).
+
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".

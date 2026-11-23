@@ -577,6 +577,8 @@ ambient piece stays a mode.
 - **Whole-UI mockup round** (2026-10-26): "lets do some html mockups of the entire UI, including the map
   editor cuz i think there's some style improvements that could work there too. and its good to do
   everything together to keep a consistent design language."
+- **Plan view layout** (2026-11-23, round 5's first pick): the cyber-native frames, not a side panel or a bottom
+  bar. "yeah i really like the cyber-frames". Spec in `design/ui/design-language.md`, Layout notes.
 
 ## Ideas not decided
 
