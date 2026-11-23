@@ -2530,6 +2530,10 @@ fn print_header() {
     // starved.
     header.push_str(",larvae_vine,larvae_vaulttree,larva_mass,larva_eggs_in,larvae_emerged,larva_died_background");
     header.push_str(",larva_eaten_seedporter,larva_eaten_seedporter_organic,larva_eaten_browser,larva_leaf_eaten,larva_died_host,larva_died_starved,larva_pool");
+    // BW-COVER (2026-11-04): cumulative larvae eaten on crowns by any eater, the sum of their
+    // host crown's fullness at each take, and those eaten on a crown under half full; then now,
+    // the larva-weighted mean fullness of the crowns holding larvae and the mean cover over all.
+    header.push_str(",larva_eaten_crown,larva_eaten_crown_fullness,larva_eaten_thin,larva_crown_fullness,larva_cover");
     // CALF-PLACE (2026-10-13): the loftstrider calves now (a young of its mother,
     // `roam::young_of_mother`), those whose living mother is beyond `young.excursion_m` (ground
     // distance), those whose mother is gone, and the mean calf-to-mother distance, metres;
@@ -3070,6 +3074,22 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         row.push(format!("{:.3}", l.died_host));
         row.push(format!("{:.3}", l.died_starved));
         row.push(format!("{:.3}", av.larvae.pool_count()));
+        row.push(format!("{:.3}", l.eaten_crown));
+        row.push(format!("{:.3}", l.eaten_crown_fullness));
+        row.push(format!("{:.3}", l.eaten_thin));
+        let (mut n_crown, mut f_sum, mut n_all, mut c_sum) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for (k, h) in av.larvae.hosts() {
+            let n = h.count();
+            let cover = sim.fauna().config().founder(h.lineage).larva.map_or(0.0, |t| cubarium_voxel_fauna::larva::cover(&t, h.crown_fullness));
+            n_all += n;
+            c_sum += n * cover;
+            if let cubarium_voxel_fauna::larva::LarvaHost::Stand(_) = k {
+                n_crown += n;
+                f_sum += n * h.crown_fullness;
+            }
+        }
+        row.push(if n_crown > 0.0 { format!("{:.4}", f_sum / n_crown) } else { String::new() });
+        row.push(if n_all > 0.0 { format!("{:.4}", c_sum / n_all) } else { String::new() });
     }
     {
         let fa = sim.fauna();

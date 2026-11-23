@@ -1379,7 +1379,9 @@ pub(crate) enum LarvaGoal {
 /// **A larva layer's host** (LARVA §3): a keyed draw per clutch picks the kind, a crowned
 /// vaulttree with chance `vaulttree_share`, else a latticevine; the nearest host of that kind
 /// with leaves within its nest search ([`crate::Flight::nest_search_m`]) is the goal, and
-/// with none in range the nearest of the other kind. At it (a leafy vine face within its
+/// with none in range the nearest of the other kind. A share of exactly 0 or 1 is that one
+/// kind only, with no fall back to the other (BW-CROWNS, Wrysk 2026-10-27: "crowns only for
+/// now"): with none in range the clutch is held. At it (a leafy vine face within its
 /// mouth's reach, or within `lay_reach_m` of a crown's disc and band) it lays there.
 /// `None`: no host in range.
 pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
@@ -1396,7 +1398,8 @@ pub(crate) fn larva_goal_aimed<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: 
     let t = phys.larva?;
     let flight = phys.flight?;
     let stand_first = crate::larva::draws_vaulttree(&fauna.layer(), i, view.config.seed, t.vaulttree_share);
-    for stand in [stand_first, !stand_first] {
+    let either = t.vaulttree_share > 0.0 && t.vaulttree_share < 1.0;
+    for stand in [Some(stand_first), either.then_some(!stand_first)].into_iter().flatten() {
         let goal = if stand {
             timed!(LarvaStand, larva_stand_goal(&fauna.layer(), &a, view, flora, &phys, &flight, &t, shunned))
         } else {

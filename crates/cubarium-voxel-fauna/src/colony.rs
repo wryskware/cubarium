@@ -480,7 +480,9 @@ fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
     let t = config.colony;
     let a_s = t.attack_m2_per_h.max(0.0) / 3600.0;
     let th = t.handling_s.max(0.0);
-    let hosts: Vec<(LarvaHost, Site, f64)> = larvae.map(|(k, h)| (*k, h.site, h.count())).collect();
+    // The larvae a colony can find on each host: outside its crown's cover (BW-COVER).
+    let hosts: Vec<(LarvaHost, Site, f64)> =
+        larvae.map(|(k, h)| (*k, h.site, h.count() * crate::larva::exposed(config, h))).collect();
     let vines = if !hosts.is_empty() && animals().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
         vine_leaf(fv)
     } else {
@@ -1142,8 +1144,10 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         for (host, takers) in by_host {
             let sum: f64 = takers.iter().map(|(_, h)| h).sum();
             let fraction = -(-sum * dt).exp_m1();
-            let count = fauna.larvae.host(host).map_or(0.0, |h| h.count()) * fraction.clamp(0.0, 1.0);
+            // The larvae it took: `colony_take` takes only those outside the cover (BW-COVER).
+            let before = fauna.ledger_mut().larva.eaten_colony;
             let Some(got) = crate::larva::colony_take(fauna, host, fraction) else { continue };
+            let count = fauna.ledger_mut().larva.eaten_colony - before;
             let l = &mut fauna.ledger_mut().colony;
             l.kills += count;
             l.kills_organic += got.organic;

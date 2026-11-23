@@ -1,0 +1,24 @@
+# BW-CROWNS check: with crowns only for real (no vine fall back), does a bellwing boom strip its
+# crowns and level off or crash? 20 sim-hours, colonies on (shipped), main d3dfe699 vs tip.
+kind = "ab"
+name = "bw-crowns"
+out = "/home/wrysk/wryskware/cubarium/runs/bw-crowns-2026-10-27/lab"
+config_path = "config/desktop/terrarium-wide.toml"
+seeds = "1-2"
+hours = 20
+threads = 3
+mem_gb = 4
+segment_min = 20
+early_minute = 20
+stall_min = 30
+est_h = 20
+hosts = ["desktop", "eidolon"]
+expect_metric = ["larvae_vine"]
+
+[arms.main]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-crowns"
+commit = "d3dfe699"
+
+[arms.tip]
+tree = "/home/wrysk/wryskware/cubarium/.claude/worktrees/bw-crowns"
+commit = "5d2c24e8"

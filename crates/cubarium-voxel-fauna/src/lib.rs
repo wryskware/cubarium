@@ -208,6 +208,12 @@ pub mod larva;
 #[cfg(test)]
 mod larva_tests;
 #[cfg(test)]
+mod bw_crowns_indep_tests;
+#[cfg(test)]
+mod bw_cover_tests;
+#[cfg(test)]
+mod bw_cover_indep_tests;
+#[cfg(test)]
 mod near_tests;
 /// COLONY: the tree-guard colony, one anchored body per colony (`design/colony-plan-2026-10-18.md`).
 pub mod colony;
