@@ -247,9 +247,10 @@ fn step_scene(rise: u32, shelf: bool, second_rise: u32, axis: char, mirrored: bo
     world
 }
 
-/// Hold cruise against the riser and trim the last tick to reach the requested point.
+/// Hold cruise against the riser. The point-to-point trial trims its final tick;
+/// the held-action trial keeps walking for the full tick budget.
 fn drive_to(world: &World, c: &FaunaConfig, founder: Founder, axis: char,
-    start: (f64, f64), goal: (f64, f64), mut y: u32) -> (crate::Pose, u32) {
+    start: (f64, f64), goal: (f64, f64), mut y: u32, stop_at_goal: bool) -> (crate::Pose, u32) {
     let phys = c.founder(founder);
     let m = c.manifest(founder);
     let body = phys.adult_body();
@@ -263,7 +264,7 @@ fn drive_to(world: &World, c: &FaunaConfig, founder: Founder, axis: char,
     // Retry from the contact pose left by bisection, even if a tick hit the riser.
     for _ in 0..(distance / cruise).ceil() as usize + 4 {
         let fraction_left = if axis == 'x' { (goal.0 - pose.x) / delta.0 } else { (goal.1 - pose.z) / delta.1 };
-        let forward = (fraction_left * distance / cruise).clamp(0.0, 1.0);
+        let forward = if stop_at_goal { (fraction_left * distance / cruise).clamp(0.0, 1.0) } else { 1.0 };
         if forward * cruise < 1e-12 { break; }
         crate::body::resolve_motion_in(&world.view(), &mut pose, &mut y, &m, &body, phys.wade_depth_m(&body), step,
             c.life.wall_friction, Actions { forward, turn: 0.0, feed: 0.0 }, crate::body::WaterRule::of(phys));
@@ -307,13 +308,18 @@ fn colonist_step_motor_and_route_probe() {
                                 if axis == 'x' { (normal(d), side) } else { (side, normal(d)) }
                             };
                             let (start, goal) = (xz(-back), xz(0.5 * V));
-                            let (pose, y) = drive_to(&world, &c, founder, axis, start, goal, from_y);
+                            let (pose, y) = drive_to(&world, &c, founder, axis, start, goal, from_y, true);
                             let walk = |to| crate::body::motor_walk(&view, start, to, from_y, r, wade, room, step, phys.walk_gait(c.life.wall_friction));
                             let reached = (pose.x - goal.0).hypot(pose.z - goal.1) < 1e-8;
                             let intended = walk(goal);
                             let actual = walk((pose.x, pose.z));
                             if intended != reached.then_some(y) || actual != Some(y) || (reached && y != to_y) {
                                 disagreements.push(format!("{founder:?} {axis} mirrored={mirrored} diagonal={diagonal} shelf={shelf} rise={rise} {start_kind}: {start:?}@{from_y} -> {goal:?}@{to_y}, live=({:.12},{:.12})@{y}, route={intended:?}, route to live={actual:?}", pose.x, pose.z));
+                            }
+                            let (held, held_y) = drive_to(&world, &c, founder, axis, start, goal, from_y, false);
+                            let held_end = walk((held.x, held.z));
+                            if held_end != Some(held_y) {
+                                disagreements.push(format!("{founder:?} {axis} mirrored={mirrored} diagonal={diagonal} shelf={shelf} rise={rise} {start_kind}: {start:?}@{from_y}, full cruise to ({:.12},{:.12})@{held_y}, route={held_end:?}", held.x, held.z));
                             }
                         }
                     }
@@ -346,7 +352,7 @@ fn colonist_step_shelf_enters_the_cached_graph_at_its_walkers_pace() {
         let graph = fauna.routes(&world.view(), f);
         let (a, b) = (graph.face(low).unwrap(), graph.face(shelf).unwrap());
         let (start, goal) = (graph.centre(a), graph.centre(b));
-        let (arrived, y) = drive_to(&world, &c, f, 'x', start, goal, low.y);
+        let (arrived, y) = drive_to(&world, &c, f, 'x', start, goal, low.y, true);
         assert_eq!((arrived.x - goal.0).abs() < 1e-8 && y == shelf.y, expected);
         for (from, to) in [(a, b), (b, a)] {
             assert_eq!(graph.neighbours(from).any(|j| j == to), expected, "stride={stride}");
