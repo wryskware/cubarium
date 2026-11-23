@@ -717,7 +717,7 @@ fn founding_places_no_cohort_on_a_host_that_offers_no_leaf() {
         let _ = flora.crop(*f, 1.0e9);
     }
     let _ = flora.take_foliage_by_insects(bare_tree.0, 1.0e9);
-    let mut fauna = Fauna::new(FaunaConfig::default());
+    let mut fauna = Fauna::new(with_larva(|t| t.vaulttree_share = 0.5));
     assert!(fauna.apply(
         &world,
         Command::IntroduceAloft { pose: Pose { x: 4.0, z: 2.0, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
@@ -737,6 +737,24 @@ fn founding_places_no_cohort_on_a_host_that_offers_no_leaf() {
 }
 
 // ------------------------------------------------------------------ 7. the host share
+
+#[test]
+fn founding_respects_the_host_share_endpoints() {
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let (_, tree) = vaulttree(&mut flora, &world, 20, 8);
+    let (vine, _) = vine(&mut flora, &world);
+    for (share, want) in [(0.0, LarvaHost::Vine(vine)), (1.0, LarvaHost::Stand(tree))] {
+        let mut fauna = Fauna::new(with_larva(|t| t.vaulttree_share = share));
+        assert!(fauna.apply(
+            &world,
+            Command::IntroduceAloft { pose: Pose { x: 4.0, z: 2.0, heading_rad: EAST, y_m: 1.25 }, founder: BW, stores: StartingStores::FULL },
+        ));
+        assert!(fauna.found_larvae(&world, &flora, BW) > 0.0);
+        let got: Vec<_> = fauna.view().larvae.hosts().map(|(&key, _)| key).collect();
+        assert_eq!(got, [want]);
+    }
+}
 
 /// **A share of 0 or 1 lays only on vines or only on vaulttrees when both are in range**
 /// (§7): a ready bellwing with a leafy vine and a crowned vaulttree both within its nest

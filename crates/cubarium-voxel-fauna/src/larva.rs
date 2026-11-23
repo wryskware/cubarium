@@ -50,8 +50,8 @@ pub struct Larva {
     /// draw per clutch). Wrysk 2026-10-12: "i would split the larvae between vaault tree and
     /// latticevine": 0.5. BW-OUTBREAK (Wrysk 2026-10-27, "C sounds okay"): 1.0 for now, so a
     /// boom can strip the crowns it lives on and crash; a vine regrows a stripped face in
-    /// ~5 min from an uncapped reserve, so larvae on vines never run out. Vines still take
-    /// the clutches laid where no crown is near. Back to a split once vines pay for being
+    /// ~5 min from an uncapped reserve, so larvae on vines never run out. At share 1 a
+    /// clutch waits for a crown, and at share 0 it waits for a vine. Back to a split once vines pay for being
     /// eaten (`design/7_Research/bellwing-outbreak-2026-10-27/budget.md`).
     pub vaulttree_share: f64,
     /// The larval period, seconds: hatch to emergence size at full food. 4 h, today's
@@ -1287,27 +1287,31 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
     let leaf_mass = flora.config().latticevine.leaf_mass;
     // (leaf offered, distance, host, site, anchor)
     let mut cands: Vec<(f64, f64, LarvaHost, Site, Option<VineFace>)> = Vec::new();
-    for s in fv.stands.iter().filter(|s| stand_hosts(&fv, s)) {
-        let d = near((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
-        cands.push((fv.edible_foliage(s), d, LarvaHost::Stand(s.id), s.site, None));
-    }
-    // Per vine: its leaf, and its nearest leafy face.
-    let mut vines: BTreeMap<VineId, (f64, f64, VineFace)> = BTreeMap::new();
-    for f in fv.cover.iter().filter(|f| f.leafiness > 0.0) {
-        if fv.cover.vine(f.owner).is_none_or(|vn| vn.dormant) {
-            continue;
-        }
-        let d = near((f64::from(f.face.x) + 0.5) * v, (f64::from(f.face.z) + 0.5) * v);
-        let e = vines.entry(f.owner).or_insert((0.0, d, f.face));
-        e.0 += f.leafiness * leaf_mass;
-        if d < e.1 || (d == e.1 && f.face < e.2) {
-            e.1 = d;
-            e.2 = f.face;
+    if t.vaulttree_share > 0.0 {
+        for s in fv.stands.iter().filter(|s| stand_hosts(&fv, s)) {
+            let d = near((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
+            cands.push((fv.edible_foliage(s), d, LarvaHost::Stand(s.id), s.site, None));
         }
     }
-    for (id, (leaf, d, face)) in vines {
-        if let Some(vn) = fv.cover.vine(id) {
-            cands.push((leaf, d, LarvaHost::Vine(id), vn.root, Some(face)));
+    if t.vaulttree_share < 1.0 {
+        // Per vine: its leaf, and its nearest leafy face.
+        let mut vines: BTreeMap<VineId, (f64, f64, VineFace)> = BTreeMap::new();
+        for f in fv.cover.iter().filter(|f| f.leafiness > 0.0) {
+            if fv.cover.vine(f.owner).is_none_or(|vn| vn.dormant) {
+                continue;
+            }
+            let d = near((f64::from(f.face.x) + 0.5) * v, (f64::from(f.face.z) + 0.5) * v);
+            let e = vines.entry(f.owner).or_insert((0.0, d, f.face));
+            e.0 += f.leafiness * leaf_mass;
+            if d < e.1 || (d == e.1 && f.face < e.2) {
+                e.1 = d;
+                e.2 = f.face;
+            }
+        }
+        for (id, (leaf, d, face)) in vines {
+            if let Some(vn) = fv.cover.vine(id) {
+                cands.push((leaf, d, LarvaHost::Vine(id), vn.root, Some(face)));
+            }
         }
     }
     cands.retain(|c| c.0 > 0.0 && c.0.is_finite());
