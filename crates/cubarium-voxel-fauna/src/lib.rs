@@ -36,6 +36,7 @@ mod body;
 mod controller;
 mod memory;
 mod encounter;
+#[cfg(test)] mod colonist_step_indep_tests;
 mod knobs;
 mod hunt;
 mod manifest;
