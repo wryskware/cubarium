@@ -579,6 +579,12 @@ ambient piece stays a mode.
   everything together to keep a consistent design language."
 - **Plan view layout** (2026-11-23, round 5's first pick): the cyber-native frames, not a side panel or a bottom
   bar. "yeah i really like the cyber-frames". Spec in `design/ui/design-language.md`, Layout notes.
+- **Colony HUD** (2026-11-23, a leaning, not a pick): of round 5's edge strips (A), bottom dock (B) and instrument
+  corners (C), "i like both B and C and im leaning towards the cyber look but like its definitely a little too
+  busy". The colonists as a table, not chips: "i dont love the colonist chips; i think a table format like in C
+  is better, particularly because it can then be scrollable or even later sorted by various things." And a
+  page for them: "probably going to need to have a Colonists page/manu somewhere anyway to manage them outside
+  of just getting a quick status view." Next: a calmer cyber HUD round with the table, and a Colonists page.
 
 ## Ideas not decided
 
