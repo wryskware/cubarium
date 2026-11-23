@@ -1386,29 +1386,24 @@ fn edges_owned(
                         continue;
                     }
                     let bit = 1u16 << s;
-                    match l.r_line {
-                        Some(rl) => {
-                            let clear_line = |y: u32| crate::body::pose_clear(view, mx, mz, y, rl, l.room, l.step);
-                            if pw & bit != 0
-                                && fa.wide[q as usize] & bit != 0
-                                && *line_at_p[s].get_or_insert_with(|| clear_line(f.y))
-                                && clear_line(ny)
-                            {
-                                mask |= bit;
-                                line |= bit;
-                            } else {
-                                let walks = |from: (f64, f64), to: (f64, f64), y0: u32, y1: u32| {
-                                    crate::body::motor_walk(view, from, to, y0, l.r, l.wade, l.room, l.step) == Some(y1)
-                                };
-                                if walks(a_pt, b_pt, f.y, ny) && walks(b_pt, a_pt, ny, f.y) {
-                                    mask |= bit;
-                                }
-                            }
+                    let wide = l.r_line.is_none_or(|rl| {
+                        let clear_line = |y: u32| crate::body::pose_clear(view, mx, mz, y, rl, l.room, l.step);
+                        pw & bit != 0 && fa.wide[q as usize] & bit != 0
+                            && *line_at_p[s].get_or_insert_with(|| clear_line(f.y)) && clear_line(ny)
+                    });
+                    // Clearance alone cannot select the landing face. Each stored
+                    // edge also serves the reverse goal field.
+                    if !wide || (ny != f.y && l.step.up != l.step.down) {
+                        let walks = |from, to, y0, y1| {
+                            crate::body::motor_walk(view, from, to, y0, l.r, l.wade, l.room, l.step) == Some(y1)
+                        };
+                        if !(walks(a_pt, b_pt, f.y, ny) && walks(b_pt, a_pt, ny, f.y)) {
+                            continue;
                         }
-                        None => {
-                            mask |= bit;
-                            line |= bit;
-                        }
+                    }
+                    mask |= bit;
+                    if wide {
+                        line |= bit;
                     }
                 }
                 if mask != 0 {

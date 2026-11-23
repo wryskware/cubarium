@@ -4060,6 +4060,24 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
     false
 }
 
+/// Where the segment first enters the destination column. Work on one unwrapped
+/// lap, and keep the crossed coordinate exactly on its voxel plane at tangency.
+fn column_entry(from: (f64, f64), to: (f64, f64), v: f64) -> (f64, f64) {
+    let crossing = |a: f64, b: f64| {
+        let cell = (b / v).floor();
+        if (a / v).floor() == cell {
+            return (0.0, a);
+        }
+        let plane = if b > a { cell * v } else { (cell + 1.0) * v };
+        ((plane - a) / (b - a), plane)
+    };
+    let (tx, x) = crossing(from.0, to.0);
+    let (tz, z) = crossing(from.1, to.1);
+    // The later crossing enters the square. At a corner keep both planes exact.
+    (if tx >= tz { x } else { from.0 + tz * (to.0 - from.0) },
+     if tz >= tx { z } else { from.1 + tx * (to.1 - from.1) })
+}
+
 /// The candidate one sub-step would move the body to, as a pure query: the new
 /// position, the distance actually covered and the **standing layer it would leave the
 /// body on**, or `None` when the position is refused.
@@ -4087,9 +4105,9 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
 /// the `headroom` layers above that too ([`pose_clear`]). Otherwise a column within the
 /// climb of the upper layer but out of it from the lower one counts as ground on the way
 /// down and as a wall once there: the landed body could move nowhere, only turn. The
-/// ledge it came down from is within the climb of the landing layer (a step down is at
-/// most `down`, and every lineage's `up == down`), so a plain riser still descends. Only
-/// descents run the second pass.
+/// ledge it came down from is within the climb of the landing layer on a mutual step.
+/// On a deeper descent it can obstruct the disc until the hind edge clears the ledge.
+/// Only descents run this second endpoint check.
 ///
 /// The standing water at the destination must be within the body's wade depth, **or no
 /// deeper than the water at the column the sub-step starts from** (within
@@ -4119,8 +4137,22 @@ fn advance_candidate(
     let v = c.voxel_m;
     let width_m = f64::from(c.width) * v;
     let depth_m = f64::from(c.depth) * v;
-    let mut nx = px + fx * step;
-    let mut nz = pz + fz * step;
+    // A centre ending exactly on a plane still belongs to the open side it
+    // approached. floor already does this in the negative direction. Keep the
+    // positive-direction pose in that column too, including just before wrap.
+    // Contact consumes the stride normally, without a false wall slide.
+    let directional = step_limits.up != step_limits.down;
+    let endpoint = |start: f64, direction: f64| {
+        let end = start + direction * step;
+        if directional && end > start && end == (end / v).round() * v {
+            end.next_down()
+        } else {
+            end
+        }
+    };
+    let end_x = endpoint(px, fx);
+    let end_z = endpoint(pz, fz);
+    let (mut nx, mut nz) = (end_x, end_z);
     // Wrap on x, and on z for a torus; a strip's z ends clamp as walls.
     nx = nx.rem_euclid(width_m);
     if c.topology.wraps_z() {
@@ -4140,7 +4172,25 @@ fn advance_candidate(
     // so the clearance is checked from there: every one of the `headroom` layers over
     // it, in one pass over the columns the disc can overlap.
     let cells = disc_box(v, nx, nz, r);
-    let clearance = disc_ground_layer(view, cells, nx, nz, r, standing_y, step_limits)
+    // With directional steps, change support at the lip. A second riser can be
+    // reachable from the shelf but solid from the approach. Carrying the old
+    // layer past the lip made the rise depend on a tick ending exactly there.
+    let ground_from = if ny != standing_y && directional {
+        let end = (end_x, if c.topology.wraps_z() { end_z } else { nz });
+        let lip = column_entry((px, pz), end, v);
+        // A point contact alone cannot establish the new support. The centre
+        // must enter it, with clearance from both sides of the crossing.
+        if !pose_clear(view, lip.0, lip.1, standing_y, r, headroom, step_limits)
+            || !pose_clear(view, lip.0, lip.1, ny, r, headroom, step_limits)
+        {
+            return None;
+        }
+        // Keep the upper headroom check when lowering the body.
+        ny.max(standing_y)
+    } else {
+        standing_y
+    };
+    let clearance = disc_ground_layer(view, cells, nx, nz, r, ground_from, step_limits)
         .max(standing_y.max(ny));
     let hits = headroom > 0 && disc_hits_solid(view, cells, nx, nz, clearance + 1, clearance + headroom, r);
     if hits || (ny < standing_y && !pose_clear(view, nx, nz, ny, r, headroom, step_limits)) {
@@ -4303,13 +4353,10 @@ pub(crate) fn motor_walk(
     let dir = (dx / len, dz / len);
     let v = view.config.voxel_m;
     let sub = (0.25 * v).min(r.max(1e-3));
-    // SP-STUCK: no sub-step ends on a column boundary. A walk from a face's centre to its
-    // neighbour's in quarter voxels ended one exactly on the boundary, where the centre's
-    // column is already the next one and the disc does not yet reach the column past it: the
-    // standing layer climbed there, and the riser beyond was then judged from the new layer.
-    // So the walk took a step up onto a one-voxel shelf that the motor (sub-steps of its
-    // radius, pressed to a wall by bisection) refuses from anywhere it can stand. The fewest
-    // sub-steps, at most `sub` long, whose ends all miss a boundary.
+    // SP-STUCK: prefer samples inside columns. On an equal-limit sweep the
+    // old layer supplies the endpoint clearance. Sampling exactly at tangency
+    // could grant that sweep an intermediate support it misses on open steps.
+    // Directional steps resolve their change of support in advance_candidate.
     let on_line = |p: f64| {
         let k = p / v;
         (k - k.round()).abs() < 1e-9

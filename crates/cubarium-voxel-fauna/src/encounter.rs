@@ -1447,25 +1447,20 @@ impl RouteGraph {
                     if !(clear(mx, mz, f.y) && clear(mx, mz, ny)) {
                         continue;
                     }
-                    if let Some(lines) = lines.as_mut() {
-                        if wide[i] && wide[j] && clear_line(mx, mz, f.y) && clear_line(mx, mz, ny) {
-                            lines[i].push(j);
-                            lines[j].push(i);
-                        } else {
-                            // A tight edge (the disc clears with less than the lines' slack):
-                            // kept only where the motor's own walk takes it, both ways. The
-                            // centres' clearance admits a step up a one-voxel shelf from its
-                            // riser's foot that the motor refuses from anywhere it can stand
-                            // (SP-STUCK); an edge it refuses strands a body mid-route.
-                            let a = ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
-                            let b = (a.0 + dx as f64 * v, a.1 + dz as f64 * v);
-                            let walks = |from: (f64, f64), to: (f64, f64), y0: u32, y1: u32| {
-                                crate::body::motor_walk(view, from, to, y0, r, wade, room, step) == Some(y1)
-                            };
-                            if !(walks(a, b, f.y, ny) && walks(b, a, ny, f.y)) {
-                                continue;
-                            }
+                    let line_clear = lines.is_none() || (wide[i] && wide[j] && clear_line(mx, mz, f.y) && clear_line(mx, mz, ny));
+                    if !line_clear || (ny != f.y && step.up != step.down) {
+                        let a = ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
+                        let b = (a.0 + dx as f64 * v, a.1 + dz as f64 * v);
+                        let walks = |from, to, y0, y1| {
+                            crate::body::motor_walk(view, from, to, y0, r, wade, room, step) == Some(y1)
+                        };
+                        if !(walks(a, b, f.y, ny) && walks(b, a, ny, f.y)) {
+                            continue;
                         }
+                    }
+                    if line_clear && let Some(lines) = lines.as_mut() {
+                        lines[i].push(j);
+                        lines[j].push(i);
                     }
                     adj[i].push(j);
                     adj[j].push(i);

@@ -13,9 +13,8 @@
 //! the riser its disc is judged from the lower layer, where the pillar is a wall). So a body
 //! on a pillar two layers high stands on a node of its own, EDGE-2 Cornered, with the plain
 //! in every neighbouring column within its step and refused. Each body is held still by its
-//! controller, so what moves it is the rule under test. (Under its own heuristic the same
-//! body walked down off the pillar within ten ticks: the live motor takes the step that
-//! walk model refuses. An unequal step is the colonist's default too.) Each test checks the
+//! controller, so what moves it is the rule under test. The heuristic-driven body leaves by a booked scramble
+//! (`colonist_step_original_pillar` also drives the walking motor alone). Each test checks the
 //! fixture facts it relies on before its law; no default, tuned number or hash is asserted.
 
 use super::{DropPlan, DropRule, OffGraph, Trapped, off_graph_exit, reflex};
@@ -382,3 +381,38 @@ fn vh_isle_indep_an_older_ledger_loads_with_no_scrambles() {
     assert_eq!(back.scrambles_by_founder, want, "read by lineage name");
 }
 
+
+/// Isolate walking from the island escape on the pillar that prompted the report.
+#[test]
+fn colonist_step_original_pillar() {
+    let world = pillar(BASE + 2);
+    let c = config(0.0);
+    let mut f = fauna(c.clone());
+    let mut flora = Flora::new(FloraConfig::default());
+    let site = top_of(BASE + 2);
+    let i = adult(&mut f, &world, site, 0.0);
+    let a = f.animals()[i];
+    let p = c.founder(SP);
+    let body = p.body_at(a.body);
+    let r = body.footprint_radius();
+    let step = p.step_limits(V);
+    let wade = p.wade_depth_m(&body);
+    let manifest = c.body_manifest(SP, a.body);
+    let start = (a.pose.x, a.pose.z);
+    let dest = (start.0, start.1 + V);
+    let mut pose = a.pose;
+    let mut y = site.y;
+    let held = Actions { forward: 1.0, turn: 0.0, feed: 0.0 };
+    let view = world.view();
+    for _ in 0..(2.0 * V / (manifest.cruise_m_per_s * DT)).ceil() as usize {
+        crate::body::resolve_motion(&view, &mut pose, &mut y, &manifest, &body, wade, step, c.life.wall_friction, held);
+    }
+    let walk = |end| crate::body::motor_walk(&view, start, end, site.y, r, wade, body.headroom_voxels(V), step);
+    assert_eq!((y, walk(dest), walk((pose.x, pose.z))), (site.y, None, Some(site.y)));
+    assert!(f.set_controller(a.id, crate::controller::heuristic(SP, c.teachers)));
+    let after = step_until_off(&mut f, &world, &mut flora, a.id, site, escape_bound_s(&c)).expect("leaves the pillar");
+    assert_eq!(after.site.y, BASE);
+    assert_eq!(f.ledger.ledges_down_by_founder[SP.index()], 0);
+    assert_eq!(f.ledger.drops_by_founder[SP.index()], 0);
+    assert_eq!(f.ledger.scrambles_by_founder[SP.index()], 1);
+}
