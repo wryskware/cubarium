@@ -489,6 +489,12 @@ Asked one at a time; recommendations are provisional.
   forced us to better organize write access", and then: "we should try to get animals moved over the next
   couple days though". Plants stay in their store. The FAUNA-PAR cleanup (rules read a frozen view and
   their own body; shared writes go through claims) comes first, then the port.
+- **Landing party and provisions (2026-10-22).** Asked how colonists should eat after the landing runs found them
+  idle and hungry (a stone shelter stalled when every colonist went hungry with no food store), Wrysk: "shouldnt
+  colonists land with enough provisions to get them through the first day or so? and id start with 3 tbh, but that
+  can vary and depend on map size or adjust later." So a landing brings about a day and a half of meals for the party
+  (a world day is 2 h of sim time) and the party is 3 colonists by default, both knobs. He also noted that landing
+  needs a matured world, which the app's New world does not give yet: an open topic.
 
 ## 9. Risks, and what not to build
 
