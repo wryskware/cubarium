@@ -199,6 +199,29 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
 .tele .k{display:flex;justify-content:space-between;gap:26px;font-size:var(--t3);color:var(--ink2)}
 .tele .k span:first-child{color:var(--lab)}
 .ck{position:absolute;font-size:var(--t3);color:var(--ink2);display:flex;align-items:center;gap:10px}
+/* round 5b (2026-11-23): proposal tags, the colonist table, frame backing */
+.showph .phx.pp::before{content:'proposal: ' attr(data-ph)}
+.ctab .th{position:relative;display:flex;align-items:center;gap:10px;height:40px;padding:0 12px 0 14px;white-space:nowrap}
+.ctab .row{height:36px;font-size:var(--t3);gap:10px;padding:0 12px 0 14px}
+.ctab .c-id{width:64px;flex:none;display:inline-flex;align-items:center}
+.ctab .c-do{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--lab)}
+.ctab .row.sel .c-do{color:var(--ink2)}
+.ctab .c-n{width:42px;flex:none;display:flex;justify-content:center}
+.ctab .c-m{width:22px;flex:none;display:flex;justify-content:center}
+.tbody{position:relative;overflow:hidden}
+.tbody.fade{-webkit-mask:linear-gradient(180deg,#000 calc(100% - 30px),transparent);mask:linear-gradient(180deg,#000 calc(100% - 30px),transparent)}
+.strk{position:absolute;width:3px;background:repeating-linear-gradient(180deg,rgba(165,149,216,.28) 0 3px,transparent 3px 6px)}
+.strk i{position:absolute;left:0;right:0;background:repeating-linear-gradient(180deg,var(--accent) 0 3px,transparent 3px 6px)}
+.pd.nd i{width:3px;height:6px}
+.mini3 .pd.big6 i{width:6px;height:6px}
+.cm{display:flex}
+.ptab .th{position:relative;display:flex;align-items:center;gap:14px;height:46px;padding:0 14px;white-space:nowrap}
+.ptab .row{height:40px;font-size:var(--t3);gap:14px;padding:0 14px}
+.ptab .pc{display:flex;align-items:center;flex:none;overflow:hidden;white-space:nowrap}
+.ptab .pc.dim{color:var(--lab)}
+.ptab .row.sel .pc.dim{color:var(--ink2)}
+.neon.bk-b{--bka:.82;--bkd:.8}
+.neon.bk-c{--bka:.94;--bkd:.92}
 </style>
 </head>
 <body>
@@ -208,11 +231,14 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
   <h3>Shared parts (every screen follows these)</h3>
   <div class="ctl">Tool buttons <div class="seg" data-k="tool"><button data-v="a">A · Chip + key</button><button data-v="b">B · Glyph tile</button><button data-v="c">C · List row</button></div></div>
   <div class="ctl">Blocked / refused mark <div class="seg" data-k="mark"><button data-v="a">A · Hot pink</button><button data-v="b">B · New red</button><button data-v="c">C · Warm</button></div></div>
+  <div class="ctl">Frame backing (every bracket frame, screens 5 and 6) <div class="seg" data-k="bk"><button data-v="a">A · As today (66%)</button><button data-v="b">B · Darker (82%)</button><button data-v="c">C · Near solid (94%)</button></div></div>
   <h3>Screens</h3>
   <div class="ctl">Main screen <div class="seg" data-k="title"><button data-v="a">A · As built</button><button data-v="b">B · Hub + worlds</button><button data-v="c">C · Title on the world</button><button data-v="all">All</button></div></div>
   <div class="ctl">Tabbed page: tab <div class="seg" data-k="tabp"><button data-v="guide">Field guide</button><button data-v="pop">Populations</button><button data-v="settings">Settings</button></div></div>
   <div class="ctl">Populations <div class="seg" data-k="pop"><button data-v="a">A · List + chart</button><button data-v="b">B · Cards</button><button data-v="c">C · One chart</button><button data-v="all">All</button></div></div>
-  <div class="ctl">Colony HUD <div class="seg" data-k="hud"><button data-v="a">A · Edge strips</button><button data-v="b">B · Bottom dock</button><button data-v="c">C · Instrument corners</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Colony HUD <div class="seg" data-k="hud"><button data-v="a">A · Edge strips</button><button data-v="b">B · Bottom dock</button><button data-v="c">C · Instrument corners</button><button data-v="all">A–C</button><button data-v="d">D · Cyber dock</button><button data-v="e">E · Calm corners</button><button data-v="f">F · Rail</button><button data-v="def">D–F</button></div></div>
+  <div class="ctl">Colony HUD D–F: state <div class="seg" data-k="hst"><button data-v="rest">At rest</button><button data-v="busy">Busy</button><button data-v="both">Both</button></div></div>
+  <div class="ctl">Colonists page (new) <div class="seg" data-k="colp"><button data-v="a">A · Table + detail</button><button data-v="b">B · Rows open in place</button><button data-v="c">C · Roster cards</button><button data-v="all">All</button></div></div>
   <div class="ctl">Plan view: chrome <div class="seg" data-k="cy"><button data-v="a">A · Side panel</button><button data-v="b">B · Bottom bar</button><button data-v="c">C · Cyber-native</button><button data-v="all">All</button></div></div>
   <div class="ctl">Plan view: what you're doing <div class="seg" data-k="cym"><button data-v="build">Building</button><button data-v="beacon">Placing a beacon</button><button data-v="orders">Orders overview</button></div></div>
   <div class="ctl">Map editor <div class="seg" data-k="me"><button data-v="a">A · Current (capture)</button><button data-v="b">B · Shared parts</button><button data-v="c">C · Floating pieces</button><button data-v="all">All</button></div></div>
@@ -225,7 +251,7 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
 // ======================================================================================
 // state
 // ======================================================================================
-let st={tool:'a',mark:'a',title:'all',tabp:'pop',pop:'all',hud:'all',cy:'all',cym:'build',me:'all',ph:'on'};
+let st={tool:'a',mark:'a',title:'all',tabp:'pop',pop:'all',hud:'def',hst:'both',colp:'all',bk:'a',cy:'all',cym:'build',me:'all',ph:'on'};
 const KEY='cub-ui-r5';
 try{Object.assign(st,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){}
 function save(){if(document.body.classList.contains('shot'))return;try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}
@@ -255,8 +281,8 @@ const RULES=`
 .ts-b .tb{box-shadow:${R('var(--line)')}}
 .ts-b .tb.on{box-shadow:${R('var(--hot)')};background:${DOTS('rgba(242,91,219,.55)',4)}}
 .ts-c .tb.on{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
-.brk{background:${BR('var(--accent)','18px')},rgba(5,3,20,.66)}
-.brk.dim{background:${BR('rgba(66,197,248,.55)','14px')},rgba(5,3,20,.62)}
+.brk{background:${BR('var(--accent)','18px')},rgba(5,3,20,var(--bka,.66))}
+.brk.dim{background:${BR('rgba(66,197,248,.55)','14px')},rgba(5,3,20,var(--bkd,.62))}
 .tag{box-shadow:inset 3px 0 0 0 currentColor}
 .tag.pend{color:var(--pend)}.tag.hi{color:#fff}.tag.bad{color:var(--bad)}.tag.ok{color:var(--accent)}
 .mk{box-shadow:${R('currentColor')}}
@@ -337,6 +363,7 @@ const lit=t=>`&nbsp;${t}&nbsp;`;
 const key=t=>`<span class="key lt">${lit(t)}</span>`;
 const btn=(kind,label,k,extra='')=>`<button class="btn ${kind} lt ${extra}" type="button">${k?key(k):''}<span class="bl">${lit(label)}</span></button>`;
 const PH=(t,pos)=>` phx${pos==='b'?' phb':pos==='r'?' phr':pos==='br'?' phb phr':''}" data-ph="${t}`;   // spliced into a class attribute
+const PP=(t,pos)=>PH(t,pos).replace(' phx',' phx pp');   // the same tag, read as "proposal:"
 const fd=(cls,style,inner,ph)=>`<div class="${cls}${ph?PH(...ph):''}" style="${style}">${inner}</div>`;
 function cycle(opts,cur,w=420,state=''){return `<div class="cyc box fr ${state}" style="width:${w}px"><span class="ar">${CHL}</span><span class="vl">${opts[cur]}</span><span class="ar">${CHR}</span><span class="pips">${opts.map((_,i)=>`<i class="${i===cur?'on':''}"></i>`).join('')}</span></div>`;}
 function slider(opts,cur,w=420,state=''){
@@ -373,7 +400,7 @@ const COLONISTS=[[418,'fell','travel',4,5,1],[419,'haul','deliver',3,4,0],[420,'
 const LOG=[['06:10','Marked 6 for felling. A drone is taking the mark out.'],['06:12','colonist 418 took the fell order.'],['06:15','The gather mark is down. It\'s open to anyone.'],
   ['06:18','colonist 422 left the gather order: ran from danger.'],['06:21','Nobody can work the dig order: it\'s under water.'],['06:24','colonist 421 won\'t take the hunt order: it\'s too dangerous for them.']];
 const SHELL_BG='../round1/assets/world.png', LOCKED='assets/world-locked.jpg', CYBER='assets/cyber-standin.jpg', MAP='../map-editor/assets/map-512.png';
-const shellScreen=(inner,bg=SHELL_BG,scrim=true)=>`<div class="screen neon mk-${st.mark}"><img class="world" src="${bg}" alt="">${scrim?'<div class="scrim"></div>':''}${inner}</div>`;
+const shellScreen=(inner,bg=SHELL_BG,scrim=true)=>`<div class="screen neon mk-${st.mark} bk-${st.bk}"><img class="world" src="${bg}" alt="">${scrim?'<div class="scrim"></div>':''}${inner}</div>`;
 
 // ======================================================================================
 // 0 · shared parts
@@ -495,8 +522,8 @@ function loading(){return `<div class="screen"><img class="world" src="assets/lo
 // 3 · pause hub and the tabbed page
 // ======================================================================================
 function pauseHub(){return shellScreen(hubPanel('Paused',['Resume','Summon colonists','Save','Load','New world','Field guide','Settings','Dev metrics','Quit'],572,880,0,'padding:40px 56px'),LOCKED);}
-function tabbedShell(tab,inner){
-  const tabs=`<nav class="tabs fr">${[['guide','Field guide'],['pop','Populations'],['settings','Settings']].map(([k,t])=>`<span class="tab lt${k===tab?' on':''}" data-tabp="${k}">${k===tab?lit(t):t}</span>`).join('')}</nav>`;
+function tabbedShell(tab,inner,list=[['guide','Field guide'],['pop','Populations'],['settings','Settings']]){
+  const tabs=`<nav class="tabs fr">${list.map(([k,t])=>k==='col'?`<span class="tab lt${k===tab?' on':''}${PP('a fourth tab, Colonists','b')}">${k===tab?lit(t):t}</span>`:`<span class="tab lt${k===tab?' on':''}" data-tabp="${k}">${k===tab?lit(t):t}</span>`).join('')}</nav>`;
   return shellScreen(`<header style="position:absolute;left:96px;right:96px;top:40px;height:64px;display:flex;align-items:center;justify-content:space-between">${tabs}
     <div class="lt" style="display:flex;align-items:center;gap:12px;color:var(--ink2)"><span class="lbl">Day</span><span>3</span><span>14:20</span></div></header>
     <main class="fr main fill-dither" style="position:absolute;left:96px;top:128px;width:1728px;height:848px;display:flex;overflow:hidden">${inner}</main>
@@ -642,6 +669,136 @@ const HUD={a:['A · Edge strips','Closest to today: tools column top left in a t
   b:['B · Bottom dock','Tools, colonists, time and Paused in one dithered dock along the bottom; the log and the animal panel float above the world.',hudB],
   c:['C · Instrument corners','No notched panels over the world: corner-bracket frames (as proposed for the plan view), so the two views share one HUD language; colonists as a roster in the top right.',hudC]};
 
+// ---- round 5b (2026-11-23): calmer cyber HUDs with a colonist table (Wrysk: "leaning towards the cyber look but ... a little too busy"; "a table format like in C") ----
+// 18 colonists: id, job, phase (or what it does at a pile), hunger, rest, fear (0–6 dots), mark (x refused, ! stuck, || interrupted): the colony query's row
+const C18=[[418,'fell','travel',4,5,1,''],[419,'haul','deliver',3,2,0,''],[420,'hunt','travel',2,3,2,''],[421,'sleep','sleeping',5,1,0,'x'],[422,'gather','walk to',4,4,3,'||'],[423,'dig','waiting',3,5,0,'!'],
+  [424,'build','working',2,4,0,''],[425,'haul','walk to',3,3,0,''],[426,'eat','eating',5,4,0,''],[427,'gather','working',5,3,1,'x'],[428,'butcher','working',3,4,0,''],[429,'idle','',2,5,0,''],
+  [430,'fell','working',3,3,1,''],[431,'relieve','walk to',2,4,0,''],[432,'dig','piling dirt',4,2,0,''],[433,'sleep','sleeping',3,1,0,''],[434,'hunt','muster',2,4,2,''],[435,'haul','deliver',4,3,0,'']];
+const ORD={418:'Fell 51',419:'Haul 61',420:'Hunt 57',423:'Dig 48',424:'Build 63',425:'Haul 62',428:'Butcher 59',430:'Fell 51',432:'Dig 49',434:'Rack post',435:'Haul 64'};
+const CARRY={419:'Wood 3',425:'Spoil 2',426:'Meal 1',428:'Meat 4',432:'Spoil 1',435:'Stone 2'};
+const WHY={421:"won't take hunt 54: it's too dangerous for them",422:'left gather 52: ran from danger',423:"stuck: it's under water",427:"won't take hunt 54: they're too hungry"};
+const MARKG={x:()=>`<span class="cm" style="color:var(--bad)">${XMARK(3)}</span>`,'!':()=>`<span class="cm" style="color:var(--bad)">${BANG(3)}</span>`,
+  '||':()=>`<span class="cm" style="color:var(--lab)">${px(3,5,[[0,0],[0,1],[0,2],[0,3],[0,4],[2,0],[2,1],[2,2],[2,3],[2,4]],3)}</span>`};
+const markOf=m=>m?MARKG[m]():'';
+const doing=c=>c[2]?`${c[1]} ${D} ${c[2]}`:c[1];
+const ndots=(v,n=6)=>`<span class="pd nd">${Array.from({length:n},(_,i)=>`<i class="${i<v?'on':''}"></i>`).join('')}</span>`;
+const HUD_TOOLS2=busy=>[['brush','Brush','B',busy?'on':''],['plan','Plan view','Tab'],['build','Build','1'],['beacon','Beacon','2']];
+const SORTG=`<span style="display:inline-flex;margin-left:8px;color:var(--accent)">${CHD}</span>`;
+const hudTime=(day=true)=>`<span class="inl" style="gap:12px;white-space:nowrap">${day?'<span class="lt lbl">Day 3</span>':''}<span class="lt" style="color:var(--ink2)">06:24</span><span class="lt" style="color:var(--ink2)">2×</span><span class="paused lt">Paused</span></span>`;
+// the HUD's colonist table: a title line, a header (sort is a proposal), the rows, and a dot scroll track when not all show
+function colTable({rows=8,sel=-1,rail=false,rowH=36,head='',title=true}){
+  const n=C18.length,show=Math.min(rows,n),scroll=show<n;
+  const th=rail?`<div class="th"><span class="c-id lt lbl">ID</span><span class="lt lbl" style="flex:1">Job</span><span class="c-m"></span></div>`
+    :`<div class="th"><span class="c-id lt lbl">ID${SORTG}</span><span class="lt lbl" style="flex:1">Doing</span><span class="c-n lt lbl">H</span><span class="c-n lt lbl">R</span><span class="c-n lt lbl">F</span><span class="c-m"></span></div>`;
+  const row=(c,i)=>rail?`<div class="row ${i===sel?'sel':''}" style="height:${rowH}px"><span class="c-id">${c[0]}</span><span class="c-do">${c[1]}</span><span class="c-m">${markOf(c[6])}</span></div>`
+    :`<div class="row ${i===sel?'sel':''}" style="height:${rowH}px"><span class="c-id">${c[0]}</span><span class="c-do">${doing(c)}</span><span class="c-n">${ndots(c[3])}</span><span class="c-n">${ndots(c[4])}</span><span class="c-n">${ndots(c[5])}</span><span class="c-m">${markOf(c[6])}</span></div>`;
+  const trk=scroll?`<div class="strk" style="right:-13px;top:0;height:100%"><i style="top:0;height:${Math.round(show/n*show*rowH/6)*6}px"></i></div>`:'';
+  return `${title?`<div class="inl" style="justify-content:space-between;margin:0 0 4px 4px;white-space:nowrap"><span class="lt lbl">Colonists <span style="color:var(--ink2)">18</span></span>${head}</div>`:''}${th}
+    <div style="position:relative"><div class="tbody${scroll?' fade':''}" style="height:${show*rowH}px">${C18.map(row).join('')}</div>${trk}</div>`;
+}
+// marks on the world: busy as A–C (hover line, brush footprint); at rest the marks only
+function worldMarks2(busy){
+  if(busy)return worldMarks();
+  return `<div class="mk" style="left:92px;top:640px">${badMark()}</div>
+  <div class="mk pend" style="left:1180px;top:640px">${px(3,3,[[1,0],[0,1],[1,1],[2,1],[1,2]],4)}</div>
+  <div class="mk wait" style="left:470px;top:250px">${px(5,1,[[0,0],[2,0],[4,0]],4)}</div>
+  <div style="position:absolute;left:880px;top:430px">${POINTER}</div>`;
+}
+// the AI log folded to its newest line (L or a click opens the last five: a proposal)
+const logLine=(style,ph=true)=>`<div class="brk dim${ph?PP('the log as one line; L or a click opens the last five'):''}" style="position:absolute;${style};height:58px;padding:0 12px 0 18px;display:flex;align-items:center;gap:14px"><span class="lt lbl">AI</span><span class="logl new" style="flex:1;min-width:0;padding:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="t">${LOG[5][0]}</span>${LOG[5][1]}</span>${key('L')}</div>`;
+const hudToolsBox=busy=>`<div class="brk" style="position:absolute;left:24px;top:24px;padding:16px">${tset(HUD_TOOLS2(busy),'col')}</div>`;
+function hudD(busy){
+  const h={a:76,b:140,c:116}[st.tool],above=24+h+14;
+  const tools=tset(HUD_TOOLS2(busy),'',st.tool==='c'?'display:grid;grid-template-columns:auto auto;gap:2px 6px':'flex-wrap:nowrap');
+  const openLog=busy?`<div class="brk" style="position:absolute;left:-18px;width:${st.tool==='b'?620:520}px;bottom:calc(100% + ${Math.round((h-40)/2)+14}px);height:300px;padding:18px 22px;display:flex;flex-direction:column;gap:4px;overflow:hidden">
+    <span class="lt lbl" style="margin-bottom:6px">AI log</span>${LOG.slice(-5).map((l,i,a)=>`<div class="logl ${i===a.length-1?'new':''}"><span class="t">${l[0]}</span>${l[1]}</div>`).join('')}</div>`:'';
+  const strip=`<div class="brk${PP('one strip along the bottom, B’s dock in bracket frames: tools, the newest AI line (L opens the log), time')}" style="position:absolute;left:24px;right:24px;bottom:24px;height:${h}px;padding:0 20px 0 16px;display:flex;align-items:center;gap:20px">
+    ${tools}<span class="vsep"></span>
+    <div style="position:relative;flex:1;min-width:0;height:40px;display:flex;align-items:center;gap:14px">${openLog}<span class="lt lbl">AI</span><span class="logl new" style="flex:1;min-width:0;padding:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="t">${LOG[5][0]}</span>${LOG[5][1]}</span>${key('L')}</div><span class="vsep"></span>${hudTime()}</div>`;
+  const table=`<div class="brk ctab${PP('8 of 18 rows show, the wheel or the dot track for the rest; ▾ sorts, later','r')}" style="position:absolute;right:24px;bottom:${above}px;width:560px;padding:14px 24px 14px 14px">${colTable({rows:8,sel:busy?3:-1})}</div>`;
+  let out=worldMarks2(busy)+strip+table;
+  if(busy)out+=inspect(1376,24,520,'brk')+orderCard(150,690,440,'brk')+notice(860,24);
+  return shellScreen(out,LOCKED,false);
+}
+function hudE(busy){
+  const table=`<div class="brk ctab${PP('7 of 18 rows show, the wheel or the dot track for the rest; ▾ sorts, later','r')}" style="position:absolute;right:24px;top:24px;width:560px;padding:14px 24px 14px 14px">${colTable({rows:7,sel:busy?3:-1,head:hudTime(false)})}</div>`;
+  let out=worldMarks2(busy)+hudToolsBox(busy)+table;
+  if(busy)out+=inspect(1376,404,520,'brk')+orderCard(150,720,440,'brk')+logPanel(1196,1080-24-316,700,316,'brk')+notice(24,1010);
+  else out+=logLine('right:24px;bottom:24px;width:780px');
+  return shellScreen(out,LOCKED,false);
+}
+function hudF(busy){
+  const time=`<div class="brk dim" style="position:absolute;right:24px;top:24px;height:58px;padding:0 18px;display:flex;align-items:center">${hudTime()}</div>`;
+  const rail=busy?`<div class="brk ctab${PP('picking a colonist (rail, world or log) slides out the full table; Esc folds it; ▾ sorts, later','r')}" style="position:absolute;right:24px;top:106px;width:600px;padding:12px 24px 12px 14px">${colTable({rows:18,sel:3,rowH:30})}</div>`
+    :`<div class="brk ctab${PP('a narrow rail: every colonist’s id, job and mark; C slides out the full table','r')}" style="position:absolute;right:24px;top:106px;width:290px;padding:12px 18px 12px 12px">${colTable({rows:18,rail:true,rowH:30})}</div>`;
+  let out=worldMarks2(busy)+hudToolsBox(busy)+time+rail;
+  if(busy)out+=inspect(24,300,440,'brk')+orderCard(150,720,440,'brk')+logPanel(1196,1080-24-300,700,300,'brk')+notice(24,1010);
+  else out+=logLine('right:24px;bottom:24px;width:780px');
+  return shellScreen(out,LOCKED,false);
+}
+const HUD2={d:['D · Cyber dock','B’s single dock carried into the cyber look: tools, the newest AI line and time in one bracket strip along the bottom; the colonist table is its own frame above it at the right; the top of the screen stays clear (notices land there).',hudD],
+  e:['E · Calm corners','C made calm: the same corners, but at rest only the tools, a short table that scrolls (7 rows, time in its header) and the AI log folded to one line; the animal panel, the order card and the full log appear only while something is picked.',hudE],
+  f:['F · Rail','The table folds to a narrow rail at the right (id, job and mark for all 18, no needs); picking a colonist slides it out to the full table. At rest the least of the world is covered; the animal panel opens at the left under the tools.',hudF]};
+
+// ======================================================================================
+// 5b · the Colonists page (a proposed fourth tab of the tabbed page)
+// ======================================================================================
+const COLTABS=[['guide','Field guide'],['pop','Populations'],['col','Colonists'],['settings','Settings']];
+const colShell=inner=>tabbedShell('col',inner,COLTABS);
+// detail for the picked colonist (419): the colonist query's facts (job, phase, order, progress, carry, needs, last relief) and its lines from the AI log
+const C419LOG=[['05:12','colonist 419 left the haul order: went to eat.'],['05:51','colonist 419 used the latrine.'],['06:02','colonist 419 took the haul order.']];
+const needRow=(l,v,w=250)=>`<dt class="lt">${l}</dt><dd>${progress(v/6,w)}</dd>`;
+const PCW={id:'width:70px',doing:'width:210px',order:'width:130px',carry:'width:150px',n:'width:50px;justify-content:center',st:'flex:1 1 0;min-width:0'};
+function pageHead(cols){
+  return `<div class="th${PP('sort by any column (▾ marks the sort): later','')}">${cols.map(([l,w,s])=>`<span class="pc lt lbl" style="${w}">${l}${s?SORTG:''}</span>`).join('')}</div>`;
+}
+function pageRow(c,sel,full=true){
+  return `<div class="row ${sel?'sel':''}"><span class="pc" style="${PCW.id}">${c[0]}</span><span class="pc dim" style="${PCW.doing}">${doing(c)}</span>${full?`<span class="pc" style="${PCW.order}">${ORD[c[0]]||M}</span><span class="pc" style="${PCW.carry}">${CARRY[c[0]]||M}</span>`:''}
+    <span class="pc" style="${PCW.n}">${ndots(c[3])}</span><span class="pc" style="${PCW.n}">${ndots(c[4])}</span><span class="pc" style="${PCW.n}">${ndots(c[5])}</span>
+    <span class="pc" style="${PCW.st};gap:10px"><span class="c-m" style="width:22px;display:flex;justify-content:center;flex:none">${markOf(c[6])}</span><span style="overflow:hidden;text-overflow:ellipsis;color:var(--ink2)">${WHY[c[0]]||''}</span></span></div>`;
+}
+const PCOLS=[['ID',PCW.id,1],['Doing',PCW.doing],['Order',PCW.order],['Carrying',PCW.carry],['H',PCW.n],['R',PCW.n],['F',PCW.n],['Status',PCW.st]];
+const pageTrack=(th,ph)=>`<div class="strk${ph?PP('scroll track: the slider’s dots, standing','br'):''}" style="right:-18px;top:0;height:100%"><i style="top:0;height:${th}"></i></div>`;
+const colTitle=(extra='')=>`<div class="inl" style="justify-content:space-between;margin-bottom:14px"><div class="inl" style="gap:18px"><span class="kick lt">Colony</span><span class="lt" style="color:var(--ink2)">18 colonists</span></div>${extra}</div>`;
+const tempRow=(pos='br')=>`<dt class="lt">Temper</dt><dd class="lbl${PP('temperament: the sim has a bold score (offer.rs); no query shows it yet',pos)}" style="position:relative">bolder than most</dd>`;
+const followBtns=(gap=18)=>`<div class="inl" style="gap:${gap}px 18px;flex-wrap:wrap">${btn('primary','Follow','A','focus')}<span class="inl${PP('rename and priorities: not in the game','b')}" style="position:relative;gap:${gap}px">${btn('secondary','Rename','X')}${btn('secondary','Priorities','Y')}</span></div>`;
+const recent=(n=3)=>`<span class="lt lbl">From the AI log</span>${C419LOG.slice(-n).map((l,i,a)=>`<div class="logl ${i===a.length-1?'new':''}"><span class="t">${l[0]}</span>${l[1]}</div>`).join('')}`;
+function colPageA(){
+  const show=16;
+  const table=`<section class="ptab" style="flex:1;min-width:0;padding:34px 40px 30px 44px;display:flex;flex-direction:column">${colTitle()}
+    ${pageHead(PCOLS)}<div style="position:relative"><div class="tbody fade" style="height:${show*40}px">${C18.map(c=>pageRow(c,c[0]===419)).join('')}</div>${pageTrack(Math.round(show/18*show*40/6)*6+'px',true)}</div></section>`;
+  const det=`<aside style="width:540px;flex:none;padding:34px 40px 30px;display:flex;flex-direction:column;gap:10px;background:repeating-linear-gradient(180deg,var(--line) 0 3px,transparent 3px 6px) left/3px 100% no-repeat">
+    <div class="kick lt">Colonist</div><div class="ptitle${PH('no names yet: “colonist {id}” (colony_words.gd)','b')}" style="position:relative;margin:8px 0 0">&nbsp;Colonist 419&nbsp;</div><span class="note" style="margin-top:26px">haul ${D} deliver</span>
+    <dl class="facts r" style="margin-top:6px;grid-template-columns:170px 1fr"><dt class="lt">Order</dt><dd>Haul order 61</dd><dt class="lt">Progress</dt><dd style="display:flex;justify-content:flex-end">${progress(.6,170)}</dd><dt class="lt">Carrying</dt><dd>Wood 3</dd>
+      <dt class="lt">Needs</dt><dd><span class="inl" style="gap:16px;justify-content:flex-end;font-size:var(--t3)">${[['H',3],['R',2],['F',0]].map(([l,v])=>`<span class="mini3">${l}<span class="pd big6">${Array.from({length:6},(_,i)=>`<i class="${i<v?'on':''}"></i>`).join('')}</span></span>`).join('')}</span></dd>
+      <dt class="lt">Last went</dt><dd>latrine ${D} 05:51</dd>${tempRow('br')}</dl>
+    <div style="display:flex;flex-direction:column;gap:0;margin-top:30px">${recent(2)}</div>
+    <div style="margin-top:auto;padding-bottom:16px">${followBtns(14)}</div></aside>`;
+  return colShell(table+det);
+}
+function colPageB(){
+  const rowsAfter=C18.slice(2,10);
+  const open=`<div class="fr" style="position:relative;margin:2px 0 8px;padding:20px 24px 22px;display:grid;grid-template-columns:440px 420px 1fr;column-gap:40px;background:rgba(11,5,37,.5)">
+    <dl class="facts r" style="grid-template-columns:170px 1fr"><dt class="lt">Order</dt><dd>Haul order 61</dd><dt class="lt">Progress</dt><dd style="display:flex;justify-content:flex-end">${progress(.6,160)}</dd><dt class="lt">Carrying</dt><dd>Wood 3</dd><dt class="lt">Last went</dt><dd>latrine ${D} 05:51</dd></dl>
+    <dl class="facts r" style="grid-template-columns:130px 1fr">${needRow('Hunger',3,180)}${needRow('Rest',2,180)}${needRow('Fear',0,180)}${tempRow('br')}</dl>
+    <div style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;min-width:0"><div style="display:flex;flex-direction:column">${recent(3)}</div>${followBtns(12)}</div></div>`;
+  const body=`<div class="tbody fade" style="height:${40*2+262+40*8}px">${pageRow(C18[0],false)}${pageRow(C18[1],true)}${open}${rowsAfter.map(c=>pageRow(c,false)).join('')}</div>`;
+  return colShell(`<section class="ptab${PP('A or a click opens a row in place; one open at a time','r')}" style="position:relative;flex:1;min-width:0;padding:34px 56px 30px;display:flex;flex-direction:column">${colTitle(`<span class="note">${key('A')} opens a row</span>`)}${pageHead(PCOLS)}<div style="position:relative">${body}${pageTrack('66%',false)}</div></section>`);
+}
+function colPageC(){
+  const card=(c,i)=>`<div class="fr${c[0]===419?' focus':''}" style="position:relative;padding:14px 18px;display:flex;flex-direction:column;gap:8px;height:170px;${c[0]===419?`background:${DOTS('rgba(242,91,219,.20)',4)}`:''}">
+    <div class="inl" style="justify-content:space-between"><span class="inl" style="gap:12px"><span class="vl">colonist ${c[0]}</span>${markOf(c[6])}</span><span class="lt lbl">${ORD[c[0]]||''}</span></div>
+    <div class="small" style="color:var(--lab);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${doing(c)}${CARRY[c[0]]?` ${D} carrying ${CARRY[c[0]].toLowerCase()}`:''}</div>
+    <div class="inl" style="gap:22px;font-size:var(--t3)">${[['H',3],['R',4],['F',5]].map(([l,k])=>`<span class="mini3">${l}<span class="pd big6">${Array.from({length:6},(_,i)=>`<i class="${i<c[k]?'on':''}"></i>`).join('')}</span></span>`).join('')}</div>
+    <div class="note" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:auto">${WHY[c[0]]||'&nbsp;'}</div></div>`;
+  const sorts=`<div class="inl${PP('sort chips: later','r')}" style="position:relative;gap:8px"><span class="lt lbl">Sort</span>${['ID','Job','Hunger','Marked first'].map((t,i)=>`<span class="chip${i===0?' on':''}" style="min-height:34px;font-size:var(--t3)">${t}</span>`).join('')}</div>`;
+  return colShell(`<section style="flex:1;min-width:0;padding:34px 56px 30px;display:flex;flex-direction:column">${colTitle(sorts)}
+    <div style="position:relative;flex:1;min-height:0"><div class="tbody fade" style="height:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:170px;gap:22px 24px;padding:8px 8px 0">${C18.map(card).join('')}</div>${pageTrack('80%',false)}</div></section>`);
+}
+const COLP={a:['A · Table + detail','A full table (15 of 18 rows show, the rest scroll) with the picked colonist’s facts beside it: what it is doing, its order and progress, what it carries, the three needs, its last latrine visit and its lines from the AI log.',colPageA],
+  b:['B · Rows open in place','The same table across the whole page; A or a click opens a row where it is, with the same facts in three columns, so you never lose your place in a long list.',colPageB],
+  c:['C · Roster cards','A card per colonist in a 4-wide grid (16 show, the rest scroll): marks and needs at a glance, sorted by chips; the focused card is the picked colonist.',colPageC]};
+
 // ======================================================================================
 // 6 · the cyber plan view
 // ======================================================================================
@@ -735,7 +892,7 @@ function cyA(mode){
     ${mode==='build'?`<span class="lt lbl">Buildings</span>${tset(c.tools,st.tool==='c'?'col':'',st.tool==='c'?'gap:0':'')}<span class="lt lbl">Plan pieces</span>${tset(c.pieces,st.tool==='c'?'col':'',st.tool==='c'?'gap:0':'')}`:tset(c.tools,st.tool==='c'?'col':'')}
     <div class="hsep"></div>${c.detail}</div>`;
   const top=`<div class="abs" style="right:24px;top:24px;display:flex;gap:18px;align-items:flex-start"><div class="fr" style="position:relative;background:var(--tabs-bg);padding:8px">${leaveBtn()}</div>${tele()}</div>`;
-  return `<div class="screen neon mk-${st.mark}">${cyberBg()}${model(mode,120)}${panel}${top}</div>`;
+  return `<div class="screen neon mk-${st.mark} bk-${st.bk}">${cyberBg()}${model(mode,120)}${panel}${top}</div>`;
 }
 function cyB(mode){
   const c=cyContent(mode,true);
@@ -746,18 +903,18 @@ function cyB(mode){
     ${tset(all,st.tool==='c'?'hz':'',st.tool==='c'?'display:grid;grid-template-columns:repeat(4,auto);gap:0 6px;max-width:960px':st.tool==='a'?'max-width:820px':'max-width:900px')}<span class="vsep"></span>
     <div style="flex:1;display:grid;grid-template-columns:${mode==='beacon'?'auto auto':'1fr'};gap:8px 26px;align-content:start;min-width:380px">${c.detail.replace(/\b380\b/g,'300')}</div></div>`;
   const top=`<div class="band fr" style="left:24px;top:24px;height:72px;padding:0 10px 0 22px"><span class="kick lt">Plan view</span><span class="vsep"></span>${leaveBtn()}</div><div class="abs" style="right:24px;top:24px">${tele()}</div>`;
-  return `<div class="screen neon mk-${st.mark}">${cyberBg()}${model(mode,0,{ringTagAbove:true})}${bar}${top}</div>`;
+  return `<div class="screen neon mk-${st.mark} bk-${st.bk}">${cyberBg()}${model(mode,0,{ringTagAbove:true})}${bar}${top}</div>`;
 }
 function cyC(mode){
   const c=cyContent(mode);
   const menu=`<div class="brk${PH('proposal: no dithered panels in this view; bracket frames, translucent')}" style="position:absolute;left:24px;top:120px;width:${st.tool==='b'?432:330}px;padding:18px 18px;display:flex;flex-direction:column;gap:12px">
     ${mode==='build'?`<span class="lt" style="color:var(--accent)">Buildings</span>${tset(c.tools,'col',st.tool==='b'?'width:396px':'')}<span class="lt" style="color:var(--accent)">Plan pieces</span>${tset(c.pieces,'col',st.tool==='b'?'width:396px':'')}`:tset(c.tools,'col')}</div>`;
-  const head=`<div class="abs" style="left:24px;top:24px;display:flex;gap:18px;align-items:center"><span class="lt" style="color:var(--accent)">Plan view</span>${modeTabs(mode,'brk tabs').replace('class="brk tabs"','class="tabs brk" style="background:'+BR('var(--accent)','14px')+',rgba(5,3,20,.66)"')}<div class="brk" style="padding:6px 8px">${leaveBtn()}</div></div>`;
+  const head=`<div class="abs" style="left:24px;top:24px;display:flex;gap:18px;align-items:center"><span class="lt" style="color:var(--accent)">Plan view</span>${modeTabs(mode,'brk tabs').replace('class="brk tabs"','class="tabs brk" style="background:'+BR('var(--accent)','14px')+',rgba(5,3,20,var(--bka,.66))"')}<div class="brk" style="padding:6px 8px">${leaveBtn()}</div></div>`;
   const detail=`<div class="brk${PH('the picked tool’s settings, under the telemetry','b')}" style="position:absolute;right:24px;top:236px;width:380px;padding:18px 20px;display:flex;flex-direction:column;gap:12px">${mode==='build'?`<div class="tag hi" style="position:relative;left:0;top:0;padding:0 0 0 12px;background:none"><span class="tk">Shelter</span><span class="tx">Fits 4 ${D} timber 18, soil 6</span></div>`:''}${c.detail.replace(/340/g,'380')}</div>`;
   const corners=`<div class="abs" style="right:24px;top:24px">${tele('brk dim tele')}</div>
     <div class="brk dim tele" style="position:absolute;left:380px;bottom:24px;width:600px"><div class="k"><span>AI</span><span></span></div>${LOG.slice(-3).map(l=>`<div class="logl" style="font-size:var(--t3)">${l[1]}</div>`).join('')}</div>
     <div class="brk dim tele${PH('scanner corner: a minimap or scan readout, not designed','')}" style="position:absolute;left:24px;bottom:24px;width:330px;height:150px"><div class="k"><span>Scan</span><span>survey 2 ${D} 41%</span></div>${progress(.41,290,true)}</div>`;
-  return `<div class="screen neon mk-${st.mark}">${cyberBg()}${model(mode,120,{noCursorTag:true})}${menu}${head}${corners}${detail}</div>`;
+  return `<div class="screen neon mk-${st.mark} bk-${st.bk}">${cyberBg()}${model(mode,120,{noCursorTag:true})}${menu}${head}${corners}${detail}</div>`;
 }
 const CY={a:['A · Side panel','The decided notched, dithered panel down the left: Build / Beacons / Orders tabs, tool buttons, then the picked tool’s settings; telemetry and Leave at the top right.',cyA],
   b:['B · Bottom bar','The map editor’s layout D carried over: a dithered bar along the bottom with the tabs, all the tools in a row and the settings at the right; the model keeps the top.',cyB],
@@ -817,8 +974,13 @@ const SCREENS=[
    else (st.pop==='all'?['a','b','c']:[st.pop]).forEach(k=>out.push(['Tabbed page · Populations '+POP[k][0]+' — '+POP[k][1],()=>tabbedShell('pop',POP[k][2]()),'populations-'+k]));
    return out;}},
  {id:'summon',name:'4 · Summon colonists',sub:'<span class="kept">Kept as built (summon-ages, 2026-10-25): title, hot rule, two selectable rows, Back and Summon.</span> Rebuilt from the shared parts to show it matches.',frames:()=>[['Summon (kept)',summon,'summon']]},
- {id:'hud',name:'5 · Colony HUD over the world',sub:'Today’s HUD is interim and unstyled. Same content in every option: tools (Brush, Plan view, and Build and Beacon, which now <b>open the plan view</b>; Hunter’s rack and Latrine move into it), colonist chips, the AI log, a refused mark with its hover line, an order card with priority dots, an en-route and a waiting mark, the animal panel, a notice, time and Paused. Background: the locked orthographic capture (2026-10-25).',
-  frames:()=>(st.hud==='all'?['a','b','c']:[st.hud]).map(k=>[HUD[k][0]+' — '+HUD[k][1],HUD[k][2],'hud-'+k])},
+ {id:'hud',name:'5 · Colony HUD over the world',sub:'Today’s HUD is interim and unstyled. Same content in every option: tools (Brush, Plan view, and Build and Beacon, which now <b>open the plan view</b>; Hunter’s rack and Latrine move into it), colonist chips, the AI log, a refused mark with its hover line, an order card with priority dots, an en-route and a waiting mark, the animal panel, a notice, time and Paused. Background: the locked orthographic capture (2026-10-25). <b>D, E and F (2026-11-23)</b> follow Wrysk’s leaning (“leaning towards the cyber look but like its definitely a little too busy”; “a table format like in C is better”): bracket frames, the colonists as a table of 18, each shown <b>at rest</b> and <b>busy</b> so the busyness can be judged against C. The frame backing switch in the bar sets how dark every bracket frame is.',
+  frames:()=>{
+   if(HUD[st.hud]||st.hud==='all')return (st.hud==='all'?['a','b','c']:[st.hud]).map(k=>[HUD[k][0]+' — '+HUD[k][1],HUD[k][2],'hud-'+k]);
+   const ks=st.hud==='def'?['d','e','f']:[st.hud],ss=st.hst==='both'?['rest','busy']:[st.hst];
+   return ks.flatMap(k=>ss.map(s=>[HUD2[k][0]+(s==='rest'?' · at rest (nothing picked)':' · busy (an animal, an order card, a notice, the log open, colonist 421 picked)')+' — '+HUD2[k][1],()=>HUD2[k][2](s==='busy'),'hud-'+k+'-'+s]));}},
+ {id:'colonists',name:'5b · Colonists page (new: a fourth tab of the tabbed page)',sub:'Wrysk: “probably going to need to have a Colonists page/menu somewhere anyway to manage them outside of just getting a quick status view.” <b>Proposal:</b> a Colonists tab between Populations and Settings, in the decided tabbed page (it does not pause the world). Facts are the colony query’s and the colonist query’s: job and phase, order, progress, what it carries, hunger, rest, fear, the last latrine visit, its marks and its AI log lines. Temperament, rename, work priorities and sorting are not in the game: tagged <b>proposal</b>.',
+  frames:()=>(st.colp==='all'?['a','b','c']:[st.colp]).map(k=>[COLP[k][0]+' — '+COLP[k][1],COLP[k][2],'colonists-'+k])},
  {id:'cyber',name:'6 · The cyber plan view (building and beacons)',sub:'Every building, plan piece and beacon is placed here (Wrysk, 2026-10-26). Shown: the build menu (buildings, workbench locked until crafting, plan pieces by material), a <b>white</b> ghost following the cursor, a <b>blocked</b> ghost, <b>amber</b> placed-but-unbuilt ghosts with priority dots, a drone arc, a bracketed colonist; beacons with radius ring, Until, crew; the orders overview. <b>Enter and leave: Tab, or the Plan view / Build / Beacon tool buttons in the HUD; Leave plan view or Tab or Esc to go back</b> (proposal). The view’s look itself is a stand-in.',
   frames:()=>(st.cy==='all'?['a','b','c']:[st.cy]).map(k=>[CY[k][0]+' — '+CY[k][1],()=>CY[k][2](st.cym),'cyber-'+k+'-'+st.cym])},
  {id:'me',name:'7 · Map editor',sub:'<span class="kept">Layout D is kept (bottom bar, tabbed panel).</span> A is today’s real look; B and C are style options that bring it into the shared parts. The water stage is shown, as in the capture.',
@@ -851,16 +1013,18 @@ function fit(){
 function sync(){document.querySelectorAll('.seg[data-k]').forEach(s=>s.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.v===st[s.dataset.k])));}
 document.querySelectorAll('.seg[data-k] button').forEach(b=>b.onclick=()=>{st[b.parentElement.dataset.k]=b.dataset.v;sync();render();});
 document.getElementById('jump').innerHTML=SCREENS.map(s=>`<a href="#${s.id}">${s.name}</a>`).join('');
-// #shot=<id>&tool=a&mark=a renders one screen at 1:1 (the PNGs in shots/)
+// #shot=<id>&tool=a&mark=a&bk=a renders one screen at 1:1 (the PNGs in shots/)
 const SHOTS={parts,
   'title-a':titleA,'title-b':titleB,'title-c':titleC,newworld:newWorld,load:loadPage,loading,pause:pauseHub,
   guide:()=>tabbedShell('guide',fieldGuide()),settings:()=>tabbedShell('settings',settingsTab()),
   'populations-a':()=>tabbedShell('pop',popA()),'populations-b':()=>tabbedShell('pop',popB()),'populations-c':()=>tabbedShell('pop',popC()),
-  summon,'hud-a':hudA,'hud-b':hudB,'hud-c':hudC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC};
+  summon,'hud-a':hudA,'hud-b':hudB,'hud-c':hudC,
+  'hud-d-rest':()=>hudD(false),'hud-d-busy':()=>hudD(true),'hud-e-rest':()=>hudE(false),'hud-e-busy':()=>hudE(true),'hud-f-rest':()=>hudF(false),'hud-f-busy':()=>hudF(true),
+  'colonists-a':colPageA,'colonists-b':colPageB,'colonists-c':colPageC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC};
 for(const k of ['a','b','c'])for(const m of ['build','beacon','orders'])SHOTS[`cyber-${k}-${m}`]=()=>CY[k][2](m);
 const hp=new URLSearchParams(location.hash.slice(1));
 if(hp.has('shot')){document.body.classList.add('shot');document.querySelector('.bar').style.display='none';
-  for(const k of ['tool','mark','ph'])if(hp.get(k))st[k]=hp.get(k);}
+  for(const k of ['tool','mark','ph','bk'])if(hp.get(k))st[k]=hp.get(k);}
 window.addEventListener('resize',()=>{fit();});
 sync();
 document.fonts.ready.then(()=>{render();});
