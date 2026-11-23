@@ -1,4 +1,4 @@
-use crate::body::{WaterRule, motor_walk, resolve_motion_in};
+use crate::body::{WaterRule, resolve_motion_in};
 use crate::{Actions, Fauna, FaunaConfig, Founder, Pose, RouteGraph};
 use cubarium_voxel::{Command, Config, DT, Material, Topology, World};
 use cubarium_voxel_flora::Site;
@@ -132,44 +132,6 @@ fn shelf_lip_has_an_open_landing_on_the_higher_support() {
         assert_eq!(crate::body::pose_clear(&view, x, z, FLOOR, r, room, limits), dx <= 0.0);
         assert_eq!(crate::body::pose_penetration(&view, x, z, FLOOR, r, room, limits), dx.max(0.0));
         assert!(crate::body::pose_clear(&view, x, z, FLOOR + 1, r, room, limits));
-    }
-}
-
-#[test]
-fn equal_limits_do_not_read_the_replay_gait() {
-    let c = FaunaConfig::default();
-    for f in [Founder::Browser, Founder::Seedporter] {
-        let p = c.founder(f);
-        let step = p.step_limits(V);
-        assert_eq!(step.up, step.down);
-        let body = p.adult_body();
-        let mut alternate = *p;
-        alternate.cruise_body_lengths_per_s *= 2.1;
-        let mut stopped = *p;
-        stopped.cruise_body_lengths_per_s = 0.0;
-        let gaits = [p.walk_gait(c.life.wall_friction), alternate.walk_gait(0.0), stopped.walk_gait(1.0)];
-        for rise in [0, step.up, step.up + 1] {
-            let world = ground(Topology::Torus, |x, _| FLOOR + if x >= X { rise } else { 0 });
-            let view = world.view();
-            let mut walked = 0;
-            for x in X - 2..X + 2 {
-                let y = if x < X { FLOOR } else { FLOOR + rise };
-                for z in Z - 1..=Z + 1 {
-                    let from = centre(site(x, y, z));
-                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1)] {
-                        let to = (from.0 + f64::from(dx) * V, from.1 + f64::from(dz) * V);
-                        let run = |gait| motor_walk(&view, from, to, y, body.footprint_radius(),
-                            p.wade_depth_m(&body), body.headroom_voxels(V), step, gait);
-                        let expected = run(gaits[0]);
-                        walked += usize::from(expected.is_some());
-                        for gait in &gaits[1..] {
-                            assert_eq!(run(*gait), expected, "{f:?} rise={rise}, {from:?} to {to:?}");
-                        }
-                    }
-                }
-            }
-            assert!(walked > 0, "the grid must include a walkable segment");
-        }
     }
 }
 
@@ -365,39 +327,6 @@ fn colonist_graph_agrees_at_steering_effort() { check_pace(6); }
 fn colonist_graph_agrees_at_obstacle_creep() { check_pace(7); }
 
 #[test]
-fn route_walk_requires_the_requested_endpoint() {
-    let world = ground(Topology::Ring, |_, _| FLOOR);
-    let c = colonist_config();
-    let p = c.founder(COL);
-    let body = p.adult_body();
-    let r = body.footprint_radius();
-    let from = (V * 2.5, r);
-    // Each tick's clamp is less than a nanometre off-line; over the segment
-    // it accumulates to a miss. The ring wall fixes the lowest possible z.
-    let to = (from.0 + 4.0 * V, r - 3e-9);
-    assert_eq!(motor_walk(&world.view(), from, to, FLOOR, r, p.wade_depth_m(&body),
-        body.headroom_voxels(V), p.step_limits(V), p.walk_gait(c.life.wall_friction)), None);
-}
-
-#[test]
-fn straight_route_walk_refuses_a_wall_slide_even_if_it_recovers_the_endpoint() {
-    let mut world = ground(Topology::Ring, |_, _| FLOOR);
-    for y in FLOOR + 1..=FLOOR + 6 {
-        world.apply(Command::SetMaterial { x: i64::from(X), y, z: 4, material: Material::Rock });
-    }
-    let c = colonist_config();
-    let p = c.founder(COL);
-    let body = p.adult_body();
-    let r = body.footprint_radius();
-    let from = (f64::from(X) * V - r - 0.004, 4.5 * V);
-    // The outside corner deflects the body toward the ring wall. The ring wall
-    // can then cancel the lateral displacement, so endpoint alone is insufficient.
-    let to = (f64::from(X + 3) * V, r);
-    assert_eq!(motor_walk(&world.view(), from, to, FLOOR, r, p.wade_depth_m(&body),
-        body.headroom_voxels(V), p.step_limits(V), p.walk_gait(c.life.wall_friction)), None);
-}
-
-#[test]
 fn the_wrap_shelf_is_linked_when_both_cruise_walks_can_take_it() {
     let c = colonist_config();
     let seam = scenes(&c).swap_remove(2);
@@ -411,16 +340,22 @@ fn the_wrap_shelf_is_linked_when_both_cruise_walks_can_take_it() {
 }
 
 #[test]
-fn wide_clearance_does_not_offer_a_shelf_a_cruise_walk_refuses() {
+fn wide_clearance_cannot_select_between_two_landing_faces() {
     let mut c = colonist_config();
     c.route_line_clearance_m = c.route_clearance_m;
-    let p = &mut c.founders[COL.index()];
-    p.cruise_body_lengths_per_s = 0.3 * V / DT / p.adult_length_m;
-    let seam = scenes(&c).swap_remove(2);
-    let (a, b) = seam.pairs[0];
-    let (arrived, pose, y) = held_walk(&seam.world, &c, COL, cruise(&c, COL), a, b, 0.0);
-    assert!(!arrived, "the gait should stop at the lip, reached {pose:?} layer {y}");
-    let graph = cached_graph(&seam.world, &c);
-    assert!(graph.face(a).is_some() && graph.face(b).is_some());
-    assert!(!linked(&graph, a, b) && !linked(&graph, b, a));
+    c.founders[COL.index()].adult_height_m = V;
+    // From layer 4 the two faces at 2 and 6 tie. The motor picks 6.
+    // From 2 the return to 4 works. A reversible edge to 2 would lie.
+    let mut world = ground(Topology::Torus, |x, _| if x < X { FLOOR } else { FLOOR - 2 });
+    for z in 0..DEPTH {
+        world.apply(Command::SetMaterial { x: i64::from(X), y: FLOOR + 2, z, material: Material::Rock });
+    }
+    let graph = cached_graph(&world, &c);
+    let a = site(X - 1, FLOOR, Z);
+    let lower = site(X, FLOOR - 2, Z);
+    let upper = site(X, FLOOR + 2, Z);
+    assert!(graph.face(lower).is_some());
+    assert!(held_walk(&world, &c, COL, cruise(&c, COL), lower, a, 0.0).0);
+    assert!(linked(&graph, a, upper) && linked(&graph, upper, a));
+    assert!(!linked(&graph, a, lower) && !linked(&graph, lower, a));
 }

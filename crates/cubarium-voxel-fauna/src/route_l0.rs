@@ -273,7 +273,6 @@ pub(crate) struct Lineage {
     r_line: Option<f64>,
     room: u32,
     step: StepLimits,
-    pub(crate) gait: crate::body::WalkGait,
     climb: u32,
     walls: bool,
     wade: f64,
@@ -297,17 +296,11 @@ impl Lineage {
             r_line: (line_margin_m > margin_m).then(|| r0 + line_margin_m),
             room: body.headroom_voxels(voxel_m),
             step,
-            gait: phys.walk_gait(crate::LifeConfig::default().wall_friction),
             climb: step.mutual(),
             walls: phys.climbs_walls,
             wade,
             doors: false,
         }
-    }
-
-    pub(crate) fn with_friction(mut self, friction: f64) -> Self {
-        self.gait.wall_friction = friction;
-        self
     }
 
     /// DOOR-ROUTE: this lineage, passing doors or not (the route rule's `passes_doors`).
@@ -1398,11 +1391,11 @@ fn edges_owned(
                         pw & bit != 0 && fa.wide[q as usize] & bit != 0
                             && *line_at_p[s].get_or_insert_with(|| clear_line(f.y)) && clear_line(ny)
                     });
-                    // Clearance at the midpoint cannot tell whether a tick lands on
-                    // the lip. Each stored edge also serves the reverse goal field.
+                    // Clearance alone cannot select the landing face. Each stored
+                    // edge also serves the reverse goal field.
                     if !wide || (ny != f.y && l.step.up != l.step.down) {
                         let walks = |from, to, y0, y1| {
-                            crate::body::motor_walk(view, from, to, y0, l.r, l.wade, l.room, l.step, l.gait) == Some(y1)
+                            crate::body::motor_walk(view, from, to, y0, l.r, l.wade, l.room, l.step) == Some(y1)
                         };
                         if !(walks(a_pt, b_pt, f.y, ny) && walks(b_pt, a_pt, ny, f.y)) {
                             continue;

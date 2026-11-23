@@ -3761,26 +3761,6 @@ pub(crate) fn resolve_motion_in(
     let dyaw = yaw_rate * DT;
     pose.heading_rad = (pose.heading_rad + dyaw).rem_euclid(std::f64::consts::TAU);
 
-    let dir = pose.forward();
-    let (moved, blocked) = sweep_forward(view, pose, standing_y, dir, v_req * DT, r,
-        wade_depth_m, headroom, step_limits, wall_friction, water_rule);
-    Motion {
-        attempted_equivalent: attempted,
-        delivered_equivalent: moved + r * dyaw.abs(),
-        delivered_forward: moved,
-        delivered_turn: dyaw,
-        blocked,
-    }
-}
-
-/// A single tick's forward sweep, including contact and sliding. Route walks that need
-/// the body's tick size use this same sweep on a private pose.
-#[allow(clippy::too_many_arguments)]
-fn sweep_forward(
-    view: &VoxelView<'_>, pose: &mut crate::Pose, standing_y: &mut u32, dir: (f64, f64),
-    mut left: f64, r: f64, wade_depth_m: f64, headroom: u32, step_limits: StepLimits,
-    wall_friction: f64, water_rule: Option<WaterRule>,
-) -> (f64, bool) {
     // Bounded sub-steps of at most one footprint radius: the overlap window of a
     // one-voxel wall is `voxel + 2r` wide and the sub-step is `r`, so no endpoint can
     // skip past it. A refused step is followed by a bisection that presses the body up
@@ -3789,6 +3769,9 @@ fn sweep_forward(
     // attempted and is paid for, but is not delivered.
     let mut moved = 0.0;
     let mut blocked = false;
+    let mut left = v_req * DT;
+    // The heading is fixed for the sweep: its unit vector is taken once, not per probe.
+    let dir = (pose.heading_rad.sin(), pose.heading_rad.cos());
     while left > 1e-12 {
         let step = left.min(r);
         match step_advance(
@@ -3882,7 +3865,13 @@ fn sweep_forward(
             }
         }
     }
-    (moved, blocked)
+    Motion {
+        attempted_equivalent: attempted,
+        delivered_equivalent: moved + r * dyaw.abs(),
+        delivered_forward: moved,
+        delivered_turn: dyaw,
+        blocked,
+    }
 }
 
 /// **Wall slide** (crag fix 4): after a refused sub-step has pressed the body up to the
@@ -4309,27 +4298,6 @@ pub fn motor_probe(
     )
 }
 
-/// Cruise and wall response for straight route requests. For a growing body the radius
-/// scales with the cube root of structure, the same length scale as its walking pace.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WalkGait {
-    adult_cruise_m_per_s: f64,
-    mature_radius: f64,
-    pace_floor: f64,
-    pub(crate) wall_friction: f64,
-}
-
-impl FounderPhysiology {
-    pub(crate) fn walk_gait(&self, wall_friction: f64) -> WalkGait {
-        WalkGait {
-            adult_cruise_m_per_s: self.cruise_body_lengths_per_s * self.adult_length_m,
-            mature_radius: self.body_at(self.core.birth_body).footprint_radius(),
-            pace_floor: crate::roam::pace_scale(self, 0.0),
-            wall_friction,
-        }
-    }
-}
-
 /// **VH-ISLE's probe**: [`motor_walk`] for a probe outside the crate (read only).
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
@@ -4342,17 +4310,15 @@ pub fn motor_walk_probe(
     wade_depth_m: f64,
     headroom: u32,
     step_limits: StepLimits,
-    phys: &FounderPhysiology,
-    wall_friction: f64,
 ) -> Option<u32> {
-    motor_walk(view, from, to, standing_y, r, wade_depth_m, headroom, step_limits, phys.walk_gait(wall_friction))
+    motor_walk(view, from, to, standing_y, r, wade_depth_m, headroom, step_limits)
 }
 
 /// **DROP: the motor's own walk** of a disc of radius `r` from `(fx, fz)` on layer `standing_y`
 /// straight to `(tx, tz)` (no wrap: the caller's local coordinates, `tx` may run past the
-/// ring). Equal step limits use the quarter-voxel walk. Unequal limits replay the straight
-/// cruise request with the tick motor, including a retry from its contact pose. Returns
-/// the arrival layer, or `None` if the straight walk falls short.
+/// ring), in sub-steps of at most a quarter voxel and the radius, each one [`advance_candidate`]
+/// admits (no water rule): the layer it ends on, `None` when a sub-step is refused or falls
+/// short.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn motor_walk(
     view: &VoxelView<'_>,
@@ -4363,41 +4329,11 @@ pub(crate) fn motor_walk(
     wade_depth_m: f64,
     headroom: u32,
     step_limits: StepLimits,
-    gait: WalkGait,
 ) -> Option<u32> {
     let (dx, dz) = (tx - fx, tz - fz);
     let len = (dx * dx + dz * dz).sqrt();
     if !(len > 0.0) {
         return Some(standing_y);
-    }
-    if step_limits.up != step_limits.down {
-        // A shelf as wide as the radius can be entered on the exact lip: bisection
-        // commits that pose on the higher layer, which changes the next clearance.
-        // The outcome depends on the distance per tick and the approach position.
-        let scale = if gait.mature_radius > 0.0 { (r / gait.mature_radius).clamp(gait.pace_floor, 1.0) } else { 1.0 };
-        let stride = gait.adult_cruise_m_per_s * scale * DT;
-        if !(stride > 1e-12 && r > 0.0 && len.is_finite()) {
-            return None;
-        }
-        let ring = view.config.wrap_m();
-        let (x, z) = ring.canon(fx, fz)?;
-        let mut pose = crate::Pose { x, z, heading_rad: dx.atan2(dz).rem_euclid(std::f64::consts::TAU), ..crate::Pose::ZERO };
-        let dir = pose.forward();
-        let mut y = standing_y;
-        let mut remaining = len;
-        while remaining > 1e-12 {
-            let before = (pose.x, pose.z);
-            let (moved, _) = sweep_forward(view, &mut pose, &mut y, dir, stride.min(remaining), r,
-                wade_depth_m, headroom, step_limits, gait.wall_friction, None);
-            let (sx, sz) = ring.delta(before, (pose.x, pose.z));
-            // A slide along the requested line is part of the walk. A sideways slide
-            // has left the straight segment, and standing still cannot finish it.
-            if (sx * dir.1 - sz * dir.0).abs() > PENETRATION_EPS_M || !(remaining - moved < remaining) {
-                return None;
-            }
-            remaining -= moved;
-        }
-        return (ring.dist2((pose.x, pose.z), (tx, tz)) <= PENETRATION_EPS_M.powi(2)).then_some(y);
     }
     let dir = (dx / len, dz / len);
     let v = view.config.voxel_m;

@@ -1126,7 +1126,7 @@ pub(crate) fn walk_clear(fauna: &(impl crate::live::AsSee + ?Sized), view: &Voxe
     let phys = fauna.config.founder(f);
     let b = phys.body_at(a.body);
     crate::body::motor_walk(view, (a.pose.x, a.pose.z), (a.pose.x + dx, a.pose.z + dz), a.site.y,
-        b.footprint_radius(), phys.wade_depth_m(&b), b.headroom_voxels(view.config.voxel_m), phys.step_limits(view.config.voxel_m), phys.walk_gait(fauna.config.life.wall_friction)).is_some()
+        b.footprint_radius(), phys.wade_depth_m(&b), b.headroom_voxels(view.config.voxel_m), phys.step_limits(view.config.voxel_m)).is_some()
 }
 
 fn escape_blocked(fauna: &(impl crate::live::AsSee + ?Sized), view: &VoxelView<'_>, a: &Animal, t: &Threat, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> bool {

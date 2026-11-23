@@ -237,7 +237,6 @@ fn readout(world: &cubarium_voxel::World, fauna: &mut Fauna, id: u64, tick: u64)
     let v = world.config().voxel_m;
     let phys = *fauna.config().founder(founder);
     let tc = fauna.config().teachers;
-    let friction = fauna.config().life.wall_friction;
     let body = phys.body_at(a.body);
     let r = body.footprint_radius();
     let own = (r / v).ceil().max(0.0) as u32;
@@ -311,9 +310,9 @@ fn readout(world: &cubarium_voxel::World, fauna: &mut Fauna, id: u64, tick: u64)
         let n = cubarium_voxel_flora::Site { x: nx.rem_euclid(i64::from(world.config().width)) as u32, y: ny, z: nz as u32 };
         let (pn, ph) = (c(n), c(a.site));
         let pn = if (pn.0 - ph.0).abs() > ring_w / 2.0 { (pn.0 - ring_w * (pn.0 - ph.0).signum(), pn.1) } else { pn };
-        let inn = cubarium_voxel_fauna::motor_walk_probe(&wv, pn, ph, ny, r, wade, headroom, step, &phys, friction);
-        let out = cubarium_voxel_fauna::motor_walk_probe(&wv, ph, pn, a.site.y, r, wade, headroom, step, &phys, friction);
-        let out_pose = cubarium_voxel_fauna::motor_walk_probe(&wv, xz, pn, a.site.y, r, wade, headroom, step, &phys, friction);
+        let inn = cubarium_voxel_fauna::motor_walk_probe(&wv, pn, ph, ny, r, wade, headroom, step);
+        let out = cubarium_voxel_fauna::motor_walk_probe(&wv, ph, pn, a.site.y, r, wade, headroom, step);
+        let out_pose = cubarium_voxel_fauna::motor_walk_probe(&wv, xz, pn, a.site.y, r, wade, headroom, step);
         eprintln!(
             "  nbr ({dx},{dz}) {n:?} node {} len {} | in {inn:?} out {out:?} out_from_pose {out_pose:?} | clear there {}",
             g.face(n).is_some(),

@@ -189,7 +189,7 @@ fn the_motor_walks_every_edge_the_fix_adds() {
             added += 1;
             let (pa, pb) = (g.centre(i), g.centre(j));
             // Local coordinates: no edge here crosses the ring's seam.
-            assert_eq!(crate::body::motor_walk(&view, pa, pb, a.y, r, wade, room, step, phys.walk_gait(c.life.wall_friction)), Some(b.y), "the motor walks {a:?} -> {b:?}");
+            assert_eq!(crate::body::motor_walk(&view, pa, pb, a.y, r, wade, room, step), Some(b.y), "the motor walks {a:?} -> {b:?}");
         }
     }
     assert!(added > 0, "fixture: the fix adds edges");
@@ -309,7 +309,7 @@ fn colonist_step_motor_and_route_probe() {
                             };
                             let (start, goal) = (xz(-back), xz(0.5 * V));
                             let (pose, y) = drive_to(&world, &c, founder, axis, start, goal, from_y, true);
-                            let walk = |to| crate::body::motor_walk(&view, start, to, from_y, r, wade, room, step, phys.walk_gait(c.life.wall_friction));
+                            let walk = |to| crate::body::motor_walk(&view, start, to, from_y, r, wade, room, step);
                             let reached = (pose.x - goal.0).hypot(pose.z - goal.1) < 1e-8;
                             let intended = walk(goal);
                             let actual = walk((pose.x, pose.z));
@@ -330,10 +330,9 @@ fn colonist_step_motor_and_route_probe() {
     assert!(disagreements.is_empty(), "\n{}", disagreements.join("\n"));
 }
 
-/// Check the direct edge in the cached graph the colony consumes. At this shelf both
-/// centre-to-centre directions work. A slower approach can stop just short of the lip.
+/// The cached edge and the live body both take the radius-wide landing at either stride.
 #[test]
-fn colonist_step_shelf_enters_the_cached_graph_at_its_walkers_pace() {
+fn colonist_step_shelf_is_walkable_at_both_strides() {
     let f = Founder::Colonist;
     let mut c = FaunaConfig::default();
     let p = &mut c.founders[f.index()];
@@ -342,10 +341,9 @@ fn colonist_step_shelf_enters_the_cached_graph_at_its_walkers_pace() {
     let world = step_scene(1, true, 2, 'x', false);
     let low = Site { x: 11, y: FLOOR, z: 10 };
     let shelf = Site { x: 12, y: FLOOR + 1, z: 10 };
-    // Fix the physical case independent of retuning. A radius-wide landing, with the
-    // lip reached exactly at full cruise only for the first pace.
+    // Only the first cruise stride used to gain the shelf in bisection.
     p.adult_width_m = 2.0 * V;
-    for (stride, expected) in [(0.4 * V, true), (0.3 * V, false)] {
+    for stride in [0.4 * V, 0.3 * V] {
         let p = &mut c.founders[f.index()];
         p.cruise_body_lengths_per_s = stride / DT / p.adult_length_m;
         let mut fauna = Fauna::new(c.clone());
@@ -353,10 +351,10 @@ fn colonist_step_shelf_enters_the_cached_graph_at_its_walkers_pace() {
         let (a, b) = (graph.face(low).unwrap(), graph.face(shelf).unwrap());
         let (start, goal) = (graph.centre(a), graph.centre(b));
         let (arrived, y) = drive_to(&world, &c, f, 'x', start, goal, low.y, true);
-        assert_eq!((arrived.x - goal.0).abs() < 1e-8 && y == shelf.y, expected);
+        assert!((arrived.x - goal.0).abs() < 1e-8 && y == shelf.y);
         for (from, to) in [(a, b), (b, a)] {
-            assert_eq!(graph.neighbours(from).any(|j| j == to), expected, "stride={stride}");
-            assert_eq!(graph.distances(to, 1).contains_key(&from), expected);
+            assert!(graph.neighbours(from).any(|j| j == to), "stride={stride}");
+            assert!(graph.distances(to, 1).contains_key(&from));
         }
     }
 }

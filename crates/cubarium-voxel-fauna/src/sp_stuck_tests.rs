@@ -214,7 +214,7 @@ fn no_way_on_up_a_step_the_motor_refuses_from_where_the_body_stands() {
     assert!(clear((nx, nz), n.y) && clear(mid, T) && clear(mid, n.y), "fixture: the clearance rule admits the step onto N");
     assert!(g.node_near(n, (nx, nz), own).is_some(), "fixture: N is by the graph");
     for at in [pressed(), centre(21, SZ)] {
-        let walked = crate::body::motor_walk(&view, at, (nx, nz), T, r, wade, headroom, step, fauna.config.founder(SP).walk_gait(fauna.config.life.wall_friction));
+        let walked = crate::body::motor_walk(&view, at, (nx, nz), T, r, wade, headroom, step);
         assert_ne!(walked, Some(n.y), "fixture: the motor refuses the step from {at:?}");
         let way = g.way_on(&view, shelf(), at, r, headroom, step, wade, own, 32);
         assert_eq!(way, None, "no way on from {at:?}");

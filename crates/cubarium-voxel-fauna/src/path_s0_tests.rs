@@ -64,7 +64,6 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, climb:
         index: NodeIndex::of_faces(width, depth, faces),
         adj: Csr::from_lists(rows),
         lines: None,
-        gait: Default::default(),
         climb,
         width,
         depth,
@@ -105,7 +104,6 @@ fn renumbered(raw: &RawGraph, perm: &[usize], mut scramble: Option<&mut Rng>) ->
         faces,
         adj,
         lines,
-        gait: raw.gait,
         climb: raw.climb,
         width: raw.width,
         depth: raw.depth,
@@ -479,7 +477,7 @@ const FIXTURES: [(u64, u32, u32); 4] = [(1, 56, 30), (2, 37, 24), (3, 56, 30), (
 
 fn walking_raw(cfg: &FaunaConfig, view: &VoxelView<'_>, f: Founder) -> RawGraph {
     let phys = cfg.founder(f);
-    RouteGraph::raw(view, phys, cfg.route_clearance_m, cfg.route_line_clearance_m, phys.wade_depth_m(&phys.adult_body()), cfg.life.wall_friction)
+    RouteGraph::raw(view, phys, cfg.route_clearance_m, cfg.route_line_clearance_m, phys.wade_depth_m(&phys.adult_body()))
 }
 
 /// Node `j` of `b` on node `i`'s face of `a`.

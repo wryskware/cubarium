@@ -232,7 +232,7 @@ fn probe_refused(w: &World, f: &Fauna, g: u64, probe: f64) -> bool {
     let phys = *f.config.founder(GRAZER);
     let geo = phys.body_at(a.body);
     crate::body::motor_walk(&w.view(), (a.pose.x, a.pose.z), (a.pose.x - probe, a.pose.z), a.site.y,
-        geo.footprint_radius(), phys.wade_depth_m(&geo), geo.headroom_voxels(VOXEL_M), phys.step_limits(VOXEL_M), phys.walk_gait(f.config.life.wall_friction)).is_none()
+        geo.footprint_radius(), phys.wade_depth_m(&geo), geo.headroom_voxels(VOXEL_M), phys.step_limits(VOXEL_M)).is_none()
 }
 
 #[test]

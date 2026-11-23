@@ -179,7 +179,7 @@ fn island_scene() -> (World, Fauna, u64, u64, Site) {
             g.footprint_radius(),
             p.wade_depth_m(&g),
             g.headroom_voxels(V),
-            p.step_limits(V), p.walk_gait(f.config.life.wall_friction)
+            p.step_limits(V)
         ),
         Some(next.y),
         "fixture: the motor walks one voxel diagonally onto the den's component"
@@ -209,7 +209,7 @@ fn island_adult_reads_and_walks_its_home_route() {
             g.footprint_radius(),
             p.wade_depth_m(&g),
             g.headroom_voxels(V),
-            p.step_limits(V), p.walk_gait(f.config.life.wall_friction)
+            p.step_limits(V)
         ),
         Some(den.y),
         "the chosen homeward segment is walkable by this body"
@@ -328,7 +328,7 @@ fn island_pup_has_a_walkable_homeward_segment() {
             g.footprint_radius(),
             p.wade_depth_m(&g),
             g.headroom_voxels(V),
-            p.step_limits(V), p.walk_gait(f.config.life.wall_friction)
+            p.step_limits(V)
         ),
         Some(den.y)
     );
