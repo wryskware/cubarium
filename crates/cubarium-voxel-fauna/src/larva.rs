@@ -298,6 +298,22 @@ pub struct LarvaField {
     pool: Vec<(Founder, ReadyPool)>,
 }
 
+/// Field clutches recorded since the preceding census sample.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LayingSample {
+    pub clutches: u64,
+    pub distance_m: f64,
+    pub held: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LayingCensus {
+    pub(crate) sample: LayingSample,
+    pub(crate) held_by: rustc_hash::FxHashSet<u64>,
+}
+
+cubarium_voxel::heap_struct!(LayingCensus { held_by });
+
 /// An empty field, for a view built without one (a renderer snapshot: larvae are undrawn).
 pub static NO_LARVAE: LarvaField = LarvaField::new();
 
@@ -498,6 +514,20 @@ pub(crate) fn crown_band(fv: &FloraView<'_>, s: &Stand) -> Option<(f64, f64)> {
         }
     }
     (low.is_finite() && high.is_finite()).then_some((low, high))
+}
+
+/// A leafy host crown's band if it fits below the laying flight ceiling.
+pub fn laying_crown_band(
+    fv: &FloraView<'_>, s: &Stand, voxel_m: f64, band_max_m: f64,
+) -> Option<(f64, f64)> {
+    if !stand_hosts(fv, s) {
+        return None;
+    }
+    let (low, high) = crown_band(fv, s)?;
+    if low - crate::surface_m(s.site.y, voxel_m) > band_max_m {
+        return None;
+    }
+    Some((low, high))
 }
 
 /// **A crown's fullness** (BW-COVER): its foliage over the foliage it holds when full, the
