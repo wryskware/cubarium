@@ -135,8 +135,14 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     tool list in a frame on the left, the picked tool's settings in a frame on the right under the telemetry.
   - Mockup: `design/ui/round5/index.html`, plan view option C; all three side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/cyber-layout-abc.png` (not in git).
-  - Open, not yet asked: how dark the backing behind a frame is over busy terrain (the mockup's text is hard to
-    read there), and the scanner corner (a minimap or scan readout, not designed).
+  - Open, not yet asked: the scanner corner (a minimap or scan readout, not designed).
+
+- **Bracket frames sit on an 82 % dark backing.** Wrysk, 2026-11-23, on round 5's three backing values (A 66 % as
+  the mockup had it, B 82 %, C 94 % near solid): "B".
+  - Every bracket frame in the plan view and the colony HUD: an 82 % wash of the frame dark (rgba(5,3,20,.82)); the
+    dim frames 80 %. The terrain still shows as a tint behind a frame, and text over bright or busy ground reads.
+  - Mockup: `design/ui/round5/index.html`, frame backing B (now its default); the three values side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/backing-f.png` (not in git).
 
 - **The colony HUD is the rail layout, in cyber frames.** Wrysk, 2026-11-23, on round 5's second HUD round (D cyber
   dock, E calm corners, F rail): "i think i prefer F". Earlier the same day: "im leaning towards the cyber look but

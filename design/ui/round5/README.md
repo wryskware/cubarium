@@ -24,8 +24,8 @@ and keeps every decided part (D-0006, `design/ui/design-language.md`) exactly as
 | Blocked / refused mark (new) | — | Hot pink X (hot is also selection) | A new red token, #FF4F6E | Warm "!" (warm is also Paused and warnings) |
 | Frame backing (2026-11-23) | — | As today: every bracket frame over a 66 % dark wash (62 % for the dim ones) | Darker: 82 % (80 %) | Near solid: 94 % (92 %) |
 
-The frame backing applies to every bracket frame on screens 5 and 6 (HUD C–F and the plan view). A is
-today's look, so nothing changes until you pick B or C.
+The frame backing applies to every bracket frame on screens 5 and 6 (HUD C–F and the plan view). Wrysk
+picked B on 2026-11-23, and the page now opens on it; A was the look before.
 
 ## Per screen
 
@@ -69,8 +69,9 @@ Why the three HUDs differ:
   would scroll too.
 
 Questions for you, in this order:
-1. Which HUD: D, E or F (or a mix, such as E's corners with F's rail)?
-2. How dark should the backing behind bracket frames be: A as today, B darker, or C near solid?
+1. Which HUD: D, E or F (or a mix, such as E's corners with F's rail)? Answered 2026-11-23: F.
+2. How dark should the backing behind bracket frames be: A as today, B darker, or C near solid? Answered
+   2026-11-23: B.
 3. Which Colonists page layout: A table + detail, B rows open in place, or C roster cards? And is a
    Colonists tab in the tabbed page the right home?
 
