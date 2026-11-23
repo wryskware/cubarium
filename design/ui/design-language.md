@@ -203,9 +203,13 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - The panel shows the state chips, the warning as one warm notice row, Rebuild / Add water, Pause and speed, and
     the world's water as one big number. The books and dev lines leave the panel (dev numbers go to the dev menu).
   - Consistent motifs ("probably should", a leaning): option D in the mockup draws the same layout in the bracket
-    frames of the HUD and the plan view. Not yet confirmed as the reading Wrysk meant.
-  - Mockup: `design/ui/round5/index.html`, map editor C and D; side by side in
-    `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-cd.png`, all of A to C in `mapeditor-abc.png` (not in git).
+    frames of the HUD and the plan view. On C against D Wrysk said "theres elements of both that are nice. idk tbh.
+    like id do something in between maybe?", so the frame style of these pieces is open. Three in-between options
+    are in the mockup: E dithered fill with corner brackets, F the panel as C and the small boxes as D, G bracket
+    frames on a purple backing.
+  - Mockup: `design/ui/round5/index.html`, map editor C to G; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-between.png` and `mapeditor-between-closeup.png`, A to C in
+    `mapeditor-abc.png` (not in git).
 
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
