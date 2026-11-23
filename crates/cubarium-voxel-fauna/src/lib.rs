@@ -211,6 +211,7 @@ mod larva_tests;
 mod bw_crowns_indep_tests;
 #[cfg(test)]
 mod bw_cover_tests;
+#[cfg(test)] mod bw_hosts_indep_tests;
 #[cfg(test)]
 mod bw_cover_indep_tests;
 #[cfg(test)]
