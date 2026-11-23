@@ -4107,7 +4107,7 @@ fn column_entry(from: (f64, f64), to: (f64, f64), v: f64) -> (f64, f64) {
 /// down and as a wall once there: the landed body could move nowhere, only turn. The
 /// ledge it came down from is within the climb of the landing layer on a mutual step.
 /// On a deeper descent it can obstruct the disc until the hind edge clears the ledge.
-/// Only descents run the second pass.
+/// Only descents run this second endpoint check.
 ///
 /// The standing water at the destination must be within the body's wade depth, **or no
 /// deeper than the water at the column the sub-step starts from** (within
@@ -4353,13 +4353,10 @@ pub(crate) fn motor_walk(
     let dir = (dx / len, dz / len);
     let v = view.config.voxel_m;
     let sub = (0.25 * v).min(r.max(1e-3));
-    // SP-STUCK: no sub-step ends on a column boundary. A walk from a face's centre to its
-    // neighbour's in quarter voxels ended one exactly on the boundary, where the centre's
-    // column is already the next one and the disc does not yet reach the column past it: the
-    // standing layer climbed there, and the riser beyond was then judged from the new layer.
-    // So the walk took a step up onto a one-voxel shelf that the motor (sub-steps of its
-    // radius, pressed to a wall by bisection) refuses from anywhere it can stand. The fewest
-    // sub-steps, at most `sub` long, whose ends all miss a boundary.
+    // SP-STUCK: prefer samples inside columns. On an equal-limit sweep the
+    // old layer supplies the endpoint clearance. Sampling exactly at tangency
+    // could grant that sweep an intermediate support it misses on open steps.
+    // Directional steps resolve their change of support in advance_candidate.
     let on_line = |p: f64| {
         let k = p / v;
         (k - k.round()).abs() < 1e-9
