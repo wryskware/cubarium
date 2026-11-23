@@ -4137,8 +4137,22 @@ fn advance_candidate(
     let v = c.voxel_m;
     let width_m = f64::from(c.width) * v;
     let depth_m = f64::from(c.depth) * v;
-    let mut nx = px + fx * step;
-    let mut nz = pz + fz * step;
+    // A centre ending exactly on a plane still belongs to the open side it
+    // approached. floor already does this in the negative direction. Keep the
+    // positive-direction pose in that column too, including just before wrap.
+    // Contact consumes the stride normally, without a false wall slide.
+    let directional = step_limits.up != step_limits.down;
+    let endpoint = |start: f64, direction: f64| {
+        let end = start + direction * step;
+        if directional && end > start && end == (end / v).round() * v {
+            end.next_down()
+        } else {
+            end
+        }
+    };
+    let end_x = endpoint(px, fx);
+    let end_z = endpoint(pz, fz);
+    let (mut nx, mut nz) = (end_x, end_z);
     // Wrap on x, and on z for a torus; a strip's z ends clamp as walls.
     nx = nx.rem_euclid(width_m);
     if c.topology.wraps_z() {
@@ -4161,17 +4175,18 @@ fn advance_candidate(
     // With directional steps, change support at the lip. A second riser can be
     // reachable from the shelf but solid from the approach. Carrying the old
     // layer past the lip made the rise depend on a tick ending exactly there.
-    let ground_from = if ny > standing_y && step_limits.up != step_limits.down {
-        let end = (px + fx * step, if c.topology.wraps_z() { pz + fz * step } else { nz });
+    let ground_from = if ny != standing_y && directional {
+        let end = (end_x, if c.topology.wraps_z() { end_z } else { nz });
         let lip = column_entry((px, pz), end, v);
         // A point contact alone cannot establish the new support. The centre
         // must enter it, with clearance from both sides of the crossing.
-        if lip == end || !pose_clear(view, lip.0, lip.1, standing_y, r, headroom, step_limits)
+        if !pose_clear(view, lip.0, lip.1, standing_y, r, headroom, step_limits)
             || !pose_clear(view, lip.0, lip.1, ny, r, headroom, step_limits)
         {
             return None;
         }
-        ny
+        // Keep the upper headroom check when lowering the body.
+        ny.max(standing_y)
     } else {
         standing_y
     };

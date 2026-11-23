@@ -139,8 +139,12 @@ fn check_plain_risers(c: &FaunaConfig, founder: Founder) {
     let step = c.founder(founder).step_limits(V);
     let pace = cruise(c, founder);
     let mut failures = Vec::new();
-    for (going_up, limit) in [(true, step.up), (false, step.down)] {
-        for (rise, want) in [(limit, true), (limit + 1, false)] {
+    for going_up in [true, false] {
+        let limit = if going_up { step.up } else { step.down };
+        for rise in 1..=limit + 1 {
+            // The landing disc still overlaps the solid ledge. From below,
+            // that ledge must fit the up limit to count as ground.
+            let want = rise <= limit && (going_up || rise <= step.up);
             let world = ground(Topology::Torus, |x, _| FLOOR + if x >= X { rise } else { 0 });
             let low = site(X - 1, FLOOR, Z);
             let high = site(X, FLOOR + rise, Z);
@@ -163,7 +167,7 @@ fn equal_limit_motors_take_plain_rises_and_drops_within_the_limit() {
 }
 
 #[test]
-fn the_colonist_motor_takes_plain_rises_and_drops_within_its_directional_limits() {
+fn the_colonist_motor_requires_clear_landing_headroom_on_plain_risers() {
     check_plain_risers(&colonist_config(), COL);
 }
 
@@ -227,6 +231,32 @@ fn scenes(c: &FaunaConfig) -> Vec<Scene> {
     let depth = wet.world.view().water_depth_m(i64::from(X), FLOOR, Z - 1);
     assert!(depth > 0.0 && depth < p.wade_depth_m(&p.adult_body()));
     vec![x_shelf, z_shelf, seam, wet]
+}
+
+#[test]
+fn rear_shelf_changes_support_only_after_crossing_in_either_direction() {
+    let c = colonist_config();
+    let scene = scenes(&c).pop().unwrap();
+    let view = scene.world.view();
+    let p = c.founder(COL);
+    let body = p.adult_body();
+    let mut manifest = c.manifest(COL);
+    // Land the first tick exactly on the column plane in both directions.
+    manifest.cruise_m_per_s = 0.5 * V / DT;
+    let held = Actions { forward: 1.0, turn: 0.0, feed: 0.0 };
+    let (low, shelf) = scene.pairs[2];
+    for (from, to) in [(low, shelf), (shelf, low)] {
+        let mut pose = Pose::at_site(from, V);
+        pose.heading_rad = if from.z < to.z { 0.0 } else { std::f64::consts::PI };
+        let mut y = from.y;
+        for expected in [from, to] {
+            let motion = resolve_motion_in(&view, &mut pose, &mut y, &manifest, &body,
+                p.wade_depth_m(&body), p.step_limits(V), c.life.wall_friction, held, WaterRule::of(p));
+            assert!(!motion.blocked);
+            assert_eq!(y, expected.y);
+            assert_eq!(pose.column_in(V, view.config.wrap()), Some((i64::from(expected.x), expected.z)));
+        }
+    }
 }
 
 #[test]
