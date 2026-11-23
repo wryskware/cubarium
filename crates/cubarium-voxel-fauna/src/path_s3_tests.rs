@@ -643,7 +643,7 @@ fn faces_added_ahead_of_clean_edges_are_renumbered() {
 /// `Fauna` keeps its stale graph).
 #[test]
 fn an_edge_only_change_is_reported() {
-    let tiny = Lineage { r0: V / 2.0, r: V / 2.0, r_line: None, room: 1, step: StepLimits { up: 2, down: 2 }, climb: 2, walls: false, wade: f64::INFINITY, doors: false };
+    let tiny = Lineage { gait: Default::default(), r0: V / 2.0, r: V / 2.0, r_line: None, room: 1, step: StepLimits { up: 2, down: 2 }, climb: 2, walls: false, wade: f64::INFINITY, doors: false };
     let (w, d, h, g) = (64, 24, 12, 3);
     let mut world = flat(w, d, h, g);
     for z in 0..d {

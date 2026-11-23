@@ -103,6 +103,7 @@ impl Hand {
             faces,
             adj: Csr::from_lists(rows),
             lines: None,
+            gait: Default::default(),
             climb: 0,
             width: self.width,
             depth: self.depth,

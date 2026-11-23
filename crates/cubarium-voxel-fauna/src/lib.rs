@@ -3114,13 +3114,13 @@ impl FaunaConfig {
     /// [`FaunaConfig::route_line_clearance_m`]): what the pack, the patrol and the hunters
     /// route on, for tools that read the same graph.
     pub fn walking_graph(&self, view: &VoxelView<'_>, phys: &FounderPhysiology) -> encounter::RouteGraph {
-        encounter::RouteGraph::for_walking(view, phys, self.route_clearance_m, self.route_line_clearance_m)
+        encounter::RouteGraph::build(view, phys, self.route_clearance_m, self.route_line_clearance_m, self.life.wall_friction)
     }
 
     /// ROUTE-GRAPH: [`FaunaConfig::walking_graph`]'s graph on the terrain alone
     /// ([`encounter::RouteTerrain`]), which the live cache derives it from.
     pub fn walking_terrain(&self, view: &VoxelView<'_>, phys: &FounderPhysiology) -> encounter::RouteTerrain {
-        encounter::RouteTerrain::for_walking(view, phys, self.route_clearance_m, self.route_line_clearance_m)
+        encounter::RouteTerrain::with_friction(view, phys, self.route_clearance_m, self.route_line_clearance_m, self.life.wall_friction)
     }
 
     /// One founder's physiology, by lineage.
@@ -6920,7 +6920,10 @@ impl FaunaCore {
         let v = view.config.voxel_m;
         let (clear, line) = (self.config.route_clearance_m, self.config.route_line_clearance_m);
         let config = &self.config;
-        let lineage = |f: Founder| route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY).passing_doors(f.passes_doors());
+        let lineage = |f: Founder| {
+            route_l0::Lineage::of(config.founder(f), v, clear, line, f64::INFINITY)
+                .with_friction(config.life.wall_friction).passing_doors(f.passes_doors())
+        };
         let bit = 1u32 << founder.index();
         let stats = &mut self.route_stats;
         // PATH-EXPORT: the patch on the pool, retesting only near the flips (the whole-chunk

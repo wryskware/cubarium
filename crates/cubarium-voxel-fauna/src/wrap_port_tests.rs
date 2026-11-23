@@ -35,10 +35,10 @@ fn seam_collision_reads_the_canonical_cell_without_aliasing_y() {
     let mut world = fixture::flat(fixture::torus(8, 8, 8), 1);
     world.apply(Command::SetMaterial { x: 3, y: 2, z: 0, material: Material::Rock });
     assert_eq!(crate::body::motor_walk(&world.view(), (0.875, 1.95), (0.875, 2.10),
-        1, body().footprint_radius(), 0.0, 1, StepLimits::default()), None);
+        1, body().footprint_radius(), 0.0, 1, StepLimits::default(), Default::default()), None);
     let clear = fixture::flat(fixture::torus(8, 8, 8), 1);
     assert_eq!(crate::body::motor_walk(&clear.view(), (0.875, 1.95), (0.875, 2.10),
-        1, body().footprint_radius(), 0.0, 1, StepLimits::default()), Some(1));
+        1, body().footprint_radius(), 0.0, 1, StepLimits::default(), Default::default()), Some(1));
 }
 
 #[test]

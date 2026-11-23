@@ -219,7 +219,7 @@ fn a_cornered_herd_hunkers_before_the_pack_enters_hunker_range() {
             geometry.footprint_radius(),
             phys.wade_depth_m(&geometry),
             geometry.headroom_voxels(vm),
-            phys.step_limits(vm)
+            phys.step_limits(vm), phys.walk_gait(f.config.life.wall_friction)
         )
         .is_none(),
         "fixture: the intended escape route is blocked by terrain"

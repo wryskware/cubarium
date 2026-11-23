@@ -67,6 +67,7 @@ fn hand(faces: &[Site], edges: &[(usize, usize)], width: u32, depth: u32, voxel_
         faces: sorted,
         adj: Csr::from_lists(rows),
         lines: None,
+        gait: Default::default(),
         climb: 1,
         width,
         depth,

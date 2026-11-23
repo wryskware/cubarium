@@ -224,7 +224,7 @@ impl RouteTerrain {
                 }
             }
         }
-        let raw = RawGraph { faces, index: NodeIndex { cols: cols_n, remap }, adj, lines, climb: g.climb, width: w, depth: d, wrap_z: g.wrap_z, voxel_m: g.voxel_m };
+        let raw = RawGraph { faces, index: NodeIndex { cols: cols_n, remap }, adj, lines, gait: g.gait, climb: g.climb, width: w, depth: d, wrap_z: g.wrap_z, voxel_m: g.voxel_m };
         let shape = RouteGraph::unlabelled_sorted(raw, true);
         Some((RouteTerrain { shape, above, wade: self.wade, node_of: Vec::new() }, Splice { map, inv, old_dirty, new_dirty }))
     }

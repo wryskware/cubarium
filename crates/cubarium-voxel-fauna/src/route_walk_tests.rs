@@ -189,7 +189,7 @@ fn the_motor_walks_every_edge_the_fix_adds() {
             added += 1;
             let (pa, pb) = (g.centre(i), g.centre(j));
             // Local coordinates: no edge here crosses the ring's seam.
-            assert_eq!(crate::body::motor_walk(&view, pa, pb, a.y, r, wade, room, step), Some(b.y), "the motor walks {a:?} -> {b:?}");
+            assert_eq!(crate::body::motor_walk(&view, pa, pb, a.y, r, wade, room, step, phys.walk_gait(c.life.wall_friction)), Some(b.y), "the motor walks {a:?} -> {b:?}");
         }
     }
     assert!(added > 0, "fixture: the fix adds edges");
@@ -225,49 +225,77 @@ fn the_motor_walks_every_edge_the_fix_adds() {
     }
 }
 
+fn step_scene(rise: u32, shelf: bool, second_rise: u32, axis: char, mirrored: bool) -> World {
+    let height = |i: u32| match i {
+        0..=11 => FLOOR,
+        12 if shelf => FLOOR + rise,
+        _ if shelf => FLOOR + rise + second_rise,
+        _ => FLOOR + rise,
+    };
+    let mut world = World::empty(VoxelConfig {
+        width: 24, depth: 24, height: 32, voxel_m: V,
+        ..VoxelConfig::default()
+    });
+    for x in 0..24 {
+        for z in 0..24 {
+            let col = if axis == 'x' { x } else { z };
+            for y in 1..=height(if mirrored { 23 - col } else { col }) {
+                world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
+            }
+        }
+    }
+    world
+}
+
+/// Hold cruise against the riser and trim the last tick to reach the requested point.
+fn drive_to(world: &World, c: &FaunaConfig, founder: Founder, axis: char,
+    start: (f64, f64), goal: (f64, f64), mut y: u32) -> (crate::Pose, u32) {
+    let phys = c.founder(founder);
+    let m = c.manifest(founder);
+    let body = phys.adult_body();
+    let step = phys.step_limits(V);
+    let delta = (goal.0 - start.0, goal.1 - start.1);
+    let distance = delta.0.hypot(delta.1);
+    let cruise = m.cruise_m_per_s * DT;
+    let mut pose = crate::Pose {
+        x: start.0, z: start.1, heading_rad: delta.0.atan2(delta.1), y_m: crate::surface_m(y, V),
+    };
+    // Retry from the contact pose left by bisection, even if a tick hit the riser.
+    for _ in 0..(distance / cruise).ceil() as usize + 4 {
+        let fraction_left = if axis == 'x' { (goal.0 - pose.x) / delta.0 } else { (goal.1 - pose.z) / delta.1 };
+        let forward = (fraction_left * distance / cruise).clamp(0.0, 1.0);
+        if forward * cruise < 1e-12 { break; }
+        crate::body::resolve_motion_in(&world.view(), &mut pose, &mut y, &m, &body, phys.wade_depth_m(&body), step,
+            c.life.wall_friction, Actions { forward, turn: 0.0, feed: 0.0 }, crate::body::WaterRule::of(phys));
+    }
+    (pose, y)
+}
+
 /// Compare a straight route request to the same held heading in the tick motor.
 /// Also ask for the chord to the pose actually reached (which can include a wall slide).
 #[test]
 fn colonist_step_motor_and_route_probe() {
-    use crate::body::{WaterRule, motor_walk, resolve_motion_in};
-
     let c = FaunaConfig::default();
     let mut disagreements = Vec::new();
     for founder in [Founder::Colonist, Founder::Browser] {
         let phys = c.founder(founder);
-        let m = c.manifest(founder);
         let body = phys.adult_body();
         let r = body.footprint_radius();
         let room = body.headroom_voxels(V);
         let step = phys.step_limits(V);
         let wade = phys.wade_depth_m(&body);
-        let cruise = m.cruise_m_per_s * DT;
         for rise in 1..=5 {
             for shelf in [false, true] {
-                for (axis, diagonal) in [('x', false), ('z', false), ('x', true)] {
-                    let height = |i: u32| match i {
-                        0..=11 => FLOOR,
-                        12 if shelf => FLOOR + rise,
-                        _ if shelf => FLOOR + rise + step.up.max(1),
-                        _ => FLOOR + rise,
-                    };
-                    let mut world = World::empty(VoxelConfig {
-                        width: 24, depth: 24, height: 32, voxel_m: V,
-                        ..VoxelConfig::default()
-                    });
-                    for x in 0..24 {
-                        for z in 0..24 {
-                            for y in 1..=height(if axis == 'x' { x } else { z }) {
-                                world.apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Rock });
-                            }
-                        }
-                    }
+                for (axis, diagonal, mirrored) in [('x', false, false), ('z', false, false), ('x', true, false),
+                    ('x', false, true), ('z', false, true), ('x', true, true)] {
+                    let world = step_scene(rise, shelf, step.up.max(1), axis, mirrored);
                     let view = world.view();
                     for sign in [1.0, -1.0] {
                         let from_y = if sign > 0.0 { FLOOR } else { FLOOR + rise };
                         let to_y = if sign > 0.0 { FLOOR + rise } else { FLOOR };
                         let edge = 12.0 * V;
-                        let normal = |d: f64| edge + sign * d;
+                        let heading_sign = if mirrored { -sign } else { sign };
+                        let normal = |d: f64| edge + heading_sign * d;
                         let across = 10.5 * V;
                         // An adjacent centre, a clear run-up, disc touching the face,
                         // and the last position on the starting side of the lip.
@@ -279,25 +307,13 @@ fn colonist_step_motor_and_route_probe() {
                                 if axis == 'x' { (normal(d), side) } else { (side, normal(d)) }
                             };
                             let (start, goal) = (xz(-back), xz(0.5 * V));
-                            let delta = (goal.0 - start.0, goal.1 - start.1);
-                            let distance = delta.0.hypot(delta.1);
-                            let mut pose = crate::Pose { x: start.0, z: start.1, heading_rad: delta.0.atan2(delta.1), y_m: crate::surface_m(from_y, V) };
-                            let mut y = from_y;
-                            // Cruise, trimming only the final tick to stop at the route endpoint.
-                            // Extra ticks let the motor retry from the position left by bisection.
-                            for _ in 0..(distance / cruise).ceil() as usize + 4 {
-                                let remaining = if axis == 'x' { goal.0 - pose.x } else { goal.1 - pose.z };
-                                let forward = (sign * remaining * distance / (0.5 * V + back) / cruise).clamp(0.0, 1.0);
-                                if forward * cruise < 1e-12 { break; }
-                                resolve_motion_in(&view, &mut pose, &mut y, &m, &body, wade, step,
-                                    c.life.wall_friction, Actions { forward, turn: 0.0, feed: 0.0 }, WaterRule::of(phys));
-                            }
-                            let walk = |to| motor_walk(&view, start, to, from_y, r, wade, room, step);
+                            let (pose, y) = drive_to(&world, &c, founder, axis, start, goal, from_y);
+                            let walk = |to| crate::body::motor_walk(&view, start, to, from_y, r, wade, room, step, phys.walk_gait(c.life.wall_friction));
                             let reached = (pose.x - goal.0).hypot(pose.z - goal.1) < 1e-8;
                             let intended = walk(goal);
                             let actual = walk((pose.x, pose.z));
                             if intended != reached.then_some(y) || actual != Some(y) || (reached && y != to_y) {
-                                disagreements.push(format!("{founder:?} {axis} diagonal={diagonal} shelf={shelf} rise={rise} {start_kind}: {start:?}@{from_y} -> {goal:?}@{to_y}, live=({:.12},{:.12})@{y}, route={intended:?}, route to live={actual:?}", pose.x, pose.z));
+                                disagreements.push(format!("{founder:?} {axis} mirrored={mirrored} diagonal={diagonal} shelf={shelf} rise={rise} {start_kind}: {start:?}@{from_y} -> {goal:?}@{to_y}, live=({:.12},{:.12})@{y}, route={intended:?}, route to live={actual:?}", pose.x, pose.z));
                             }
                         }
                     }
@@ -306,4 +322,35 @@ fn colonist_step_motor_and_route_probe() {
         }
     }
     assert!(disagreements.is_empty(), "\n{}", disagreements.join("\n"));
+}
+
+/// Check the direct edge in the cached graph the colony consumes. At this shelf both
+/// centre-to-centre directions work. A slower approach can stop just short of the lip.
+#[test]
+fn colonist_step_shelf_enters_the_cached_graph_at_its_walkers_pace() {
+    let f = Founder::Colonist;
+    let mut c = FaunaConfig::default();
+    let p = &mut c.founders[f.index()];
+    p.step_up_m = 2.0 * V;
+    p.step_down_m = 4.0 * V;
+    let world = step_scene(1, true, 2, 'x', false);
+    let low = Site { x: 11, y: FLOOR, z: 10 };
+    let shelf = Site { x: 12, y: FLOOR + 1, z: 10 };
+    // Fix the physical case independent of retuning. A radius-wide landing, with the
+    // lip reached exactly at full cruise only for the first pace.
+    p.adult_width_m = 2.0 * V;
+    for (stride, expected) in [(0.4 * V, true), (0.3 * V, false)] {
+        let p = &mut c.founders[f.index()];
+        p.cruise_body_lengths_per_s = stride / DT / p.adult_length_m;
+        let mut fauna = Fauna::new(c.clone());
+        let graph = fauna.routes(&world.view(), f);
+        let (a, b) = (graph.face(low).unwrap(), graph.face(shelf).unwrap());
+        let (start, goal) = (graph.centre(a), graph.centre(b));
+        let (arrived, y) = drive_to(&world, &c, f, 'x', start, goal, low.y);
+        assert_eq!((arrived.x - goal.0).abs() < 1e-8 && y == shelf.y, expected);
+        for (from, to) in [(a, b), (b, a)] {
+            assert_eq!(graph.neighbours(from).any(|j| j == to), expected, "stride={stride}");
+            assert_eq!(graph.distances(to, 1).contains_key(&from), expected);
+        }
+    }
 }

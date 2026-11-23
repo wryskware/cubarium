@@ -407,7 +407,7 @@ fn colonist_step_original_pillar() {
     for _ in 0..(2.0 * V / (manifest.cruise_m_per_s * DT)).ceil() as usize {
         crate::body::resolve_motion(&view, &mut pose, &mut y, &manifest, &body, wade, step, c.life.wall_friction, held);
     }
-    let walk = |end| crate::body::motor_walk(&view, start, end, site.y, r, wade, body.headroom_voxels(V), step);
+    let walk = |end| crate::body::motor_walk(&view, start, end, site.y, r, wade, body.headroom_voxels(V), step, p.walk_gait(c.life.wall_friction));
     assert_eq!((y, walk(dest), walk((pose.x, pose.z))), (site.y, None, Some(site.y)));
     assert!(f.set_controller(a.id, crate::controller::heuristic(SP, c.teachers)));
     let after = step_until_off(&mut f, &world, &mut flora, a.id, site, escape_bound_s(&c)).expect("leaves the pillar");

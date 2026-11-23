@@ -638,6 +638,7 @@ pub struct RouteGraph {
     live: usize,
     /// Whether `faces` ascend in [`site_key`] (the local component repair reads it).
     sorted: bool,
+    gait: crate::body::WalkGait,
     climb: u32,
     width: u32,
     depth: u32,
@@ -785,6 +786,7 @@ struct RawGraph {
     index: NodeIndex,
     adj: Csr,
     lines: Option<Csr>,
+    gait: crate::body::WalkGait,
     climb: u32,
     width: u32,
     depth: u32,
@@ -816,6 +818,7 @@ impl RawGraph {
             index: NodeIndex { cols: e.cols, remap: e.remap },
             adj,
             lines,
+            gait: l0.lineages()[slot].gait,
             climb: e.climb,
             width: c.width,
             depth: c.depth,
@@ -1094,7 +1097,11 @@ impl RouteTerrain {
         clearance_m: f64,
         line_clearance_m: f64,
     ) -> RouteTerrain {
-        let raw = RouteGraph::raw(view, phys, clearance_m, line_clearance_m, f64::INFINITY);
+        Self::with_friction(view, phys, clearance_m, line_clearance_m, crate::LifeConfig::default().wall_friction)
+    }
+
+    pub(crate) fn with_friction(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, clearance_m: f64, line_clearance_m: f64, friction: f64) -> RouteTerrain {
+        let raw = RouteGraph::raw(view, phys, clearance_m, line_clearance_m, f64::INFINITY, friction);
         Self::of_raw(view, raw, phys.wade_depth_m(&phys.adult_body()))
     }
 
@@ -1341,7 +1348,7 @@ impl RouteTerrain {
         // Each face's terrain node, then that node's node here.
         let by_face = raw.index.remap.iter().map(|&t| if t == u32::MAX { u32::MAX } else { remap[t as usize] }).collect();
         let index = NodeIndex { cols: raw.index.cols.clone(), remap: by_face };
-        RouteGraph::from_raw(RawGraph { faces, index, adj, lines, climb: raw.climb, width: raw.width, depth: raw.depth, wrap_z: raw.wrap_z, voxel_m: raw.voxel_m })
+        RouteGraph::from_raw(RawGraph { faces, index, adj, lines, gait: raw.gait, climb: raw.climb, width: raw.width, depth: raw.depth, wrap_z: raw.wrap_z, voxel_m: raw.voxel_m })
     }
 }
 
@@ -1350,7 +1357,7 @@ impl RouteGraph {
     /// ([`crate::FoundingConfig::clearance_margin_m`], as the founding's): the founding's
     /// and the habitat verdict's graph, nodes, edges and lines alike on the grown disc.
     pub fn for_founder(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64) -> RouteGraph {
-        Self::build(view, phys, margin_m, margin_m)
+        Self::build(view, phys, margin_m, margin_m, crate::LifeConfig::default().wall_friction)
     }
 
     /// **ROUTE-WALK, the walking graph** the live animals route on (pack routes, the patrol,
@@ -1369,12 +1376,12 @@ impl RouteGraph {
         clearance_m: f64,
         line_clearance_m: f64,
     ) -> RouteGraph {
-        Self::build(view, phys, clearance_m, line_clearance_m)
+        Self::build(view, phys, clearance_m, line_clearance_m, crate::LifeConfig::default().wall_friction)
     }
 
-    fn build(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64) -> RouteGraph {
+    pub(crate) fn build(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, friction: f64) -> RouteGraph {
         let wade = phys.wade_depth_m(&phys.adult_body());
-        Self::from_raw(Self::raw(view, phys, margin_m, line_margin_m, wade))
+        Self::from_raw(Self::raw(view, phys, margin_m, line_margin_m, wade, friction))
     }
 
     /// **PATH-S2's oracle**: [`RouteGraph::for_founder`] by the monolithic build.
@@ -1395,9 +1402,9 @@ impl RouteGraph {
     /// `wade` metres (`f64::INFINITY`: the terrain alone, [`RouteTerrain`]). PATH-S2: read off
     /// a shared L0 ([`crate::route_l0::SharedL0`]) annotated for this one lineage; the same
     /// graph as [`RouteGraph::raw_monolithic`] builds.
-    fn raw(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64) -> RawGraph {
+    fn raw(view: &VoxelView<'_>, phys: &crate::FounderPhysiology, margin_m: f64, line_margin_m: f64, wade: f64, friction: f64) -> RawGraph {
         let mut l0 = crate::route_l0::SharedL0::new(view);
-        let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, line_margin_m, wade);
+        let lin = crate::route_l0::Lineage::of(phys, view.config.voxel_m, margin_m, line_margin_m, wade).with_friction(friction);
         let slot = l0.annotate(view, &[lin], cubarium_voxel::default_threads())[0];
         RawGraph::from_l0(view, &l0, slot)
     }
@@ -1408,6 +1415,7 @@ impl RouteGraph {
         let c = view.config;
         let v = c.voxel_m;
         let body = phys.adult_body();
+        let gait = phys.walk_gait(crate::LifeConfig::default().wall_friction);
         let step = phys.step_limits(v);
         let room = body.headroom_voxels(v);
         let margin_m = margin_m.max(0.0);
@@ -1447,25 +1455,20 @@ impl RouteGraph {
                     if !(clear(mx, mz, f.y) && clear(mx, mz, ny)) {
                         continue;
                     }
-                    if let Some(lines) = lines.as_mut() {
-                        if wide[i] && wide[j] && clear_line(mx, mz, f.y) && clear_line(mx, mz, ny) {
-                            lines[i].push(j);
-                            lines[j].push(i);
-                        } else {
-                            // A tight edge (the disc clears with less than the lines' slack):
-                            // kept only where the motor's own walk takes it, both ways. The
-                            // centres' clearance admits a step up a one-voxel shelf from its
-                            // riser's foot that the motor refuses from anywhere it can stand
-                            // (SP-STUCK); an edge it refuses strands a body mid-route.
-                            let a = ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
-                            let b = (a.0 + dx as f64 * v, a.1 + dz as f64 * v);
-                            let walks = |from: (f64, f64), to: (f64, f64), y0: u32, y1: u32| {
-                                crate::body::motor_walk(view, from, to, y0, r, wade, room, step) == Some(y1)
-                            };
-                            if !(walks(a, b, f.y, ny) && walks(b, a, ny, f.y)) {
-                                continue;
-                            }
+                    let line_clear = lines.is_none() || (wide[i] && wide[j] && clear_line(mx, mz, f.y) && clear_line(mx, mz, ny));
+                    if !line_clear || (ny != f.y && step.up != step.down) {
+                        let a = ((f64::from(f.x) + 0.5) * v, (f64::from(f.z) + 0.5) * v);
+                        let b = (a.0 + dx as f64 * v, a.1 + dz as f64 * v);
+                        let walks = |from, to, y0, y1| {
+                            crate::body::motor_walk(view, from, to, y0, r, wade, room, step, gait) == Some(y1)
+                        };
+                        if !(walks(a, b, f.y, ny) && walks(b, a, ny, f.y)) {
+                            continue;
                         }
+                    }
+                    if line_clear && let Some(lines) = lines.as_mut() {
+                        lines[i].push(j);
+                        lines[j].push(i);
                     }
                     adj[i].push(j);
                     adj[j].push(i);
@@ -1509,7 +1512,7 @@ impl RouteGraph {
                 debug_assert_row_order(&faces, lines, &line_band, c.wrap());
             }
         }
-        RawGraph { index: NodeIndex::of_faces(c.width, c.depth, &faces), faces, adj, lines, climb, width: c.width, depth: c.depth, wrap_z: c.topology.wraps_z(), voxel_m: v }
+        RawGraph { index: NodeIndex::of_faces(c.width, c.depth, &faces), faces, adj, lines, gait, climb, width: c.width, depth: c.depth, wrap_z: c.topology.wraps_z(), voxel_m: v }
     }
 
     /// The graph on `raw`'s nodes and edges: its index, and its components with their sizes
@@ -1543,7 +1546,7 @@ impl RouteGraph {
     /// [`RouteGraph::unlabelled`], whether its nodes ascend in key order known (PATH-EXPORT:
     /// a splice keeps them in order).
     fn unlabelled_sorted(raw: RawGraph, sorted: bool) -> RouteGraph {
-        let RawGraph { faces, index, adj, lines, climb, width, depth, wrap_z, voxel_m } = raw;
+        let RawGraph { faces, index, adj, lines, gait, climb, width, depth, wrap_z, voxel_m } = raw;
         debug_assert_eq!(sorted, faces.windows(2).all(|p| site_key(p[0]) < site_key(p[1])), "the nodes' order as given");
         let live = faces.len();
         let components = route_wet::label_on(&[], &Csr { off: vec![0], to: Vec::new() }, None, cubarium_voxel::Wrap { width, depth, wrap_z }).0;
@@ -1556,6 +1559,7 @@ impl RouteGraph {
             wet: None,
             live,
             sorted,
+            gait,
             climb,
             width,
             depth,
@@ -1893,7 +1897,7 @@ impl RouteGraph {
             let (cx, cz) = self.centre(j);
             let (dx, dz) = ring.delta((xz.0, xz.1), (cx, cz));
             let deep = view.water_depth_m(i64::from(f.x), f.y, f.z);
-            crate::body::motor_walk(view, xz, (xz.0 + dx, xz.1 + dz), site.y, r, wade_m.max(deep), headroom, step) == Some(f.y)
+            crate::body::motor_walk(view, xz, (xz.0 + dx, xz.1 + dz), site.y, r, wade_m.max(deep), headroom, step, self.gait) == Some(f.y)
         })
     }
 
@@ -2170,7 +2174,7 @@ impl RouteGraph {
                 // via its face's centre, the way then starting there), centre to centre after.
                 let walk = |from: (f64, f64)| {
                     let to = self.toward(from, (fx + dx as f64 * v, fz + dz as f64 * v));
-                    crate::body::motor_walk(view, from, to, f.y, r, wade_m.max(deep), headroom, step) == Some(ny)
+                    crate::body::motor_walk(view, from, to, f.y, r, wade_m.max(deep), headroom, step, self.gait) == Some(ny)
                 };
                 let way = if f == site {
                     if walk(xz) {
@@ -2214,7 +2218,7 @@ impl RouteGraph {
         let to = self.toward(xz, c);
         let deep = view.water_depth_m(i64::from(site.x), site.y, site.z);
         crate::body::pose_clear(view, c.0, c.1, site.y, r, headroom, step)
-            && crate::body::motor_walk(view, xz, to, site.y, r, wade_m.max(deep), headroom, step) == Some(site.y)
+            && crate::body::motor_walk(view, xz, to, site.y, r, wade_m.max(deep), headroom, step, self.gait) == Some(site.y)
     }
 
     /// `to` brought within half the ring of `from` (the motor's walk does not wrap).
@@ -2420,7 +2424,7 @@ impl RouteGraph {
                 // after.
                 let walk = |from: (f64, f64)| {
                     let to = self.toward(from, (fx + dx as f64 * v, fz + dz as f64 * v));
-                    crate::body::motor_walk(view, from, to, f.y, r, wade_m.max(deep), headroom, step) == Some(ny)
+                    crate::body::motor_walk(view, from, to, f.y, r, wade_m.max(deep), headroom, step, self.gait) == Some(ny)
                 };
                 let first_step = if f == site {
                     if walk(xz) {
@@ -2487,7 +2491,7 @@ impl RouteGraph {
                     if ahead <= 0.0 {
                         return true;
                     }
-                    crate::body::motor_walk(view, from, to, f.y, r, wade_m.max(water(f)), headroom, step) == Some(f.y)
+                    crate::body::motor_walk(view, from, to, f.y, r, wade_m.max(water(f)), headroom, step, self.gait) == Some(f.y)
                 };
                 let reached = if f == site {
                     edge_walk(xz) || (recentre && edge_walk((fx, fz)))
@@ -2675,7 +2679,7 @@ impl RouteGraph {
                 if !(clear(cx, cz, ny) && clear(mx, mz, f.y) && clear(mx, mz, ny)) {
                     continue;
                 }
-                if crate::body::motor_walk(view, (fx, fz), (fx + dx as f64 * v, fz + dz as f64 * v), f.y, r, f64::INFINITY, headroom, step) != Some(ny) {
+                if crate::body::motor_walk(view, (fx, fz), (fx + dx as f64 * v, fz + dz as f64 * v), f.y, r, f64::INFINITY, headroom, step, self.gait) != Some(ny) {
                     continue;
                 }
                 best.insert(n, (n_cost, n_under, f));
