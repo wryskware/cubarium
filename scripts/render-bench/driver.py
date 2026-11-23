@@ -10,14 +10,27 @@ import statistics
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-SAVE = Path.home() / '.local/share/godot/app_userdata/Cubarium/saves/World 5 (autosave)'
+# The app's slot the bench loads (tests/render_meter.gd), and where its save comes from:
+# RENDER_BENCH_SAVE names a save folder to bench instead of the live autosave, which moves
+# on whenever the world is played (a pinned copy keeps runs comparable).
+SLOT = 'World 5 (autosave)'
+SAVE = Path(os.environ.get('RENDER_BENCH_SAVE') or Path.home() / '.local/share/godot/app_userdata/Cubarium/saves' / SLOT)
 
 
 def summary(out):
     windows = json.loads((out / 'windows.json').read_text())
     rows = [json.loads(s) for s in (out / 'frames.jsonl').read_text().splitlines()]
-    events = [json.loads(s.split('RENDER_METER ', 1)[1]) for s in (out / 'game.log').read_text().splitlines() if s.startswith('RENDER_METER ')]
-    result = {'flood_m3': windows['flood_m3'], 'size': os.environ.get('RENDER_BENCH_SIZE', '160x90'), 'windows': []}
+    # Another thread's print can land inside a RENDER_METER line (--print-world-fps does):
+    # such a line is dropped and counted, never a reason to lose the whole run.
+    events, torn = [], 0
+    for s in (out / 'game.log').read_text().splitlines():
+        if s.startswith('RENDER_METER '):
+            try:
+                events.append(json.loads(s.split('RENDER_METER ', 1)[1]))
+            except json.JSONDecodeError:
+                torn += 1
+    result = {'flood_m3': windows['flood_m3'], 'size': os.environ.get('RENDER_BENCH_SIZE', '160x90'),
+              'torn_meter_lines': torn, 'windows': []}
     for w in windows['windows']:
         data = [r for r in rows if w['start_ms'] <= r['t_ms'] < w['end_ms']]
         before = [r for r in rows if r['t_ms'] < w['start_ms']]
@@ -130,7 +143,7 @@ def main():
             raise RuntimeError('worktree HEAD changed since submission')
         if args.phase == 'prepare':
             shutil.copytree(ROOT.parent / 'cubarium/game/fonts', ROOT / 'game/fonts', dirs_exist_ok=True)
-            shutil.copytree(SAVE, Path(env['RENDER_BENCH_SAVES']) / SAVE.name, dirs_exist_ok=True)
+            shutil.copytree(SAVE, Path(env['RENDER_BENCH_SAVES']) / SLOT, dirs_exist_ok=True)
             # The extension builder imports headlessly. Bound this Godot invocation too.
             wrapper = out / 'godot-bounded'
             godot = shutil.which('godot') or shutil.which('godot4')
