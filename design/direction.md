@@ -589,7 +589,9 @@ ambient piece stays a mode.
   table when one is picked. Spec in `design/ui/design-language.md`, Layout notes. The backing behind the bracket
   frames (plan view and HUD), from 66 %, 82 % and 94 % dark side by side: "B" = 82 %. The Colonists page, from
   three layouts (table + detail, rows that open in place, roster cards): "i think A is best" = the full table on
-  the left and the picked colonist's detail in a panel on the right.
+  the left and the picked colonist's detail in a panel on the right. Its home, from tab only, its own screen from
+  the HUD, or the tab plus a shortcut: "C works" = a fourth tab in the tabbed page, and the rail opens it straight
+  onto the picked colonist.
 
 ## Ideas not decided
 

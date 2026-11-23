@@ -73,7 +73,8 @@ Questions for you, in this order:
 2. How dark should the backing behind bracket frames be: A as today, B darker, or C near solid? Answered
    2026-11-23: B.
 3. Which Colonists page layout: A table + detail, B rows open in place, or C roster cards? Answered
-   2026-11-23: A. Still open: is a Colonists tab in the tabbed page the right home?
+   2026-11-23: A. Its home, answered 2026-11-23: the Colonists tab, plus a shortcut from the HUD rail that
+   opens it on the picked colonist.
 
 Shots (not in git): `art/gen/runs/ui-round5-2026-10-26/shots/`
 - `hud-{d,e,f}-{rest,busy}.png`

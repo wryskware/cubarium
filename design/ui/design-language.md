@@ -167,7 +167,10 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Mockup: `design/ui/round5/index.html`, Colonists page option A; all three side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/colonists-abc.png` (not in git).
   - Not in the game, and still proposals on the mockup: sorting by a column, temperament, Rename and Priorities.
-  - Open, not yet asked: where the page lives (the mockup shows it as a fourth tab, Colonists, in the tabbed page).
+  - Its home is a fourth tab, Colonists, in the tabbed page (Field guide, Populations, Colonists, Settings), plus a
+    shortcut: the HUD rail's header or a key opens the tabbed page straight onto it with the picked colonist
+    selected. Wrysk, 2026-11-23, on tab only / own screen from the HUD / tab plus shortcut: "C works". The key is
+    not chosen.
 
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
