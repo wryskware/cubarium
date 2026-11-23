@@ -266,9 +266,8 @@ pub struct HostLarvae {
     /// its leafy faces.
     pub anchor: Option<VineFace>,
     pub cohorts: Vec<Cohort>,
-    /// **The host crown's fullness** (BW-COVER, [`crown_fullness`]), as the field's last step
-    /// read it (so at most `step_s` old); 0 for a vine and for a host not yet stepped (no
-    /// cover). The larvae's [`cover`] is read from it.
+    /// The host crown's [`crown_fullness`] on first occupation or after its latest field
+    /// step, whichever is later. Zero for vines. The larvae's [`cover`] is read from it.
     #[serde(default)]
     pub crown_fullness: f64,
 }
@@ -509,6 +508,13 @@ pub fn crown_fullness(fv: &FloraView<'_>, s: &Stand) -> f64 {
     if cap > 0.0 && s.foliage > 0.0 { (s.foliage / cap).clamp(0.0, 1.0) } else { 0.0 }
 }
 
+fn host_fullness(fv: &FloraView<'_>, site: Site, host: LarvaHost) -> f64 {
+    match host {
+        LarvaHost::Stand(id) => host_stand(fv, site, id).map_or(0.0, |s| crown_fullness(fv, s)),
+        LarvaHost::Vine(_) => 0.0,
+    }
+}
+
 /// **Cover** at a crown's `fullness` (BW-COVER): the share of its larvae a searching eater
 /// cannot find, `cover_full · fullness^cover_shape`, in 0..1.
 pub fn cover(t: &Larva, fullness: f64) -> f64 {
@@ -576,7 +582,9 @@ pub(crate) fn lay_eggs(
         mineral: (paid.mineral - cohort.mineral).max(0.0),
         energy: (paid.energy - cohort.energy).max(0.0),
     };
-    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
+        host_fullness(&flora.view(), site, host)
+    });
     to_litter(fauna, flora, site, excess);
 }
 
@@ -622,6 +630,7 @@ pub(crate) fn pick_mother(
     if rng.unit() < nb / total { b.0 } else { a.0 }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_cohort(
     fauna: &mut FaunaCore,
     t: &Larva,
@@ -630,12 +639,13 @@ fn insert_cohort(
     site: Site,
     anchor: Option<VineFace>,
     cohort: Cohort,
+    initial_fullness: impl FnOnce() -> f64,
 ) {
     let h = fauna
         .larvae
         .hosts
         .entry(host)
-        .or_insert_with(|| HostLarvae { lineage, site, anchor, cohorts: Vec::new(), crown_fullness: 0.0 });
+        .or_insert_with(|| HostLarvae { lineage, site, anchor, cohorts: Vec::new(), crown_fullness: initial_fullness() });
     if anchor.is_some() {
         h.anchor = anchor;
     }
@@ -860,6 +870,9 @@ fn step_host(
         Some(o) if total > 0.0 => take_leaf(flora, o, total),
         _ => Taken::default(),
     };
+    if leaf.organic > 0.0 && matches!(key, LarvaHost::Stand(_)) {
+        host.crown_fullness = host_fullness(&flora.view(), site, key);
+    }
     if leaf.organic > 0.0 || leaf.mineral > 0.0 {
         let l = fauna.ledger_mut();
         l.eaten_organic_in += leaf.organic;
@@ -1335,7 +1348,9 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
             added.mineral += cohort.mineral;
             added.energy += cohort.energy;
             larvae += count;
-            insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+            insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
+                host_fullness(&fv, site, host)
+            });
         }
     }
     let l = fauna.ledger_mut();
@@ -1351,7 +1366,10 @@ pub(crate) fn found(fauna: &mut crate::live::Apply<'_>, animals: &[Animal], view
 /// `introduced_*` and the field's `founded_in`).
 /// A cohort given with no mother gets a fresh draw, as a founding one does; one given with a
 /// mother keeps her.
-pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, host: LarvaHost, site: Site, anchor: Option<VineFace>, mut cohort: Cohort) {
+pub(crate) fn introduce(
+    fauna: &mut crate::live::Apply<'_>, lineage: Founder, host: LarvaHost, site: Site,
+    anchor: Option<VineFace>, mut cohort: Cohort, flora: Option<&Flora>,
+) {
     let Some(t) = fauna.config.founder(lineage).larva else { return };
     if cohort.mother.is_none() {
         let n = fauna.larvae.hosts.get(&host).map_or(0, |h| h.cohorts.len()) as u64;
@@ -1363,7 +1381,9 @@ pub(crate) fn introduce(fauna: &mut crate::live::Apply<'_>, lineage: Founder, ho
     l.introduced_energy_in += cohort.energy;
     l.larva.founded += cohort.count;
     l.larva.founded_in.add(Taken { organic: cohort.organic, mineral: cohort.mineral, energy: cohort.energy });
-    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort);
+    insert_cohort(fauna, &t, lineage, host, site, anchor, cohort, || {
+        flora.map_or(0.0, |flora| host_fullness(&flora.view(), site, host))
+    });
 }
 
 crate::memory::owner!(HostLarvae { vectors [cohorts] maps [] fields [] });

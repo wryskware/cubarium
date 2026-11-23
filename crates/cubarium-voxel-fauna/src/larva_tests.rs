@@ -728,7 +728,10 @@ fn founding_places_no_cohort_on_a_host_that_offers_no_leaf() {
     let f = fauna.view().larvae;
     assert!(f.host(LarvaHost::Stand(bare_tree.1)).is_none(), "none on the leafless vaulttree");
     assert!(f.host(LarvaHost::Vine(bare_vine)).is_none(), "none on the leafless vine");
-    assert!(f.host(LarvaHost::Stand(leafy_tree.1)).is_some(), "the leafy vaulttree takes some");
+    let crown = f.host(LarvaHost::Stand(leafy_tree.1)).expect("the leafy vaulttree takes some");
+    let fv = flora.view();
+    let stand = fv.stand_at(leafy_tree.0).unwrap();
+    assert_eq!(crown.crown_fullness, crate::larva::crown_fullness(&fv, stand));
     assert!(f.host(LarvaHost::Vine(leafy_vine)).is_some(), "the leafy vine takes some");
     layers_close(&fauna, &flora);
 }
@@ -910,7 +913,10 @@ fn a_bellwing_lays_into_the_field_and_no_juvenile_body_is_made() {
     }
     assert_eq!(fauna.view().ledger.clutches_by_founder[BW.index()], 1, "it laid ({n} ticks)");
     assert!(fauna.view().clutches.iter().all(|c| c.lineage != BW), "no bellwing clutch on a face");
-    assert!(fauna.view().larvae.host(LarvaHost::Stand(tree.1)).is_some(), "its eggs are larvae on the tree");
+    let larvae = fauna.view();
+    let host = larvae.larvae.host(LarvaHost::Stand(tree.1)).expect("its eggs are on the tree");
+    let fv = flora.view();
+    assert_eq!(host.crown_fullness, crate::larva::crown_fullness(&fv, fv.stand_at(tree.0).unwrap()));
     let births = fauna.view().ledger.births;
     let (body, _) = emerge(&fauna);
     // Up to the emergence (incubation and a 600 s larval period on the field's clock).

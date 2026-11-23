@@ -4917,8 +4917,8 @@ impl Fauna {
         *self.census_readout_mut() = enabled.then(CensusReadout::default);
     }
 
-    /// Put one cohort of `lineage`'s larvae on `host` (an introduction, booked
-    /// `introduced_*`): for tests, tools and editors.
+    /// Insert a synthetic cohort without a flora layer, for fixtures. Use
+    /// [`Self::introduce_larvae_on`] when the cohort has a live host.
     pub fn introduce_larvae(
         &mut self,
         lineage: Founder,
@@ -4927,7 +4927,20 @@ impl Fauna {
         anchor: Option<cubarium_voxel_flora::Face>,
         cohort: larva::Cohort,
     ) {
-        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort);
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort, None);
+    }
+
+    /// Introduce a cohort on a live host, initializing its cover from the flora.
+    pub fn introduce_larvae_on(
+        &mut self,
+        flora: &Flora,
+        lineage: Founder,
+        host: larva::LarvaHost,
+        site: Site,
+        anchor: Option<cubarium_voxel_flora::Face>,
+        cohort: larva::Cohort,
+    ) {
+        larva::introduce(&mut self.edit_core(), lineage, host, site, anchor, cohort, Some(flora));
     }
 
     /// An animal layer on a **valid** config. Panics with the offending field named if
