@@ -62,6 +62,7 @@ The palette is round 1's, and it hasn't been reviewed on its own.
 | accent | #42C5F8 | focus, live numbers, charts |
 | hot | #F25BDB | selection, rules, kicker line |
 | warm | #FDA243 | paused / warnings |
+| bad | #FF4F6E | blocked and refused, nothing else (Wrysk, 2026-11-23) |
 | labels | #A595D8 | fact and section labels |
 | tabs | #E6DEFF on rgba(11,5,37,.88) | menu tabs |
 | line | rgba(176,55,196,.32) | inner boxes, dividers |
@@ -182,6 +183,16 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     room for a controller prompt in the same place.
   - Mockup: `design/ui/round5/index.html`, tool buttons C (now its default); the three side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/tools-abc-closeup.png` and `tools-abc.png` (not in git).
+
+- **Blocked and refused are a red X.** Wrysk, 2026-11-23, on round 5's three marks (A hot pink X, B a new red X,
+  C warm "!"): "B".
+  - The red is a new token, bad, #FF4F6E, used only for these two states: a plan that can't be built (its outline,
+    its X and the word on its tag) and a colonist who won't take an order (the X in the table and rail, and the
+    mark over the colonist in the world).
+  - Hot stays selection and warm stays Paused, warnings and pending plans, so neither can be read as "this can't
+    happen".
+  - Mockup: `design/ui/round5/index.html`, blocked mark B (now its default); the three side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/marks-abc-closeup.png` and `marks-abc.png` (not in git).
 
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.

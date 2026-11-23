@@ -594,7 +594,8 @@ ambient piece stays a mode.
   onto the picked colonist. Tool buttons, from chip + key, glyph tile and list row: "i like C the most too i
   think. B is great but C keeps the shortcut keys more readable which i think is more important for a game like
   this, especially if we implement controller use" = list rows with a keycap; readable shortcut keys matter more
-  than icon-first tools, and controller use is a possibility ("if").
+  than icon-first tools, and controller use is a possibility ("if"). The colour of blocked and refused, from a
+  hot pink X, a new red X and a warm "!": "B" = a red X in a new colour (#FF4F6E) kept for those two states.
 
 ## Ideas not decided
 
