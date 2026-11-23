@@ -111,6 +111,30 @@ fn held_walk(world: &World, c: &FaunaConfig, founder: Founder, pace: Pace, a: Si
     (false, pose, y)
 }
 
+// Measure both support frames at the wrap lip. Changing the centre column
+// and opening the disc's overlap with the tall riser are distinct events.
+#[test]
+fn shelf_lip_has_an_open_landing_on_the_higher_support() {
+    let c = colonist_config();
+    let seam = scenes(&c).swap_remove(2);
+    let view = seam.world.view();
+    let p = c.founder(COL);
+    let body = p.adult_body();
+    let r = body.footprint_radius();
+    let room = body.headroom_voxels(V);
+    let limits = p.step_limits(V);
+    let lip = f64::from(WIDTH) * V;
+    let z = centre(seam.pairs[0].0).1;
+    for (dx, centre_y) in [(-V / 1024.0, FLOOR), (0.0, FLOOR + 1), (V / 1024.0, FLOOR + 1)] {
+        let x = lip + dx;
+        let column = (x / V).floor() as i64;
+        assert_eq!(view.nearest_support(column, Z, FLOOR, limits.down, limits.up), Some(centre_y));
+        assert_eq!(crate::body::pose_clear(&view, x, z, FLOOR, r, room, limits), dx <= 0.0);
+        assert_eq!(crate::body::pose_penetration(&view, x, z, FLOOR, r, room, limits), dx.max(0.0));
+        assert!(crate::body::pose_clear(&view, x, z, FLOOR + 1, r, room, limits));
+    }
+}
+
 #[test]
 fn equal_limits_do_not_read_the_replay_gait() {
     let c = FaunaConfig::default();
