@@ -4071,6 +4071,24 @@ pub(crate) fn water_within(view: &VoxelView<'_>, x: i64, y: u32, z: u32, margin_
     false
 }
 
+/// Where the segment first enters the destination column. Work on one unwrapped
+/// lap, and keep the crossed coordinate exactly on its voxel plane at tangency.
+fn column_entry(from: (f64, f64), to: (f64, f64), v: f64) -> (f64, f64) {
+    let crossing = |a: f64, b: f64| {
+        let cell = (b / v).floor();
+        if (a / v).floor() == cell {
+            return (0.0, a);
+        }
+        let plane = if b > a { cell * v } else { (cell + 1.0) * v };
+        ((plane - a) / (b - a), plane)
+    };
+    let (tx, x) = crossing(from.0, to.0);
+    let (tz, z) = crossing(from.1, to.1);
+    // The later crossing enters the square. At a corner keep both planes exact.
+    (if tx >= tz { x } else { from.0 + tz * (to.0 - from.0) },
+     if tz >= tx { z } else { from.1 + tx * (to.1 - from.1) })
+}
+
 /// The candidate one sub-step would move the body to, as a pure query: the new
 /// position, the distance actually covered and the **standing layer it would leave the
 /// body on**, or `None` when the position is refused.
@@ -4151,7 +4169,24 @@ fn advance_candidate(
     // so the clearance is checked from there: every one of the `headroom` layers over
     // it, in one pass over the columns the disc can overlap.
     let cells = disc_box(v, nx, nz, r);
-    let clearance = disc_ground_layer(view, cells, nx, nz, r, standing_y, step_limits)
+    // With directional steps, change support at the lip. A second riser can be
+    // reachable from the shelf but solid from the approach. Carrying the old
+    // layer past the lip made the rise depend on a tick ending exactly there.
+    let ground_from = if ny > standing_y && step_limits.up != step_limits.down {
+        let end = (px + fx * step, if c.topology.wraps_z() { pz + fz * step } else { nz });
+        let lip = column_entry((px, pz), end, v);
+        // A point contact alone cannot establish the new support. The centre
+        // must enter it, with clearance from both sides of the crossing.
+        if lip == end || !pose_clear(view, lip.0, lip.1, standing_y, r, headroom, step_limits)
+            || !pose_clear(view, lip.0, lip.1, ny, r, headroom, step_limits)
+        {
+            return None;
+        }
+        ny
+    } else {
+        standing_y
+    };
+    let clearance = disc_ground_layer(view, cells, nx, nz, r, ground_from, step_limits)
         .max(standing_y.max(ny));
     let hits = headroom > 0 && disc_hits_solid(view, cells, nx, nz, clearance + 1, clearance + headroom, r);
     if hits || (ny < standing_y && !pose_clear(view, nx, nz, ny, r, headroom, step_limits)) {
