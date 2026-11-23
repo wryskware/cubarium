@@ -739,6 +739,31 @@ fn founding_places_no_cohort_on_a_host_that_offers_no_leaf() {
 // ------------------------------------------------------------------ 7. the host share
 
 #[test]
+fn first_loaded_sample_reports_crown_area_and_larvae_outside_colony_reach() {
+    let world = world(40, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let (site, id) = vaulttree(&mut flora, &world, 20, 8);
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let egg = fauna.config().founder(BW).core.reproduction.egg_organic;
+    let host = LarvaHost::Stand(id);
+    let n = 11.5;
+    put(&mut fauna, host, site, None, (n, egg, 0.0));
+    field_step(&mut fauna, &world, &mut flora);
+    let bytes = crate::snapshot::encode(&fauna);
+    let back = crate::snapshot::decode(&bytes).expect("the fauna layer loads");
+    assert!(back.world_geometry.is_none(), "fixture: no first tick after load");
+    let fv = flora.view();
+    let stand = fv.stand_at(site).unwrap();
+    let want_area = fv.edible_foliage(stand) * back.config().colony.leaf_m2_per_foliage;
+    assert!(want_area > 0.0);
+    let want_count = fauna.view().larvae.host(host).unwrap().count();
+    let reach = crate::colony::reach_census(&back, &fv, world.config());
+    assert_eq!(reach.in_tree, 0.0, "the fixture has no colonies");
+    close(reach.out_tree, want_count, "larvae outside colony reach");
+    close(reach.mean_crown_m2, want_area, "mean area of the one crown");
+}
+
+#[test]
 fn founding_respects_the_host_share_endpoints() {
     let world = world(40, 64, 16);
     let mut flora = Flora::new(flora_config());

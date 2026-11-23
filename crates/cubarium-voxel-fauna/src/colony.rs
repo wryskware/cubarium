@@ -1546,11 +1546,16 @@ pub struct ColonyReach {
 }
 
 /// [`ColonyReach`] now. Reads every colony body wherever it is, as [`census`] does.
-pub fn reach_census(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>) -> ColonyReach {
+pub fn reach_census(
+    fauna: &(impl crate::live::AsSee + ?Sized),
+    fv: &FloraView<'_>,
+    world: &cubarium_voxel::Config,
+) -> ColonyReach {
     let fauna = &fauna.see();
     let mut r = ColonyReach::default();
-    let Some((_, v)) = fauna.world_geometry else { return r };
-    let ring = fauna.geometry_wrap();
+    // The world config is already available on the first sample after a load.
+    let v = world.voxel_m;
+    let ring = world.wrap_m();
     let t = fauna.config.colony;
     let m2 = t.leaf_m2_per_foliage.max(0.0);
     let nests: Vec<Site> = fauna.animals.iter().chain(fauna.anchored_aside.iter()).filter(|a| is_colony(a) && a.anchor.is_some()).map(|a| a.site).collect();

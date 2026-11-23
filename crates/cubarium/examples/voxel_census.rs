@@ -3219,7 +3219,7 @@ fn print_row(minute: u64, sim: &Sim, tick_ms: f64, patch_min: usize, colony_run:
         for n in l.held_samples {
             row.push(n.to_string());
         }
-        let r = cubarium_voxel_fauna::colony::reach_census(fa, &fv);
+        let r = cubarium_voxel_fauna::colony::reach_census(fa, &fv, sim.world().config());
         let all = r.in_tree + r.out_tree + r.in_vine + r.out_vine;
         for x in [r.in_tree, r.out_tree, r.in_vine, r.out_vine] {
             row.push(format!("{x:.2}"));
