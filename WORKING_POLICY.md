@@ -64,16 +64,23 @@ engineering. Iteration speed is priority one. Clean code, fast and dirty process
   commit.
 - **The commit message is the report.** No evidence tables, no report file per
   package unless Wrysk asks. Briefs stay short.
-- **Astra review rounds are opt-in**: only when Wrysk says a thread should use
-  that workflow. Never route work to Astra on your own; it is not a lane in the
-  model routing. When asked, run it through codex-lane: `dispatch` with
-  `model: "gpt-6-astra"`, effort `high` (`xhigh` for the hardest reviews), and a
-  self-contained brief. Astra is for adversarial review of the most complex
-  work, for research, and for reviewing research; not for implementation. A
-  review brief says: read-only, don't edit or commit (this workspace runs
-  codex-lane under `danger-full-access`), and return findings ranked by
-  severity, each with its evidence. A research job may write its report to
-  `design/7_Research/astra-<topic>-<date>.md`.
+- **Astra is a work lane too; Sol first.** Wrysk, 2026-11-23: "i would use astra
+  for some work too now, but sol is more efficient. but the way quotas work is
+  that im having a lot of extra each week so i think we can start taking better
+  advantage of load balacing." Astra got smarter (Wrysk the same day: "smarter
+  than opus by a bit now") and runs at the same effort levels as Opus.
+  - Sol stays the default Codex worker. Astra may take implementation,
+    debugging and design work of the kind that would get `opus-high`, through
+    codex-lane `dispatch` with `model: "astra"` at the effort Opus would get.
+  - Quota is left over every week: spread work across Opus, Sol and Astra by
+    the quota line (the lane furthest below its pace), instead of saving a lane.
+  - **Astra review rounds stay opt-in**: only when Wrysk says a thread should
+    use that workflow, or under a standing go. Effort `high` (`xhigh` for the
+    hardest reviews) and a self-contained brief. A review brief says: read-only,
+    don't edit or commit (this workspace runs codex-lane under
+    `danger-full-access`), and return findings ranked by severity, each with its
+    evidence. A research job may write its report to
+    `design/7_Research/astra-<topic>-<date>.md`.
 - **Worlds and snapshots are disposable.** Do not ask whether it is OK to reset
   a world; reset, redeploy, delete run output freely. Nothing on the cube or
   the panel is a production run.
