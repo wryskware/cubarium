@@ -613,3 +613,4 @@ pub fn designate(fauna: &mut cubarium_voxel_fauna::Fauna, sites: Vec<Site>) -> R
 #[cfg(test)]
 #[path = "gather_tests.rs"]
 mod tests;
+#[cfg(test)] #[path = "gather_under_indep_tests.rs"] mod gather_under_indep_tests;
