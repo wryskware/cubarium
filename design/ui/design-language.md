@@ -222,9 +222,10 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Frame style (Wrysk, 2026-11-24, "i think i prefer H"): the corner brackets sit outside the box with a 6 px
     gap (3 px lines, 18 px long, cyan), on a purple backing (rgba(29,13,80,.86)), and the tab strip is inside
     the panel. Neighbouring frames need about 30 px between them so their brackets don't touch.
-  - Open (2026-11-25): the backing of these pieces. Wrysk picked the dark backing for the HUD and the plan view
-    because "the purple ui blends too much into the landscape" (see "Bracket frames sit outside the box" above),
-    and the map editor also sits over the landscape. Mockup option K is H on the 82 % dark backing; side by side
+  - Backing (Wrysk, 2026-11-25, "yeah K i guess. now H looks a bit better cuz the haze but maybe lets keep it
+    consistent"): the 82 % dark backing of the HUD and the plan view replaces H's purple one, so the three
+    screens share one frame and one backing (see "Bracket frames sit outside the box" above). Wrysk noted that
+    the purple looked a bit better over this hazy scene; consistency decided it. Mockup option K; side by side
     in `sheets/mapeditor-backing-closeup.png` and `sheets/mapeditor-backing.png`.
   - Mockup: `design/ui/round5/index.html`, map editor C to J; side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,

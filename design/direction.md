@@ -605,6 +605,8 @@ ambient piece stays a mode.
   think i prefer H" = corner brackets set outside the box, on the purple backing, for the map editor's pieces.
   2026-11-25, the same outside brackets on the HUD and the plan view, on the dark or the purple backing: "B looks
   better to me. i think the purple ui blends too much into the landscape" = outside brackets on the dark backing.
+  The map editor's pieces on the purple or that dark backing: "yeah K i guess. now H looks a bit better cuz the
+  haze but maybe lets keep it consistent" = the dark backing there too, for consistency.
 
 ## Ideas not decided
 
