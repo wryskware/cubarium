@@ -236,7 +236,7 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
   <h3>Screens</h3>
   <div class="ctl">Main screen <div class="seg" data-k="title"><button data-v="a">A · As built</button><button data-v="b">B · Hub + worlds</button><button data-v="c">C · Title on the world</button><button data-v="all">All</button></div></div>
   <div class="ctl">Tabbed page: tab <div class="seg" data-k="tabp"><button data-v="guide">Field guide</button><button data-v="pop">Populations</button><button data-v="settings">Settings</button></div></div>
-  <div class="ctl">Populations <div class="seg" data-k="pop"><button data-v="a">A · List + chart</button><button data-v="b">B · Cards</button><button data-v="c">C · One chart</button><button data-v="all">All</button></div></div>
+  <div class="ctl">Populations <div class="seg" data-k="pop"><button data-v="a">A · List + chart</button><button data-v="b">B · Cards</button><button data-v="c">C · One chart</button><button data-v="d">D · Rows + detail</button><button data-v="e">E · Small cards, then A</button><button data-v="f">F · Small cards + detail</button><button data-v="all">All</button></div></div>
   <div class="ctl">Colony HUD <div class="seg" data-k="hud"><button data-v="a">A · Edge strips</button><button data-v="b">B · Bottom dock</button><button data-v="c">C · Instrument corners</button><button data-v="all">A–C</button><button data-v="d">D · Cyber dock</button><button data-v="e">E · Calm corners</button><button data-v="f">F · Rail</button><button data-v="def">D–F</button></div></div>
   <div class="ctl">Colony HUD D–F: state <div class="seg" data-k="hst"><button data-v="rest">At rest</button><button data-v="busy">Busy</button><button data-v="both">Both</button></div></div>
   <div class="ctl">Colonists page (new) <div class="seg" data-k="colp"><button data-v="a">A · Table + detail</button><button data-v="b">B · Rows open in place</button><button data-v="c">C · Roster cards</button><button data-v="all">All</button></div></div>
@@ -573,11 +573,12 @@ function settingsTab(){
   </div>`;
 }
 // Populations: not designed yet (proposals)
-function popA(){
+function popA(back){return speciesIndex('Lanternjaw')+popDetail('44px 56px',back);}
+function popDetail(pad='44px 56px',back){
   const s=series(7,72,7,2.2);const mx=Math.max(...s);
   const bars=s.map((v,i)=>`<i style="display:block;flex:1 1 0;background:var(--accent);opacity:${i===s.length-1?1:.55};height:${Math.round(v/mx*240/3)*3}px"></i>`).join('');
-  return speciesIndex('Lanternjaw')+`<section style="flex:1;padding:44px 56px;display:flex;flex-direction:column;gap:26px;min-width:0">
-    <div style="display:flex;justify-content:space-between;align-items:flex-end"><div><div class="kick lt">Animal ${D} Predator</div><div class="ptitle" style="margin-top:10px">&nbsp;Lanternjaw&nbsp;</div></div>
+  return `<section style="flex:1;padding:${pad};display:flex;flex-direction:column;gap:26px;min-width:0">
+    <div style="display:flex;justify-content:space-between;align-items:flex-end"><div>${back?`<div class="lt inl" style="gap:10px;color:var(--ink2);margin-bottom:18px">${key('Esc')}All populations</div>`:''}<div class="kick lt">Animal ${D} Predator</div><div class="ptitle" style="margin-top:10px">&nbsp;Lanternjaw&nbsp;</div></div>
       <div style="text-align:right"><div class="big" style="font-size:91px">7</div><div class="small">5 adults ${D} 2 juveniles</div></div></div>
     <div class="fr${PH('chart: round 3’s live-count bars, made tall','b')}" style="position:relative;padding:20px 24px 16px"><div class="inl" style="justify-content:space-between"><span class="lt lbl">Count</span><div class="inl" style="gap:8px">${['6 h','1 day','10 days'].map((t,i)=>`<span class="chip${i===1?' on':''}" style="min-height:34px;font-size:var(--t3)">${t}</span>`).join('')}</div></div>
       <div style="display:flex;align-items:flex-end;gap:3px;height:250px;margin-top:14px">${bars}</div><div class="lt lbl" style="display:flex;justify-content:space-between;margin-top:8px"><span>${M}1 day</span><span>now</span></div></div>
@@ -605,9 +606,53 @@ function popC(){
       <div class="note">Lanternjaw is picked, so its line is drawn bold.</div></div>
     <div style="flex:1;display:flex;flex-direction:column"><div class="grp lt"><span class="lbl">Species</span><span class="lbl">Now</span></div>${ANIMALS.map(a=>`<div class="row ${a[0]==='Lanternjaw'?'sel':''}"><span class="dot" style="--c:${a[1]}"></span>${a[0]}<span class="n lt">${a[2]}</span></div>`).join('')}</div></section>`;
 }
+// D, E, F (2026-11-25): "A is good, except that its probably important to also keep a view where you can see all the
+// populations at once ... cards arent great either if we start having more species. but something more like B with a
+// detail view when clicking the card could be good". Every species keeps its own scale in its small chart.
+const PLANTS_MORE=[...PLANTS,['Vaulttree','#7FE3B0',146],['Glowcap','#FDA243',73]];
+const POPALL=()=>[...ANIMALS.map((a,i)=>[...a,i*13+3]),...PLANTS_MORE.map((a,i)=>[...a,i*17+140])];
+const popSpan=()=>`<div class="inl" style="gap:8px"><span class="lt lbl">Last</span>${['6 h','1 day','10 days'].map((t,i)=>`<span class="chip${i===1?' on':''}" style="min-height:34px;font-size:var(--t3)">${t}</span>`).join('')}</div>`;
+const popSeries=a=>{const s=series(a[3],30,a[2],a[2]*.2);return {s,mx:Math.max(...s),mn:Math.min(...s),d:Math.round(s[29]-s[0])};};
+const popSpark=(q,w,h)=>`<div style="display:flex;align-items:flex-end;gap:3px;height:${h}px;width:${w}px;flex:none">${q.s.map((v,j)=>`<i style="display:block;flex:1;background:var(--accent);opacity:${j===29?1:.5};height:${Math.max(3,Math.round((.14+(v-q.mn)/(q.mx-q.mn||1)*.86)*h/3)*3)}px"></i>`).join('')}</div>`;
+const popChange=d=>`<span class="lt" style="color:${d>=0?'var(--accent)':'var(--warm)'}">${d>=0?'+':M}${Math.abs(d)}</span>`;
+const popGrp=(t,n,sty='')=>`<div class="grp lt" style="${sty}"><span class="lbl">${t}</span><span style="color:var(--ink2)">${n}</span></div>`;
+// D: every species as a row (count, change, small chart), the picked one's detail beside it
+function popD(){
+  const row=a=>{const q=popSeries(a);return `<div class="row ${a[0]==='Lanternjaw'?'sel':''}" style="height:40px;font-size:var(--t3);padding:0 14px"><span class="dot" style="--c:${a[1]}"></span><span style="flex:1">${a[0]}</span><span class="lt" style="width:70px;text-align:right;color:var(--ink)">${a[2]}</span><span style="width:96px;text-align:right">${popChange(q.d)}</span>${popSpark(q,190,27)}</div>`;};
+  const head=`<div class="lt lbl" style="display:flex;align-items:center;gap:14px;padding:0 28px 8px 52px"><span style="flex:1">Species</span><span style="width:70px;text-align:right;white-space:nowrap">Now${SORTG}</span><span style="width:96px;text-align:right">Change</span><span style="width:190px">Last 1 day</span></div>`;
+  return `<aside style="position:relative;width:800px;flex:none;display:flex;flex-direction:column;padding:28px 0 0;border-right:1px solid var(--line);overflow:hidden">
+    <div class="inl" style="justify-content:space-between;padding:0 28px 22px"><span class="kick lt">Populations</span>${popSpan()}</div>${head}
+    ${popGrp('Animals',9,'padding:10px 28px 6px')}<div style="margin:0 14px">${ANIMALS.map((a,i)=>row([...a,i*13+3])).join('')}</div>
+    ${popGrp('Plants',10,'padding:14px 28px 6px')}<div style="margin:0 14px">${PLANTS_MORE.map((a,i)=>row([...a,i*17+140])).join('')}</div>
+    <div style="position:absolute;left:0;right:1px;bottom:0;height:70px;background:linear-gradient(transparent,#1D0D50)"></div></aside>`+popDetail('36px 44px');
+}
+// small cards, more to a page than B
+const popCard=(a,h,sw,sh)=>{const q=popSeries(a);return `<div class="fr${a[0]==='Lanternjaw'?' focus':''}" style="position:relative;padding:12px 16px;display:flex;flex-direction:column;justify-content:space-between;height:${h}px">
+  <div class="inl" style="justify-content:space-between"><span class="inl" style="gap:10px"><span class="dot" style="--c:${a[1]}"></span><span class="small" style="color:var(--ink)">${a[0]}</span></span>${popChange(q.d)}</div>
+  <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px"><span class="big" style="font-size:39px">${a[2]}</span>${popSpark(q,sw,sh)}</div></div>`;};
+// E: a page of small cards; picking one opens A (the second frame)
+function popE(){
+  const all=POPALL();
+  return `<section style="flex:1;padding:36px 56px;display:flex;flex-direction:column;gap:14px">
+    <div class="inl" style="justify-content:space-between"><span class="kick lt">Populations</span>${popSpan()}</div>
+    ${popGrp('Animals',9,'padding:8px 0 0')}<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:18px 20px">${all.slice(0,9).map(a=>popCard(a,124,150,48)).join('')}</div>
+    ${popGrp('Plants',10,'padding:8px 0 0')}<div style="display:grid;grid-template-columns:repeat(5,1fr);gap:18px 20px">${all.slice(9).map(a=>popCard(a,124,150,48)).join('')}</div>
+    <div class="lt inl" style="gap:10px;color:var(--ink2);margin-top:auto">${key('A')}Open the species</div></section>`;
+}
+// F: the small cards at the left, the picked one's detail beside them
+function popF(){
+  const all=POPALL();
+  return `<aside style="width:820px;flex:none;display:flex;flex-direction:column;gap:12px;padding:28px 28px 0;border-right:1px solid var(--line)">
+    <div class="inl" style="justify-content:space-between"><span class="kick lt">Populations</span>${popSpan()}</div>
+    ${popGrp('Animals',9,'padding:6px 0 0')}<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px 16px">${all.slice(0,9).map(a=>popCard(a,112,108,42)).join('')}</div>
+    ${popGrp('Plants',10,'padding:6px 0 0')}<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px 16px">${all.slice(9,15).map(a=>popCard(a,112,108,42)).join('')}</div></aside>`+popDetail('36px 44px');
+}
 const POP={a:['A · List + chart','The field guide’s species list on the left; the picked species’ count large, a tall bar chart over a chosen span, and births, deaths and who eats it.',popA],
   b:['B · Cards','Every species as a card: name, count (big Gridlite number), change over the span, and a small bar chart; Animals, Plants and Colonists as tabs.',popB],
-  c:['C · One chart','All animals on one chart as stepped lines in their own colours, the picked one bold, with the species list and counts beside it.',popC]};
+  c:['C · One chart','All animals on one chart as stepped lines in their own colours, the picked one bold, with the species list and counts beside it.',popC],
+  d:['D · Rows + detail','Every species as a row with its count, change and a small chart on its own scale; the picked one’s detail (A’s) beside the list. The list scrolls and sorts.',popD],
+  e:['E · Small cards, then A','A page of small cards, animals and plants together (25 fit); picking a card opens A, and Esc returns.',popE],
+  f:['F · Small cards + detail','The small cards three wide at the left; the picked one’s detail (A’s) beside them.',popF]};
 
 // ======================================================================================
 // 4 · summon (as built)
@@ -1025,7 +1070,8 @@ const SCREENS=[
   frames:()=>{const out=[['Pause hub (kept)',pauseHub,'pause']];
    if(st.tabp==='guide')out.push(['Tabbed page · Field guide (kept)',()=>tabbedShell('guide',fieldGuide()),'guide']);
    else if(st.tabp==='settings')out.push(['Tabbed page · Settings (kept: round 4 controls, today’s settings)',()=>tabbedShell('settings',settingsTab()),'settings']);
-   else (st.pop==='all'?['a','b','c']:[st.pop]).forEach(k=>out.push(['Tabbed page · Populations '+POP[k][0]+' — '+POP[k][1],()=>tabbedShell('pop',POP[k][2](),COLTABS),'populations-'+k]));
+   else (st.pop==='all'?['a','b','c','d','e','f']:[st.pop]).forEach(k=>{out.push(['Tabbed page · Populations '+POP[k][0]+' — '+POP[k][1],()=>tabbedShell('pop',POP[k][2](),COLTABS),'populations-'+k]);
+     if(k==='e')out.push(['Tabbed page · Populations E, a card opened (A with a way back)',()=>tabbedShell('pop',popA(true),COLTABS),'populations-e-open']);});
    return out;}},
  {id:'summon',name:'4 · Summon colonists',sub:'<span class="kept">Kept as built (summon-ages, 2026-10-25): title, hot rule, two selectable rows, Back and Summon.</span> Rebuilt from the shared parts to show it matches.',frames:()=>[['Summon (kept)',summon,'summon']]},
  {id:'hud',name:'5 · Colony HUD over the world',sub:'Today’s HUD is interim and unstyled. Same content in every option: tools (Brush, Plan view, and Build and Beacon, which now <b>open the plan view</b>; Hunter’s rack and Latrine move into it), colonist chips, the AI log, a refused mark with its hover line, an order card with priority dots, an en-route and a waiting mark, the animal panel, a notice, time and Paused. Background: the locked orthographic capture (2026-10-25). <b>D, E and F (2026-11-23)</b> follow Wrysk’s leaning (“leaning towards the cyber look but like its definitely a little too busy”; “a table format like in C is better”): bracket frames, the colonists as a table of 18, each shown <b>at rest</b> and <b>busy</b> so the busyness can be judged against C. The frame backing switch in the bar sets how dark every bracket frame is.',
@@ -1071,7 +1117,7 @@ document.getElementById('jump').innerHTML=SCREENS.map(s=>`<a href="#${s.id}">${s
 const SHOTS={parts,
   'title-a':titleA,'title-b':titleB,'title-c':titleC,newworld:newWorld,load:loadPage,loading,pause:pauseHub,
   guide:()=>tabbedShell('guide',fieldGuide()),settings:()=>tabbedShell('settings',settingsTab()),
-  'populations-a':()=>tabbedShell('pop',popA(),COLTABS),'populations-b':()=>tabbedShell('pop',popB(),COLTABS),'populations-c':()=>tabbedShell('pop',popC(),COLTABS),
+  'populations-a':()=>tabbedShell('pop',popA(),COLTABS),'populations-b':()=>tabbedShell('pop',popB(),COLTABS),'populations-c':()=>tabbedShell('pop',popC(),COLTABS),'populations-d':()=>tabbedShell('pop',popD(),COLTABS),'populations-e':()=>tabbedShell('pop',popE(),COLTABS),'populations-e-open':()=>tabbedShell('pop',popA(true),COLTABS),'populations-f':()=>tabbedShell('pop',popF(),COLTABS),
   summon,'hud-a':hudA,'hud-b':hudB,'hud-c':hudC,
   'hud-d-rest':()=>hudD(false),'hud-d-busy':()=>hudD(true),'hud-e-rest':()=>hudE(false),'hud-e-busy':()=>hudE(true),'hud-f-rest':()=>hudF(false),'hud-f-busy':()=>hudF(true),
   'colonists-a':colPageA,'colonists-b':colPageB,'colonists-c':colPageC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC,'mapeditor-d':meD,'mapeditor-e':()=>meMix('e'),'mapeditor-f':()=>meMix('f'),'mapeditor-g':()=>meMix('g'),'mapeditor-h':()=>meMix('h'),'mapeditor-i':()=>meMix('i'),'mapeditor-j':()=>meMix('j'),'mapeditor-k':()=>meMix('k')};

@@ -607,6 +607,11 @@ ambient piece stays a mode.
   better to me. i think the purple ui blends too much into the landscape" = outside brackets on the dark backing.
   The map editor's pieces on the purple or that dark backing: "yeah K i guess. now H looks a bit better cuz the
   haze but maybe lets keep it consistent" = the dark backing there too, for consistency.
+  The Populations tab, from a species list with one detail, a card per species, and one chart of all species: "A
+  is good, except that its probably important to also keep a view where you can see all the populations at once.
+  i dont liek C because the scales differ. cards arent great either if we start having more species. but
+  something more like B with a detail view when clicking the card could be good" = the list-and-chart detail, plus
+  a view of every species at once that still works with many species; no shared-scale chart.
 
 ## Ideas not decided
 

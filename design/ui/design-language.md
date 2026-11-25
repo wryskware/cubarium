@@ -255,7 +255,16 @@ These come from `round2/godot/specimen.gd`.
 
 ## Not designed yet
 
-- The populations / viewer metrics screen.
+- The populations / viewer metrics screen. Wrysk on round 5's three proposals (2026-11-25): "A is good, except
+  that its probably important to also keep a view where you can see all the populations at once. i dont liek C
+  because the scales differ. cards arent great either if we start having more species. but something more like B
+  with a detail view when clicking the card could be good".
+  - So far: the detail is A's (the picked species' count large, a tall count chart over 6 h, 1 day or 10 days,
+    born and died today, what it eats and what eats it). All species must also show at once, each small chart on
+    its own scale. One shared chart of every species (C) is out.
+  - Open: how all species show. Mockup options: D rows with count, change and a small chart, the detail beside
+    them; E a page of small cards, and picking one opens A; F small cards with the detail beside them. Side by
+    side in `art/gen/runs/ui-round5-2026-10-26/sheets/populations-def.png`; A to C in `populations-abc.png`.
 - Long field-guide entries.
 - Palette review.
 - Sound.
