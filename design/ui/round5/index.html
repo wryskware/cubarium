@@ -1025,7 +1025,7 @@ const SCREENS=[
   frames:()=>{const out=[['Pause hub (kept)',pauseHub,'pause']];
    if(st.tabp==='guide')out.push(['Tabbed page · Field guide (kept)',()=>tabbedShell('guide',fieldGuide()),'guide']);
    else if(st.tabp==='settings')out.push(['Tabbed page · Settings (kept: round 4 controls, today’s settings)',()=>tabbedShell('settings',settingsTab()),'settings']);
-   else (st.pop==='all'?['a','b','c']:[st.pop]).forEach(k=>out.push(['Tabbed page · Populations '+POP[k][0]+' — '+POP[k][1],()=>tabbedShell('pop',POP[k][2]()),'populations-'+k]));
+   else (st.pop==='all'?['a','b','c']:[st.pop]).forEach(k=>out.push(['Tabbed page · Populations '+POP[k][0]+' — '+POP[k][1],()=>tabbedShell('pop',POP[k][2](),COLTABS),'populations-'+k]));
    return out;}},
  {id:'summon',name:'4 · Summon colonists',sub:'<span class="kept">Kept as built (summon-ages, 2026-10-25): title, hot rule, two selectable rows, Back and Summon.</span> Rebuilt from the shared parts to show it matches.',frames:()=>[['Summon (kept)',summon,'summon']]},
  {id:'hud',name:'5 · Colony HUD over the world',sub:'Today’s HUD is interim and unstyled. Same content in every option: tools (Brush, Plan view, and Build and Beacon, which now <b>open the plan view</b>; Hunter’s rack and Latrine move into it), colonist chips, the AI log, a refused mark with its hover line, an order card with priority dots, an en-route and a waiting mark, the animal panel, a notice, time and Paused. Background: the locked orthographic capture (2026-10-25). <b>D, E and F (2026-11-23)</b> follow Wrysk’s leaning (“leaning towards the cyber look but like its definitely a little too busy”; “a table format like in C is better”): bracket frames, the colonists as a table of 18, each shown <b>at rest</b> and <b>busy</b> so the busyness can be judged against C. The frame backing switch in the bar sets how dark every bracket frame is.',
@@ -1071,7 +1071,7 @@ document.getElementById('jump').innerHTML=SCREENS.map(s=>`<a href="#${s.id}">${s
 const SHOTS={parts,
   'title-a':titleA,'title-b':titleB,'title-c':titleC,newworld:newWorld,load:loadPage,loading,pause:pauseHub,
   guide:()=>tabbedShell('guide',fieldGuide()),settings:()=>tabbedShell('settings',settingsTab()),
-  'populations-a':()=>tabbedShell('pop',popA()),'populations-b':()=>tabbedShell('pop',popB()),'populations-c':()=>tabbedShell('pop',popC()),
+  'populations-a':()=>tabbedShell('pop',popA(),COLTABS),'populations-b':()=>tabbedShell('pop',popB(),COLTABS),'populations-c':()=>tabbedShell('pop',popC(),COLTABS),
   summon,'hud-a':hudA,'hud-b':hudB,'hud-c':hudC,
   'hud-d-rest':()=>hudD(false),'hud-d-busy':()=>hudD(true),'hud-e-rest':()=>hudE(false),'hud-e-busy':()=>hudE(true),'hud-f-rest':()=>hudF(false),'hud-f-busy':()=>hudF(true),
   'colonists-a':colPageA,'colonists-b':colPageB,'colonists-c':colPageC,'mapeditor-a':meCurrent,'mapeditor-b':meB,'mapeditor-c':meC,'mapeditor-d':meD,'mapeditor-e':()=>meMix('e'),'mapeditor-f':()=>meMix('f'),'mapeditor-g':()=>meMix('g'),'mapeditor-h':()=>meMix('h'),'mapeditor-i':()=>meMix('i'),'mapeditor-j':()=>meMix('j'),'mapeditor-k':()=>meMix('k')};
