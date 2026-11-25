@@ -207,11 +207,17 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     like id do something in between maybe?", so the frame style of these pieces is open. Three in-between options
     are in the mockup: E dithered fill with corner brackets, F the panel as C and the small boxes as D, G bracket
     frames on a purple backing.
-  - Still open (2026-11-24): "i feel like theyre all missing something, or a little off. not sure i love the
+  - On those (2026-11-24): "i feel like theyre all missing something, or a little off. not sure i love the
     brackets. maybe they need to be offset like fully outer borders?" Three more options draw the frame outside the
     box with a 6 px gap, on G's purple backing: H corner brackets only, I a full line, J a dim full line with
-    bright corners. The bracket frames of the HUD and the plan view use the same part, so the answer here may
-    change them too.
+    bright corners.
+  - Frame style (Wrysk, 2026-11-24, "i think i prefer H"): the corner brackets sit outside the box with a 6 px
+    gap (3 px lines, 18 px long, cyan), on a purple backing (rgba(29,13,80,.86)), and the tab strip is inside
+    the panel. Neighbouring frames need about 30 px between them so their brackets don't touch.
+  - Open: whether the HUD and the plan view take the same outside brackets, and on which backing. The mockup's
+    "Bracket position" switch shows A on the corners (as picked before), B set outside on the 82 % dark backing,
+    C set outside on the purple backing; side by side in `sheets/brackets-outside-closeup.png` and
+    `sheets/brackets-outside.png`.
   - Mockup: `design/ui/round5/index.html`, map editor C to J; side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,
     I, J), `mapeditor-between.png` and `mapeditor-between-closeup.png` (C to G), A to C in `mapeditor-abc.png`

@@ -232,6 +232,7 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
   <div class="ctl">Tool buttons <div class="seg" data-k="tool"><button data-v="a">A · Chip + key</button><button data-v="b">B · Glyph tile</button><button data-v="c">C · List row</button></div></div>
   <div class="ctl">Blocked / refused mark <div class="seg" data-k="mark"><button data-v="a">A · Hot pink</button><button data-v="b">B · New red</button><button data-v="c">C · Warm</button></div></div>
   <div class="ctl">Frame backing (every bracket frame, screens 5 and 6) <div class="seg" data-k="bk"><button data-v="a">A · As today (66%)</button><button data-v="b">B · Darker (82%)</button><button data-v="c">C · Near solid (94%)</button></div></div>
+  <div class="ctl">Bracket position (screens 5 and 6) <div class="seg" data-k="fo"><button data-v="a">A · On the corners</button><button data-v="b">B · Set outside</button><button data-v="c">C · Outside, purple backing</button></div></div>
   <h3>Screens</h3>
   <div class="ctl">Main screen <div class="seg" data-k="title"><button data-v="a">A · As built</button><button data-v="b">B · Hub + worlds</button><button data-v="c">C · Title on the world</button><button data-v="all">All</button></div></div>
   <div class="ctl">Tabbed page: tab <div class="seg" data-k="tabp"><button data-v="guide">Field guide</button><button data-v="pop">Populations</button><button data-v="settings">Settings</button></div></div>
@@ -251,7 +252,7 @@ svg.ov{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible;poi
 // ======================================================================================
 // state
 // ======================================================================================
-let st={tool:'c',mark:'b',title:'all',tabp:'pop',pop:'all',hud:'def',hst:'both',colp:'a',bk:'b',cy:'all',cym:'build',me:'all',ph:'on'};
+let st={tool:'c',mark:'b',title:'all',tabp:'pop',pop:'all',hud:'def',hst:'both',colp:'a',bk:'b',fo:'a',cy:'all',cym:'build',me:'all',ph:'on'};
 const KEY='cub-ui-r5';
 try{Object.assign(st,JSON.parse(localStorage.getItem(KEY)||'{}'));}catch(e){}
 function save(){if(document.body.classList.contains('shot'))return;try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}}
@@ -283,6 +284,14 @@ const RULES=`
 .ts-c .tb.on{color:#fff;background:${DOTS('rgba(242,91,219,.32)',4)};box-shadow:inset 6px 0 0 0 #F25BDB}
 .brk{background:${BR('var(--accent)','18px')},rgba(5,3,20,var(--bka,.66))}
 .brk.dim{background:${BR('rgba(66,197,248,.55)','14px')},rgba(5,3,20,var(--bkd,.62))}
+/* 2026-11-24 ("i think i prefer H"): the corner brackets sit 6 px outside the box. fo-b on the dark backing, fo-c on H's purple one */
+.neon.fo-b .brk,.neon.fo-c .brk{overflow:visible !important}
+.neon.fo-b .brk{background:rgba(5,3,20,var(--bka,.66)) !important}
+.neon.fo-b .brk.dim{background:rgba(5,3,20,var(--bkd,.62)) !important}
+.neon.fo-c .brk{background:rgba(29,13,80,.86) !important}
+.neon.fo-c .brk.dim{background:rgba(29,13,80,.80) !important}
+.neon.fo-b .brk::after,.neon.fo-c .brk::after{content:'';position:absolute;inset:-9px;pointer-events:none;background:${BR('var(--accent)','18px')}}
+.neon.fo-b .brk.dim::after,.neon.fo-c .brk.dim::after{background:${BR('rgba(66,197,248,.55)','14px')}}
 .tag{box-shadow:inset 3px 0 0 0 currentColor}
 .tag.pend{color:var(--pend)}.tag.hi{color:#fff}.tag.bad{color:var(--bad)}.tag.ok{color:var(--accent)}
 .mk{box-shadow:${R('currentColor')}}
@@ -400,7 +409,7 @@ const COLONISTS=[[418,'fell','travel',4,5,1],[419,'haul','deliver',3,4,0],[420,'
 const LOG=[['06:10','Marked 6 for felling. A drone is taking the mark out.'],['06:12','colonist 418 took the fell order.'],['06:15','The gather mark is down. It\'s open to anyone.'],
   ['06:18','colonist 422 left the gather order: ran from danger.'],['06:21','Nobody can work the dig order: it\'s under water.'],['06:24','colonist 421 won\'t take the hunt order: it\'s too dangerous for them.']];
 const SHELL_BG='../round1/assets/world.png', LOCKED='assets/world-locked.jpg', CYBER='assets/cyber-standin.jpg', MAP='../map-editor/assets/map-512.png';
-const shellScreen=(inner,bg=SHELL_BG,scrim=true)=>`<div class="screen neon mk-${st.mark} bk-${st.bk}"><img class="world" src="${bg}" alt="">${scrim?'<div class="scrim"></div>':''}${inner}</div>`;
+const shellScreen=(inner,bg=SHELL_BG,scrim=true)=>`<div class="screen neon mk-${st.mark} bk-${st.bk} fo-${st.fo}"><img class="world" src="${bg}" alt="">${scrim?'<div class="scrim"></div>':''}${inner}</div>`;
 
 // ======================================================================================
 // 0 · shared parts
@@ -728,11 +737,12 @@ function hudE(busy){
   return shellScreen(out,LOCKED,false);
 }
 function hudF(busy){
+  const o=st.fo!=='a',rt=o?116:106,lh=o?268:300;  // outside brackets: wider gaps between neighbouring frames
   const time=`<div class="brk dim" style="position:absolute;right:24px;top:24px;height:58px;padding:0 18px;display:flex;align-items:center">${hudTime()}</div>`;
-  const rail=busy?`<div class="brk ctab${PP('picking a colonist (rail, world or log) slides out the full table; Esc folds it; ▾ sorts, later','r')}" style="position:absolute;right:24px;top:106px;width:600px;padding:12px 24px 12px 14px">${colTable({rows:18,sel:3,rowH:30})}</div>`
-    :`<div class="brk ctab${PP('a narrow rail: every colonist’s id, job and mark; C slides out the full table','r')}" style="position:absolute;right:24px;top:106px;width:290px;padding:12px 18px 12px 12px">${colTable({rows:18,rail:true,rowH:30})}</div>`;
+  const rail=busy?`<div class="brk ctab${PP('picking a colonist (rail, world or log) slides out the full table; Esc folds it; ▾ sorts, later','r')}" style="position:absolute;right:24px;top:${rt}px;width:600px;padding:12px 24px 12px 14px">${colTable({rows:18,sel:3,rowH:30})}</div>`
+    :`<div class="brk ctab${PP('a narrow rail: every colonist’s id, job and mark; C slides out the full table','r')}" style="position:absolute;right:24px;top:${rt}px;width:290px;padding:12px 18px 12px 12px">${colTable({rows:18,rail:true,rowH:30})}</div>`;
   let out=worldMarks2(busy)+hudToolsBox(busy)+time+rail;
-  if(busy)out+=inspect(24,300,440,'brk')+orderCard(150,720,440,'brk')+logPanel(1196,1080-24-300,700,300,'brk')+notice(24,1010);
+  if(busy)out+=inspect(24,o?284:300,440,'brk')+orderCard(150,720,440,'brk')+logPanel(1196,1080-24-lh,700,lh,'brk')+notice(24,1010);
   else out+=logLine('right:24px;bottom:24px;width:780px');
   return shellScreen(out,LOCKED,false);
 }
@@ -892,7 +902,7 @@ function cyA(mode){
     ${mode==='build'?`<span class="lt lbl">Buildings</span>${tset(c.tools,st.tool==='c'?'col':'',st.tool==='c'?'gap:0':'')}<span class="lt lbl">Plan pieces</span>${tset(c.pieces,st.tool==='c'?'col':'',st.tool==='c'?'gap:0':'')}`:tset(c.tools,st.tool==='c'?'col':'')}
     <div class="hsep"></div>${c.detail}</div>`;
   const top=`<div class="abs" style="right:24px;top:24px;display:flex;gap:18px;align-items:flex-start"><div class="fr" style="position:relative;background:var(--tabs-bg);padding:8px">${leaveBtn()}</div>${tele()}</div>`;
-  return `<div class="screen neon mk-${st.mark} bk-${st.bk}">${cyberBg()}${model(mode,120)}${panel}${top}</div>`;
+  return `<div class="screen neon mk-${st.mark} bk-${st.bk} fo-${st.fo}">${cyberBg()}${model(mode,120)}${panel}${top}</div>`;
 }
 function cyB(mode){
   const c=cyContent(mode,true);
@@ -903,18 +913,18 @@ function cyB(mode){
     ${tset(all,st.tool==='c'?'hz':'',st.tool==='c'?'display:grid;grid-template-columns:repeat(4,auto);gap:0 6px;max-width:960px':st.tool==='a'?'max-width:820px':'max-width:900px')}<span class="vsep"></span>
     <div style="flex:1;display:grid;grid-template-columns:${mode==='beacon'?'auto auto':'1fr'};gap:8px 26px;align-content:start;min-width:380px">${c.detail.replace(/\b380\b/g,'300')}</div></div>`;
   const top=`<div class="band fr" style="left:24px;top:24px;height:72px;padding:0 10px 0 22px"><span class="kick lt">Plan view</span><span class="vsep"></span>${leaveBtn()}</div><div class="abs" style="right:24px;top:24px">${tele()}</div>`;
-  return `<div class="screen neon mk-${st.mark} bk-${st.bk}">${cyberBg()}${model(mode,0,{ringTagAbove:true})}${bar}${top}</div>`;
+  return `<div class="screen neon mk-${st.mark} bk-${st.bk} fo-${st.fo}">${cyberBg()}${model(mode,0,{ringTagAbove:true})}${bar}${top}</div>`;
 }
 function cyC(mode){
   const c=cyContent(mode);
   const menu=`<div class="brk${PH('proposal: no dithered panels in this view; bracket frames, translucent')}" style="position:absolute;left:24px;top:120px;width:${st.tool==='b'?432:330}px;padding:18px 18px;display:flex;flex-direction:column;gap:12px">
     ${mode==='build'?`<span class="lt" style="color:var(--accent)">Buildings</span>${tset(c.tools,'col',st.tool==='b'?'width:396px':'')}<span class="lt" style="color:var(--accent)">Plan pieces</span>${tset(c.pieces,'col',st.tool==='b'?'width:396px':'')}`:tset(c.tools,'col')}</div>`;
-  const head=`<div class="abs" style="left:24px;top:24px;display:flex;gap:18px;align-items:center"><span class="lt" style="color:var(--accent)">Plan view</span>${modeTabs(mode,'brk tabs').replace('class="brk tabs"','class="tabs brk" style="background:'+BR('var(--accent)','14px')+',rgba(5,3,20,var(--bka,.66))"')}<div class="brk" style="padding:6px 8px">${leaveBtn()}</div></div>`;
-  const detail=`<div class="brk${PH('the picked tool’s settings, under the telemetry','b')}" style="position:absolute;right:24px;top:236px;width:380px;padding:18px 20px;display:flex;flex-direction:column;gap:12px">${mode==='build'?`<div class="tag hi" style="position:relative;left:0;top:0;padding:0 0 0 12px;background:none"><span class="tk">Shelter</span><span class="tx">Fits 4 ${D} timber 18, soil 6</span></div>`:''}${c.detail.replace(/340/g,'380')}</div>`;
+  const head=`<div class="abs" style="left:24px;top:24px;display:flex;gap:${st.fo!=='a'?36:18}px;align-items:center"><span class="lt" style="color:var(--accent)">Plan view</span>${modeTabs(mode,'brk tabs').replace('class="brk tabs"','class="tabs brk" style="background:'+BR('var(--accent)','14px')+',rgba(5,3,20,var(--bka,.66))"')}<div class="brk" style="padding:6px 8px">${leaveBtn()}</div></div>`;
+  const detail=`<div class="brk${PH('the picked tool’s settings, under the telemetry','b')}" style="position:absolute;right:24px;top:236px;width:380px;padding:18px 20px;display:flex;flex-direction:column;gap:12px">${mode==='build'?`<div class="tag hi" style="position:relative;left:0;top:0;padding:0 0 0 12px;background:none"><span class="tk">Shelter</span><span class="tx">Fits 4 ${D} timber 18, soil 6</span></div>`:''}${c.detail}</div>`;
   const corners=`<div class="abs" style="right:24px;top:24px">${tele('brk dim tele')}</div>
-    <div class="brk dim tele" style="position:absolute;left:380px;bottom:24px;width:600px"><div class="k"><span>AI</span><span></span></div>${LOG.slice(-3).map(l=>`<div class="logl" style="font-size:var(--t3)">${l[1]}</div>`).join('')}</div>
+    <div class="brk dim tele" style="position:absolute;left:${st.fo!=='a'?392:380}px;bottom:24px;width:600px"><div class="k"><span>AI</span><span></span></div>${LOG.slice(-3).map(l=>`<div class="logl" style="font-size:var(--t3)">${l[1]}</div>`).join('')}</div>
     <div class="brk dim tele${PH('scanner corner: a minimap or scan readout, not designed','')}" style="position:absolute;left:24px;bottom:24px;width:330px;height:150px"><div class="k"><span>Scan</span><span>survey 2 ${D} 41%</span></div>${progress(.41,290,true)}</div>`;
-  return `<div class="screen neon mk-${st.mark} bk-${st.bk}">${cyberBg()}${model(mode,120,{noCursorTag:true})}${menu}${head}${corners}${detail}</div>`;
+  return `<div class="screen neon mk-${st.mark} bk-${st.bk} fo-${st.fo}">${cyberBg()}${model(mode,120,{noCursorTag:true})}${menu}${head}${corners}${detail}</div>`;
 }
 const CY={a:['A · Side panel','The decided notched, dithered panel down the left: Build / Beacons / Orders tabs, tool buttons, then the picked tool’s settings; telemetry and Leave at the top right.',cyA],
   b:['B · Bottom bar','The map editor’s layout D carried over: a dithered bar along the bottom with the tabs, all the tools in a row and the settings at the right; the model keeps the top.',cyB],
@@ -1066,7 +1076,7 @@ const SHOTS={parts,
 for(const k of ['a','b','c'])for(const m of ['build','beacon','orders'])SHOTS[`cyber-${k}-${m}`]=()=>CY[k][2](m);
 const hp=new URLSearchParams(location.hash.slice(1));
 if(hp.has('shot')){document.body.classList.add('shot');document.querySelector('.bar').style.display='none';
-  for(const k of ['tool','mark','ph','bk'])if(hp.get(k))st[k]=hp.get(k);}
+  for(const k of ['tool','mark','ph','bk','fo'])if(hp.get(k))st[k]=hp.get(k);}
 window.addEventListener('resize',()=>{fit();});
 sync();
 document.fonts.ready.then(()=>{render();});

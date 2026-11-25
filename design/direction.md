@@ -601,7 +601,8 @@ ambient piece stays a mode.
   2026-11-24, on the frame options for those pieces (magenta edge, corner brackets, mixes): "i feel like theyre
   all missing something, or a little off. not sure i love the brackets. maybe they need to be offset like fully
   outer borders? i really need a designer tbh" = the frame style is not settled, and the corner brackets are in
-  doubt.
+  doubt. On the frame drawn outside the box (corner brackets, a full line, a dim line with bright corners): "i
+  think i prefer H" = corner brackets set outside the box, on the purple backing, for the map editor's pieces.
 
 ## Ideas not decided
 
