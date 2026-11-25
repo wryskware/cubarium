@@ -598,6 +598,10 @@ ambient piece stays a mode.
   hot pink X, a new red X and a warm "!": "B" = a red X in a new colour (#FF4F6E) kept for those two states.
   The map editor, from today's look, the bottom bar restyled, and floating pieces with a folding panel: "sure do
   C. probably should use consistent UI motifs though" = floating pieces; the screens should share their motifs.
+  2026-11-24, on the frame options for those pieces (magenta edge, corner brackets, mixes): "i feel like theyre
+  all missing something, or a little off. not sure i love the brackets. maybe they need to be offset like fully
+  outer borders? i really need a designer tbh" = the frame style is not settled, and the corner brackets are in
+  doubt.
 
 ## Ideas not decided
 

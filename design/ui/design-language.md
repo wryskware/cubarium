@@ -207,9 +207,15 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     like id do something in between maybe?", so the frame style of these pieces is open. Three in-between options
     are in the mockup: E dithered fill with corner brackets, F the panel as C and the small boxes as D, G bracket
     frames on a purple backing.
-  - Mockup: `design/ui/round5/index.html`, map editor C to G; side by side in
-    `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-between.png` and `mapeditor-between-closeup.png`, A to C in
-    `mapeditor-abc.png` (not in git).
+  - Still open (2026-11-24): "i feel like theyre all missing something, or a little off. not sure i love the
+    brackets. maybe they need to be offset like fully outer borders?" Three more options draw the frame outside the
+    box with a 6 px gap, on G's purple backing: H corner brackets only, I a full line, J a dim full line with
+    bright corners. The bracket frames of the HUD and the plan view use the same part, so the answer here may
+    change them too.
+  - Mockup: `design/ui/round5/index.html`, map editor C to J; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,
+    I, J), `mapeditor-between.png` and `mapeditor-between-closeup.png` (C to G), A to C in `mapeditor-abc.png`
+    (not in git).
 
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
