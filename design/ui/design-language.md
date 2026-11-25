@@ -158,8 +158,8 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Open: sorting the table (a proposal on the mockup), the keys that open the log and the rail, the size of the
     need dots at 1080p, and how the rail scrolls past about 18 colonists.
 
-- Bracket frames sit outside the box (Wrysk, 2026-11-25, "B looks better to me. i think the purple ui blends too
-  much into the landscape"). On the HUD and the plan view the corner brackets are drawn 6 px outside the box
+- **Bracket frames sit outside the box.** Wrysk, 2026-11-25: "B looks better to me. i think the purple ui blends
+  too much into the landscape". On the HUD and the plan view the corner brackets are drawn 6 px outside the box
   (3 px lines, 18 px long; 14 px and dimmer on the dim frames), and the backing stays the 82 % dark one, not the
   map editor's purple.
   - Neighbouring frames need about 30 px between them so their brackets don't touch.
@@ -223,7 +223,7 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     gap (3 px lines, 18 px long, cyan), on a purple backing (rgba(29,13,80,.86)), and the tab strip is inside
     the panel. Neighbouring frames need about 30 px between them so their brackets don't touch.
   - Open (2026-11-25): the backing of these pieces. Wrysk picked the dark backing for the HUD and the plan view
-    because "the purple ui blends too much into the landscape" (see "Bracket frames sit outside the box" below),
+    because "the purple ui blends too much into the landscape" (see "Bracket frames sit outside the box" above),
     and the map editor also sits over the landscape. Mockup option K is H on the 82 % dark backing; side by side
     in `sheets/mapeditor-backing-closeup.png` and `sheets/mapeditor-backing.png`.
   - Mockup: `design/ui/round5/index.html`, map editor C to J; side by side in
