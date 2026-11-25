@@ -158,6 +158,14 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Open: sorting the table (a proposal on the mockup), the keys that open the log and the rail, the size of the
     need dots at 1080p, and how the rail scrolls past about 18 colonists.
 
+- Bracket frames sit outside the box (Wrysk, 2026-11-25, "B looks better to me. i think the purple ui blends too
+  much into the landscape"). On the HUD and the plan view the corner brackets are drawn 6 px outside the box
+  (3 px lines, 18 px long; 14 px and dimmer on the dim frames), and the backing stays the 82 % dark one, not the
+  map editor's purple.
+  - Neighbouring frames need about 30 px between them so their brackets don't touch.
+  - Mockup: `design/ui/round5/index.html`, the "Bracket position" switch (A on the corners, B this, C on purple);
+    side by side in `art/gen/runs/ui-round5-2026-10-26/sheets/brackets-outside-closeup.png` and
+    `brackets-outside.png` (not in git).
 - **The Colonists page is a table with a detail panel.** Wrysk, 2026-11-23, on round 5's three Colonists page
   layouts (A table + detail, B rows open in place, C roster cards): "i think A is best". The page answers Wrysk's
   earlier "probably going to need to have a Colonists page/manu somewhere anyway to manage them outside of just
@@ -214,10 +222,10 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Frame style (Wrysk, 2026-11-24, "i think i prefer H"): the corner brackets sit outside the box with a 6 px
     gap (3 px lines, 18 px long, cyan), on a purple backing (rgba(29,13,80,.86)), and the tab strip is inside
     the panel. Neighbouring frames need about 30 px between them so their brackets don't touch.
-  - Open: whether the HUD and the plan view take the same outside brackets, and on which backing. The mockup's
-    "Bracket position" switch shows A on the corners (as picked before), B set outside on the 82 % dark backing,
-    C set outside on the purple backing; side by side in `sheets/brackets-outside-closeup.png` and
-    `sheets/brackets-outside.png`.
+  - Open (2026-11-25): the backing of these pieces. Wrysk picked the dark backing for the HUD and the plan view
+    because "the purple ui blends too much into the landscape" (see "Bracket frames sit outside the box" below),
+    and the map editor also sits over the landscape. Mockup option K is H on the 82 % dark backing; side by side
+    in `sheets/mapeditor-backing-closeup.png` and `sheets/mapeditor-backing.png`.
   - Mockup: `design/ui/round5/index.html`, map editor C to J; side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,
     I, J), `mapeditor-between.png` and `mapeditor-between-closeup.png` (C to G), A to C in `mapeditor-abc.png`

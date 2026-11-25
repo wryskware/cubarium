@@ -603,6 +603,8 @@ ambient piece stays a mode.
   outer borders? i really need a designer tbh" = the frame style is not settled, and the corner brackets are in
   doubt. On the frame drawn outside the box (corner brackets, a full line, a dim line with bright corners): "i
   think i prefer H" = corner brackets set outside the box, on the purple backing, for the map editor's pieces.
+  2026-11-25, the same outside brackets on the HUD and the plan view, on the dark or the purple backing: "B looks
+  better to me. i think the purple ui blends too much into the landscape" = outside brackets on the dark backing.
 
 ## Ideas not decided
 

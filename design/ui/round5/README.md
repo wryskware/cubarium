@@ -28,8 +28,9 @@ The frame backing applies to every bracket frame on screens 5 and 6 (HUD C–F a
 picked B on 2026-11-23, and the page now opens on it; A was the look before.
 
 Bracket position (2026-11-24, `&fo=a|b|c`, screens 5 and 6): A on the corners (as picked before), B set 6 px
-outside the box, C set outside on the map editor's purple backing. Open; it follows Wrysk's pick of H for the
-map editor. With B and C a few frames move apart so their brackets don't touch.
+outside the box, C set outside on the map editor's purple backing. Wrysk picked B on 2026-11-25 ("i think the
+purple ui blends too much into the landscape"), and the page opens on it. With B and C a few frames move apart
+so their brackets don't touch. Map editor option K (added then) is H on that dark backing.
 
 ## Per screen
 
