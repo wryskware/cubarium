@@ -389,7 +389,7 @@ func test_marks() -> void:
 	hud.refresh()
 	hud._process(0.0)
 	check_mark(row(hud, COLONIST).get_node("Content/Mark"), NeonMark.Kind.REFUSED, &"bad", "refused colonist")
-	check_mark(row(hud, COLONIST + 1).get_node("Content/Mark"), NeonMark.Kind.REFUSED, &"bad", "blocked colonist")
+	check_mark(row(hud, COLONIST + 1).get_node("Content/Mark"), NeonMark.Kind.STUCK, &"bad", "blocked colonist")
 	check_mark(order_mark(hud, ORDER), NeonMark.Kind.REFUSED, &"bad", "refused order")
 	check_mark(order_mark(hud, ORDER + 1), NeonMark.Kind.REFUSED, &"bad", "blocked order")
 	check_mark(order_mark(hud, ORDER + 2), NeonMark.Kind.PENDING, &"pending", "pending order")
