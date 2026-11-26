@@ -16,6 +16,7 @@
 //! dependency, so it builds for macOS.
 
 pub mod console;
+pub mod counts;
 pub mod create;
 pub mod feed;
 pub mod founders;
