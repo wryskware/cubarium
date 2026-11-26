@@ -2593,7 +2593,6 @@ impl Hosted {
         let mut cfg = load_config(&options.config)
             .with_context(|| format!("the presentation config {}", options.config.display()))?;
         let pins = cfg.figures.apply_env_overrides()?;
-        cfg.plan.validate()?;
         let plan = PlanView::new(&cfg.plan);
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);

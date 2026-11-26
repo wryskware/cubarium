@@ -310,6 +310,7 @@ impl<'de> Deserialize<'de> for VoxelConfig {
         let mut table = toml::Table::deserialize(d)?;
         let sim = SimParams::split_from(&mut table).map_err(D::Error::custom)?;
         let mut cfg = VoxelConfig::deserialize(toml::Value::Table(table)).map_err(D::Error::custom)?;
+        cfg.plan.validate().map_err(D::Error::custom)?;
         cfg.sim = sim;
         Ok(cfg)
     }
