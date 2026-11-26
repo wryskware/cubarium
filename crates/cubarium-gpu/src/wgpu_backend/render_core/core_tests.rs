@@ -1598,7 +1598,7 @@ fn plan_frames_show_marks_and_highlight_and_restore_the_normal_picture() {
     let mut core = rig.core();
     core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
     let view = CoreCamera::orthographic([20.5, 6.5, 12.5], 0.0, 30.0, 20.0).view(PIC);
-    let normal = CoreLook { primary: MESH_4X, ..Default::default() };
+    let normal = CoreLook { primary: super::MESH_4X, ..Default::default() };
     let treatment = PlanTreatment::Minimal;
     let model = CoreLook { plan: PlanLook { amount: 1.0, treatment, style: treatment.style() }, ..normal };
     let original = rig.shot(&mut core, &view, normal).rgba;
