@@ -1318,6 +1318,52 @@ fn colony_fixture_edits_reach_the_paused_session_and_queries() {
     }
 }
 
+/// PLAN-VIEW: a blueprint preview names the cells the edit then places (placing nothing
+/// itself) or the edit's own refusal; the placed blueprint is listed with its Build orders;
+/// its cells, and an order's, come back for the highlight; an unknown id is refused.
+#[test]
+fn plan_view_reads_preview_list_and_highlight() {
+    let session = colony_session();
+    let cells_of = |v: &Value| -> Vec<Value> { v["cells"].as_array().unwrap().clone() };
+    let terms = json!({"kind": "shelter", "at": [12, 1, 2], "wall": "timber"});
+    let preview = session.query("blueprint_preview", &terms).unwrap();
+    assert!(preview["error"].is_null(), "{preview}");
+    assert!(!cells_of(&preview).is_empty());
+    let none = session.query("buildings", &Value::Null).unwrap();
+    assert!(none["buildings"].as_array().unwrap().is_empty(), "a preview places nothing: {none}");
+
+    let mut side = terms.clone();
+    side["face"] = json!([1, 0, 0]);
+    let refused = session.query("blueprint_preview", &side).unwrap();
+    let edit_refused = colony_edit(&session, json!({"colony": {"op": "blueprint", "kind": "shelter", "at": [12, 1, 2], "face": [1, 0, 0], "wall": "timber"}}));
+    assert!(!edit_refused.ok);
+    assert_eq!(refused["error"].as_str(), edit_refused.error.as_deref(), "the preview says the edit's words");
+    assert!(cells_of(&refused).is_empty());
+
+    let placed = colony_edit(&session, json!({"colony": {"op": "blueprint", "kind": "shelter", "at": [12, 1, 2], "face": [0, 1, 0], "wall": "timber"}}));
+    assert!(placed.ok, "{placed:?}");
+    let id = placed.id.unwrap();
+    let listed = session.query("buildings", &Value::Null).unwrap();
+    let row = listed["buildings"].as_array().unwrap().iter().find(|b| b["id"] == json!(id)).cloned().expect("the blueprint is listed");
+    assert_eq!(row["kind"], "shelter");
+    assert_eq!(row["cells"].as_u64().unwrap() as usize, cells_of(&preview).len());
+    let orders = row["orders"].as_array().unwrap();
+    assert!(!orders.is_empty(), "its Build orders: {row}");
+    let colony = session.query("colony", &Value::Null).unwrap();
+    for o in orders {
+        assert!(colony["designations"].as_array().unwrap().iter().any(|d| d["id"] == *o && d["kind"] == "build"));
+    }
+    let mut want = cells_of(&preview);
+    want.sort_by_key(|c| c.to_string());
+    for of in [json!(id), orders[0].clone()] {
+        let mut got = cells_of(&session.query("order_cells", &json!({"id": of})).unwrap());
+        got.sort_by_key(|c| c.to_string());
+        assert_eq!(got, want, "order_cells of {of}");
+    }
+    assert!(session.query("order_cells", &json!({"id": 999_999})).is_err());
+    assert!(session.query("order_cells", &Value::Null).is_err());
+}
+
 #[test]
 fn colony_malformed_payloads_are_refused_without_applying_anything() {
     let session = colony_session();

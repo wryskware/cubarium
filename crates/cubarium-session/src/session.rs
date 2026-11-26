@@ -233,6 +233,8 @@ enum ToSim {
     /// PLAN-LAYER: `query("plan")`, its chunks filter (none: every chunk).
     PlanQuery(Option<Vec<u32>>, Sender<Result<Value, String>>),
     JobsAt(JobsAtArgs, Sender<Result<Value, String>>),
+    /// PLAN-VIEW: the plan view's reads ([`PlanViewRead`]).
+    PlanView(PlanViewRead, Sender<Result<Value, String>>),
     /// SUMMON-READY: the running world's readiness report (`Sim::readiness`).
     Readiness(Sender<Result<Value, String>>),
     /// Map editor 2: the editor world as it stands at this command point
@@ -252,6 +254,41 @@ struct JobsAtArgs {
     animal: Option<u64>,
     stand: Option<u64>,
     face: Option<u8>,
+}
+
+/// **PLAN-VIEW: the plan view's reads**, at the loop's next command point like `colony`:
+/// - `blueprint_preview` (`{kind, at: [x,y,z], face?: [nx,ny,nz], wall?}`): the cells a
+///   `blueprint` edit with these terms would place, or the words it would be refused with
+///   (`{cells: [[x,y,z]…], error: null | "…"}`); nothing is placed.
+/// - `buildings`: every blueprint not yet built (not plan or pile buildings): `{buildings:
+///   [{id, kind, origin, at, cells, built, orders: [ids]}]}`.
+/// - `order_cells` (`{id}`): the cells of an order, blueprint, beacon (its orders' cells and
+///   its own) or plan piece, for the plan view's white highlight: `{id, cells: [[x,y,z]…]}`.
+#[derive(Clone, Debug)]
+enum PlanViewRead {
+    BlueprintPreview { kind: colony::BuildingKind, at: [i64; 3], face: [i8; 3], wall: Option<cubarium_voxel_fauna::settlement::WallMaterial> },
+    Buildings,
+    OrderCells(u64),
+}
+
+impl PlanViewRead {
+    fn parse(name: &str, args: &Value) -> Result<PlanViewRead, String> {
+        let field = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
+        match name {
+            "blueprint_preview" => Ok(PlanViewRead::BlueprintPreview {
+                kind: serde_json::from_value(field("kind")).map_err(|e| format!("blueprint_preview kind: {e}"))?,
+                at: serde_json::from_value(field("at")).map_err(|e| format!("blueprint_preview at: {e}"))?,
+                face: match field("face") {
+                    Value::Null => [0, 1, 0],
+                    v => serde_json::from_value(v).map_err(|e| format!("blueprint_preview face: {e}"))?,
+                },
+                wall: serde_json::from_value(field("wall")).map_err(|e| format!("blueprint_preview wall: {e}"))?,
+            }),
+            "buildings" => Ok(PlanViewRead::Buildings),
+            "order_cells" => args.get("id").and_then(Value::as_u64).map(PlanViewRead::OrderCells).ok_or_else(|| "`order_cells` wants {\"id\": N}".into()),
+            _ => Err(format!("no plan view read {name}")),
+        }
+    }
 }
 
 enum ToReader {
@@ -1188,6 +1225,8 @@ impl Session {
                 };
                 self.send(ToSim::PlanQuery(chunks, tx));
             }
+            // PLAN-VIEW: the plan view's reads.
+            "blueprint_preview" | "buildings" | "order_cells" => self.send(ToSim::PlanView(PlanViewRead::parse(name, args)?, tx)),
             _ => return Ok(None),
         }
         Ok(Some(rx))
@@ -1353,12 +1392,13 @@ impl Session {
     /// plain words when it is not ready (empty when it is).
     pub fn query(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
-            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" => {
+            "colony" | "colonist" | "jobs_at" | "readiness" | "plan" | "blueprint_preview" | "buildings" | "order_cells" => {
                 let rx = self.loop_read(name, args)?.expect("a loop-bound read");
                 let what = match name {
                     "jobs_at" => "jobs_at",
                     "readiness" => "readiness",
                     "plan" => "plan",
+                    "blueprint_preview" | "buildings" | "order_cells" => name,
                     _ => "colony",
                 };
                 return rx
@@ -1707,6 +1747,7 @@ impl ToSim {
             ToSim::ColonyQuery(..) => "a colony read",
             ToSim::PlanQuery(..) => "a plan read",
             ToSim::JobsAt(..) => "a jobs_at read",
+            ToSim::PlanView(..) => "a plan view read",
             ToSim::Readiness(..) => "a readiness read",
             ToSim::EditorSnapshot(..) => "an editor snapshot",
             ToSim::MapWater(..) => "a map water install",
@@ -2093,6 +2134,10 @@ impl Loop {
                     let state = colony::state(r.sim.fauna());
                     to(&colony_plan(&r.sim, &state, true, chunks.as_deref()))
                 });
+                let _ = reply.send(out);
+            }
+            ToSim::PlanView(read, reply) => {
+                let out = self.run.as_ref().ok_or_else(|| "no world is running".to_string()).and_then(|r| colony_plan_view(&r.sim, read));
                 let _ = reply.send(out);
             }
             ToSim::JobsAt(args, reply) => {
@@ -2899,37 +2944,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
             .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
             .map(|(_, first, count)| (first, count, Vec::new())),
         ColonyEdit::Blueprint { kind, at, face, wall } => {
-            colony_face(face)?;
-            let c = sim.world().config();
-            if at[0] < 0
-                || at[0] >= i64::from(c.width)
-                || at[1] < 0
-                || at[1] >= i64::from(c.height)
-                || at[2] < 0
-                || at[2] >= i64::from(c.depth)
-            {
-                return Err("blueprint origin is outside the world".into());
-            }
-            // STATIONS-A: a blueprint goes on a top face: its origin is the picked floor cell
-            // (J-DIG-BUILD's templates, `blueprints::plan_with`), its Build orders open at once.
-            if face != [0, 1, 0] {
-                return Err("a blueprint goes on the top of the ground".into());
-            }
-            // PLAN-LAYER: a plan building is the plan's own (its `plan` edit), never placed.
-            if kind == colony::BuildingKind::Plan {
-                return Err("a plan building comes from the plan (the `plan` edit)".into());
-            }
-            // DIRT-PILE: a pile is placed by the `pile` edit (or by the colony), not a blueprint.
-            if kind == colony::BuildingKind::DirtPile {
-                return Err("a dirt pile is placed with the `pile` edit".into());
-            }
-            let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
-            if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
-                return Err("a blueprint needs solid ground under it".into());
-            }
-            let config = *sim.fauna().config();
-            let wall = wall.unwrap_or(config.settlement.dig.shelter_wall);
-            let bp = colony::blueprints::plan_with(&config, kind, origin, &sim.world().view(), wall);
+            let bp = colony_blueprint(sim, kind, at, face, wall)?;
             let id = colony::blueprints::place(sim.fauna_mut(), bp)?;
             Ok((Some(id), 1, Vec::new()))
         }
@@ -2994,6 +3009,95 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         }
     }
     result
+}
+
+/// The `blueprint` edit's checks and its planned blueprint (PLAN-VIEW: shared with the
+/// `blueprint_preview` read, so a preview is refused with the words the edit would be).
+fn colony_blueprint(sim: &Sim, kind: colony::BuildingKind, at: [i64; 3], face: [i8; 3], wall: Option<cubarium_voxel_fauna::settlement::WallMaterial>) -> Result<colony::blueprints::Blueprint, String> {
+    colony_face(face)?;
+    let c = sim.world().config();
+    if at[0] < 0 || at[0] >= i64::from(c.width) || at[1] < 0 || at[1] >= i64::from(c.height) || at[2] < 0 || at[2] >= i64::from(c.depth) {
+        return Err("blueprint origin is outside the world".into());
+    }
+    // STATIONS-A: a blueprint goes on a top face: its origin is the picked floor cell
+    // (J-DIG-BUILD's templates, `blueprints::plan_with`), its Build orders open at once.
+    if face != [0, 1, 0] {
+        return Err("a blueprint goes on the top of the ground".into());
+    }
+    // PLAN-LAYER: a plan building is the plan's own (its `plan` edit), never placed.
+    if kind == colony::BuildingKind::Plan {
+        return Err("a plan building comes from the plan (the `plan` edit)".into());
+    }
+    // DIRT-PILE: a pile is placed by the `pile` edit (or by the colony), not a blueprint.
+    if kind == colony::BuildingKind::DirtPile {
+        return Err("a dirt pile is placed with the `pile` edit".into());
+    }
+    let origin = [at[0] as u32, at[1] as u32, at[2] as u32];
+    if !sim.world().view().material_at(at[0], origin[1], origin[2]).is_solid() {
+        return Err("a blueprint needs solid ground under it".into());
+    }
+    let config = *sim.fauna().config();
+    let wall = wall.unwrap_or(config.settlement.dig.shelter_wall);
+    Ok(colony::blueprints::plan_with(&config, kind, origin, &sim.world().view(), wall))
+}
+
+/// **PLAN-VIEW: the plan view's reads** ([`PlanViewRead`]).
+fn colony_plan_view(sim: &Sim, read: PlanViewRead) -> Result<Value, String> {
+    use colony::DesignationKind as K;
+    let state = colony::state(sim.fauna());
+    let xyz = |c: [u32; 3]| json!([c[0], c[1], c[2]]);
+    match read {
+        PlanViewRead::BlueprintPreview { kind, at, face, wall } => Ok(match colony_blueprint(sim, kind, at, face, wall) {
+            Ok(bp) => json!({"cells": bp.cells.iter().map(|c| xyz(c.cell)).collect::<Vec<_>>(), "error": null}),
+            Err(e) => json!({"cells": [], "error": e}),
+        }),
+        PlanViewRead::Buildings => {
+            let voxel_m = sim.world().config().voxel_m;
+            let rows: Vec<Value> = state
+                .buildings
+                .0
+                .iter()
+                .filter(|b| !b.complete && !matches!(b.kind, colony::BuildingKind::Plan | colony::BuildingKind::DirtPile))
+                .map(|b| {
+                    let orders: Vec<u64> = state.designations.list.iter().filter(|d| matches!(d.kind, K::Build { blueprint } if blueprint == b.id)).map(|d| d.id).collect();
+                    json!({"id": b.id, "kind": b.kind.name(), "origin": xyz(b.origin), "at": b.at(voxel_m),
+                        "cells": b.cells.len(), "built": b.cells.iter().filter(|c| c.built).count(), "orders": orders})
+                })
+                .collect();
+            Ok(json!({"buildings": rows}))
+        }
+        PlanViewRead::OrderCells(id) => {
+            let site = |s: &cubarium_voxel_flora::Site| [s.x, s.y, s.z];
+            let unbuilt = |b: u64| -> Vec<[u32; 3]> { state.buildings.get(b).map_or_else(Vec::new, |b| b.cells.iter().filter(|c| !c.built).map(|c| c.cell).collect()) };
+            let of_order = |d: &colony::Designation| -> Vec<[u32; 3]> {
+                match &d.kind {
+                    K::Dig { cells } | K::Dump { cells } => cells.clone(),
+                    K::Gather { sites } => sites.iter().map(site).collect(),
+                    K::Fell { site: s, .. } | K::Butcher { site: s } => vec![site(s)],
+                    K::Hunt { animal } => sim.fauna().view().animals.iter().filter(|a| a.id == *animal).map(|a| site(&a.site)).collect(),
+                    K::Build { blueprint } => unbuilt(*blueprint),
+                    K::Haul { .. } => Vec::new(),
+                }
+            };
+            let mut cells: Vec<[u32; 3]> = if let Some(d) = state.designations.get(id) {
+                of_order(d)
+            } else if state.buildings.get(id).is_some() {
+                unbuilt(id)
+            } else if let Some(b) = state.beacons.0.iter().find(|b| b.id == id) {
+                let (open, taken) = colony::beacons::orders_of(&state, b);
+                let mut c: Vec<_> = open.iter().chain(&taken).filter_map(|o| state.designations.get(*o)).flat_map(|d| of_order(d)).collect();
+                c.push(b.at);
+                c
+            } else if let Some(p) = state.plan.piece(id) {
+                p.cells.iter().map(|c| c.cell).collect()
+            } else {
+                return Err(format!("no order, blueprint, beacon or plan piece {id}"));
+            };
+            cells.sort_unstable();
+            cells.dedup();
+            Ok(json!({"id": id, "cells": cells.into_iter().map(xyz).collect::<Vec<_>>()}))
+        }
+    }
 }
 
 /// PLAN-LAYER: a plan edit's cells (its box's every row and its listed cells), at most the
