@@ -198,6 +198,15 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     `art/gen/runs/ui-round5-2026-10-26/sheets/populations-def.png` (D, E, F) and `populations-abc.png` (not in
     git).
 
+- **The main screen is the title on the world.** Wrysk, 2026-11-26, on round 5's three main screens (A the hub
+  centred as built, B the hub with a worlds list, C the title on the world): "yeah C looks good".
+  - The world shows undimmed. A large title sits over it at the top left, the hub's buttons (Continue, Load, New
+    world, Map editor, Settings, Quit) are in a dark box under it, and a card at the bottom right shows the save
+    that Continue opens: its picture, name, day, colonists and when it was saved.
+  - Open: the line under the title (the mockup's is a placeholder), and what the card shows with no save.
+  - Mockup: `design/ui/round5/index.html`, main screen C; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/title-abc.png` (not in git).
+
 - **A tool button is a list row with a keycap.** Wrysk, 2026-11-23, on round 5's three tool buttons (A chip + key,
   B glyph tile, C list row): "i like C the most too i think. B is great but C keeps the shortcut keys more readable
   which i think is more important for a game like this, especially if we implement controller use".

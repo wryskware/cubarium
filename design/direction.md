@@ -613,7 +613,9 @@ ambient piece stays a mode.
   something more like B with a detail view when clicking the card could be good" = the list-and-chart detail, plus
   a view of every species at once that still works with many species; no shared-scale chart. 2026-11-26, from
   rows with the detail beside them, small cards that open the detail, and small cards with the detail beside
-  them: "D" = a table of every species with the picked one's detail beside it.
+  them: "D" = a table of every species with the picked one's detail beside it. The main screen, from the hub as
+  built, the hub with a worlds list, and a large title on the undimmed world: "yeah C looks good" = the title on
+  the world.
 
 ## Ideas not decided
 
