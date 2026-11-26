@@ -249,13 +249,17 @@ func test_escape_chain(f: Fixture) -> void:
 	check(f.plan.get_node("Detail/Margin/List/Actions").visible, "clicking the beacon makes a pick")
 	toggle(f.plan.rows.hunt)
 	check(f.plan.rows.hunt.button_pressed, "a beacon tool is armed")
-	check(f.action(ACTION).is_visible_in_tree(), "arming a tool keeps the existing beacon pick for Esc")
+	check(not f.action(ACTION).is_visible_in_tree(), "arming a tool drops the existing beacon pick")
 	check(f.hud.escape() and f.hud.plan_open() and not f.plan.rows.hunt.button_pressed,
-		"first Esc lets go of the tool and keeps the plan view open")
-	check(f.action(ACTION).is_visible_in_tree(), "first Esc leaves the existing beacon pick")
+		"with a tool armed, first Esc lets go of the tool and keeps the plan view open")
+	check(f.hud.escape() and not f.hud.plan_open(), "after letting go of the tool, next Esc leaves")
+
+	f.hud.set_plan_open(true, "beacons")
+	click(f)
+	check(f.action(ACTION).is_visible_in_tree(), "clicking the beacon picks it again")
 	check(f.hud.escape() and f.hud.plan_open() and not f.action(ACTION).is_visible_in_tree(),
-		"second Esc drops the pick and keeps the plan view open")
-	check(f.hud.escape() and not f.hud.plan_open(), "third Esc leaves the plan view")
+		"with a beacon picked, first Esc drops the pick and keeps the plan view open")
+	check(f.hud.escape() and not f.hud.plan_open(), "after dropping the pick, next Esc leaves")
 
 
 func red(color: Color) -> bool:
@@ -292,8 +296,10 @@ func test_build_clicks(f: Fixture) -> void:
 	var words: Label = tag.get_node("List/Row/Text")
 	check(tag.is_visible_in_tree() and f.session.refusal in words.text,
 		"refusal shows the simulation's own words, got %s" % words.text)
-	var color := words.get_theme_color("font_color")
-	check(red(color), "the simulation's refusal words should be red, got %s" % color)
+	var title: Label = tag.get_node("List/Title")
+	var color := title.get_theme_color("font_color")
+	check(title.text == Words.PLAN["blocked"] and color.is_equal_approx(Color("#FF4F6E")),
+		"the refusal tag's Blocked title should be red, got %s in %s" % [title.text, color])
 	check(f.session.edits.size() == 1 and f.session.placed.size() == placed,
 		"refused placement sends one request and places nothing")
 

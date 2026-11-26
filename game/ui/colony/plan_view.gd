@@ -17,7 +17,7 @@ extends Control
 ## - **Build**: the buildings (store, shelter, hunter's rack, latrine, dirt pile; workbench
 ##   locked) and the plan pieces (wall, floor, fill, door, dig). Arming one previews it at the
 ##   pointer (a blueprint through `blueprint_preview`, a plan piece's box as computed here); a
-##   click places a building, a drag a plan piece; a refusal shows the sim's words in red.
+##   click places a building, a drag a plan piece; a red refusal tag shows the sim's words.
 ## - **Beacons**: fell, gather or hunt; radius, Until, crew and priority. A click places one; a
 ##   click on a beacon picks it to edit (`beacon_set`) or remove (`cancel`).
 ## - **Orders**: every open order and plan with its state and dots; picking one highlights its
@@ -98,9 +98,12 @@ var until_index := 0
 var picked_beacon := -1
 var picked_order := {}
 var filter := "all"
+var _picked_terms := {}
+var _beacon_choices := {}
 ## The pointer (HUD pixels; x < 0 off the world) and the cell under it.
 var pointer := Vector2(-1, -1)
 var pointer_pick := {}
+var _pointer_outside_world := false
 ## A plan piece's drag: its press cell and face normal (null: none).
 var drag_from = null
 var drag_face := [0, 1, 0]
@@ -113,7 +116,7 @@ var pieces := {}
 var picked_cells: Array = []
 
 var _preview_ticket := -1
-var _preview_key := ""
+var _preview_asked := {}
 var _preview_want := {}
 var _buildings_ticket := -1
 var _plan_ticket := -1
@@ -223,6 +226,12 @@ static func _row_name(k: String) -> String:
 
 
 func setup(p_hud, p_session, p_view) -> void:
+	if view != p_view:
+		if view is Control:
+			view.mouse_exited.disconnect(_on_world_exit)
+		if p_view is Control:
+			p_view.mouse_exited.connect(_on_world_exit)
+		_pointer_outside_world = false
 	hud = p_hud
 	session = p_session
 	view = p_view
@@ -233,8 +242,6 @@ func setup(p_hud, p_session, p_view) -> void:
 ## Open on `p_tab` ("build", "beacons", "orders"; "" keeps the last): the render core's plan
 ## mode on, in the treatment set here.
 func open(p_tab := "") -> void:
-	if p_tab != "":
-		tab = p_tab
 	if not is_open:
 		is_open = true
 		visible = true
@@ -243,7 +250,7 @@ func open(p_tab := "") -> void:
 			view.set_plan_mode(true)
 		_since = READ_S
 		_log_count = -1
-	set_tab(tab)
+	set_tab(tab if p_tab == "" else p_tab)
 
 
 ## Leave: the normal picture back, the highlight cleared, every tool let go.
@@ -256,6 +263,7 @@ func close() -> void:
 	drag_from = null
 	picked_beacon = -1
 	picked_order = {}
+	_invalidate_preview()
 	_set_highlight([])
 	if view != null and view.has_method("set_plan_mode"):
 		view.set_plan_mode(false)
@@ -268,6 +276,7 @@ func set_tab(p_tab: String) -> void:
 		drag_from = null
 		picked_beacon = -1
 		picked_order = {}
+		_invalidate_preview()
 		_set_highlight([])
 	tab = p_tab
 	_rows_key = ""
@@ -301,8 +310,7 @@ func arm(k: String) -> void:
 	drag_from = null
 	picked_beacon = -1
 	picked_order = {}
-	preview_error = ""
-	_preview_key = ""
+	_invalidate_preview()
 	_set_highlight([])
 	if tool != "":
 		dots = int(_knobs().get("normal", 3))
@@ -338,6 +346,8 @@ func tool_key(event: InputEventKey) -> bool:
 func tool_input(event: InputEvent) -> bool:
 	if not is_open:
 		return false
+	if event is InputEventMouse:
+		_pointer_outside_world = false
 	if event is InputEventMouseMotion:
 		pointer = hud._to_local(event.position) if hud != null else event.position
 		if tool != "":
@@ -384,7 +394,7 @@ func tool_input(event: InputEvent) -> bool:
 
 ## The cell and face under the pointer ({} off the ground): {"cell": [x,y,z], "face": [n]}.
 func _pick() -> Dictionary:
-	if view == null:
+	if view == null or _pointer_outside_world:
 		return {}
 	var p: Dictionary = view.free_pick()
 	if p.get("cell") == null:
@@ -431,11 +441,14 @@ func _until(job: String, i: int):
 	return null
 
 
-func _until_options(job: String) -> PackedStringArray:
+func _until_words(job: String, condition) -> String:
+	if condition == null:
+		return Words.UNTIL["none"]
+	if condition.has("stored"):
+		var stored: Dictionary = condition["stored"]
+		return Words.UNTIL["stored"].format({"n": _amount_text(float(stored["items"])), "item": stored["item"]})
 	var names: Array = Words.UNTIL.get(job, ["wood", "felled"])
-	return PackedStringArray([Words.UNTIL["none"],
-		Words.UNTIL["stored"].format({"n": until_stored, "item": names[0]}),
-		Words.UNTIL["done"].format({"n": until_done, "verb": names[1]})])
+	return Words.UNTIL["done"].format({"n": int(condition["done"]), "verb": names[1]})
 
 
 ## A plan piece from cell `a` to cell `b`, pressed on `face`, as the `plan` edit.
@@ -537,6 +550,20 @@ func _send(payload: Dictionary, on_ok := Callable(), on_refused := Callable()) -
 
 # --- the preview ---------------------------------------------------------------------------
 
+func _invalidate_preview() -> void:
+	# Keep the ticket so its reply can be drained before asking for another.
+	_preview_asked = {}
+	_preview_want = {}
+	pointer_pick = {}
+	preview_error = ""
+
+
+func _on_world_exit() -> void:
+	_pointer_outside_world = true
+	pointer = Vector2(-1, -1)
+	_preview()
+
+
 ## The armed tool's preview at the pointer: a blueprint's cells (asked of the sim, one read at
 ## a time), a plan piece's box, a pile's or beacon's cell; highlighted white.
 func _preview() -> void:
@@ -545,8 +572,12 @@ func _preview() -> void:
 	var pick := _pick()
 	pointer_pick = pick
 	if pick.is_empty():
+		var had_preview := not highlight.is_empty() or preview_error != ""
+		_invalidate_preview()
 		if drag_from == null:
 			_set_highlight([])
+			if had_preview:
+				_sync_head()
 		return
 	if PIECES.has(tool):
 		var a: Array = drag_from if drag_from != null else pick["cell"]
@@ -560,9 +591,6 @@ func _preview() -> void:
 		var want := {"kind": KIND[tool], "at": pick["cell"], "face": pick["face"]}
 		if tool == "shelter":
 			want["wall"] = materials["shelter"]
-		var key := JSON.stringify(want)
-		if key == _preview_key:
-			return
 		_preview_want = want
 		_ask_preview()
 		return
@@ -572,9 +600,9 @@ func _preview() -> void:
 
 
 func _ask_preview() -> void:
-	if _preview_ticket >= 0 or session == null or _preview_want.is_empty():
+	if _preview_ticket >= 0 or session == null or _preview_want.is_empty() or _preview_want == _preview_asked:
 		return
-	_preview_key = JSON.stringify(_preview_want)
+	_preview_asked = _preview_want
 	_preview_ticket = session.query_send("blueprint_preview", _preview_want)
 
 
@@ -585,7 +613,8 @@ func _take_preview() -> void:
 	if t["state"] == "pending":
 		return
 	_preview_ticket = -1
-	if t["state"] == "ready" and t["reply"] is Dictionary and KIND.has(tool):
+	if not _preview_want.is_empty() and _preview_want == _preview_asked \
+			and t["state"] == "ready" and t["reply"] is Dictionary:
 		var r: Dictionary = t["reply"]
 		preview_error = "" if r.get("error") == null else str(r["error"])
 		var cells: Array[Vector3i] = []
@@ -595,9 +624,8 @@ func _take_preview() -> void:
 			cells.append(Vector3i(int(c[0]), int(c[1]), int(c[2])))
 		_set_highlight(cells)
 		_sync_head()
-	# The pointer moved on while this was out: ask for where it is now.
-	if JSON.stringify(_preview_want) != _preview_key:
-		_ask_preview()
+	# A newer preview may be wanted now that the ticket has been drained.
+	_ask_preview()
 
 
 func _set_highlight(cells: Array) -> void:
@@ -615,14 +643,13 @@ func _set_highlight(cells: Array) -> void:
 ## Pick beacon `id` (−1 none) to edit: the settings frame shows its terms; its cells go white.
 func pick_beacon(id: int) -> void:
 	tool = ""
+	_invalidate_preview()
 	picked_beacon = id
 	picked_order = {}
 	var b := _beacon(id)
+	_picked_terms = {"radius": float(b.get("radius", 12.0)),
+		"crew": int(b.get("crew", 3)), "until": b.get("until")}
 	if not b.is_empty():
-		radius_index = _nearest(radius_stops, float(b.get("radius", 12.0)))
-		crew_index = _nearest(crew_stops, float(b.get("crew", 3)))
-		var u = b.get("until")
-		until_index = 0 if u == null else (1 if u is Dictionary and u.has("stored") else 2)
 		dots = int(b.get("priority", 3))
 		_ask_cells(id)
 	_sync_controls()
@@ -633,6 +660,7 @@ func pick_order(e: Dictionary) -> void:
 	picked_order = e
 	picked_beacon = -1
 	tool = ""
+	_invalidate_preview()
 	if not e.is_empty():
 		dots = int(e.get("priority", 3))
 		_ask_cells(int(e["id"]))
@@ -720,11 +748,18 @@ func _on_material(i: int) -> void:
 	var opts: Array = TOOL_MATERIALS.get(tool, [])
 	if i >= 0 and i < opts.size():
 		materials[tool] = opts[i]
-		_preview_key = ""
 		_preview()
 
 
 func _on_beacon_term(which: String, i: int) -> void:
+	if picked_beacon >= 0:
+		var value = _beacon_choices[which][i]
+		_picked_terms[which] = value
+		var terms := {"op": "beacon_set", "id": picked_beacon}
+		terms[which] = "never" if value == null else value
+		_send({"colony": terms})
+		_sync_controls()
+		return
 	match which:
 		"radius":
 			radius_index = i
@@ -732,18 +767,6 @@ func _on_beacon_term(which: String, i: int) -> void:
 			crew_index = i
 		"until":
 			until_index = i
-	if picked_beacon >= 0:
-		var terms := {"op": "beacon_set", "id": picked_beacon}
-		match which:
-			"radius":
-				terms["radius"] = float(radius_stops[i])
-			"crew":
-				terms["crew"] = int(crew_stops[i])
-			"until":
-				var b := _beacon(picked_beacon)
-				var u = _until(str(b.get("kind", "fell")), i)
-				terms["until"] = "never" if u == null else u
-		_send({"colony": terms})
 
 
 func _keycap_click(event: InputEvent, by: int) -> void:
@@ -862,14 +885,6 @@ func _beacon_screen(b: Dictionary) -> Vector2:
 	return hud._world_local(Vector3(c[0] + 0.5, c[1] + 1.0, c[2] + 0.5))
 
 
-static func _nearest(stops: PackedInt32Array, v: float) -> int:
-	var best := 0
-	for i in stops.size():
-		if absf(stops[i] - v) < absf(stops[best] - v):
-			best = i
-	return best
-
-
 func _knobs() -> Dictionary:
 	return hud.orders_knobs if hud != null else {"levels": 5, "normal": 3}
 
@@ -884,6 +899,8 @@ func _process(delta: float) -> void:
 		_since = 0.0
 		_ask_reads()
 	_take_reads()
+	if KIND.has(tool):
+		_preview()
 	_take_preview()
 	_take_cells()
 	if _refusal_left > 0.0:
@@ -995,13 +1012,7 @@ func _sync_controls() -> void:
 	for f in ["Radius", "Until", "Crew"]:
 		get_node("Detail/Margin/List/" + f).visible = beacon_terms_shown
 	if beacon_terms_shown:
-		var job := tool if tool != "" else str(_beacon(picked_beacon).get("kind", "fell"))
-		$Detail/Margin/List/Radius/Slider.set("stops", _stop_names(radius_stops))
-		$Detail/Margin/List/Radius/Slider.set("index", radius_index)
-		$Detail/Margin/List/Crew/Slider.set("stops", _stop_names(crew_stops))
-		$Detail/Margin/List/Crew/Slider.set("index", crew_index)
-		$Detail/Margin/List/Until/Arrows.set("options", _until_options(job))
-		$Detail/Margin/List/Until/Arrows.set("index", until_index)
+		_sync_beacon_terms()
 	$Detail/Margin/List/Rows.visible = tab == "orders"
 	$Detail/Margin/List/Priority.visible = _dots_shown()
 	var action := ""
@@ -1019,11 +1030,42 @@ func _dots_shown() -> bool:
 	return tool != "" and tool != "pile" or picked_beacon >= 0 or not picked_order.is_empty()
 
 
-static func _stop_names(stops: PackedInt32Array) -> PackedStringArray:
-	var out := PackedStringArray()
-	for s in stops:
-		out.append(str(s))
-	return out
+func _sync_beacon_terms() -> void:
+	var job := tool if picked_beacon < 0 else str(_beacon(picked_beacon).get("kind", "fell"))
+	var radii := Array(radius_stops).map(func(n): return float(n))
+	var crews := Array(crew_stops)
+	var ends := [null, _until(job, 1), _until(job, 2)]
+	var indices := [radius_index, crew_index, until_index]
+	if picked_beacon >= 0:
+		indices[0] = _show_stop(radii, _picked_terms["radius"])
+		indices[1] = _show_stop(crews, _picked_terms["crew"])
+		var saved_until = _picked_terms["until"]
+		indices[2] = ends.find(saved_until)
+		if indices[2] < 0:
+			indices[2] = ends.size()
+			ends.append(saved_until)
+	_beacon_choices = {"radius": radii, "crew": crews, "until": ends}
+	var radius := $Detail/Margin/List/Radius/Slider as NeonDotSlider
+	radius.stops = PackedStringArray(radii.map(_amount_text))
+	radius.index = indices[0]
+	var crew := $Detail/Margin/List/Crew/Slider as NeonDotSlider
+	crew.stops = PackedStringArray(crews.map(func(n): return str(n)))
+	crew.index = indices[1]
+	var until := $Detail/Margin/List/Until/Arrows as NeonArrows
+	until.options = PackedStringArray(ends.map(func(u): return _until_words(job, u)))
+	until.index = indices[2]
+
+
+static func _amount_text(n: float) -> String:
+	return String.num(n).trim_suffix(".0")
+
+
+static func _show_stop(stops: Array, value) -> int:
+	var i := stops.find(value)
+	if i < 0:
+		i = stops.bsearch(value)
+		stops.insert(i, value)
+	return i
 
 
 ## The detail frame's head: the armed tool's name with its preview's state, or the picked

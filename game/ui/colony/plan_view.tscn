@@ -276,31 +276,31 @@ theme_override_constants/separation = 2
 layout_mode = 2
 glyph = "wall"
 text = "Wall"
-key = "W"
+key = "6"
 
 [node name="Floor" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "floor"
 text = "Floor"
-key = "F"
+key = "7"
 
 [node name="Fill" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "fill"
 text = "Fill"
-key = "G"
+key = "8"
 
 [node name="Door" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "door"
 text = "Door"
-key = "D"
+key = "9"
 
 [node name="Dig" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "dig"
 text = "Dig"
-key = "X"
+key = "0"
 
 [node name="Beacons" type="VBoxContainer" parent="Menu/Margin/List"]
 visible = false
@@ -312,19 +312,19 @@ theme_override_constants/separation = 2
 layout_mode = 2
 glyph = "fell"
 text = "Fell"
-key = "F"
+key = "1"
 
 [node name="Gather" parent="Menu/Margin/List/Beacons" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "gather"
 text = "Gather"
-key = "G"
+key = "2"
 
 [node name="Hunt" parent="Menu/Margin/List/Beacons" instance=ExtResource("3_toolrow")]
 layout_mode = 2
 glyph = "hunt"
 text = "Hunt"
-key = "H"
+key = "3"
 
 [node name="Orders" type="VBoxContainer" parent="Menu/Margin/List"]
 visible = false

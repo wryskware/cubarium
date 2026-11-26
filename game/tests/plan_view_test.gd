@@ -182,7 +182,7 @@ func test_build_tools() -> void:
 	click(hud, Vector2(300, 300), true)
 	check(hud.plan.tool == "" and session.edits.size() == n, "build: the workbench is locked")
 	# Plan pieces: a drag. Dig plans air on the picked cells; fill the cells over them.
-	hud.tool_key(key(KEY_X))
+	hud.tool_key(key(KEY_0))
 	view.now = {"cell": Vector3i(10, 5, 12), "face": 1}
 	click(hud, Vector2(300, 300), true)
 	view.now = {"cell": Vector3i(12, 4, 13), "face": 1}
@@ -190,7 +190,7 @@ func test_build_tools() -> void:
 	var dig := last_edit(session)
 	check(dig.get("op") == "plan" and dig.get("target") == "air" and dig.get("box") == {"x": [10, 3], "y": [4, 5], "z": [12, 2]},
 		"build: Dig plans air over the dragged box (%s)" % dig)
-	hud.tool_key(key(KEY_G))
+	hud.tool_key(key(KEY_8))
 	view.now = {"cell": Vector3i(10, 5, 12), "face": 1}
 	click(hud, Vector2(300, 300), true)
 	view.now = {"cell": Vector3i(11, 5, 12), "face": 1}
@@ -217,8 +217,8 @@ func test_beacon() -> void:
 	var view = made[2]
 	hud.set_plan_open(true, "beacons")
 	view.now = {"cell": Vector3i(20, 3, 30), "face": 1}
-	hud.tool_key(key(KEY_F))
-	check(hud.plan.tool == "fell", "beacon: F arms a fell beacon")
+	hud.tool_key(key(KEY_1))
+	check(hud.plan.tool == "fell", "beacon: 1 arms a fell beacon")
 	hud.plan.get_node("Detail/Margin/List/Radius/Slider").choose(3)
 	hud.plan.get_node("Detail/Margin/List/Crew/Slider").choose(1)
 	hud.plan.get_node("Detail/Margin/List/Until/Arrows").choose(1)

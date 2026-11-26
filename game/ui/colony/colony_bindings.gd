@@ -8,12 +8,11 @@ extends RefCounted
 ## the brush; the wheel still zooms and right or middle drag still orbits; Esc, or a right
 ## click without a drag, disarms; unarmed, a left drag pans and a click inspects.
 
-## PLAN-VIEW: the plan view's tools' keys, by tab (round 5's proposed keys: buildings 1-5,
-## plan pieces by letter, beacons F, G, H). W and D also pan the camera, as they do outside.
+## PLAN-VIEW: numbers arm tools by tab. W and D keep their camera pan and G opens the Field guide.
 const PLAN_KEYS := {
 	"build": {"store": KEY_1, "shelter": KEY_2, "rack": KEY_3, "latrine": KEY_4, "pile": KEY_5,
-		"wall": KEY_W, "floor": KEY_F, "fill": KEY_G, "door": KEY_D, "dig": KEY_X},
-	"beacons": {"fell": KEY_F, "gather": KEY_G, "hunt": KEY_H},
+		"wall": KEY_6, "floor": KEY_7, "fill": KEY_8, "door": KEY_9, "dig": KEY_0},
+	"beacons": {"fell": KEY_1, "gather": KEY_2, "hunt": KEY_3},
 }
 
 ## Keys (physical keycodes).
@@ -73,8 +72,8 @@ const ROWS := [
 	["+ / -", "pointer on an order mark or card", "one more / fewer priority dot"],
 	["Tab, or the HUD's Plan view row", "colony mode", "open / leave the plan view"],
 	["1 / 2, or the HUD's Build / Beacon row", "colony mode", "open the plan view on Build / Beacons"],
-	["1-5, W F G D X", "plan view, Build", "arm a building or plan piece (again: let it go)"],
-	["F G H", "plan view, Beacons", "arm a fell, gather or hunt beacon"],
+	["1–5, 6–9 and 0", "plan view, Build", "arm a building or plan piece (again: let it go)"],
+	["1 / 2 / 3", "plan view, Beacons", "arm a fell, gather or hunt beacon"],
 	["left click / drag", "plan view, a tool armed", "place it (a plan piece: drag a box)"],
 	["+ / -", "plan view", "the picked tool's, beacon's or order's priority dots"],
 	["Esc, right click", "plan view", "let the tool go, else unpick, else leave the plan view"],
