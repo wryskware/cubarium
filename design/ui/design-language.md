@@ -137,6 +137,13 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
   - Mockup: `design/ui/round5/index.html`, plan view option C; all three side by side in
     `art/gen/runs/ui-round5-2026-10-26/sheets/cyber-layout-abc.png` (not in git).
   - Open, not yet asked: the scanner corner (a minimap or scan readout, not designed).
+  - Built 2026-11-26 (`game/ui/colony/plan_view.tscn`). Tab, or the HUD's Plan view, Build (1) and Beacon (2)
+    rows, opens it; Tab or Esc leaves. Keys inside, a working choice and not Wrysk's pick: Build 1–5 for the
+    buildings and 6–0 for the plan pieces, Beacons 1–3 for the jobs. The mockup's letter keys clashed with the
+    camera (W, D) and the field guide (G).
+  - The picture behind the frames is the render core's plan mode. Its treatment (minimal outline, volumetric or
+    dark solid forms; captures in `art/gen/runs/cyber-render-2026-11-26/`, not in git) is Wrysk's open pick; the
+    app uses minimal outline until then.
 
 - **Bracket frames sit on an 82 % dark backing.** Wrysk, 2026-11-23, on round 5's three backing values (A 66 % as
   the mockup had it, B 82 %, C 94 % near solid): "B".
