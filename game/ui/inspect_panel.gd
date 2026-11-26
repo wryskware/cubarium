@@ -14,6 +14,9 @@ signal closed
 const REFRESH_S := 1.0
 const EVENTS_SHOWN := 40
 ## The fact rows in the scene (Facts/<Key>LabelCell and <Key>Cell), in order.
+## The gaps between the parts when framed in the colony HUD (round 5's 8 px; a little more
+## before the life list and the Close button).
+const FRAMED_GAPS := {"Gap1": 8.0, "Gap2": 8.0, "Gap4": 8.0, "Gap5": 16.0, "Gap6": 8.0, "Gap7": 12.0}
 const FACTS := ["Age", "Energy", "Reserve", "Fullness", "Wound", "Size", "Where", "Gestating", "Pack", "Riding"]
 
 var shell  # main.gd
@@ -67,8 +70,9 @@ func open(id: int) -> void:
 
 
 ## In the colony HUD the panel is a bracket frame under the tools (round 5 option F: "the
-## animal panel opens at the left under the tools"); elsewhere it is the main panel as before.
-## The shell places it either way.
+## animal panel opens at the left under the tools"), set as the mockup's: no hot rule, 8 px
+## between parts, 26 / 22 px margins. Elsewhere it is the main panel as before. The shell
+## places it either way.
 func set_framed(on: bool) -> void:
 	theme_type_variation = &"BracketFrame" if on else &"MainPanel"
 	var m := $Margin as MarginContainer
@@ -76,6 +80,13 @@ func set_framed(on: bool) -> void:
 		m.add_theme_constant_override("margin_" + side, 26 if on else 36)
 	for side in ["top", "bottom"]:
 		m.add_theme_constant_override("margin_" + side, 22 if on else 32)
+	_stack.get_node("Rule").visible = not on
+	_stack.get_node("Gap3").visible = not on
+	for gap in FRAMED_GAPS:
+		var g := _stack.get_node(gap) as Control
+		if not g.has_meta("unframed"):
+			g.set_meta("unframed", g.custom_minimum_size.y)
+		g.custom_minimum_size.y = FRAMED_GAPS[gap] if on else float(g.get_meta("unframed"))
 
 
 func close() -> void:

@@ -56,9 +56,10 @@ const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
 ## The animal panel in colony mode (round 5 option F): its left edge and width, and the room
 ## kept under it for the notices.
+const COLONY_EDGE := 24.0
 const COLONY_INSPECT_LEFT := 24.0
 const COLONY_INSPECT_W := 440.0
-const COLONY_INSPECT_FOOT := 96.0
+const COLONY_INSPECT_FOOT := 110.0
 ## How often the shell looks for colonists in the running world (the populations snapshot).
 const COLONY_CHECK_S := 2.0
 const THEME := preload("res://ui/theme.tres")
@@ -307,6 +308,7 @@ func _build_ui() -> void:
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
 	ui.add_child(inspect)
+	colony.avoid(inspect)
 
 	busy_panel = BusyPanel.instantiate()
 	busy_panel.visible = false
@@ -404,6 +406,12 @@ func _place_inspect() -> void:
 			inspect.offset_left = -560.0
 			inspect.offset_right = -40.0
 			WindowFit.fit_inspector(inspect, ui)
+	# The notices keep the HUD's 24 px margin in colony mode (round 5 option F), 40 elsewhere.
+	var margin := COLONY_EDGE if framed else 40.0
+	notices.offset_left = margin
+	notices.offset_right = margin + 720.0
+	notices.offset_top = -margin
+	notices.offset_bottom = -margin
 	if not framed:
 		return
 	inspect.anchor_left = 0.0

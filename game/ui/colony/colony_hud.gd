@@ -57,7 +57,8 @@ const COLONIST_MARK_LIFT := 26.0
 ## and must not touch: about 30 px), the rail's width at rest and the table's when it is out,
 ## a row's height, and how long the slide takes.
 const EDGE := 24.0
-const FRAME_GAP := 34.0
+const RAIL_TOP_GAP := 34.0
+const FRAME_GAP := 30.0
 const RAIL_W := 290.0
 const TABLE_W := 600.0
 const ROW_H := 30.0
@@ -160,6 +161,8 @@ var _said := {}
 var _edit_read := {}
 ## Unknown mark lines wait for the stroke tickets out when they were first seen.
 var _held_log: Array = []
+## Other panels the card and the hover line keep off (`avoid`).
+var _avoid: Array = []
 
 
 func _ready() -> void:
@@ -567,8 +570,9 @@ func _bind() -> void:
 	marks = $Marks
 	ring = $Ring
 
-	# Top left: the tools. Brush, Hunter's rack and Latrine work here; Plan view, Build and
-	# Beacon open the plan view, which isn't built yet, so they show locked.
+	# Top left: the tools. Round 5's are Brush, Plan view, Build and Beacon, and the last three
+	# open the plan view, which isn't built yet: their rows are in the scene, hidden. Hunter's
+	# rack and Latrine (which round 5 moves into the plan view) stay here until it is.
 	tools = $Tools
 	brush_button = $Tools/Margin/List/Brush
 	brush_button.toggled.connect(func(on: bool):
@@ -588,7 +592,12 @@ func _bind() -> void:
 		row[0].set("text", Words.TOOLS[row[1]])
 		if row[2] != "":
 			row[0].set("key", Bindings.key_label(row[2]))
-	radius_label = $Tools/Margin/List/Radius
+	# The brush's size, in its row while it is armed (so the frame keeps its height).
+	radius_label = Kit.label("", &"SmallTextLabel")
+	radius_label.name = "Radius"
+	var brush_row := brush_button.get_node("Content")
+	brush_row.add_child(radius_label)
+	brush_row.move_child(radius_label, brush_row.get_node("Name").get_index() + 1)
 
 	dev_menu = $DevMenu
 	_build_dev_menu()
@@ -691,7 +700,7 @@ func _layout() -> void:
 		margin.add_theme_constant_override(["margin_left", "margin_top", "margin_right", "margin_bottom"][i], m[i])
 	var t := smoothstep(0.0, 1.0, _rail_t)
 	var w := roundf(lerpf(RAIL_W, TABLE_W, t))
-	var top := clock.position.y + clock.size.y + FRAME_GAP
+	var top := clock.position.y + clock.size.y + RAIL_TOP_GAP
 	var low: Control = log_box if log_box.visible else log_line
 	var bottom := (low.position.y if low.visible else size.y - EDGE) - FRAME_GAP
 	var table: Control = rail.get_node("Margin/Clip/Table")
@@ -1112,10 +1121,12 @@ func _add_entry(e: Dictionary) -> void:
 	var time := Kit.label(_clock_text, &"SmallTextLabel")
 	time.name = "Time"
 	time.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	time.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	content.add_child(time)
 	content.move_child(time, 0)
 	var text := Kit.button_text(row)
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	text.custom_minimum_size = Vector2(LOG_TEXT_W, 0)
 	row.pressed.connect(_on_log_row.bind(e))
 	log_rows.add_child(row)
@@ -1308,22 +1319,30 @@ func _radius_px(centre: Vector3, cells: int) -> float:
 	return maxf(a.distance_to(b), 4.0) if b.x >= 0.0 else 4.0 + 6.0 * cells
 
 
-## A box that would land on a frame on the right (the log, its folded line, the rail) moves
-## just left of it, or above it when there's no room on the left, so the card and the tip never
-## sit over the HUD's text; FRAME_GAP keeps the brackets apart.
+## A box that would land on a frame (the log, its folded line, the rail, and the panels the
+## shell asked it to `avoid`) moves beside it, away from the screen's edge it sits on, or above
+## it when there's no room there, so the card and the tip never sit over the HUD's text;
+## FRAME_GAP keeps the brackets apart.
 func _off_frames(at: Vector2, box_size: Vector2) -> Vector2:
-	for f in [log_box, log_line, rail]:
-		if f == null or not f.visible:
+	var to_local := get_global_transform().affine_inverse()
+	for f in [log_box, log_line, rail] + _avoid:
+		if f == null or not is_instance_valid(f) or not f.is_visible_in_tree():
 			continue
-		var r := Rect2(f.position, f.size)
+		var r: Rect2 = to_local * f.get_global_rect()
 		if not Rect2(at, box_size).grow(FRAME_GAP * 0.5).intersects(r):
 			continue
-		var left := r.position.x - box_size.x - FRAME_GAP
-		if left >= 8.0:
-			at = Vector2(left, at.y)
+		var beside := r.end.x + FRAME_GAP if r.get_center().x < size.x * 0.5 else r.position.x - box_size.x - FRAME_GAP
+		if beside >= 8.0 and beside + box_size.x <= size.x - 8.0:
+			at = Vector2(beside, at.y)
 		else:
 			at = Vector2(at.x, maxf(8.0, r.position.y - box_size.y - FRAME_GAP))
 	return at
+
+
+## Keep the card and the hover line off `panel` too (main.gd: the animal panel).
+func avoid(panel: Control) -> void:
+	if not _avoid.has(panel):
+		_avoid.append(panel)
 
 
 func _clamp_box(at: Vector2, box_size: Vector2) -> Vector2:

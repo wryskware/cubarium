@@ -46,7 +46,7 @@ layout_mode = 0
 offset_left = 24.0
 offset_top = 24.0
 offset_right = 356.0
-offset_bottom = 246.0
+offset_bottom = 198.0
 theme_type_variation = &"BracketFrame"
 
 [node name="Margin" type="MarginContainer" parent="Tools"]
@@ -66,6 +66,7 @@ theme_override_constants/separation = 2
 layout_mode = 2
 
 [node name="PlanView" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
+visible = false
 layout_mode = 2
 glyph = "plan"
 text = "Plan view"
@@ -73,6 +74,7 @@ key = "Tab"
 locked = true
 
 [node name="Build" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
+visible = false
 layout_mode = 2
 glyph = "build"
 text = "Build"
@@ -80,6 +82,7 @@ key = "1"
 locked = true
 
 [node name="Beacon" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
+visible = false
 layout_mode = 2
 glyph = "beacon"
 text = "Beacon"
@@ -97,13 +100,6 @@ layout_mode = 2
 glyph = "latrine"
 text = "Latrine"
 key = "4"
-
-[node name="Radius" type="Label" parent="Tools/Margin/List"]
-visible = false
-layout_mode = 2
-theme_type_variation = &"SmallTextLabel"
-text = "1 cells"
-vertical_alignment = 1
 
 [node name="DevMenu" type="PanelContainer" parent="."]
 visible = false
@@ -205,7 +201,7 @@ mouse_filter = 2
 theme_override_constants/separation = 0
 
 [node name="Title" type="HBoxContainer" parent="Rail/Margin/Clip/Table"]
-custom_minimum_size = Vector2(0, 36)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 theme_override_constants/separation = 14
 
