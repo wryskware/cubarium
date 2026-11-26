@@ -49,7 +49,7 @@ pub(super) fn instances(marks: &ColonyMarks, highlight: &[[u32; 3]]) -> Arc<[Pla
         cells.insert(p, PlanMarkCell::PENDING);
     }
     for designation in marks.designations.iter().filter(|m| m.status != "done") {
-        let blocked = designation.blocked.is_some() || matches!(designation.status.as_str(), "blocked" | "refused");
+        let blocked = designation.blocked.is_some() || designation.refused;
         let state = if blocked { PlanMarkCell::BLOCKED } else { PlanMarkCell::PENDING };
         for &cell in &designation.cells {
             let old = cells.entry(cell).or_insert(state);
@@ -72,13 +72,14 @@ mod tests {
         let mut marks = ColonyMarks::default();
         marks.ghosts.push(GhostMark { cell: [1; 3], building: 2, material: "wall".into(), supplied: false });
         marks.pending.push(PendingMark { cell: [2; 3], op: 3, kind: "dig".into() });
-        let dig = DesignationMark { cells: vec![[2; 3], [3; 3]], id: 4, kind: "dig".into(), status: "open".into(), blocked: Some("no_access".into()) };
+        let dig = DesignationMark { cells: vec![[2; 3], [3; 3]], id: 4, kind: "dig".into(), status: "open".into(), blocked: Some("no_access".into()), refused: false };
         marks.designations.push(DesignationMark { cells: vec![[4; 3]], status: "done".into(), ..dig.clone() });
+        marks.designations.push(DesignationMark { cells: vec![[6; 3]], blocked: None, refused: true, ..dig.clone() });
         marks.designations.push(dig);
         let cells = instances(&marks, &[[3; 3], [5; 3]]);
         assert_eq!(cells.iter().map(|m| (m.cell, m.state)).collect::<Vec<_>>(), vec![
             ([1; 3], PlanMarkCell::PENDING), ([2; 3], PlanMarkCell::BLOCKED),
-            ([3; 3], PlanMarkCell::HIGHLIGHTED), ([5; 3], PlanMarkCell::HIGHLIGHTED),
+            ([3; 3], PlanMarkCell::HIGHLIGHTED), ([5; 3], PlanMarkCell::HIGHLIGHTED), ([6; 3], PlanMarkCell::BLOCKED),
         ]);
     }
 

@@ -64,10 +64,10 @@ impl MarkGpu {
             label: Some("plan marks"), layout: Some(&pl),
             vertex: wgpu::VertexState {
                 module: &shader, entry_point: Some("vertex"), compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: 16, step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![0 => Uint32x4],
-                }],
+                })],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader, entry_point: Some("fragment"), compilation_options: Default::default(),

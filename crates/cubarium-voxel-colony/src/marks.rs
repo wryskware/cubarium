@@ -32,6 +32,9 @@ pub struct DesignationMark {
     pub cells: Vec<Cell>,
     /// Its blocked reason, when it shows one.
     pub blocked: Option<String>,
+    /// A colonist currently refuses this designation, independently of its claim or blocked reason.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 /// A blueprint cell not yet built: its material's name and whether it is supplied.
@@ -122,7 +125,11 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
                 Status::Claimed(_) => "claimed",
                 Status::Done => "done",
             };
-            DesignationMark { id: d.id, kind: d.kind.name().into(), status: status.into(), cells, blocked: d.blocked.map(|b| b.name().into()) }
+            DesignationMark {
+                id: d.id, kind: d.kind.name().into(), status: status.into(), cells,
+                blocked: d.blocked.map(|b| b.name().into()),
+                refused: d.status != Status::Done && !d.refusals.is_empty(),
+            }
         })
         .collect();
     designations.extend(state.haul_blocked.iter().map(|(&id, why)| DesignationMark {
@@ -131,6 +138,7 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
         status: "open".into(),
         cells: Vec::new(),
         blocked: Some(why.name().into()),
+        refused: false,
     }));
     designations.sort_by_key(|d| d.id);
     let mut ghosts = Vec::new();
