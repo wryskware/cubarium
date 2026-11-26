@@ -196,8 +196,11 @@ fn main() -> Result<()> {
     let mut timings = format!("# device={device}, save={}, size={}x{}, warmup=2 samples=5, units=ms, sun=march\nmode\t{}\n",
         args.save.display(), size.0, size.1, COLUMNS.join("\t"));
     for (scene, focus, width) in [("habitat", habitat, 82.0), ("colony", camp, 47.0)] {
+        // The shelter sits behind a ridge on its south side. The app's locked top view
+        // shows the whole blueprint and dig; the habitat uses the locked cardinal side.
+        let corner = free_cam::Locked { top: scene == "colony", ..locked };
         for (projection, cam) in [
-            ("locked", CoreCamera::orthographic(focus, locked.yaw_deg(), locked.pitch_deg(), width * 9.0 / 16.0)),
+            ("locked", CoreCamera::orthographic(focus, corner.yaw_deg(), corner.pitch_deg(), width * 9.0 / 16.0)),
             ("free", CoreCamera::framing(focus, 29.0, 34.0, 35.0, width, size)),
         ] {
             if args.timing && (scene != "colony" || projection != "free") { continue; }
