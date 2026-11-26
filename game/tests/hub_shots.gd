@@ -1,6 +1,6 @@
 extends SceneTree
-## Pictures of the start-up hub (main.tscn over an empty saves dir) at the window size, for
-## the chrome dot rendering. Runs on a private display, never on Wrysk's screen:
+## Pictures of the start-up screen (main.tscn over an empty saves dir: the main screen, the
+## title on the world, with no save card) at the window size, for the chrome dot rendering. Runs on a private display, never on Wrysk's screen:
 ##   CUBARIUM_GODOT_GPU=1 scripts/hidden.sh godot --path game --gpu-index 1 --resolution 1920x1080 \
 ##       --script res://tests/hub_shots.gd -- --out DIR --sizes 1920x1080 [--dots VARIANT]
 ## --dots draws Gridlite's unlit dots another way (tests/dot_variants.gd).
