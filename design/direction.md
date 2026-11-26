@@ -470,6 +470,11 @@ ambient piece stays a mode.
 - **Building and beacons from the cyber view** (2026-10-26): "all building i think should be from the
   cyber menu. same with like placing beacons." Every building (store, shelter, rack, latrine, pile, walls,
   digs) and every beacon is placed in the AI's plan view, not from the normal world view.
+- **Buildings and designations as models in the world** (2026-11-26, a leaning): "as far as building and
+  designations, im worried about just a simple text glyph ui. i think we should invest some time in making
+  3d/voxel models of the things we are buidling to put into the world as well." The things the colony builds
+  should stand in the world as 3D/voxel models, not show only as text glyph marks. Which things get a model,
+  how the models are made and each model's look are open (the looks are Wrysk's).
 - **Prelanding** (2026-10-26, exploration): the AI and drones scope the planet before landing; Wrysk
   worries it is a short loop. `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Walls** (2026-10-22): "i think all options are valid building materials ... stone is the most

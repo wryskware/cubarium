@@ -281,6 +281,10 @@ These come from `round2/godot/specimen.gd`.
 
 ## Not designed yet
 
+- Buildings and designations in the world. Wrysk, 2026-11-26: "im worried about just a simple text glyph ui.
+  i think we should invest some time in making 3d/voxel models of the things we are buidling to put into the
+  world as well." Today's marks are text glyphs on the screen and the buildings are interim blocks. Models are
+  wanted; none is designed or picked yet.
 - Long field-guide entries.
 - Palette review.
 - Sound.
