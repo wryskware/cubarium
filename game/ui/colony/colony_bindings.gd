@@ -8,16 +8,23 @@ extends RefCounted
 ## the brush; the wheel still zooms and right or middle drag still orbits; Esc, or a right
 ## click without a drag, disarms; unarmed, a left drag pans and a click inspects.
 
+## PLAN-VIEW: numbers arm tools by tab. W and D keep their camera pan and G opens the Field guide.
+const PLAN_KEYS := {
+	"build": {"store": KEY_1, "shelter": KEY_2, "rack": KEY_3, "latrine": KEY_4, "pile": KEY_5,
+		"wall": KEY_6, "floor": KEY_7, "fill": KEY_8, "door": KEY_9, "dig": KEY_0},
+	"beacons": {"fell": KEY_1, "gather": KEY_2, "hunt": KEY_3},
+}
+
 ## Keys (physical keycodes).
 const KEYS := {
 	# Arms or disarms the brush. In colony mode this takes B from the free camera's falling-
 	# water toggle (world_view.gd STREAM_KEY), which keeps B outside colony mode.
 	"arm": [KEY_B],
-	# The placements the plan view will take over (round 5 moves Hunter's rack and Latrine
-	# into its Build tab); until it is built they stay here. Interim keys: 1 and 2 are the
-	# mockup's Build and Beacon.
-	"rack": [KEY_3],
-	"latrine": [KEY_4],
+	# PLAN-VIEW: Tab opens and leaves the plan view; 1 and 2 open it on Build and Beacons
+	# (round 5's proposed keys, the HUD rows' keycaps).
+	"plan_view": [KEY_TAB],
+	"build": [KEY_1],
+	"beacon": [KEY_2],
 	# Opens or folds the AI log (the mockup's proposal, L; Wrysk hasn't chosen the key).
 	"log": [KEY_L],
 	"size_down": [KEY_BRACKETLEFT],
@@ -63,8 +70,13 @@ const ROWS := [
 	["left drag / click", "unarmed", "pan / inspect (unchanged); a click on an order mark pins its card"],
 	["hover an order mark", "always", "its line, and its order card"],
 	["+ / -", "pointer on an order mark or card", "one more / fewer priority dot"],
-	["3, or the HUD's Hunter's rack row", "colony mode", "place a hunter's rack (one click)"],
-	["4, or the HUD's Latrine row", "colony mode", "place a latrine (one click)"],
+	["Tab, or the HUD's Plan view row", "colony mode", "open / leave the plan view"],
+	["1 / 2, or the HUD's Build / Beacon row", "colony mode", "open the plan view on Build / Beacons"],
+	["1–5, 6–9 and 0", "plan view, Build", "arm a building or plan piece (again: let it go)"],
+	["1 / 2 / 3", "plan view, Beacons", "arm a fell, gather or hunt beacon"],
+	["left click / drag", "plan view, a tool armed", "place it (a plan piece: drag a box)"],
+	["+ / -", "plan view", "the picked tool's, beacon's or order's priority dots"],
+	["Esc, right click", "plan view", "let the tool go, else unpick, else leave the plan view"],
 	["L, or a click on the log's line", "colony mode", "open / fold the AI log"],
 	["a click on a rail row, a colonist's log line, or the colonist in the world", "colony mode", "follow it and slide the rail out to the full table; Esc folds it"],
 	["F4", "colony mode", "dev menu (box tool, spawn, instant delivery)"],

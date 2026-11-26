@@ -1,0 +1,44 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ui/colony/plan_tag.gd" id="1_tag"]
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="2_theme"]
+[ext_resource type="StyleBox" path="res://ui/colony/styles/plan_tag.tres" id="3_box"]
+[ext_resource type="Script" path="res://ui/neon/neon_priority_dots.gd" id="4_dots"]
+
+[node name="PlanTag" type="PanelContainer"]
+offset_right = 200.0
+offset_bottom = 60.0
+mouse_filter = 2
+theme = ExtResource("2_theme")
+theme_override_styles/panel = ExtResource("3_box")
+script = ExtResource("1_tag")
+
+[node name="List" type="VBoxContainer" parent="."]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Title" type="Label" parent="List"]
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+text = "Store"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Row" type="HBoxContainer" parent="List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Text" type="Label" parent="List/Row"]
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = "Planned"
+vertical_alignment = 1
+
+[node name="Dots" type="Control" parent="List/Row"]
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+script = ExtResource("4_dots")
+lit_color = Color(1, 0.70980394, 0.2784314, 1)

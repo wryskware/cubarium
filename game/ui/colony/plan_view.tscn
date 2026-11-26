@@ -1,0 +1,688 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ui/colony/plan_view.gd" id="1_plan"]
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="2_theme"]
+[ext_resource type="PackedScene" path="res://ui/neon/tool_row.tscn" id="3_toolrow"]
+[ext_resource type="Script" path="res://ui/neon/neon_button.gd" id="4_button"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="5_label"]
+[ext_resource type="Script" path="res://ui/neon/neon_priority_dots.gd" id="6_dots"]
+[ext_resource type="Script" path="res://ui/neon/neon_arrows.gd" id="7_arrows"]
+[ext_resource type="Script" path="res://ui/neon/neon_dot_slider.gd" id="8_slider"]
+[ext_resource type="StyleBox" path="res://ui/colony/styles/plan_head.tres" id="9_tagbox"]
+
+[ext_resource type="PackedScene" path="res://ui/colony/plan_tag.tscn" id="10_tag"]
+
+[sub_resource type="ButtonGroup" id="ButtonGroup_tabs"]
+
+[node name="PlanView" type="Control"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+visible = false
+theme = ExtResource("2_theme")
+script = ExtResource("1_plan")
+
+[node name="Overlay" type="Control" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Tags" type="Control" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="Head" type="HBoxContainer" parent="."]
+layout_mode = 0
+offset_left = 24.0
+offset_top = 24.0
+offset_right = 1000.0
+offset_bottom = 88.0
+mouse_filter = 2
+theme_override_constants/separation = 36
+
+[node name="Title" type="Label" parent="Head"]
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+theme_override_colors/font_color = Color(0.25882354, 0.77254903, 0.972549, 1)
+text = "Plan view"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Tabs" type="PanelContainer" parent="Head"]
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"BracketFrame"
+
+[node name="Margin" type="MarginContainer" parent="Head/Tabs"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 6
+theme_override_constants/margin_top = 6
+theme_override_constants/margin_right = 6
+theme_override_constants/margin_bottom = 6
+
+[node name="Strip" type="HBoxContainer" parent="Head/Tabs/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"TabStrip"
+
+[node name="Build" type="BaseButton" parent="Head/Tabs/Margin/Strip"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"Tab"
+toggle_mode = true
+button_group = SubResource("ButtonGroup_tabs")
+script = ExtResource("4_button")
+button_pressed = true
+
+[node name="Label" type="Label" parent="Head/Tabs/Margin/Strip/Build"]
+layout_mode = 0
+theme_type_variation = &"TabLabel"
+text = "Build"
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"TabLabel"
+pressed_look = &"TabLabelSelected"
+pressed_pad = " "
+
+[node name="Beacons" type="BaseButton" parent="Head/Tabs/Margin/Strip"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"Tab"
+toggle_mode = true
+button_group = SubResource("ButtonGroup_tabs")
+script = ExtResource("4_button")
+
+[node name="Label" type="Label" parent="Head/Tabs/Margin/Strip/Beacons"]
+layout_mode = 0
+theme_type_variation = &"TabLabel"
+text = "Beacons"
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"TabLabel"
+pressed_look = &"TabLabelSelected"
+pressed_pad = " "
+
+[node name="Orders" type="BaseButton" parent="Head/Tabs/Margin/Strip"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"Tab"
+toggle_mode = true
+button_group = SubResource("ButtonGroup_tabs")
+script = ExtResource("4_button")
+
+[node name="Label" type="Label" parent="Head/Tabs/Margin/Strip/Orders"]
+layout_mode = 0
+theme_type_variation = &"TabLabel"
+text = "Orders"
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"TabLabel"
+pressed_look = &"TabLabelSelected"
+pressed_pad = " "
+
+[node name="Leave" type="PanelContainer" parent="Head"]
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+theme_type_variation = &"BracketFrame"
+
+[node name="Margin" type="MarginContainer" parent="Head/Leave"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 8
+theme_override_constants/margin_top = 6
+theme_override_constants/margin_right = 8
+theme_override_constants/margin_bottom = 6
+
+[node name="Button" type="BaseButton" parent="Head/Leave/Margin"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Head/Leave/Margin/Button"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Keycap" type="Label" parent="Head/Leave/Margin/Button/Content"]
+layout_mode = 2
+theme_type_variation = &"Keycap"
+text = " Tab "
+vertical_alignment = 1
+
+[node name="Label" type="Label" parent="Head/Leave/Margin/Button/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Leave plan view "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="Menu" type="PanelContainer" parent="."]
+layout_mode = 0
+offset_left = 24.0
+offset_top = 120.0
+offset_right = 356.0
+offset_bottom = 800.0
+mouse_filter = 2
+theme_type_variation = &"BracketFrame"
+
+[node name="Margin" type="MarginContainer" parent="Menu"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 18
+theme_override_constants/margin_right = 12
+theme_override_constants/margin_bottom = 18
+
+[node name="List" type="VBoxContainer" parent="Menu/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Build" type="VBoxContainer" parent="Menu/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="BuildingsLabel" type="Label" parent="Menu/Margin/List/Build"]
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+theme_override_colors/font_color = Color(0.25882354, 0.77254903, 0.972549, 1)
+text = "Buildings"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Buildings" type="VBoxContainer" parent="Menu/Margin/List/Build"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Store" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "store"
+text = "Store"
+key = "1"
+
+[node name="Shelter" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "shelter"
+text = "Shelter"
+key = "2"
+
+[node name="Rack" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "rack"
+text = "Hunter's rack"
+key = "3"
+
+[node name="Latrine" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "latrine"
+text = "Latrine"
+key = "4"
+
+[node name="Pile" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "pile"
+text = "Dirt pile"
+key = "5"
+
+[node name="Bench" parent="Menu/Margin/List/Build/Buildings" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "bench"
+text = "Workbench"
+key = ""
+locked = true
+
+[node name="PiecesLabel" type="Label" parent="Menu/Margin/List/Build"]
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+theme_override_colors/font_color = Color(0.25882354, 0.77254903, 0.972549, 1)
+text = "Plan pieces"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Pieces" type="VBoxContainer" parent="Menu/Margin/List/Build"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Wall" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "wall"
+text = "Wall"
+key = "6"
+
+[node name="Floor" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "floor"
+text = "Floor"
+key = "7"
+
+[node name="Fill" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "fill"
+text = "Fill"
+key = "8"
+
+[node name="Door" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "door"
+text = "Door"
+key = "9"
+
+[node name="Dig" parent="Menu/Margin/List/Build/Pieces" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "dig"
+text = "Dig"
+key = "0"
+
+[node name="Beacons" type="VBoxContainer" parent="Menu/Margin/List"]
+visible = false
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Fell" parent="Menu/Margin/List/Beacons" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "fell"
+text = "Fell"
+key = "1"
+
+[node name="Gather" parent="Menu/Margin/List/Beacons" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "gather"
+text = "Gather"
+key = "2"
+
+[node name="Hunt" parent="Menu/Margin/List/Beacons" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "hunt"
+text = "Hunt"
+key = "3"
+
+[node name="Orders" type="VBoxContainer" parent="Menu/Margin/List"]
+visible = false
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="All" parent="Menu/Margin/List/Orders" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "plan"
+text = "All orders"
+key = ""
+
+[node name="Plans" parent="Menu/Margin/List/Orders" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "build"
+text = "Plan pieces"
+key = ""
+
+[node name="Beacons" parent="Menu/Margin/List/Orders" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "beacon"
+text = "Beacons"
+key = ""
+
+[node name="Stuck" parent="Menu/Margin/List/Orders" instance=ExtResource("3_toolrow")]
+layout_mode = 2
+glyph = "blocked"
+text = "Stuck"
+key = ""
+
+[node name="Telemetry" type="PanelContainer" parent="."]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -364.0
+offset_top = 24.0
+offset_right = -24.0
+offset_bottom = 130.0
+grow_horizontal = 0
+mouse_filter = 2
+theme_type_variation = &"BracketFrameDim"
+
+[node name="Margin" type="MarginContainer" parent="Telemetry"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 16
+
+[node name="Rows" type="VBoxContainer" parent="Telemetry/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 4
+
+[node name="Drones" type="HBoxContainer" parent="Telemetry/Margin/Rows"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 26
+
+[node name="Key" type="Label" parent="Telemetry/Margin/Rows/Drones"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SmallTextLabel"
+text = "Drones"
+vertical_alignment = 1
+
+[node name="Value" type="Label" parent="Telemetry/Margin/Rows/Drones"]
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = ""
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Plan" type="HBoxContainer" parent="Telemetry/Margin/Rows"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 26
+
+[node name="Key" type="Label" parent="Telemetry/Margin/Rows/Plan"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SmallTextLabel"
+text = "Plan"
+vertical_alignment = 1
+
+[node name="Value" type="Label" parent="Telemetry/Margin/Rows/Plan"]
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = ""
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Time" type="HBoxContainer" parent="Telemetry/Margin/Rows"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 26
+
+[node name="Key" type="Label" parent="Telemetry/Margin/Rows/Time"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"SmallTextLabel"
+text = "Time"
+vertical_alignment = 1
+
+[node name="Value" type="Label" parent="Telemetry/Margin/Rows/Time"]
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = ""
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Detail" type="PanelContainer" parent="."]
+custom_minimum_size = Vector2(380, 0)
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -404.0
+offset_top = 236.0
+offset_right = -24.0
+offset_bottom = 500.0
+grow_horizontal = 0
+mouse_filter = 2
+theme_type_variation = &"BracketFrame"
+
+[node name="Margin" type="MarginContainer" parent="Detail"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 20
+theme_override_constants/margin_top = 18
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 18
+
+[node name="List" type="VBoxContainer" parent="Detail/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Head" type="PanelContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = ExtResource("9_tagbox")
+
+[node name="List" type="VBoxContainer" parent="Detail/Margin/List/Head"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Name" type="Label" parent="Detail/Margin/List/Head/List"]
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+text = "Shelter"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Line" type="Label" parent="Detail/Margin/List/Head/List"]
+custom_minimum_size = Vector2(300, 0)
+layout_mode = 2
+theme_type_variation = &"SmallText"
+text = ""
+autowrap_mode = 3
+
+[node name="Material" type="VBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="Label" type="Label" parent="Detail/Margin/List/Material"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Material"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Arrows" type="Control" parent="Detail/Margin/List/Material"]
+custom_minimum_size = Vector2(340, 60)
+layout_mode = 2
+size_flags_horizontal = 0
+focus_mode = 0
+script = ExtResource("7_arrows")
+options = PackedStringArray("Soil", "Timber", "Stone", "Packed earth")
+index = 1
+
+[node name="Radius" type="VBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="Label" type="Label" parent="Detail/Margin/List/Radius"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Radius"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Slider" type="Control" parent="Detail/Margin/List/Radius"]
+custom_minimum_size = Vector2(339, 0)
+padding = Vector2i(0, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+focus_mode = 0
+script = ExtResource("8_slider")
+stops = PackedStringArray("4", "8", "12", "16", "24")
+index = 2
+
+[node name="Until" type="VBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="Label" type="Label" parent="Detail/Margin/List/Until"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Until"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Arrows" type="Control" parent="Detail/Margin/List/Until"]
+custom_minimum_size = Vector2(340, 60)
+layout_mode = 2
+size_flags_horizontal = 0
+focus_mode = 0
+script = ExtResource("7_arrows")
+options = PackedStringArray("No end", "20 wood stored", "5 felled")
+index = 1
+
+[node name="Crew" type="VBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+
+[node name="Label" type="Label" parent="Detail/Margin/List/Crew"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Crew"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Slider" type="Control" parent="Detail/Margin/List/Crew"]
+custom_minimum_size = Vector2(339, 0)
+padding = Vector2i(0, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+focus_mode = 0
+script = ExtResource("8_slider")
+stops = PackedStringArray("1", "2", "3", "4", "6")
+index = 2
+
+[node name="Rows" type="VBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 2
+
+[node name="Priority" type="HBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 16
+
+[node name="Label" type="Label" parent="Detail/Margin/List/Priority"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Priority"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Dots" type="Control" parent="Detail/Margin/List/Priority"]
+layout_mode = 2
+size_flags_horizontal = 3
+script = ExtResource("6_dots")
+lit_color = Color(1, 0.70980394, 0.2784314, 1)
+
+[node name="Keys" type="HBoxContainer" parent="Detail/Margin/List/Priority"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Down" type="Label" parent="Detail/Margin/List/Priority/Keys"]
+layout_mode = 2
+theme_type_variation = &"Keycap"
+text = " - "
+vertical_alignment = 1
+
+[node name="Up" type="Label" parent="Detail/Margin/List/Priority/Keys"]
+layout_mode = 2
+theme_type_variation = &"Keycap"
+text = " + "
+vertical_alignment = 1
+
+[node name="Actions" type="HBoxContainer" parent="Detail/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Button" type="BaseButton" parent="Detail/Margin/List/Actions"]
+layout_mode = 2
+size_flags_vertical = 4
+focus_mode = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Detail/Margin/List/Actions/Button"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Text" type="Label" parent="Detail/Margin/List/Actions/Button/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Cancel "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="Log" type="PanelContainer" parent="."]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 392.0
+offset_top = -200.0
+offset_right = 992.0
+offset_bottom = -24.0
+grow_vertical = 0
+mouse_filter = 2
+theme_type_variation = &"BracketFrameDim"
+
+[node name="Margin" type="MarginContainer" parent="Log"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 18
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 18
+theme_override_constants/margin_bottom = 16
+
+[node name="List" type="VBoxContainer" parent="Log/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 4
+
+[node name="Title" type="Label" parent="Log/Margin/List"]
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "AI"
+vertical_alignment = 1
+
+[node name="Lines" type="VBoxContainer" parent="Log/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Refusal" parent="." instance=ExtResource("10_tag")]
+visible = false
+layout_mode = 0
+state = "bad"
+title = "Blocked"
+line = ""
+dots = 0

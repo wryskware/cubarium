@@ -122,10 +122,10 @@ var marks: Control
 var ring: Control
 var tools: Control
 var brush_button: BaseButton
-## STATIONS-A: place a hunter's rack blueprint (one click on the ground's top).
-var rack_button: BaseButton
-## LATRINE: place a latrine blueprint, as the rack's (one click on the ground's top).
-var latrine_button: BaseButton
+## PLAN-VIEW: the plan view (ui/colony/plan_view.tscn), where all building and beacon placing
+## happens; its rows here open it (Build and Beacon on their tabs).
+var plan: PlanView
+var plan_rows := {}
 var radius_label: Label
 var clock: Control
 var rail: Control
@@ -181,6 +181,8 @@ func setup(p_session, p_view) -> void:
 	view = p_view
 	brush.session = p_session
 	brush.picker = p_view
+	if plan != null:
+		plan.setup(self, p_session, p_view)
 
 
 func set_active(on: bool) -> void:
@@ -189,6 +191,7 @@ func set_active(on: bool) -> void:
 	active = on
 	visible = on
 	if not on:
+		set_plan_open(false)
 		brush.disarm()
 		dev_box = ""
 		pinned = -1
@@ -201,6 +204,7 @@ func set_active(on: bool) -> void:
 
 ## A new world (load or founding): forget the old one's orders and log.
 func reset() -> void:
+	set_plan_open(false)
 	reply = {}
 	entries = []
 	cancelled = {}
@@ -235,6 +239,11 @@ func reset() -> void:
 func escape() -> bool:
 	if not active:
 		return false
+	# PLAN-VIEW: Esc first closes what is open inside the plan view, then leaves it.
+	if plan_open():
+		if not plan.escape():
+			set_plan_open(false)
+		return true
 	if brush.state == Brush.State.RING:
 		brush.cancel()
 		_sync_controls()
@@ -261,6 +270,8 @@ func escape() -> bool:
 func tool_input(event: InputEvent) -> bool:
 	if not active or not is_visible_in_tree():
 		return false
+	if plan_open():
+		return plan.tool_input(event)
 	if event is InputEventMouseMotion:
 		pointer = _to_local(event.position)
 		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT and pointer.distance_to(_right_at) > Bindings.CLICK_SLOP_PX:
@@ -315,12 +326,20 @@ func tool_input(event: InputEvent) -> bool:
 func tool_key(event: InputEventKey) -> bool:
 	if not active or not event.pressed or event.echo:
 		return false
-	if Bindings.is_key("arm", event):
-		_toggle_brush()
+	# PLAN-VIEW: Tab opens and leaves it; inside, its tools' keys come first.
+	if Bindings.is_key("plan_view", event):
+		set_plan_open(not plan_open())
 		return true
-	if Bindings.is_key("rack", event) or Bindings.is_key("latrine", event):
-		var kind := "rack" if Bindings.is_key("rack", event) else "latrine"
-		_set_dev_box("" if dev_box == kind else kind)
+	if plan_open():
+		if plan.tool_key(event):
+			return true
+	elif Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
+		set_plan_open(true, "build" if Bindings.is_key("build", event) else "beacons")
+		return true
+	if Bindings.is_key("arm", event):
+		if plan_open():
+			return false
+		_toggle_brush()
 		return true
 	if Bindings.is_key("log", event):
 		set_log_open(not log_open)
@@ -356,6 +375,44 @@ func pick_colonist(id: int) -> bool:
 	return true
 
 
+## PLAN-VIEW: open the plan view on `tab` ("build", "beacons", "orders"; "" the last), or leave
+## it. Open, the render core draws the plan mode and the plan view's frames replace the HUD's;
+## left, both come back. The brush and the dev box let go on entering.
+func set_plan_open(on: bool, tab := "") -> void:
+	if plan == null:
+		return
+	if on and not active:
+		return
+	if on:
+		brush.disarm()
+		dev_box = ""
+		pinned = -1
+		dev_menu.visible = false
+		plan.open(tab)
+	else:
+		plan.close()
+	_sync_hud_frames()
+	_sync_controls()
+
+
+func plan_open() -> bool:
+	return plan != null and plan.is_open
+
+
+## The HUD's own frames show only outside the plan view (the drones' paths and the hint stay).
+func _sync_hud_frames() -> void:
+	var out := not plan_open()
+	for f in [tools, clock, marks, ring]:
+		f.visible = out and (f != ring or brush.state == Brush.State.RING)
+	if not out:
+		for f in [rail, log_line, log_box, card, tip, dev_menu]:
+			f.visible = false
+	else:
+		log_box.visible = log_open
+		log_line.visible = not log_open
+		_layout()
+
+
 ## Open or fold the AI log.
 func set_log_open(on: bool) -> void:
 	log_open = on
@@ -369,6 +426,8 @@ func set_log_open(on: bool) -> void:
 ## Where the animal panel's top goes: under the tools (and the dev menu when it shows), HUD
 ## pixels.
 func inspect_top() -> float:
+	if plan_open():
+		return plan.menu_bottom() + INSPECT_GAP
 	var bottom := tools.position.y + tools.size.y
 	if dev_menu.visible:
 		bottom = dev_menu.position.y + dev_menu.size.y
@@ -492,6 +551,15 @@ func _process(delta: float) -> void:
 	else:
 		_take_colony()
 	_poll_edits()
+	if plan_open():
+		# The plan view's frames stand in for the HUD's; the log keeps its entries.
+		_slide(delta)
+		_sync_hud_frames()
+		if _hint_left > 0.0:
+			_hint_left -= delta
+			hint_box.visible = _hint_left > 0.0
+		overlay.queue_redraw()
+		return
 	_slide(delta)
 	_layout()
 	_place_marks()
@@ -572,28 +640,23 @@ func _bind() -> void:
 	marks = $Marks
 	ring = $Ring
 
-	# Top left: the tools. Round 5's are Brush, Plan view, Build and Beacon, and the last three
-	# open the plan view, which isn't built yet: their rows are in the scene, hidden. Hunter's
-	# rack and Latrine (which round 5 moves into the plan view) stay here until it is.
+	# Top left: the tools, round 5's Brush, Plan view, Build and Beacon. The last three open the
+	# plan view (PLAN-VIEW), Build and Beacon on their tabs; Hunter's rack and Latrine are in
+	# its Build tab.
 	tools = $Tools
 	brush_button = $Tools/Margin/List/Brush
 	brush_button.toggled.connect(func(on: bool):
 		if on != brush.armed:
 			_toggle_brush())
-	rack_button = $Tools/Margin/List/Rack
-	rack_button.toggled.connect(func(on: bool):
-		if on != (dev_box == "rack"):
-			_set_dev_box("rack" if on else ""))
-	latrine_button = $Tools/Margin/List/Latrine
-	latrine_button.toggled.connect(func(on: bool):
-		if on != (dev_box == "latrine"):
-			_set_dev_box("latrine" if on else ""))
-	for row in [[brush_button, "brush", "arm"], [$Tools/Margin/List/PlanView, "plan_view", ""],
-			[$Tools/Margin/List/Build, "build", ""], [$Tools/Margin/List/Beacon, "beacon", ""],
-			[rack_button, "rack", "rack"], [latrine_button, "latrine", "latrine"]]:
+	plan_rows = {"": $Tools/Margin/List/PlanView, "build": $Tools/Margin/List/Build, "beacons": $Tools/Margin/List/Beacon}
+	for tab in plan_rows:
+		plan_rows[tab].toggled.connect(func(_on: bool): set_plan_open(true, tab))
+	for row in [[brush_button, "brush", "arm"], [plan_rows[""], "plan_view", "plan_view"],
+			[plan_rows["build"], "build", "build"], [plan_rows["beacons"], "beacon", "beacon"]]:
 		row[0].set("text", Words.TOOLS[row[1]])
-		if row[2] != "":
-			row[0].set("key", Bindings.key_label(row[2]))
+		row[0].set("key", Bindings.key_label(row[2]))
+	plan = $PlanView
+	plan.setup(self, session, view)
 	# The brush's size, in its row while it is armed (so the frame keeps its height).
 	radius_label = Kit.label("", &"SmallTextLabel")
 	radius_label.name = "Radius"
@@ -847,16 +910,6 @@ func _dev_box_input(event: InputEventMouseButton) -> void:
 	var payload: Dictionary
 	if dev_box == "blueprint":
 		payload = Dev.blueprint_payload("store", cell, face)
-	elif dev_box == "rack":
-		# STATIONS-A: one rack a click; the tool lets go after it.
-		payload = Dev.blueprint_payload("hunters_rack", cell, face)
-		dev_box = ""
-		_sync_controls()
-	elif dev_box == "latrine":
-		# LATRINE: one latrine a click, as the rack's.
-		payload = Dev.blueprint_payload("latrine", cell, face)
-		dev_box = ""
-		_sync_controls()
 	else:
 		var layer := "top" if dev_box_face == [0, 1, 0] and not event.shift_pressed else "slice"
 		payload = Dev.box_payload(dev_box, dev_box_from, cell, layer, dev_box_face, ring_width, world_depth, wrap_z)
@@ -875,11 +928,12 @@ func _dev_spawn() -> void:
 
 
 ## Send an edit; its reply is taken on a later frame (`_poll_edits`): `on_ok(reply)` when
-## it applied, `on_refused(reply)` (after the refusal hint) when the sim refused it.
-func _send(payload: Dictionary, on_ok := Callable(), on_refused := Callable()) -> void:
+## it applied, `on_refused(reply)` (after the refusal hint, unless `quiet`: the plan view says
+## its own) when the sim refused it.
+func _send(payload: Dictionary, on_ok := Callable(), on_refused := Callable(), quiet := false) -> void:
 	if session == null:
 		return
-	_edits[session.edit_send(payload)] = {"on_ok": on_ok, "on_refused": on_refused}
+	_edits[session.edit_send(payload)] = {"on_ok": on_ok, "on_refused": on_refused, "quiet": quiet}
 	_poll_edits()
 
 
@@ -898,7 +952,8 @@ func _poll_edits() -> void:
 			continue
 		var r = t["reply"]
 		if r is Dictionary and not bool(r.get("ok", false)):
-			show_hint(Words.hint("refused", {"why": str(r.get("error", "?"))}), pointer)
+			if not bool(e.get("quiet", false)):
+				show_hint(Words.hint("refused", {"why": str(r.get("error", "?"))}), pointer)
 			if e["on_refused"].is_valid():
 				e["on_refused"].call(r)
 		elif e["on_ok"].is_valid():
@@ -1285,8 +1340,8 @@ func _sync_controls() -> void:
 	if brush_button == null:
 		return
 	brush_button.set_pressed_no_signal(brush.armed)
-	rack_button.set_pressed_no_signal(dev_box == "rack")
-	latrine_button.set_pressed_no_signal(dev_box == "latrine")
+	for tab in plan_rows:
+		plan_rows[tab].set_pressed_no_signal(false)
 	brush_button.set("text", Words.HUD["brush_armed"] if brush.armed else Words.HUD["brush"])
 	radius_label.text = Words.HUD["radius"].format({"r": brush.radius})
 	radius_label.visible = brush.armed

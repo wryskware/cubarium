@@ -6,6 +6,7 @@
 [ext_resource type="Script" path="res://ui/neon/neon_button.gd" id="4_button"]
 [ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="5_label"]
 [ext_resource type="Script" path="res://ui/neon/neon_priority_dots.gd" id="6_dots"]
+[ext_resource type="PackedScene" path="res://ui/colony/plan_view.tscn" id="7_plan"]
 [ext_resource type="Script" path="res://ui/neon/neon_mark.gd" id="7_mark"]
 
 [node name="ColonyHud" type="Control"]
@@ -67,40 +68,22 @@ theme_override_constants/separation = 2
 layout_mode = 2
 
 [node name="PlanView" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
-visible = false
 layout_mode = 2
 glyph = "plan"
 text = "Plan view"
 key = "Tab"
-locked = true
 
 [node name="Build" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
-visible = false
 layout_mode = 2
 glyph = "build"
 text = "Build"
 key = "1"
-locked = true
 
 [node name="Beacon" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
-visible = false
 layout_mode = 2
 glyph = "beacon"
 text = "Beacon"
 key = "2"
-locked = true
-
-[node name="Rack" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
-layout_mode = 2
-glyph = "rack"
-text = "Hunter's rack"
-key = "3"
-
-[node name="Latrine" parent="Tools/Margin/List" instance=ExtResource("3_toolrow")]
-layout_mode = 2
-glyph = "latrine"
-text = "Latrine"
-key = "4"
 
 [node name="DevMenu" type="PanelContainer" parent="."]
 visible = false
@@ -529,6 +512,10 @@ uppercase = true
 script = ExtResource("5_label")
 look = &"ButtonLabelSecondary"
 pressed_look = &"ButtonLabelSecondary"
+
+[node name="PlanView" parent="." instance=ExtResource("7_plan")]
+visible = false
+layout_mode = 1
 
 [node name="Tip" type="PanelContainer" parent="."]
 visible = false

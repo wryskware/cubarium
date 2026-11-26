@@ -181,15 +181,13 @@ const BAR := {
 	"rest": "R",
 	"fear": "F",
 }
-## The tools' rows (round 5: Brush, Plan view, Build, Beacon; Hunter's rack and Latrine stay
-## here until the plan view takes them).
+## The tools' rows (round 5: Brush, Plan view, Build, Beacon; Build and Beacon open the plan
+## view on their tab, which holds Hunter's rack and Latrine now).
 const TOOLS := {
 	"brush": "Brush",
 	"plan_view": "Plan view",
 	"build": "Build",
 	"beacon": "Beacon",
-	"rack": "Hunter's rack",
-	"latrine": "Latrine",
 }
 ## The colonist rail and table: its title, column heads, and the hint for its shortcut to
 ## the Colonists page.
@@ -216,8 +214,116 @@ const HUD := {
 	"dev_box_off": "Box off",
 	"dev_spawn": "Spawn 6 colonists here",
 	"dev_instant": "Instant delivery",
+}
+
+## PLAN-VIEW: the plan view's words (round 5 option C's, design/ui/round5/index.html `cyC`).
+const PLAN := {
+	"title": "Plan view",
+	"tab_build": "Build",
+	"tab_beacons": "Beacons",
+	"tab_orders": "Orders",
+	"leave": "Leave plan view",
+	"buildings": "Buildings",
+	"pieces": "Plan pieces",
+	"material": "Material",
+	"priority": "Priority",
+	"radius": "Radius",
+	"until": "Until",
+	"crew": "Crew",
+	"remove": "Remove",
+	"cancel": "Cancel",
+	"log": "AI",
+	# The telemetry (only values the app has).
+	"drones": "Drones",
+	"drones_out": "{n} out",
+	"plan": "Plan",
+	"plan_pending": "{n} pieces pending",
+	"plan_pending_one": "1 piece pending",
+	"time": "Time",
+	"time_value": "Day {day} · {time} · {speed}",
+	"paused": "Paused",
+	# The picked tool's line (the detail frame's head) and the preview's.
+	"cells": "{n} cells to build",
+	"cells_dig": "{n} cells to dig",
+	"click": "Click the ground to place it.",
+	"drag": "Drag across the ground.",
+	"beacon_new": "Click the ground to place it.",
+	"locked": "Locked until crafting.",
+	# World tags and the orders' rows.
+	"planned": "Planned",
+	"building": "{built} of {cells} built",
+	"blocked": "Blocked",
+	"impossible": "Impossible",
+	"refused": "Refused",
+	"refused_line": "{who}: {why}.",
+	"blocked_line": "{what}: {why}.",
+	"beacon": "{kind} beacon",
+	"beacon_working": "Working · {taken} of {crew} crew · {done} done",
+	"beacon_waiting": "Waiting · {why}",
+	"beacon_en_route": "Drone out",
+	"beacon_done": "Done · {done} done",
+	"piece_fill": "Fill",
+	"piece_dig": "Dig",
+	"piece_line": "{material}{cells} cells · {done} done",
+	"state_open": "open",
+	"state_taken": "taken",
+	"state_drone": "drone out",
+	"state_working": "working",
+	"state_waiting": "waiting",
+	"state_impossible": "impossible",
+	"state_refused": "refused",
+	"state_done": "done",
+	"tag_beacon": "Radius {radius} · crew {crew}{until}",
+	"until_none": "",
+	"until_tag": " · until {until}",
+}
+## PLAN-VIEW: the Build tab's buildings and plan pieces, the Beacons tab's jobs and the Orders
+## tab's filters (their rows' names).
+const PLAN_TOOLS := {
+	"store": "Store",
+	"shelter": "Shelter",
 	"rack": "Hunter's rack",
 	"latrine": "Latrine",
+	"pile": "Dirt pile",
+	"bench": "Workbench",
+	"wall": "Wall",
+	"floor": "Floor",
+	"fill": "Fill",
+	"door": "Door",
+	"dig": "Dig",
+	"fell": "Fell",
+	"gather": "Gather",
+	"hunt": "Hunt",
+	"all": "All orders",
+	"plans": "Plan pieces",
+	"beacons": "Beacons",
+	"stuck": "Stuck",
+}
+## The material arrow's options, by the sim's names (soil for plan fills only: a shelter's walls
+## are timber, stone or packed earth).
+const MATERIALS := {
+	"soil": "Soil",
+	"timber": "Timber",
+	"stone": "Stone",
+	"earth": "Packed earth",
+}
+## A building's name by the sim's kind.
+const BUILDINGS := {
+	"store": "Store",
+	"shelter": "Shelter",
+	"hunters_rack": "Hunter's rack",
+	"latrine": "Latrine",
+	"workbench": "Workbench",
+	"dirt_pile": "Dirt pile",
+}
+## A beacon's Until, by job: what it stores and how a finished order reads.
+const UNTIL := {
+	"none": "No end",
+	"stored": "{n} {item} stored",
+	"done": "{n} {verb}",
+	"fell": ["wood", "felled"],
+	"gather": ["fruit", "gathered"],
+	"hunt": ["meat", "hunted"],
 }
 
 

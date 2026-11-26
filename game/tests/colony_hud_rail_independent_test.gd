@@ -351,9 +351,6 @@ func test_escape_order() -> void:
 		and hud.log_box.visible and hud.picked == COLONIST, "first Esc closes only the ring")
 	check(hud.escape() and not hud.brush_button.button_pressed and hud.pinned == ORDER
 		and hud.log_box.visible and hud.picked == COLONIST, "second Esc disarms only the brush")
-	key(hud, "rack")
-	check(hud.escape() and not hud.rack_button.button_pressed and hud.pinned == ORDER
-		and hud.log_box.visible and hud.picked == COLONIST, "the dev placement also disarms before the card")
 	check(hud.escape() and hud.pinned == -1 and hud.log_box.visible and hud.picked == COLONIST,
 		"Esc unpins the card ahead of the log and table")
 	check(hud.escape() and not hud.log_box.visible and hud.log_line.visible and hud.picked == COLONIST,
@@ -478,33 +475,42 @@ func test_inspect_mode() -> void:
 
 
 func test_tool_rows() -> void:
+	# PLAN-VIEW moved Hunter's rack and Latrine into the plan view's Build tab (direction.md:
+	# "all building i think should be from the cyber menu. same with like placing beacons."), so
+	# the HUD's rows are Brush, Plan view, Build and Beacon; the last three open the plan view.
 	var f := await setup()
 	var hud = f.hud
-	var tools: Array[BaseButton] = [hud.brush_button, hud.rack_button, hud.latrine_button]
-	var actions := ["arm", "rack", "latrine"]
-	for i in tools.size():
-		var keycap: Label = tools[i].get_node("Content/Keycap")
-		var bound: int = Bindings.KEYS[actions[i]][0]
-		check(keycap.is_visible_in_tree() and keycap.text.strip_edges() == OS.get_keycode_string(bound),
-			"%s displays its bound key" % actions[i])
-	click(f, tools[0].get_global_rect().get_center())
-	check(hud.brush.armed and tools[0].button_pressed, "clicking Brush arms and selects it")
-	check(key(hud, "rack") and tools[1].button_pressed and not hud.brush.armed and not tools[0].button_pressed,
-		"the rack key takes selection from Brush")
-	check(key(hud, "latrine") and tools[2].button_pressed and not tools[1].button_pressed,
-		"the latrine key takes selection from the rack")
-	for i in range(1, tools.size()):
-		check(key(hud, actions[i]) and tools[i].button_pressed and not tools[0].button_pressed
-			and not tools[3 - i].button_pressed and not hud.brush.armed, "%s key selects only its tool" % actions[i])
-		var at := screen(f).get_center()
-		hud.tool_input(mouse_button(at, true))
-		hud.tool_input(mouse_button(at, false))
-		check(f.session.edits.size() == i and not tools[i].button_pressed, "%s places once and disarms on one click" % actions[i])
-		if f.session.edits.size() == i:
-			var edit: Dictionary = f.session.edits.back().colony
-			var kind := "hunters_rack" if i == 1 else "latrine"
-			check(edit.get("op") == "blueprint" and edit.get("kind") == kind and edit.get("at") == f.view.free_pick().cell,
-				"%s click places the right blueprint at the picked cell" % actions[i])
+	var list: Node = hud.tools.get_node("Margin/List")
+	check(not list.has_node("Rack") and not list.has_node("Latrine"), "building rows are not in the HUD")
+	var rows := {"arm": hud.brush_button, "plan_view": list.get_node("PlanView"),
+		"build": list.get_node("Build"), "beacon": list.get_node("Beacon")}
+	for action in rows:
+		var keycap: Label = rows[action].get_node("Content/Keycap")
+		var bound: int = Bindings.KEYS[action][0]
+		check(rows[action].is_visible_in_tree() and keycap.is_visible_in_tree()
+			and keycap.text.strip_edges() == OS.get_keycode_string(bound), "%s shows with its bound key" % action)
+	click(f, hud.brush_button.get_global_rect().get_center())
+	check(hud.brush.armed and hud.brush_button.button_pressed and not hud.plan_open(), "clicking Brush arms and selects it")
+	# Each plan row, by key and by click, opens the plan view on its tab and lets the brush go.
+	var tab_of := {"plan_view": "", "build": "build", "beacon": "beacons"}
+	for action in tab_of:
+		for by_key in [true, false]:
+			hud.set_plan_open(false)
+			click(f, hud.brush_button.get_global_rect().get_center())
+			if not hud.brush.armed:
+				click(f, hud.brush_button.get_global_rect().get_center())
+			if by_key:
+				key(hud, action)
+			else:
+				click(f, rows[action].get_global_rect().get_center())
+			var how := "key" if by_key else "click"
+			check(hud.plan_open() and not hud.brush.armed, "%s by %s opens the plan view and disarms the brush" % [action, how])
+			if tab_of[action] != "":
+				check(hud.plan.tab == tab_of[action], "%s by %s opens the %s tab" % [action, how, tab_of[action]])
+			check(not hud.tools.is_visible_in_tree(), "%s by %s: the HUD's tools give way to the plan view's frames" % [action, how])
+	hud.set_plan_open(false)
+	check(not hud.plan_open() and hud.tools.is_visible_in_tree(), "leaving brings the HUD's tools back")
+	check(f.session.edits.is_empty(), "opening and leaving the plan view places nothing")
 	cleanup(f)
 
 

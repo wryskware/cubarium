@@ -187,6 +187,11 @@ var session = null
 var renderer = null
 ## The colony HUD while colony mode is on (see the header), else null.
 var tool = null
+## PLAN-VIEW: the plan view mode as asked for (`set_plan_mode`), its treatment ("" the
+## renderer's own) and its white highlight cells.
+var plan_mode := false
+var plan_treatment := ""
+var plan_highlight: Array[Vector3i] = []
 ## The free camera is asked for (it draws once the renderer's free frames arrive), and the
 ## latest frame shown is one of its frames.
 var free_camera := false
@@ -805,6 +810,37 @@ func set_highlight(id: int) -> void:
 		renderer.set_highlight(id)
 
 
+## PLAN-VIEW: the render core's plan view mode (the colony HUD's plan view turns it on and off),
+## its treatment ("minimal", "volumetric" or "solid") and its white highlight cells; kept and
+## applied when the renderer starts.
+func set_plan_mode(on: bool) -> void:
+	plan_mode = on
+	if renderer != null and renderer.has_method("set_plan_mode"):
+		renderer.set_plan_mode(on)
+
+
+func set_plan_treatment(treatment: String) -> String:
+	plan_treatment = treatment
+	if renderer != null and renderer.has_method("set_plan_treatment"):
+		return renderer.set_plan_treatment(treatment)
+	return ""
+
+
+func set_plan_highlight(cells: Array[Vector3i]) -> void:
+	plan_highlight = cells
+	if renderer != null and renderer.has_method("set_plan_highlight"):
+		renderer.set_plan_highlight(cells)
+
+
+func _apply_plan() -> void:
+	if not renderer.has_method("set_plan_mode"):
+		return
+	if plan_treatment != "":
+		renderer.set_plan_treatment(plan_treatment)
+	renderer.set_plan_highlight(plan_highlight)
+	renderer.set_plan_mode(plan_mode)
+
+
 func set_animal_motion(movement: String, subpixel: bool, startup := false) -> void:
 	# A startup setting never undoes a viewer's change made before the renderer started.
 	if startup and not motion.is_empty() and not motion[2]:
@@ -988,6 +1024,7 @@ func _begin() -> void:
 			return
 		if highlighted >= 0:
 			renderer.set_highlight(highlighted)
+		_apply_plan()
 		_apply_motion()
 		_apply_particles()
 		if fine_override != null:
