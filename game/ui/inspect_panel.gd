@@ -66,6 +66,18 @@ func open(id: int) -> void:
 	_close.grab_focus()
 
 
+## In the colony HUD the panel is a bracket frame under the tools (round 5 option F: "the
+## animal panel opens at the left under the tools"); elsewhere it is the main panel as before.
+## The shell places it either way.
+func set_framed(on: bool) -> void:
+	theme_type_variation = &"BracketFrame" if on else &"MainPanel"
+	var m := $Margin as MarginContainer
+	for side in ["left", "right"]:
+		m.add_theme_constant_override("margin_" + side, 26 if on else 36)
+	for side in ["top", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, 22 if on else 32)
+
+
 func close() -> void:
 	if not visible:
 		return

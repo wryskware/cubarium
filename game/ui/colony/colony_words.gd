@@ -181,11 +181,36 @@ const BAR := {
 	"rest": "R",
 	"fear": "F",
 }
+## The tools' rows (round 5: Brush, Plan view, Build, Beacon; Hunter's rack and Latrine stay
+## here until the plan view takes them).
+const TOOLS := {
+	"brush": "Brush",
+	"plan_view": "Plan view",
+	"build": "Build",
+	"beacon": "Beacon",
+	"rack": "Hunter's rack",
+	"latrine": "Latrine",
+}
+## The colonist rail and table: its title, column heads, and the hint for its shortcut to
+## the Colonists page.
+const TABLE := {
+	"title": "Colonists",
+	"id": "ID",
+	"job": "Job",
+	"doing": "Doing",
+	"hunger": "H",
+	"rest": "R",
+	"fear": "F",
+	"page": "Colonists page",
+}
 const HUD := {
 	"brush": "Brush",
 	"brush_armed": "Brush on",
 	"radius": "{r} cells",
 	"log_title": "AI log",
+	"log_short": "AI",
+	"day": "Day {day}",
+	"speed": "{x}×",
 	"dev_title": "Dev (not the player's interface)",
 	"dev_box": "Box: {kind}",
 	"dev_box_off": "Box off",
