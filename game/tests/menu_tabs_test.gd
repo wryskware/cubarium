@@ -92,9 +92,9 @@ func test_colonists() -> void:
 	page.open("colonists", true)
 	await process_frame
 	await process_frame
-	var rows: Array = col.get_node("Columns/Table/Stack/BodyFade/BodyScroll/Rows").get_children()
+	var rows: Array = col.get_node("Columns/Table/Stack/BodyFade/BodyScroll/Pad/Rows").get_children()
 	check(rows.size() == 18, "colonists: a row per colonist (%d)" % rows.size())
-	check(col.get_node("Columns/Table/Stack/Title/Count").text == "18 colonists", "colonists: the count")
+	check(col.get_node("Columns/Table/Stack/TitleMargin/Title/Count").text == "18 colonists", "colonists: the count")
 	var r419 = col._rows.get(419)
 	check(r419 != null and r419.button_pressed, "colonists: the picked colonist's row is selected")
 	var content = r419.get_node("Content")

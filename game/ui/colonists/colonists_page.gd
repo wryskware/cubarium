@@ -45,10 +45,10 @@ var _rows := {}  # colonist id -> row
 var _ticket := -1
 var _refresh_left := 0.0
 
-@onready var _count: Label = $Columns/Table/Stack/Title/Count
+@onready var _count: Label = $Columns/Table/Stack/TitleMargin/Title/Count
 @onready var _fade: Control = $Columns/Table/Stack/BodyFade
 @onready var _scroll: ScrollContainer = $Columns/Table/Stack/BodyFade/BodyScroll
-@onready var _list: VBoxContainer = $Columns/Table/Stack/BodyFade/BodyScroll/Rows
+@onready var _list: VBoxContainer = $Columns/Table/Stack/BodyFade/BodyScroll/Pad/Rows
 @onready var _detail: Control = $Columns/Detail/Stack
 @onready var _name: Label = _detail.get_node("Name")
 @onready var _doing: Label = _detail.get_node("Doing")
@@ -311,7 +311,8 @@ func _on_focus_changed(c: Control) -> void:
 		return
 	# Keep the focused row clear of the fades, its focus glow included.
 	var margin := float(maxi(_fade.fade, _fade.fade_top))
-	var top := c.get_global_rect().position.y - _list.get_global_rect().position.y
+	var content: Control = _list.get_parent()
+	var top := c.get_global_rect().position.y - content.get_global_rect().position.y
 	var bottom := top + c.size.y
 	var v := float(_scroll.scroll_vertical)
 	var h := _scroll.size.y
@@ -319,4 +320,4 @@ func _on_focus_changed(c: Control) -> void:
 		v = top - margin
 	elif bottom + margin > v + h:
 		v = bottom + margin - h
-	_scroll.scroll_vertical = int(clampf(v, 0.0, maxf(_list.size.y - h, 0.0)))
+	_scroll.scroll_vertical = int(clampf(v, 0.0, maxf(content.size.y - h, 0.0)))
