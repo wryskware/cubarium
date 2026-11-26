@@ -171,16 +171,12 @@ func test_tool_rows_and_log() -> void:
 	var hud = made[0]
 	hud.brush_button.button_pressed = true
 	check(hud.brush.armed and hud.brush_button.button_pressed, "tools: the Brush row arms the brush")
-	hud.rack_button.button_pressed = true
-	check(hud.dev_box == "rack" and not hud.brush.armed and not hud.brush_button.button_pressed,
-		"tools: the Hunter's rack row arms the rack placement and lets the brush go")
-	check(hud.tool_key(key(KEY_4)) and hud.dev_box == "latrine" and hud.latrine_button.button_pressed
-		and not hud.rack_button.button_pressed, "tools: 4 arms the latrine placement")
-	check(hud.tool_key(key(KEY_4)) and hud.dev_box == "", "tools: 4 again lets it go")
-	check(hud.tool_key(key(KEY_3)) and hud.rack_button.button_pressed, "tools: 3 arms the rack")
+	# PLAN-VIEW: Hunter's rack and Latrine moved into the plan view's Build tab; its rows show.
+	check(not hud.tools.has_node("Margin/List/Rack") and not hud.tools.has_node("Margin/List/Latrine"),
+		"tools: Hunter's rack and Latrine left the HUD for the plan view")
 	hud.escape()
 	for row in ["PlanView", "Build", "Beacon"]:
-		check(not hud.tools.get_node("Margin/List/" + row).visible, "tools: %s waits for the plan view" % row)
+		check(hud.tools.get_node("Margin/List/" + row).visible, "tools: %s shows" % row)
 	# The log: folded to its newest line, L opens it, Esc folds it.
 	hud._log_lost("lost_edit", "no_reply", "")
 	check(hud.log_line.visible and not hud.log_box.visible, "log: folded at rest")

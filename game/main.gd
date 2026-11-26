@@ -536,7 +536,8 @@ func _input(event: InputEvent) -> void:
 			close_metrics()
 		elif has_world() and not dialog.is_open() and not summon_page.visible and not slots.visible and not picker.visible and not tabbed.visible:
 			open_metrics()
-	elif event.is_action_pressed("shell_guide") and not _typing():
+	# PLAN-VIEW: inside the plan view G is a tool's key (Fill, Gather), not the guide's.
+	elif event.is_action_pressed("shell_guide") and not _typing() and not (colony.plan_open() and not guide.visible and not tabbed.visible):
 		if guide.visible:
 			# Inside the guide the pad's Y is Show in world; G closes it.
 			get_viewport().set_input_as_handled()
