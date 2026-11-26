@@ -1070,10 +1070,11 @@ func _update_hover() -> void:
 	# Beside the mark, to its right (round 5's hover line); the card (if any) opens below it.
 	var tip_size := tip.get_combined_minimum_size()
 	var at := l.position + Vector2(l.size.x + 12, (l.size.y - tip_size.y) * 0.5)
+	# The reason must always be readable: with no spot clear of every frame (a window too
+	# small for one), the line still shows, kept on screen.
 	var spot := _off_frames(at, tip, card)
-	tip.visible = spot != Vector2.INF
-	if tip.visible:
-		tip.position = spot
+	tip.visible = true
+	tip.position = spot if spot != Vector2.INF else _clamp_box(at, tip_size)
 
 
 func _place_card() -> void:
