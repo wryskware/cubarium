@@ -1,14 +1,14 @@
 extends Control
-## Checkpoints 1a, 2 and 3, layout D: the existing neon kit, no new drawing language.
+## The floating map editor (round 5, layout K).
 ## Session calls follow design/handoffs/map-editor-1a-contract-2026-10-24.md,
 ## design/handoffs/map-editor-2-contract-2026-10-24.md (water, life and checks) and
 ## design/handoffs/map-editor-3-contract-2026-10-24.md (brushes, undo, hand life, top-down).
 ## The development fake is selected only when the binding lacks any of METHODS.
-## Every look, wording, glyph and placement inside layout D is an interim pick for Wrysk.
 
 signal back
 
 const Kit := preload("res://ui/colony/colony_kit.gd")
+const ToolRow := preload("res://ui/neon/tool_row.tscn")
 const Arrows := preload("res://ui/neon/neon_arrows.gd")
 const Progress := preload("res://ui/neon/neon_dot_progress.gd")
 const NewWorld := preload("res://ui/new_world.gd")
@@ -21,12 +21,11 @@ const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_stat
 const TABS := ["Terrain", "Water", "Life", "Checks", "Map"]
 const TOOLS := {"Terrain": ["Raise", "Lower", "Flatten", "Smooth", "Paint"],
 	"Water": ["Hose", "Drain", "Spring"], "Life": ["Place", "Move", "Remove", "Den", "Cover"]}
-## The tool row's marks: one kit Keycap glyph per tool (interim picks; swappable for icons).
-const TOOL_GLYPHS := {"Hose": "~", "Drain": "v", "Spring": "o", "Raise": "+", "Lower": "-", "Flatten": "_",
-	"Smooth": "=", "Paint": "#", "Place": "*", "Move": ">", "Remove": "x", "Den": "D", "Cover": "%"}
-## Tools that act on the map today (checkpoint 3: all of them).
-const LIVE_TOOLS := ["Hose", "Drain", "Spring", "Raise", "Lower", "Flatten", "Smooth", "Paint", "Place", "Move",
-	"Remove", "Den", "Cover"]
+## Water keys are from option K. The other stages use the plan view's number row.
+const TOOL_KEYS := {"Terrain": "12345", "Water": "HJK", "Life": "12345"}
+const TOOL_GLYPHS := {"Raise": "pile", "Lower": "dig", "Flatten": "floor", "Smooth": "fill",
+	"Paint": "brush", "Hose": "hose", "Drain": "drain", "Spring": "spring", "Place": "build",
+	"Move": "plan", "Remove": "blocked", "Den": "shelter", "Cover": "brush"}
 ## Held brush tools (map_brush.gd) and the sculpt kind each sends.
 const BRUSH_TOOLS := {"Raise": "raise", "Lower": "lower", "Flatten": "flatten", "Smooth": "smooth", "Paint": "paint",
 	"Cover": "cover"}
@@ -54,10 +53,10 @@ const FACE_NORMALS := [Vector3i(0, 0, -1), Vector3i(0, 1, 0), Vector3i(0, 0, 1),
 const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "fill", "apply_life"]
 const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["removed", "Removed by edits"]]
 ## Check and lake rows wrap their text at this width (px) inside the panel.
-const ROW_TEXT_WIDTH := 580
+const ROW_TEXT_WIDTH := 510
 const THUMB := Vector2i(320, 180)
 ## The top-down view's largest picture (px) and its fetch interval floor (contract §6: a few a second).
-const TOPDOWN_BOX := Vector2(820, 640)
+const TOPDOWN_BOX := Vector2(820, 580)
 const TOPDOWN_MIN_MS := 250
 ## The heatmap's gradient, low → high, in the game's palette (Wrysk 2026-10-25, "sure go ahead"):
 ## mid violet, electric cyan, magenta, the warm accent (design/art-direction/species-dossiers).
@@ -109,8 +108,8 @@ var operation := ""
 var state := {}
 var _previous_frame = null
 var _message := ""
-var panel: PanelContainer
-var bar: PanelContainer
+@onready var panel: PanelContainer = %Panel
+@onready var pieces: HBoxContainer = %Pieces
 var pages := {}
 var tabs := {}
 var panel_toggle: BaseButton
@@ -128,22 +127,22 @@ var progress: Control
 var status_label: Label
 var map_report: Label
 var size_note: Label
-var stage_label: Label
-var tool_row: HBoxContainer
+@onready var stage_label: Label = %StageName
+@onready var tool_row: VBoxContainer = %Tools
 var preview: TextureRect
 var preview_note: Control
-var canvas: Control
+@onready var canvas: Control = %Canvas
 ## Notices the panel holds, oldest first: {text, kind, seen}. 1a adds refusals of saves,
 ## loads and generations; the Checks work appends its errors with add_notice().
 var notices: Array = []
-var notice_badge: PanelContainer
-var notice_count: Label
+@onready var notice_badge: Label = %NoticeCount
+@onready var notice_count: Label = %NoticeCount
 var cancel_button: BaseButton
 ## The latest map_checks() (checkpoint 2).
 var checks := {}
 ## Edit and checks tickets awaiting their replies: ticket → op name.
 var edit_tickets := {}
-## The armed bottom-bar tool ("" none), whether the left button is down with it, the
+## The armed stage tool ("" none), whether the left button is down with it, the
 ## stroke number (contract: reserved for checkpoint 3's undo), and hose volume not yet sent.
 var armed_tool := ""
 var pouring := false
@@ -153,14 +152,14 @@ var _accrued_m3 := 0.0
 var checks_run_id := -1
 var _rows_key := ""
 # Water tab
-var water_stage_label: Label
-var water_tick_label: Label
+@onready var water_stage_label: Label = %WaterStage
+@onready var water_tick_label: Label = %Tick
 var add_water_button: BaseButton
 var rebuild_button: BaseButton
-var rebuild_note: Label
+@onready var rebuild_note: Label = %RebuildNote
 var run_button: BaseButton
 var speed_choice: Control
-var books_label: Label
+@onready var books_label: Label = %BooksText
 var hose_choice: Control
 var outlet_box: BaseButton
 var spring_label: Label
@@ -207,10 +206,10 @@ var _entries_key := ""
 var strength_choice: Control
 var material_choice: Control
 var depth_choice: Control
-var brush_water_label: Label
+@onready var brush_water_label: Label = %BrushWater
 ## Whether the developer lines show ([method set_dev_lines]).
 var dev_lines := false
-var size_slider: Control
+@onready var size_slider: Control = %SizeSlider
 var brush := Brush.new()
 var topdown_box: BaseButton
 var heatmap_box: BaseButton
@@ -221,10 +220,10 @@ var topdown_image: Image
 var topdown_ms := TOPDOWN_MIN_MS
 var _topdown_t := -1
 var _topdown_next_ms := 0
-# Undo and redo in the bottom bar
+# Undo and redo in the brush frame
 var undo_button: BaseButton
 var redo_button: BaseButton
-var undo_note: Label
+@onready var undo_note: Label = %UndoNote
 # Checks tab
 var checks_run_button: BaseButton
 var checks_cancel_button: BaseButton
@@ -269,6 +268,8 @@ func setup(p_session, p_view) -> void:
 func open() -> void:
 	visible = true
 	panel.visible = true
+	%DevMenu.hide()
+	dev_lines = false
 	_message = ""
 	notices.clear()
 	edit_tickets.clear()
@@ -331,10 +332,15 @@ func _sync_toggle() -> void:
 	Kit.button_text(panel_toggle).text = " Hide panel " if panel.visible else " Show panel "
 	var unseen := unseen_notices()
 	var errors := check_errors()
-	notice_badge.visible = unseen + errors > 0
-	notice_count.text = "! %d" % (unseen + errors)
+	var stale := int(_water_state().get("stage") == "stale")
+	var count := unseen + errors + stale
+	notice_count.visible = count > 0 or not panel.visible
+	%FoldRow.get_node("Divider").visible = notice_count.visible
+	notice_count.text = "%d warning%s" % [count, "" if count == 1 else "s"]
 	notice_badge.tooltip_text = "%d notice%s · %d check error%s" % [unseen, "" if unseen == 1 else "s",
 		errors, "" if errors == 1 else "s"]
+	if stale:
+		notice_badge.tooltip_text += " · " + rebuild_note.text
 
 
 func check_errors() -> int:
@@ -371,6 +377,40 @@ func _process(delta: float) -> void:
 		refresh()
 
 
+## Handle plain Tab before Godot uses it for focus traversal. The other editor keys
+## yield to text fields and all keys yield to the shell's confirmation dialog.
+func _input(event: InputEvent) -> void:
+	if not is_visible_in_tree() or not event is InputEventKey or not event.pressed or event.echo:
+		return
+	if shell != null and shell.dialog != null and shell.dialog.has_method("is_open") and shell.dialog.is_open():
+		return
+	if event.is_command_or_control_pressed() or event.alt_pressed or event.shift_pressed or event.meta_pressed:
+		return
+	if event.keycode == KEY_TAB:
+		toggle_panel()
+	elif get_viewport().gui_get_focus_owner() is LineEdit:
+		return
+	elif event.keycode == KEY_Z and not undo_button.disabled:
+		undo()
+	elif event.keycode == KEY_Y and not redo_button.disabled:
+		redo()
+	elif stage == "Water" and event.keycode == KEY_R and not rebuild_button.disabled:
+		rebuild_water()
+	elif stage == "Water" and event.keycode == KEY_P and not run_button.disabled:
+		toggle_run()
+	else:
+		var key := OS.get_keycode_string(event.keycode)
+		var index: int = TOOL_KEYS[stage].find(key)
+		if key.length() != 1 or index < 0 or not tools_enabled():
+			return
+		var tool: String = TOOLS[stage][index]
+		if armed_tool == tool:
+			disarm()
+		else:
+			arm(tool)
+	get_viewport().set_input_as_handled()
+
+
 ## Ctrl+Z undoes, Ctrl+Shift+Z redoes (contract §6; default keys, Wrysk's to veto). A focused
 ## text field keeps its own undo: it takes the keys before they are unhandled.
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -385,6 +425,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 ## key (the colony dev menu's, F4) shows them (Wrysk 2026-10-25: dev text only in dev mode).
 func set_dev_lines(on: bool) -> void:
 	dev_lines = on
+	%DevMenu.visible = on
 	refresh()
 
 
@@ -444,6 +485,7 @@ func refresh() -> void:
 	var info := _current_map()
 	if status_label.text == "":
 		status_label.text = "Create or load a dry map." if info.is_empty() else _summary()
+	status_label.visible = tab != "Water" or working or not _message.is_empty() or state.get("state") == "failed"
 	map_report.text = "No map yet."
 	if not info.is_empty():
 		map_report.text = "%d × %d × %d cells · %s\n%s" % [info.get("width", 0), info.get("height", 0),
@@ -858,7 +900,7 @@ func fly_to(at: Array) -> void:
 		view.free_set_focus(p)
 
 
-# --- the bottom bar's tools ----------------------------------------------------------------
+# --- stage tools ----------------------------------------------------------------
 
 ## Whether the tool row's tools act, per stage: Terrain needs a map not preparing its water
 ## (sculpting a dry map is the main case); Water and Life need water. Nothing acts while an
@@ -888,7 +930,7 @@ func _tools_off_why(which: String) -> String:
 
 
 func arm(title: String) -> void:
-	if not title in LIVE_TOOLS or not tools_enabled():
+	if not title in TOOLS[stage] or not tools_enabled():
 		disarm()
 		return
 	brush.cancel()
@@ -1252,10 +1294,10 @@ func _sync_tool_state() -> void:
 			view.set("tool", null)
 	for chip in tool_row.get_children():
 		var title: String = chip.get_meta("tool", "")
-		if title in LIVE_TOOLS:
-			chip.disabled = not enabled
-			chip.set_pressed_no_signal(title == armed_tool)
-			chip.tooltip_text = title if enabled else "%s · %s" % [title, _tools_off_why(stage)]
+		if chip.locked == enabled:
+			chip.locked = not enabled
+		chip.set_pressed_no_signal(title == armed_tool)
+		chip.tooltip_text = title if enabled else "%s · %s" % [title, _tools_off_why(stage)]
 	if size_slider != null:
 		# The hose keeps its own rate row; the size is for the brush tools and cover.
 		size_slider.disabled = not enabled or stage == "Water"
@@ -1292,6 +1334,13 @@ static func books_text(books: Dictionary) -> String:
 	return "\n".join(lines)
 
 
+static func _whole_m3(value: float) -> String:
+	var digits := str(roundi(value))
+	for i in range(digits.length() - 3, 0, -3):
+		digits = digits.insert(i, " ")
+	return digits
+
+
 static func spring_text(spring) -> String:
 	if not spring is Dictionary:
 		return "No spring · place one with the Spring tool"
@@ -1307,15 +1356,21 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 	var water := _water_state()
 	var stage_name := str(water.get("stage", "dry"))
 	var wet := _wet()
-	water_stage_label.text = "Water · " + ("no map" if no_map else stage_name)
+	water_stage_label.text = "no map" if no_map else stage_name
+	water_stage_label.modulate = notice_count.get_theme_color("font_color") if stage_name == "stale" else Color.WHITE
+	%WaterRun.visible = wet
 	if wet:
-		water_stage_label.text += " · " + ("running %s×" % _num(water.get("speed", 1.0)) if water.get("running", false) else "paused")
+		%WaterRun.text = "Running %s×" % _num(water.get("speed", 1.0)) if water.get("running", false) else "Paused"
+	var books = water.get("books")
+	var total = books.get("total_m3") if books is Dictionary else null
+	%WorldWater.text = _whole_m3(total) if wet and total != null else "—"
+	%Unit.visible = wet and total != null
 	water_tick_label.text = "" if no_map else "Tick %d · water.bin %s" % [_int(water.get("tick", 0)), water.get("water_bin", "none")]
 	add_water_button.disabled = working or no_map or stage_name != "dry"
 	rebuild_button.disabled = working or not wet
 	# Rebuild stays an ordinary button (Wrysk 2026-10-25); the note says when it is needed.
 	var stale := stage_name == "stale"
-	rebuild_note.visible = stale
+	%Warning.visible = stale
 	var why: Array = water.get("stale_why", []) if water.get("stale_why") is Array else []
 	if "faded" in why:
 		rebuild_note.text = "Brushes faded %s of water · Rebuild to restore it" % _m3(_sculpt_state().get("faded_m3", 0.0))
@@ -1324,12 +1379,10 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 	else:
 		rebuild_note.text = "Inputs changed · Rebuild"
 	brush_water_label.text = "Dev · brush water: %s" % str(_sculpt_state().get("brush_water", "unknown"))
-	brush_water_label.visible = dev_lines
-	water_tick_label.visible = dev_lines
 	run_button.disabled = working or not wet
 	Kit.button_text(run_button).text = " Pause " if water.get("running", false) else " Run "
 	speed_choice.disabled = working or not wet
-	books_label.text = books_text(water.get("books", {})) if wet else "No water yet."
+	books_label.text = books_text(books) if wet and books is Dictionary and not books.is_empty() else "No water yet."
 	hose_choice.disabled = not wet
 	var hose_options := PackedStringArray(HOSE_SCALES.map(func(k): return "%s× · %s m³/s" % [_num(k),
 		_num(float(water.get("hose_m3_s", 0.0)) * k)]))
@@ -1646,12 +1699,6 @@ func list_maps() -> void:
 
 
 func _build() -> void:
-	canvas = Control.new()
-	canvas.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	canvas.position = Vector2(-960, -540)
-	canvas.size = Vector2(1920, 1080)
-	canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(canvas)
 	# Only the missing-binding preview uses the same stand-in art as the title hub.
 	preview = TextureRect.new()
 	preview.texture = preload("res://ui/neon/art/world.png")
@@ -1661,19 +1708,14 @@ func _build() -> void:
 	preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(preview)
+	canvas.move_child(preview, 0)
 	preview_note = Kit.box()
 	preview_note.position = Vector2(32, 32)
 	preview_note.get_node("Margin").add_child(Kit.label("UI preview · map session unavailable\nNo map is written to disk."))
 	preview_note.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(preview_note)
-	panel = Kit.box(&"MainPanel", Vector4i(22, 20, 22, 26))
-	panel.position = Vector2(1196, 32)
-	panel.size.x = 692
-	canvas.add_child(panel)
-	var stack := _column(panel.get_node("Margin"), 12)
-	var strip := Kit.box(&"NoticeBox", Vector4i(6, 4, 6, 4))
-	stack.add_child(strip)
-	var tab_row := _row(strip.get_node("Margin"), 4)
+	var stack: VBoxContainer = %PanelStack
+	var tab_row: HBoxContainer = %Tabs
 	for title in TABS:
 		var button := Kit.button(&"Tab", title, true)
 		var label := Kit.button_text(button)
@@ -1683,16 +1725,16 @@ func _build() -> void:
 		button.pressed.connect(show_tab.bind(title))
 		tab_row.add_child(button)
 		tabs[title] = button
-		pages[title] = _column(stack, 12)
+		pages[title] = %WaterPage if title == "Water" else _column(stack, 12)
 	_build_terrain(_scroll_page(pages["Terrain"]))
-	_build_water(_scroll_page(pages["Water"]))
+	_build_water(%WaterContent)
 	_build_life(_scroll_page(pages["Life"]))
 	_build_checks(pages["Checks"])
 	_build_map(pages["Map"])
-	_rule(stack)
 	var progress_row := _row(stack, 16)
 	progress = Progress.new()
-	progress.custom_minimum_size = Vector2(460, 28)
+	progress.custom_minimum_size = Vector2(280, 28)
+	progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	progress.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	progress_row.add_child(progress)
 	cancel_button = _button(progress_row, " Cancel ", cancel_operation)
@@ -1700,8 +1742,10 @@ func _build() -> void:
 	status_label = Kit.label("Create or load a dry map.", &"SmallText")
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	stack.add_child(status_label)
-	_build_bar()
+	_build_floating_controls()
 	_build_topdown()
+	canvas.move_child(%DevMenu, -1)
+	panel.minimum_size_changed.connect(panel.reset_size)
 	show_tab("Terrain")
 	for label in canvas.find_children("*", "Label", true, false):
 		if label.theme_type_variation in [&"FactLabel", &"ChromeLabel", &"TabLabel", &"TabLabelSelected", &"ButtonLabelSecondary"]:
@@ -1725,7 +1769,7 @@ func _build_terrain(parent: Control) -> void:
 	generate_button = _button(parent, " Generate ", generate)
 	parent.add_child(Kit.label("Terrain only · water and life paused", &"SmallText"))
 	_rule(parent)
-	# Checkpoint 3: the brush tools' settings (the size is the bottom bar's slider).
+	# Checkpoint 3: the brush tools' settings (the size is the brush frame's slider).
 	parent.add_child(Kit.label("Brush", &"FactLabel"))
 	strength_choice = Arrows.new()
 	strength_choice.index = STRENGTH_SCALES.find(1.0)
@@ -1735,13 +1779,13 @@ func _build_terrain(parent: Control) -> void:
 	var material_box := _column(paint_row, 8)
 	material_choice = Arrows.new()
 	material_choice.options = PackedStringArray(MATERIALS.map(func(m): return m.capitalize()))
-	material_choice.custom_minimum_size.x = 300
+	material_choice.custom_minimum_size.x = 250
 	_field(material_box, "Paint material", material_choice)
 	var depth_box := _column(paint_row, 8)
 	depth_choice = Arrows.new()
 	depth_choice.options = PackedStringArray(["1 cell"])
 	depth_choice.wraps = false
-	depth_choice.custom_minimum_size.x = 300
+	depth_choice.custom_minimum_size.x = 250
 	_field(depth_box, "Paint depth", depth_choice)
 	_rule(parent)
 	parent.add_child(Kit.label("Top-down view", &"FactLabel"))
@@ -1764,6 +1808,7 @@ func _build_map(parent: Control) -> void:
 	parent.add_child(Kit.label("Load map", &"FactLabel"))
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0, 180)
+	scroll.follow_focus = true
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	parent.add_child(scroll)
 	load_rows = _column(scroll, 8)
@@ -1772,72 +1817,40 @@ func _build_map(parent: Control) -> void:
 	_button(parent, " Back to title ", back.emit)
 
 
-func _build_bar() -> void:
-	bar = Kit.box(&"NoticeBox", Vector4i(32, 12, 32, 12))
-	canvas.add_child(bar)
-	bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	bar.offset_top = -128
-	bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	var row := _row(bar.get_node("Margin"), 32)
-	var stage_box := _column(row, 8)
-	stage_box.add_child(Kit.label("Stage", &"FactLabel"))
-	stage_label = Kit.label(stage, &"ChromeLabel")
-	stage_box.add_child(stage_label)
-	var tools := _column(row, 8)
-	tools.add_child(Kit.label("Tools", &"FactLabel"))
-	tool_row = _row(tools, 10)
-	var brush_box := _column(row, 8)
-	brush_box.custom_minimum_size.x = 260
-	brush_box.add_child(Kit.label("Brush size", &"FactLabel"))
-	size_slider = Kit.dot_slider(PackedStringArray(BRUSH_SIZES.map(func(r): return str(r))), BRUSH_SIZES.find(4))
-	size_slider.tooltip_text = "Brush radius in cells, for the terrain brushes and cover."
-	brush_box.add_child(size_slider)
-	var history := _column(row, 8)
-	history.add_child(Kit.label("History", &"FactLabel"))
-	var history_row := _row(history, 10)
-	undo_button = _button(history_row, " Undo ", undo)
-	redo_button = _button(history_row, " Redo ", redo)
-	undo_note = Kit.label("", &"SmallText")
-	undo_note.custom_minimum_size.x = 260
-	history.add_child(undo_note)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(spacer)
-	# The badge is the paused badge's look (NoticeBox, WarningLabel) with the colony
-	# marks' "!" glyph: unseen notices and their count, beside the hide/show button.
-	notice_badge = Kit.box(&"NoticeBox", Vector4i(12, 4, 12, 4))
-	notice_badge.name = "NoticeBadge"
-	notice_badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	notice_badge.mouse_filter = Control.MOUSE_FILTER_PASS
-	notice_count = Kit.label("! 0", &"WarningLabel")
-	notice_badge.get_node("Margin").add_child(notice_count)
-	notice_badge.visible = false
-	row.add_child(notice_badge)
-	panel_toggle = _button(row, " Hide panel ", toggle_panel)
-	_sync_tools()
+func _build_floating_controls() -> void:
+	undo_button = _button(%HistoryButtons, " Undo ", undo)
+	redo_button = _button(%HistoryButtons, " Redo ", redo)
+	_keycap(undo_button, "Z")
+	_keycap(redo_button, "Y")
+	panel_toggle = Kit.button(&"GroupToggle", " Hide panel ")
+	Kit.button_text(panel_toggle).look = &"ChromeLabel"
+	_keycap(panel_toggle, "Tab")
+	panel_toggle.pressed.connect(toggle_panel)
+	%FoldRow.add_child(panel_toggle)
+
+
+func _keycap(button: BaseButton, key: String) -> void:
+	var cap := Kit.label(" %s " % key, &"Keycap")
+	var content := Kit.content(button)
+	content.add_child(cap)
+	content.move_child(cap, 0)
 
 
 func _sync_tools() -> void:
-	if tool_row == null:
-		return
 	stage_label.text = stage
+	%StageNumber.text = "Stage %d of 3" % (TABS.find(stage) + 1)
 	for child in tool_row.get_children():
 		tool_row.remove_child(child)
 		child.queue_free()
-	for title in TOOLS[stage]:
-		var live: bool = title in LIVE_TOOLS
-		var chip := Kit.button(&"Chip", title, live)
-		chip.set_meta("tool", title)
-		if TOOL_GLYPHS.has(title):
-			var mark := Kit.label(TOOL_GLYPHS[title], &"Keycap")
-			mark.name = "Mark"
-			Kit.content(chip).add_child(mark)
-			Kit.content(chip).move_child(mark, 0)
-		chip.disabled = true
-		chip.tooltip_text = "Coming in a later checkpoint"
-		if live:
-			chip.toggled.connect(func(on): arm(title) if on else disarm())
-		tool_row.add_child(chip)
+	for i in TOOLS[stage].size():
+		var title: String = TOOLS[stage][i]
+		var row := ToolRow.instantiate() as NeonToolRow
+		row.text = title
+		row.glyph = TOOL_GLYPHS[title]
+		row.key = TOOL_KEYS[stage][i]
+		row.set_meta("tool", title)
+		row.toggled.connect(func(on): arm(title) if on else disarm())
+		tool_row.add_child(row)
 	_sync_tool_state()
 
 
@@ -1875,6 +1888,7 @@ func _build_topdown() -> void:
 func _scroll_page(page: Control, height := 560) -> VBoxContainer:
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0, height)
+	scroll.follow_focus = true
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	page.add_child(scroll)
 	var column := _column(scroll, 12)
@@ -1883,31 +1897,19 @@ func _scroll_page(page: Control, height := 560) -> VBoxContainer:
 
 
 func _build_water(parent: Control) -> void:
-	water_stage_label = Kit.label("Water · no map", &"ChromeLabel")
-	parent.add_child(water_stage_label)
-	water_tick_label = Kit.label("", &"SmallText")
-	parent.add_child(water_tick_label)
-	var prep := _row(parent, 16)
-	add_water_button = _button(prep, " Add water ", add_water)
-	rebuild_button = _button(prep, " Rebuild ", rebuild_water)
-	rebuild_note = Kit.label("Inputs changed · Rebuild", &"WarningLabel")
-	rebuild_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	rebuild_note.visible = false
-	parent.add_child(rebuild_note)
-	brush_water_label = Kit.label("Dev · brush water: unknown", &"SmallText")
-	parent.add_child(brush_water_label)
-	var run := _row(parent, 16)
-	run_button = _button(run, " Run ", toggle_run)
+	rebuild_button = Kit.button(&"MainButton", " Rebuild ")
+	rebuild_button.pressed.connect(rebuild_water)
+	%Prepare.add_child(rebuild_button)
+	_keycap(rebuild_button, "R")
+	add_water_button = _button(%Prepare, " Add water ", add_water)
+	run_button = _button(%Playback, " Run ", toggle_run)
+	_keycap(run_button, "P")
 	speed_choice = Arrows.new()
-	speed_choice.options = PackedStringArray(SPEEDS.map(func(k): return "Speed %s×" % _num(k)))
+	speed_choice.options = PackedStringArray(SPEEDS.map(func(k): return "%s×" % _num(k)))
 	speed_choice.index = SPEEDS.find(1.0)
-	speed_choice.custom_minimum_size = Vector2(300, 60)
+	speed_choice.custom_minimum_size.x = 250
 	speed_choice.changed.connect(_speed_changed)
-	run.add_child(speed_choice)
-	_rule(parent)
-	parent.add_child(Kit.label("Books", &"FactLabel"))
-	books_label = Kit.label("No water yet.", &"ListText")
-	parent.add_child(books_label)
+	%Playback.add_child(speed_choice)
 	_rule(parent)
 	hose_choice = Arrows.new()
 	hose_choice.index = HOSE_SCALES.find(1.0)
@@ -1995,7 +1997,7 @@ func _build_checks(parent: Control) -> void:
 	checks_run_button = _button(actions, " Run checks ", run_checks)
 	checks_cancel_button = _button(actions, " Cancel checks ", cancel_checks)
 	checks_progress = Progress.new()
-	checks_progress.custom_minimum_size = Vector2(600, 28)
+	checks_progress.custom_minimum_size = Vector2(0, 28)
 	checks_progress.visible = false
 	parent.add_child(checks_progress)
 	checks_label = Kit.label("Background · idle", &"SmallText")
@@ -2005,6 +2007,7 @@ func _build_checks(parent: Control) -> void:
 	_rule(parent)
 	var scroll := ScrollContainer.new()
 	scroll.custom_minimum_size = Vector2(0, 420)
+	scroll.follow_focus = true
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	parent.add_child(scroll)
 	check_rows = _column(scroll, 8)

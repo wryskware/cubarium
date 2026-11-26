@@ -21,6 +21,10 @@ content_margin_bottom = 12.0
 content_margin_left = 12.0
 content_margin_right = 12.0
 
+[sub_resource type="Theme" id="CompactTabs"]
+Tab/base_type = &"Button"
+Tab/styles/normal = SubResource("CompactTab")
+
 [node name="MapEditor" type="Control"]
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -36,6 +40,7 @@ mouse_filter = 2
 
 [node name="Panel" type="PanelContainer" parent="Canvas"]
 unique_name_in_owner = true
+custom_minimum_size = Vector2(632, 0)
 theme_type_variation = &"BracketFrame"
 anchor_left = 1.0
 anchor_right = 1.0
@@ -64,6 +69,7 @@ theme_override_constants/margin_right = 6
 theme_override_constants/margin_bottom = 6
 
 [node name="Tabs" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/TabStrip/Margin"]
+theme = SubResource("CompactTabs")
 unique_name_in_owner = true
 theme_override_constants/separation = 6
 

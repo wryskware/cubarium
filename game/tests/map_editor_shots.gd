@@ -316,12 +316,11 @@ func shot(which: String) -> void:
 	var path := out.path_join("map-editor-" + which + ".png")
 	var image := root.get_texture().get_image()
 	image.save_png(path)
-	var fits: bool = not editor.panel.visible or (editor.panel.position.x + editor.panel.size.x <= 1920
-		and editor.panel.position.y + editor.panel.size.y <= editor.bar.position.y)
-	for control in editor.bar.find_children("*", "Control", true, false):
-		if control.is_visible_in_tree() and (control.get_global_rect().end.y > 1080 or control.get_global_rect().end.x > 1920):
+	var bounds := Rect2(Vector2.ZERO, Vector2(image.get_size()))
+	var fits := true
+	for frame in [editor.panel, editor.pieces, editor.get_node("%FoldFrame")]:
+		if frame.visible and not bounds.encloses(frame.get_global_rect()):
 			fits = false
 	if not fits or image.get_size() != Vector2i(1920, 1080):
 		failures += 1
-	print("SHOT ", path, " · ", image.get_size(), " · panel fits=", fits,
-		" · panel=", editor.panel.get_rect(), " · bar=", editor.bar.get_rect())
+	print("SHOT ", path, " · ", image.get_size(), " · frames fit=", fits)

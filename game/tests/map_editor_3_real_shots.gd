@@ -886,7 +886,7 @@ func run() -> void:
 	editor.show_tab("Water")
 	await settle()
 	await shot("a6-fade-water-tab", "Water tab after the fade · %s · %s" % [editor.water_stage_label.text,
-		editor.rebuild_note.text if editor.rebuild_note.visible else "no Rebuild prompt"])
+		editor.rebuild_note.text if editor.rebuild_note.is_visible_in_tree() else "no Rebuild prompt"])
 	say("strokes: live %s, fade %s" % [live, faded])
 	editor.edit({"op": "brush_water", "mode": "live"})
 	check(await answered("brush_water"), "brush water back to live")
