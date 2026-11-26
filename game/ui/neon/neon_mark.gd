@@ -6,8 +6,8 @@ extends Control
 ## glyph alone; over the world it is `boxed`: the glyph in a dark square with a notched ring
 ## in its colour (round 5's world marks).
 ##
-## Colours are the theme's, type NeonMark: `bad` (#FF4F6E, the red kept for blocked and
-## refused only; design/ui/design-language.md, "Blocked and refused are a red X") for X and !,
+## Colours are the theme's, type NeonMark: `bad` (#FF4F6E) for blocked and refused X marks
+## and for a stuck colonist's !,
 ## `pending` (amber) for +, `quiet` (the labels lavender) for || and ..., `highlight`
 ## (white) while `highlighted`, and `backing` behind a boxed mark.
 
@@ -52,10 +52,10 @@ const _COLOURS := {Kind.REFUSED: &"bad", Kind.STUCK: &"bad", Kind.INTERRUPTED: &
 		queue_redraw()
 
 
-## The kind for a colony mark state (colony_log.gd's: refused, impossible, interrupted,
+## The kind for a colony mark state (colony_log.gd's: refused, impossible, stuck, interrupted,
 ## not_delivered, open); NONE for anything else.
 static func kind_of(state: String) -> Kind:
-	return {"refused": Kind.REFUSED, "impossible": Kind.STUCK, "interrupted": Kind.INTERRUPTED,
+	return {"refused": Kind.REFUSED, "impossible": Kind.REFUSED, "stuck": Kind.STUCK, "interrupted": Kind.INTERRUPTED,
 		"open": Kind.PENDING, "not_delivered": Kind.WAITING}.get(state, Kind.NONE)
 
 

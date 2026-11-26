@@ -15,7 +15,8 @@ const AMBER := Color(1.0, 0.71, 0.28)
 const GLYPHS := {
 	"open": "+",            # an order with nothing wrong (pending: amber)
 	"not_delivered": "...", # its drone en route, or failed
-	"impossible": "!",
+	"impossible": "X",
+	"stuck": "!",
 	"interrupted": "||",
 	"refused": "X",
 }

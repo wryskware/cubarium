@@ -7,6 +7,7 @@
 [ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="5_label"]
 [ext_resource type="Script" path="res://ui/neon/neon_priority_dots.gd" id="6_dots"]
 [ext_resource type="PackedScene" path="res://ui/colony/plan_view.tscn" id="7_plan"]
+[ext_resource type="Script" path="res://ui/neon/neon_mark.gd" id="7_mark"]
 
 [node name="ColonyHud" type="Control"]
 layout_mode = 3
@@ -186,7 +187,8 @@ theme_override_constants/separation = 0
 [node name="Title" type="HBoxContainer" parent="Rail/Margin/Clip/Table"]
 custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
-theme_override_constants/separation = 14
+mouse_filter = 0
+theme_override_constants/separation = 10
 
 [node name="Pad" type="Control" parent="Rail/Margin/Clip/Table/Title"]
 custom_minimum_size = Vector2(4, 0)
@@ -206,16 +208,12 @@ theme_type_variation = &"ChromeLabel"
 text = "18"
 vertical_alignment = 1
 
-[node name="Spacer" type="Control" parent="Rail/Margin/Clip/Table/Title"]
-layout_mode = 2
-size_flags_horizontal = 3
-mouse_filter = 2
-
 [node name="PageHint" type="Label" parent="Rail/Margin/Clip/Table/Title"]
 visible = false
 layout_mode = 2
-theme_type_variation = &"SmallTextLabel"
-text = "Colonists page"
+mouse_filter = 2
+theme_type_variation = &"Keycap"
+text = "Page"
 vertical_alignment = 1
 
 [node name="Header" type="HBoxContainer" parent="Rail/Margin/Clip/Table"]
@@ -329,6 +327,13 @@ theme_type_variation = &"SmallTextLabel"
 text = "06:24"
 vertical_alignment = 1
 
+[node name="Mark" type="Control" parent="LogLine/Margin/Row"]
+visible = false
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+script = ExtResource("7_mark")
+
 [node name="Text" type="Label" parent="LogLine/Margin/Row"]
 custom_minimum_size = Vector2(20, 0)
 layout_mode = 2
@@ -432,9 +437,22 @@ theme_type_variation = &"SmallTextLabel"
 text = "1 target"
 vertical_alignment = 1
 
-[node name="State" type="Label" parent="OrderCard/Margin/List"]
+[node name="StateLine" type="HBoxContainer" parent="OrderCard/Margin/List"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Mark" type="Control" parent="OrderCard/Margin/List/StateLine"]
+visible = false
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+script = ExtResource("7_mark")
+
+[node name="State" type="Label" parent="OrderCard/Margin/List/StateLine"]
 custom_minimum_size = Vector2(396, 0)
 layout_mode = 2
+size_flags_horizontal = 3
 theme_type_variation = &"SmallText"
 text = "colonist 421 won't take the hunt order: it's too dangerous for them."
 autowrap_mode = 3

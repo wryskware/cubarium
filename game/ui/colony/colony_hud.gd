@@ -70,6 +70,7 @@ const TABLE_MARGINS := [14, 12, 24, 12]
 ## time column).
 const LOG_OPEN_H := 268.0
 const LOG_TEXT_W := 580.0
+const CARD_STATE_W := 396.0
 ## The animal panel sits this far under the left column's frames.
 const INSPECT_GAP := 38.0
 
@@ -137,6 +138,7 @@ var card: Control
 var card_title: Label
 var card_count: Label
 var card_state: Label
+var card_mark: NeonMark
 var card_dots: Control
 var card_cancel: BaseButton
 var card_id := -1
@@ -558,14 +560,14 @@ func _process(delta: float) -> void:
 			hint_box.visible = _hint_left > 0.0
 		overlay.queue_redraw()
 		return
+	_slide(delta)
+	_layout()
 	_place_marks()
 	_update_hover()
 	_place_card()
 	if _log_scroll_frames > 0:
 		_log_scroll_frames -= 1
 		log_scroll.scroll_vertical = int(log_scroll.get_v_scroll_bar().max_value)
-	_slide(delta)
-	_layout()
 	if _hint_left > 0.0:
 		_hint_left -= delta
 		hint_box.visible = _hint_left > 0.0
@@ -692,7 +694,8 @@ func _bind() -> void:
 	card = $OrderCard
 	card_title = $OrderCard/Margin/List/Head/Title
 	card_count = $OrderCard/Margin/List/Head/Count
-	card_state = $OrderCard/Margin/List/State
+	card_state = $OrderCard/Margin/List/StateLine/State
+	card_mark = $OrderCard/Margin/List/StateLine/Mark
 	($OrderCard/Margin/List/Priority/Label as Label).text = Words.CARD["dots"]
 	($OrderCard/Margin/List/Priority/Down as Label).text = " %s " % Bindings.key_label("dots_down")
 	($OrderCard/Margin/List/Priority/Up as Label).text = " %s " % Bindings.key_label("dots_up")
@@ -1122,8 +1125,11 @@ func _update_hover() -> void:
 	# Beside the mark, to its right (round 5's hover line); the card (if any) opens below it.
 	var tip_size := tip.get_combined_minimum_size()
 	var at := l.position + Vector2(l.size.x + 12, (l.size.y - tip_size.y) * 0.5)
-	tip.position = _off_frames(_clamp_box(at, tip_size), tip_size)
+	# The reason must always be readable: with no spot clear of every frame (a window too
+	# small for one), the line still shows, kept on screen.
+	var spot := _off_frames(at, tip, card)
 	tip.visible = true
+	tip.position = spot if spot != Vector2.INF else _clamp_box(at, tip_size)
 
 
 func _place_card() -> void:
@@ -1138,17 +1144,19 @@ func _place_card() -> void:
 		card.visible = false
 		card_id = -1
 		return
+	var at := card.position
 	if id != card_id or not card.visible:
-		card_id = id
-		_fill_card(d)
 		var l: Label = _glyphs.get("d%d" % id)
-		var at := (l.position + Vector2(0, l.size.y + 24)) if l != null else pointer
-		card.reset_size()
-		var card_size := card.get_combined_minimum_size()
-		card.position = _off_frames(_clamp_box(at, card_size), card_size)
-	else:
-		# The same order's card follows its state (open → waiting → impossible) where it stands.
-		_fill_card(d)
+		at = l.position + Vector2(0, l.size.y + 24) if l != null else pointer
+	card_id = id
+	_fill_card(d)
+	card.reset_size()
+	var card_size := card.get_combined_minimum_size()
+	var spot := _off_frames(at, card, tip)
+	if spot == Vector2.INF:
+		tip.hide()
+		spot = _off_frames(at, card, null)
+	card.position = spot if spot != Vector2.INF else _clamp_box(at, card_size)
 	card.visible = true
 
 
@@ -1156,12 +1164,23 @@ func _fill_card(d: Dictionary) -> void:
 	card_title.text = Words.CARD["title"].format({"kind": Words.verb(str(d.get("kind", ""))), "id": int(d.get("id", -1))})
 	var n := int(d.get("cells", 0))
 	card_count.text = Words.CARD["target"] if n == 1 else Words.CARD["targets"].format({"count": n})
-	card_state.text = Words.line(Log.mark_entry(d))
+	var entry := Log.mark_entry(d)
+	card_state.text = Words.line(entry)
+	card_mark.kind = _line_mark(entry)
+	card_mark.visible = card_mark.kind != NeonMark.Kind.NONE
+	var mark_width: float = card_mark.get_combined_minimum_size().x + card_mark.get_parent().get_theme_constant("separation")
+	card_state.custom_minimum_size.x = CARD_STATE_W - mark_width if card_mark.visible else CARD_STATE_W
 	card_dots.set("levels", int(orders_knobs.get("levels", 5)))
 	card_dots.set("index", int(d.get("priority", orders_knobs.get("normal", 3))) - 1)
 
 
 # --- the log -------------------------------------------------------------------------------
+
+## The red X accompanies the explanation on a card or in a log line.
+func _line_mark(entry: Dictionary) -> NeonMark.Kind:
+	var key: String = entry.get("key", "")
+	return NeonMark.kind_of(key) if key in [Log.IMPOSSIBLE, Log.REFUSED] else NeonMark.Kind.NONE
+
 
 func _add_entry(e: Dictionary) -> void:
 	e["time"] = _clock_text
@@ -1179,10 +1198,21 @@ func _add_entry(e: Dictionary) -> void:
 	time.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	content.add_child(time)
 	content.move_child(time, 0)
+	var text_width := LOG_TEXT_W
+	var kind := _line_mark(e)
+	if kind != NeonMark.Kind.NONE:
+		var mark := NeonMark.new()
+		mark.name = "Mark"
+		mark.kind = kind
+		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		content.add_child(mark)
+		content.move_child(mark, 1)
+		text_width -= mark.get_combined_minimum_size().x + content.get_theme_constant("separation")
 	var text := Kit.button_text(row)
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	text.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	text.custom_minimum_size = Vector2(LOG_TEXT_W, 0)
+	text.custom_minimum_size = Vector2(text_width, 0)
 	row.pressed.connect(_on_log_row.bind(e))
 	log_rows.add_child(row)
 	while entries.size() > LOG_MAX:
@@ -1202,6 +1232,9 @@ func _sync_log_line() -> void:
 	var e: Dictionary = entries.back() if not entries.is_empty() else {}
 	(log_line.get_node("Margin/Row/Time") as Label).text = str(e.get("time", ""))
 	(log_line.get_node("Margin/Row/Text") as Label).text = Words.line(e) if not e.is_empty() else ""
+	var mark: NeonMark = log_line.get_node("Margin/Row/Mark")
+	mark.kind = _line_mark(e)
+	mark.visible = mark.kind != NeonMark.Kind.NONE
 	var rows := log_rows.get_children().filter(func(r): return not r.is_queued_for_deletion())
 	for i in rows.size():
 		var t := Kit.button_text(rows[i])
@@ -1374,24 +1407,52 @@ func _radius_px(centre: Vector3, cells: int) -> float:
 	return maxf(a.distance_to(b), 4.0) if b.x >= 0.0 else 4.0 + 6.0 * cells
 
 
-## A box that would land on a frame (the log, its folded line, the rail, and the panels the
-## shell asked it to `avoid`) moves beside it, away from the screen's edge it sits on, or above
-## it when there's no room there, so the card and the tip never sit over the HUD's text;
-## FRAME_GAP keeps the brackets apart.
-func _off_frames(at: Vector2, box_size: Vector2) -> Vector2:
+## Find the closest on-screen position clear of all visible frames and their brackets.
+func _off_frames(at: Vector2, panel: Control, extra: Control) -> Vector2:
+	var footprint := _frame_footprint(panel, panel.get_combined_minimum_size())
+	var box_size := footprint.size
+	var first := Vector2(8, 8)
+	var last := size - box_size - first
+	if last.x < first.x or last.y < first.y:
+		return Vector2.INF
+	var preferred := (at + footprint.position).clamp(first, last)
 	var to_local := get_global_transform().affine_inverse()
-	for f in [log_box, log_line, rail] + _avoid:
+	var obstacles: Array[Rect2] = []
+	var xs: Array[float] = [preferred.x]
+	var ys: Array[float] = [preferred.y]
+	for f in [tools, clock, rail, log_box, log_line, dev_menu, extra] + _avoid:
 		if f == null or not is_instance_valid(f) or not f.is_visible_in_tree():
 			continue
-		var r: Rect2 = to_local * f.get_global_rect()
-		if not Rect2(at, box_size).grow(FRAME_GAP * 0.5).intersects(r):
-			continue
-		var beside := r.end.x + FRAME_GAP if r.get_center().x < size.x * 0.5 else r.position.x - box_size.x - FRAME_GAP
-		if beside >= 8.0 and beside + box_size.x <= size.x - 8.0:
-			at = Vector2(beside, at.y)
-		else:
-			at = Vector2(at.x, maxf(8.0, r.position.y - box_size.y - FRAME_GAP))
-	return at
+		var r: Rect2 = to_local * f.get_global_transform() * _frame_footprint(f, f.size)
+		r = r.grow(FRAME_GAP * 0.5)
+		obstacles.append(r)
+		xs.append(clampf(r.position.x - box_size.x, first.x, last.x))
+		xs.append(clampf(r.end.x, first.x, last.x))
+		ys.append(clampf(r.position.y - box_size.y, first.y, last.y))
+		ys.append(clampf(r.end.y, first.y, last.y))
+	# Any move away from the preferred point needs to clear an edge on one or both axes.
+	var best := Vector2.INF
+	var best_dist := INF
+	for x in xs:
+		for y in ys:
+			var spot := Vector2(x, y)
+			var distance := spot.distance_squared_to(preferred)
+			if distance >= best_dist:
+				continue
+			var box := Rect2(spot, box_size)
+			if obstacles.any(func(r: Rect2) -> bool: return r.intersects(box)):
+				continue
+			if distance == 0.0:
+				return spot - footprint.position
+			best = spot
+			best_dist = distance
+	return best - footprint.position
+
+
+func _frame_footprint(panel: Control, panel_size: Vector2) -> Rect2:
+	var rect := Rect2(Vector2.ZERO, panel_size)
+	var skin := panel.get_theme_stylebox("panel")
+	return skin._get_draw_rect(rect) if skin is StyleBoxNeonBrackets else rect
 
 
 ## Keep the card and the hover line off `panel` too (main.gd: the animal panel).

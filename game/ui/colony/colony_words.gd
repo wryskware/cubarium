@@ -199,7 +199,7 @@ const TABLE := {
 	"hunger": "H",
 	"rest": "R",
 	"fear": "F",
-	"page": "Colonists page",
+	"page": "Page",
 }
 const HUD := {
 	"brush": "Brush",
