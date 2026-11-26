@@ -1,0 +1,424 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+[ext_resource type="Script" path="res://ui/colonists/colonists_page.gd" id="2_page"]
+[ext_resource type="Script" path="res://ui/neon/neon_fade_mask.gd" id="3_fade"]
+[ext_resource type="Script" path="res://ui/neon/neon_title.gd" id="4_title"]
+[ext_resource type="Script" path="res://ui/neon/neon_need_dots.gd" id="5_need"]
+[ext_resource type="Script" path="res://ui/neon/neon_button.gd" id="6_button"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="7_label"]
+[ext_resource type="StyleBox" path="res://ui/colonists/styles/detail_rule.tres" id="8_rule"]
+[ext_resource type="PackedScene" path="res://ui/colonists/colonist_page_row.tscn" id="9_row"]
+
+[node name="Colonists" type="Control"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+theme = ExtResource("1_theme")
+script = ExtResource("2_page")
+
+[node name="Columns" type="HBoxContainer" parent="."]
+clip_contents = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Table" type="MarginContainer" parent="Columns"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/margin_left = 44
+theme_override_constants/margin_top = 34
+theme_override_constants/margin_right = 40
+theme_override_constants/margin_bottom = 30
+
+[node name="Stack" type="VBoxContainer" parent="Columns/Table"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Title" type="HBoxContainer" parent="Columns/Table/Stack"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 18
+
+[node name="Kicker" type="Label" parent="Columns/Table/Stack/Title"]
+layout_mode = 2
+theme_type_variation = &"Kicker"
+text = "Colony"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Count" type="Label" parent="Columns/Table/Stack/Title"]
+layout_mode = 2
+theme_type_variation = &"ChromeLabel"
+text = "18 colonists"
+vertical_alignment = 1
+uppercase = true
+
+[node name="TitleGap" type="Control" parent="Columns/Table/Stack"]
+custom_minimum_size = Vector2(0, 14)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="HeaderMargin" type="MarginContainer" parent="Columns/Table/Stack"]
+custom_minimum_size = Vector2(0, 46)
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 14
+theme_override_constants/margin_right = 14
+
+[node name="Header" type="HBoxContainer" parent="Columns/Table/Stack/HeaderMargin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 14
+
+[node name="Id" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(70, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "ID"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Doing" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(210, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Doing"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Order" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(130, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Order"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Carrying" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(150, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Carrying"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Hunger" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(50, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "H"
+horizontal_alignment = 1
+vertical_alignment = 1
+uppercase = true
+
+[node name="Rest" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(50, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "R"
+horizontal_alignment = 1
+vertical_alignment = 1
+uppercase = true
+
+[node name="Fear" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+custom_minimum_size = Vector2(50, 0)
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "F"
+horizontal_alignment = 1
+vertical_alignment = 1
+uppercase = true
+
+[node name="Status" type="Label" parent="Columns/Table/Stack/HeaderMargin/Header"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"FactLabel"
+text = "Status"
+vertical_alignment = 1
+uppercase = true
+
+[node name="BodyFade" type="Control" parent="Columns/Table/Stack"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+script = ExtResource("3_fade")
+fade = 30
+fade_top = 30
+follow_scroll = true
+
+[node name="BodyScroll" type="ScrollContainer" parent="Columns/Table/Stack/BodyFade"]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+horizontal_scroll_mode = 0
+vertical_scroll_mode = 3
+
+[node name="Rows" type="VBoxContainer" parent="Columns/Table/Stack/BodyFade/BodyScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Sample419" parent="Columns/Table/Stack/BodyFade/BodyScroll/Rows" instance=ExtResource("9_row")]
+layout_mode = 2
+button_pressed = true
+
+[node name="Detail" type="PanelContainer" parent="Columns"]
+custom_minimum_size = Vector2(540, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_override_styles/panel = ExtResource("8_rule")
+
+[node name="Stack" type="VBoxContainer" parent="Columns/Detail"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Kicker" type="Label" parent="Columns/Detail/Stack"]
+layout_mode = 2
+theme_type_variation = &"Kicker"
+text = "Colonist"
+vertical_alignment = 1
+uppercase = true
+
+[node name="KickerGap" type="Control" parent="Columns/Detail/Stack"]
+custom_minimum_size = Vector2(0, 18)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Name" type="Label" parent="Columns/Detail/Stack"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"TitleLabel"
+theme_override_constants/shadow_offset_x = 4
+theme_override_constants/shadow_offset_y = 4
+theme_override_font_sizes/font_size = 52
+text = " Colonist 419 "
+script = ExtResource("4_title")
+title = "Colonist 419"
+
+[node name="NameGap" type="Control" parent="Columns/Detail/Stack"]
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Doing" type="Label" parent="Columns/Detail/Stack"]
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "haul · deliver"
+vertical_alignment = 1
+
+[node name="DoingGap" type="Control" parent="Columns/Detail/Stack"]
+custom_minimum_size = Vector2(0, 16)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Facts" type="GridContainer" parent="Columns/Detail/Stack"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/h_separation = 24
+theme_override_constants/v_separation = 0
+columns = 2
+
+[node name="OrderLabelCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+custom_minimum_size = Vector2(170, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"FactLabelCell"
+
+[node name="Label" type="Label" parent="Columns/Detail/Stack/Facts/OrderLabelCell"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_type_variation = &"FactLabel"
+text = "Order"
+uppercase = true
+
+[node name="OrderCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_type_variation = &"FactCell"
+
+[node name="Value" type="Label" parent="Columns/Detail/Stack/Facts/OrderCell"]
+layout_mode = 2
+theme_type_variation = &"FactValue"
+text = "Haul order 61"
+horizontal_alignment = 2
+
+[node name="CarryingLabelCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+custom_minimum_size = Vector2(170, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"FactLabelCell"
+
+[node name="Label" type="Label" parent="Columns/Detail/Stack/Facts/CarryingLabelCell"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_type_variation = &"FactLabel"
+text = "Carrying"
+uppercase = true
+
+[node name="CarryingCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_type_variation = &"FactCell"
+
+[node name="Value" type="Label" parent="Columns/Detail/Stack/Facts/CarryingCell"]
+layout_mode = 2
+theme_type_variation = &"FactValue"
+text = "Wood 3"
+horizontal_alignment = 2
+
+[node name="NeedsLabelCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+custom_minimum_size = Vector2(170, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"FactLabelCell"
+
+[node name="Label" type="Label" parent="Columns/Detail/Stack/Facts/NeedsLabelCell"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_type_variation = &"FactLabel"
+text = "Needs"
+uppercase = true
+
+[node name="NeedsCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_type_variation = &"FactCell"
+
+[node name="Needs" type="HBoxContainer" parent="Columns/Detail/Stack/Facts/NeedsCell"]
+layout_mode = 2
+size_flags_horizontal = 8
+mouse_filter = 2
+theme_override_constants/separation = 16
+
+[node name="HungerLabel" type="Label" parent="Columns/Detail/Stack/Facts/NeedsCell/Needs"]
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "H"
+vertical_alignment = 1
+
+[node name="Hunger" type="Control" parent="Columns/Detail/Stack/Facts/NeedsCell/Needs"]
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("5_need")
+dot_size = Vector2i(6, 6)
+pitch = 9
+
+[node name="RestLabel" type="Label" parent="Columns/Detail/Stack/Facts/NeedsCell/Needs"]
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "R"
+vertical_alignment = 1
+
+[node name="Rest" type="Control" parent="Columns/Detail/Stack/Facts/NeedsCell/Needs"]
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("5_need")
+dot_size = Vector2i(6, 6)
+pitch = 9
+
+[node name="FearLabel" type="Label" parent="Columns/Detail/Stack/Facts/NeedsCell/Needs"]
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "F"
+vertical_alignment = 1
+
+[node name="Fear" type="Control" parent="Columns/Detail/Stack/Facts/NeedsCell/Needs"]
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("5_need")
+value = 0.0
+dot_size = Vector2i(6, 6)
+pitch = 9
+
+[node name="LastWentLabelCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+custom_minimum_size = Vector2(170, 0)
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"FactLabelCell"
+
+[node name="Label" type="Label" parent="Columns/Detail/Stack/Facts/LastWentLabelCell"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_type_variation = &"FactLabel"
+text = "Last went"
+uppercase = true
+
+[node name="LastWentCell" type="PanelContainer" parent="Columns/Detail/Stack/Facts"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+theme_type_variation = &"FactCell"
+
+[node name="Value" type="Label" parent="Columns/Detail/Stack/Facts/LastWentCell"]
+layout_mode = 2
+theme_type_variation = &"FactValue"
+text = "latrine · 05:51"
+horizontal_alignment = 2
+
+[node name="LogGap" type="Control" parent="Columns/Detail/Stack"]
+custom_minimum_size = Vector2(0, 40)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="LogHead" type="Label" parent="Columns/Detail/Stack"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "From the AI log"
+vertical_alignment = 1
+uppercase = true
+
+[node name="LogLines" type="VBoxContainer" parent="Columns/Detail/Stack"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Fill" type="Control" parent="Columns/Detail/Stack"]
+layout_mode = 2
+size_flags_vertical = 3
+mouse_filter = 2
+
+[node name="Actions" type="MarginContainer" parent="Columns/Detail/Stack"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 6
+theme_override_constants/margin_bottom = 16
+
+[node name="Follow" type="BaseButton" parent="Columns/Detail/Stack/Actions"]
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 4
+theme_type_variation = &"MainButton"
+script = ExtResource("6_button")
+
+[node name="Content" type="HBoxContainer" parent="Columns/Detail/Stack/Actions/Follow"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Keycap" type="Label" parent="Columns/Detail/Stack/Actions/Follow/Content"]
+layout_mode = 2
+theme_type_variation = &"KeycapMain"
+text = " A "
+vertical_alignment = 1
+
+[node name="Label" type="Label" parent="Columns/Detail/Stack/Actions/Follow/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelMain"
+text = " Follow "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("7_label")
+look = &"ButtonLabelMain"
+pressed_look = &"ButtonLabelMainPressed"

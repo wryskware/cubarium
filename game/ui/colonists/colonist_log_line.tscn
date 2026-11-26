@@ -1,0 +1,31 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+
+[node name="LogLine" type="MarginContainer"]
+offset_right = 460.0
+offset_bottom = 34.0
+mouse_filter = 2
+theme = ExtResource("1_theme")
+theme_override_constants/margin_top = 5
+theme_override_constants/margin_bottom = 5
+
+[node name="Row" type="HBoxContainer" parent="."]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 10
+
+[node name="Time" type="Label" parent="Row"]
+layout_mode = 2
+size_flags_vertical = 0
+theme_type_variation = &"SmallTextLabel"
+text = "05:51"
+
+[node name="Text" type="Label" parent="Row"]
+custom_minimum_size = Vector2(20, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 0
+theme_type_variation = &"SmallText"
+text = "colonist 419 used the latrine."
+autowrap_mode = 3
