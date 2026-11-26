@@ -1584,6 +1584,39 @@ mod built;
 
 mod weather_periodic;
 
+/// A still world through the app's mesh primary. The selected cell is in air in front
+/// of the camera. Compare frames produced in this run, so changing a preset needs no oracle update.
+#[test]
+fn plan_frames_show_marks_and_highlight_and_restore_the_normal_picture() {
+    use super::plan::{PlanLook, PlanTreatment};
+    use super::plan_marks::PlanMarkCell;
+    use std::sync::Arc;
+
+    let Some(mut rig) = rig() else { return };
+    let scene = mesh_glyphs::stamped_scene();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([20.5, 6.5, 12.5], 0.0, 30.0, 20.0).view(PIC);
+    let normal = CoreLook { primary: MESH_4X, ..Default::default() };
+    let treatment = PlanTreatment::Minimal;
+    let model = CoreLook { plan: PlanLook { amount: 1.0, treatment, style: treatment.style() }, ..normal };
+    let original = rig.shot(&mut core, &view, normal).rgba;
+    let plain = rig.shot(&mut core, &view, model).rgba;
+    assert!(original != plain, "plan mode changed no pixels");
+
+    let cell = [20, 8, 11];
+    core.set_plan_marks(Arc::from([PlanMarkCell { cell, state: PlanMarkCell::PENDING }]));
+    let marked = rig.shot(&mut core, &view, model).rgba;
+    core.set_plan_marks(Arc::from([PlanMarkCell { cell, state: PlanMarkCell::HIGHLIGHTED }]));
+    let highlighted = rig.shot(&mut core, &view, model).rgba;
+    assert!(plain != marked, "the pending box changed no pixels");
+    assert!(marked != highlighted, "highlighting the pending box changed no pixels");
+    assert!(rig.shot(&mut core, &view, normal).rgba == original,
+            "the round trip or a remaining highlight changed the normal picture");
+    rig.no_errors();
+}
+
 
 #[test]
 fn switching_fine_off_draws_no_fine_instances() {
