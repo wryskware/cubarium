@@ -70,7 +70,11 @@ use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, plan::PlanTreatment};
+
+#[path = "plan_view.rs"]
+mod plan_view;
+use plan_view::PlanView;
 
 /// RC-GODOT: the free camera, drawn through the render core.
 #[path = "free_cam.rs"]
@@ -1044,6 +1048,7 @@ fn detail_origin(center: [f32; 2], factor: u32, raster_w: u32, raster_h: u32, s:
 }
 
 struct Controls {
+    plan: PlanView,
     view_x: i32,
     camera: Option<Camera>,
     highlight: Option<u64>,
@@ -2164,7 +2169,8 @@ impl Shared {
         let params = st.sink.renderer.params();
         let fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(()) };
-            let Some(fs) = c.free.as_mut() else { return Ok(()) };
+            let Controls { free, plan, .. } = &mut *c;
+            let Some(fs) = free.as_mut() else { return Ok(()) };
             fs.elevation_deg = elevation;
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
@@ -2195,7 +2201,9 @@ impl Shared {
             }
             rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
                 fs.size, &params);
-            *fs
+            let mut frame = *fs;
+            frame.look.plan = plan.advance(dt, &self.cfg.plan);
+            frame
         };
         let cam = fs.rig.unwrap().camera();
         // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
@@ -2573,6 +2581,8 @@ impl Hosted {
         let mut cfg = load_config(&options.config)
             .with_context(|| format!("the presentation config {}", options.config.display()))?;
         let pins = cfg.figures.apply_env_overrides()?;
+        cfg.plan.validate()?;
+        let plan = PlanView::new(&cfg.plan);
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);
         cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
@@ -2589,7 +2599,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -2751,6 +2761,20 @@ impl Hosted {
     }
 
     // --- the free camera (RC-GODOT) -------------------------------------------------------
+
+    /// Ease into the colony's plan view or back to the lit world on the frame clock.
+    pub fn set_plan_mode(&self, enabled: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.plan.enabled = enabled;
+        }
+    }
+
+    /// Select the treatment, including before enabling plan mode or attaching a world.
+    pub fn set_plan_treatment(&self, treatment: PlanTreatment) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.plan.treatment = treatment;
+        }
+    }
 
     /// Draw through the free camera (the render core) or today's view (the default). The
     /// free camera starts where today's view is looking, and keeps its place while it is

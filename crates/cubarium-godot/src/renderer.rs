@@ -491,6 +491,41 @@ impl WorldRenderer {
         }
     }
 
+    /// Ease between the normal world and the plan, in either app camera.
+    #[func]
+    fn set_plan_mode(&self, enabled: bool) {
+        if let Some(h) = &self.hosted {
+            h.set_plan_mode(enabled);
+        }
+    }
+
+    /// Select "minimal", "volumetric" or "solid" (A, B or C). Returns "" on success.
+    #[func]
+    fn set_plan_treatment(&self, treatment: GString) -> GString {
+        use cubarium_gpu::wgpu_backend::render_core::plan::PlanTreatment;
+        let treatment = match treatment.to_string().as_str() {
+            "minimal" | "A" => PlanTreatment::Minimal,
+            "volumetric" | "B" => PlanTreatment::Volumetric,
+            "solid" | "C" => PlanTreatment::Solid,
+            other => return GString::from(format!("unknown plan treatment {other:?} (minimal, volumetric, solid)").as_str()),
+        };
+        if let Some(h) = &self.hosted {
+            h.set_plan_treatment(treatment);
+        }
+        GString::new()
+    }
+
+    /// Replace the set of white plan-highlight cells in world voxel coordinates.
+    /// Pass an empty array to clear it.
+    #[func]
+    fn set_plan_highlight(&self, cells: Array<Vector3i>) {
+        if let Some(h) = &self.hosted {
+            h.set_plan_highlight(cells.iter_shared().filter_map(|v| {
+                Some([u32::try_from(v.x).ok()?, u32::try_from(v.y).ok()?, u32::try_from(v.z).ok()?])
+            }).collect());
+        }
+    }
+
     /// The core's edge rules: "fixed" (today's, the default), "facing" or "off". Returns ""
     /// or why not.
     #[func]
