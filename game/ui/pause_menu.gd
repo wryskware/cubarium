@@ -2,6 +2,11 @@ extends Control
 ## The pause menu: Resume, Summon colonists, Save, Load, New world, Field guide, Settings, Dev metrics, Quit. The shell
 ## (main.gd) owns what each does and when the menu shows; Esc never quits.
 ##
+## With no world running it is the main screen instead (ui/main_screen.tscn, the title on the
+## world, round 5 main screen C): Continue, Load, New world, Map editor, Settings and Quit,
+## and a card for the save Continue opens. Its buttons emit `chosen` with the same ids
+## ("resume" is Continue) and stand in `buttons` for the hub's while it shows.
+##
 ## Summon colonists (SUMMON-READY) shows on a running world with no colonists: unlocked while
 ## the world passes the readiness check, otherwise disabled with the check's words under it
 ## (`set_summon`). Choosing it opens the summon page (ui/summon_page.tscn, SUMMON-AGES: the
@@ -14,18 +19,23 @@ extends Control
 
 signal chosen(item: String)
 
-const ITEMS := [["resume", "Resume"], ["summon", "Summon colonists"], ["save", "Save"], ["load", "Load"], ["new", "New world"], ["map", "Map editor"], ["guide", "Field guide"], ["settings", "Settings"], ["metrics", "Dev metrics"], ["quit", "Quit"]]
+const ITEMS := [["resume", "Resume"], ["summon", "Summon colonists"], ["save", "Save"], ["load", "Load"], ["new", "New world"], ["guide", "Field guide"], ["settings", "Settings"], ["metrics", "Dev metrics"], ["quit", "Quit"]]
 
 ## The shell (main.gd); null in the editor, which keeps the sample.
 var shell: Node
+## The buttons by item id: the main screen's while it shows (it alone has "map"), the hub's
+## otherwise.
 var buttons := {}
 var startup := false
+## The main screen (ui/main_screen.gd), shown in the hub's place while no world runs.
+var main_screen: Control
+var _hub_buttons := {}
 ## SUMMON-READY: whether Summon colonists shows, whether it is unlocked, and why not.
 var summon := {"shown": false, "ready": false, "why": ""}
 
 @onready var _world: Control = $World
-@onready var _title: NeonTitle = $Center/Page/Body/Margin/Stack/Title
-@onready var _body: Control = $Center/Page/Body
+@onready var _scrim: Control = $Scrim
+@onready var _center: Control = $Center
 @onready var _items: Control = $Center/Page/Body/Margin/Stack/Items
 @onready var _summon_note: Label = $Center/Page/Body/Margin/Stack/Items/SummonNote
 
@@ -34,7 +44,10 @@ func _ready() -> void:
 	for item in ITEMS:
 		var b: BaseButton = _items.get_node(String(item[0]).capitalize())
 		b.pressed.connect(chosen.emit.bind(item[0]))
-		buttons[item[0]] = b
+		_hub_buttons[item[0]] = b
+	main_screen = $MainScreen
+	main_screen.chosen.connect(chosen.emit)
+	buttons = _hub_buttons.merged(main_screen.buttons)
 	if shell == null:
 		return
 	visible = false
@@ -42,38 +55,33 @@ func _ready() -> void:
 	_world.visible = false
 
 
-## The title hub offers Continue, Load, New world, Map editor, Settings and Quit; a running world
-## keeps the ordinary pause hub and Resume.
-func open(has_world: bool, continue_slot := "") -> void:
+## With a world: the ordinary pause hub and Resume. Without: the main screen, its card for
+## `continue_save` (the saves list's entry Continue opens; {} for none, which disables Continue).
+func open(has_world: bool, continue_save := {}) -> void:
 	startup = not has_world
-	_body.offset_left = -430.0 if startup else -286.0
-	_body.offset_right = 430.0 if startup else 286.0
-	_body.offset_top = -380.0 if startup else -390.0
-	_body.offset_bottom = 380.0 if startup else 390.0
-	buttons["resume"].get_node("Content/Label").text = " Resume " if has_world else " Continue "
-	buttons["resume"].disabled = not has_world and continue_slot == ""
+	main_screen.visible = startup
+	_scrim.visible = not startup
+	_center.visible = not startup
+	if startup:
+		main_screen.show_save(continue_save)
+	buttons = _hub_buttons.merged(main_screen.buttons, startup)
 	for item in ["save", "guide", "metrics"]:
-		buttons[item].visible = has_world
-	buttons["map"].visible = not has_world
-	_world.visible = not has_world
-	buttons["save"].disabled = not has_world
-	buttons["metrics"].disabled = not has_world
-	buttons["guide"].disabled = not has_world
-	_title.title = "Paused" if has_world else "Cubarium"
+		_hub_buttons[item].visible = has_world
+		_hub_buttons[item].disabled = not has_world
 	_show_summon()
 	visible = true
 	focus_first()
 
 
 ## SUMMON-READY: Summon colonists shown (`shown`), unlocked (`ready`) or disabled with `why`
-## under it. Hidden on the title hub whatever it is told.
+## under it. Hidden on the main screen whatever it is told.
 func set_summon(shown: bool, ready: bool, why: String) -> void:
 	summon = {"shown": shown, "ready": ready, "why": why}
 	_show_summon()
 
 
 func _show_summon() -> void:
-	var b: BaseButton = buttons["summon"]
+	var b: BaseButton = _hub_buttons["summon"]
 	var on: bool = summon["shown"] and not startup
 	var had_focus := b.has_focus()
 	b.visible = on
@@ -85,8 +93,11 @@ func _show_summon() -> void:
 
 
 func focus_first() -> void:
+	if startup:
+		main_screen.focus_first()
+		return
 	for item in ITEMS:
-		var b: BaseButton = buttons[item[0]]
+		var b: BaseButton = _hub_buttons[item[0]]
 		if b.visible and not b.disabled:
 			b.grab_focus()
 			return

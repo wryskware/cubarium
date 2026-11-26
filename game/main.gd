@@ -4,7 +4,8 @@ extends Node
 ## tabbed page (Field guide / Populations / Settings) and the animal inspect panel. Rust is the simulation (`CubariumSession`); this file owns the
 ## flow between screens and the one reader of the session's notices.
 ##
-## Start-up opens the title menu. Continue opens the latest attached autosave; --new opens the picker.
+## Start-up opens the main screen (the title on the world, ui/main_screen.tscn, shown by the
+## pause menu while no world runs). Continue opens the latest attached autosave; --new opens the picker.
 ## A load (Continue, a slot's Load, a founded new world) shows the loading screen
 ## (ui/loading_screen.tscn, UI-LOAD) over everything from the moment it is asked for until the
 ## new world's first frame is drawn; it takes every input meanwhile, and a failed load clears
@@ -455,20 +456,25 @@ func species_label(name: String) -> String:
 
 
 func _last_slot() -> String:
+	return str(_continue_save().get("name", ""))
+
+
+## The save Continue opens, as the saves list gives it (name, meta, thumb); {} for none.
+func _continue_save() -> Dictionary:
 	var slots_now: Array = saves.list(session)
 	var named: String = settings.get_value("shell", "last_slot", "")
 	var home: String = saves.home_of(named) if named != "" else ""
 	# Continue resumes the attached autosave even when a newer manual snapshot exists.
 	for s in slots_now:
 		if s["name"] == home and s.get("loadable", false):
-			return s["name"]
+			return s
 	for s in slots_now:
 		if saves.is_autosave(s["name"]) and s.get("loadable", false):
-			return s["name"]
+			return s
 	for s in slots_now:
 		if s.get("loadable", false):
-			return s["name"]
-	return ""
+			return s
+	return {}
 
 
 func founding_estimate_s(key: String) -> float:
@@ -631,7 +637,7 @@ func set_player_paused(on: bool) -> void:
 
 func open_menu() -> void:
 	session.pause()
-	menu.open(has_world(), _last_slot() if not has_world() else "")
+	menu.open(has_world(), _continue_save() if not has_world() else {})
 	_ask_readiness()
 	world_view.set("input_enabled", false)
 	_hover_off()
@@ -707,7 +713,9 @@ func close_screen(screen: Control) -> void:
 	if screen == picker:
 		picker.leave()
 	screen.visible = false
-	if not menu.visible:
+	# Back on the main screen it is opened again: a save renamed, deleted or made meanwhile
+	# changes what Continue opens.
+	if not menu.visible or not has_world():
 		open_menu()
 	else:
 		menu.focus_first()
@@ -1316,7 +1324,7 @@ func deleted_slot(name: String) -> void:
 		inspect.close()
 		close_all()
 		# The close command takes effect on the sim thread; title mode is immediate.
-		menu.open(false, _last_slot())
+		menu.open(false, _continue_save())
 	if settings.get_value("shell", "last_slot", "") == name:
 		_remember_slot("")
 	notices.add("Deleted \"%s\"." % name)

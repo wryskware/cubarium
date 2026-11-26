@@ -1,0 +1,287 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+[ext_resource type="Texture2D" path="res://ui/neon/art/world.png" id="2_world"]
+[ext_resource type="Script" path="res://ui/main_screen.gd" id="3_main"]
+[ext_resource type="Script" path="res://ui/neon/neon_button.gd" id="4_button"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="5_label"]
+[ext_resource type="Script" path="res://ui/neon/neon_title.gd" id="6_title"]
+
+[sub_resource type="Gradient" id="Gradient_shade"]
+offsets = PackedFloat32Array(0, 0.4, 0.7, 1)
+colors = PackedColorArray(0.02745098, 0.015686275, 0.10196079, 0.92, 0.02745098, 0.015686275, 0.10196079, 0.55, 0.02745098, 0.015686275, 0.10196079, 0.15, 0.02745098, 0.015686275, 0.10196079, 0.15)
+
+[sub_resource type="GradientTexture2D" id="GradientTexture2D_shade"]
+gradient = SubResource("Gradient_shade")
+width = 1920
+height = 1
+fill_to = Vector2(1, 0)
+
+[node name="MainScreen" type="Control"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+theme = ExtResource("1_theme")
+script = ExtResource("3_main")
+
+[node name="World" type="TextureRect" parent="."]
+texture_filter = 1
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+texture = ExtResource("2_world")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Shade" type="TextureRect" parent="."]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+texture = SubResource("GradientTexture2D_shade")
+expand_mode = 1
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+
+[node name="Page" type="Control" parent="Center"]
+custom_minimum_size = Vector2(1920, 1080)
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Title" type="Label" parent="Center/Page"]
+layout_mode = 0
+offset_left = 96.0
+offset_top = 120.0
+theme_type_variation = &"TitleLabel"
+theme_override_constants/shadow_offset_x = 10
+theme_override_constants/shadow_offset_y = 10
+theme_override_font_sizes/font_size = 130
+text = " Cubarium "
+vertical_alignment = 1
+script = ExtResource("6_title")
+title = "Cubarium"
+
+[node name="Menu" type="PanelContainer" parent="Center/Page"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 0
+offset_left = 96.0
+offset_top = 420.0
+offset_right = 616.0
+mouse_filter = 2
+theme_type_variation = &"TabBarBox"
+
+[node name="Margin" type="MarginContainer" parent="Center/Page/Menu"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 24
+theme_override_constants/margin_top = 20
+theme_override_constants/margin_right = 24
+theme_override_constants/margin_bottom = 20
+
+[node name="Items" type="VBoxContainer" parent="Center/Page/Menu/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 14
+
+[node name="Continue" type="BaseButton" parent="Center/Page/Menu/Margin/Items"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"MainButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Menu/Margin/Items/Continue"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Keycap" type="Label" parent="Center/Page/Menu/Margin/Items/Continue/Content"]
+layout_mode = 2
+theme_type_variation = &"KeycapMain"
+text = " A "
+vertical_alignment = 1
+
+[node name="Label" type="Label" parent="Center/Page/Menu/Margin/Items/Continue/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelMain"
+text = " Continue "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelMain"
+pressed_look = &"ButtonLabelMainPressed"
+
+[node name="Load" type="BaseButton" parent="Center/Page/Menu/Margin/Items"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Menu/Margin/Items/Load"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Menu/Margin/Items/Load/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Load "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="NewWorld" type="BaseButton" parent="Center/Page/Menu/Margin/Items"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Menu/Margin/Items/NewWorld"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Menu/Margin/Items/NewWorld/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " New world "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="MapEditor" type="BaseButton" parent="Center/Page/Menu/Margin/Items"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Menu/Margin/Items/MapEditor"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Menu/Margin/Items/MapEditor/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Map editor "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="Settings" type="BaseButton" parent="Center/Page/Menu/Margin/Items"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Menu/Margin/Items/Settings"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Menu/Margin/Items/Settings/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Settings "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="Quit" type="BaseButton" parent="Center/Page/Menu/Margin/Items"]
+layout_mode = 2
+size_flags_horizontal = 0
+theme_type_variation = &"SecondaryButton"
+script = ExtResource("4_button")
+
+[node name="Content" type="HBoxContainer" parent="Center/Page/Menu/Margin/Items/Quit"]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"ButtonContent"
+
+[node name="Label" type="Label" parent="Center/Page/Menu/Margin/Items/Quit/Content"]
+layout_mode = 2
+theme_type_variation = &"ButtonLabelSecondary"
+text = " Quit "
+vertical_alignment = 1
+uppercase = true
+script = ExtResource("5_label")
+look = &"ButtonLabelSecondary"
+
+[node name="Card" type="PanelContainer" parent="Center/Page"]
+custom_minimum_size = Vector2(560, 0)
+layout_mode = 1
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -656.0
+offset_top = -500.0
+offset_right = -96.0
+offset_bottom = -120.0
+grow_horizontal = 0
+grow_vertical = 0
+mouse_filter = 2
+theme_type_variation = &"MainPanel"
+
+[node name="Margin" type="MarginContainer" parent="Center/Page/Card"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/margin_left = 20
+theme_override_constants/margin_top = 20
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_bottom = 20
+
+[node name="Stack" type="VBoxContainer" parent="Center/Page/Card/Margin"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 12
+
+[node name="Thumb" type="PanelContainer" parent="Center/Page/Card/Margin/Stack"]
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"InnerBox"
+
+[node name="Picture" type="TextureRect" parent="Center/Page/Card/Margin/Stack/Thumb"]
+clip_contents = true
+texture_filter = 1
+custom_minimum_size = Vector2(520, 280)
+layout_mode = 2
+mouse_filter = 2
+texture = ExtResource("2_world")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Head" type="HBoxContainer" parent="Center/Page/Card/Margin/Stack"]
+layout_mode = 2
+mouse_filter = 2
+
+[node name="Name" type="Label" parent="Center/Page/Card/Margin/Stack/Head"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_type_variation = &"FactValue"
+text = "World 1 (autosave)"
+vertical_alignment = 1
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="Tag" type="Label" parent="Center/Page/Card/Margin/Stack/Head"]
+layout_mode = 2
+theme_type_variation = &"FactLabel"
+text = "Continue"
+vertical_alignment = 1
+uppercase = true
+
+[node name="Details" type="Label" parent="Center/Page/Card/Margin/Stack"]
+layout_mode = 2
+theme_type_variation = &"SmallTextLabel"
+text = "Day 3, afternoon  ·  6 colonists  ·  saved 22:40"
+autowrap_mode = 3
