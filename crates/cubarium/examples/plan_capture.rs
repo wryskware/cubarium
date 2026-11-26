@@ -147,9 +147,19 @@ fn colony_scene(sim: &mut Sim, at: [u32; 3]) -> Result<(colony::ColonyMarks, [u3
     Ok((marks, highlight, [x as f32 + 4.0, y as f32 + 4.0, z as f32]))
 }
 
-fn timing(t: CoreTimes) -> [f64; 13] {
-    [t.primary, t.raster, t.shade, t.extra, t.water, t.flag, t.refine, t.plants, t.figures, t.particles,
-     t.atmos, t.bloom, t.resolve]
+// Nested measurements are included for diagnosis. Total is the median whole frame, including resolve.
+const COLUMNS: [&str; 25] = [
+    "primary", "raster", "shade", "extra", "extra_plan", "extra_jobs", "motion",
+    "water", "water_raster", "water_build", "water_extra", "flag", "refine",
+    "plants", "plant_vis", "plant_cull", "plant_plan", "plant_jobs", "plant_shade",
+    "figures", "particles", "atmos_or_model", "bloom", "resolve", "total",
+];
+
+fn timing(t: CoreTimes) -> [f64; COLUMNS.len()] {
+    [t.primary, t.raster, t.shade, t.extra, t.extra_plan, t.extra_jobs,
+     t.primary - t.raster - t.shade - t.extra, t.water, t.water_raster, t.water_build, t.water_extra,
+     t.flag, t.refine, t.plants, t.plant_vis, t.plant_cull, t.plant_plan, t.plant_jobs, t.plant_shade,
+     t.figures, t.particles, t.atmos, t.bloom, t.resolve, t.frame() + t.resolve]
 }
 
 fn main() -> Result<()> {
@@ -183,8 +193,8 @@ fn main() -> Result<()> {
     let size = if args.timing { (3840, 2160) } else { (1920, 1080) };
     let modes = args.mode.map_or_else(|| vec![Mode::Normal, Mode::A, Mode::B, Mode::C], |m| vec![m]);
     std::fs::create_dir_all(&args.out)?;
-    let mut timings = format!("# device={device}, save={}, size={}x{}, warmup=2 samples=5, units=ms\nmode\tprimary\traster\tshade\textra\twater\tflag\trefine\tplants\tfigures\tparticles\tatmos\tbloom\tresolve\ttotal\n",
-        args.save.display(), size.0, size.1);
+    let mut timings = format!("# device={device}, save={}, size={}x{}, warmup=2 samples=5, units=ms, sun=march\nmode\t{}\n",
+        args.save.display(), size.0, size.1, COLUMNS.join("\t"));
     for (scene, focus, width) in [("habitat", habitat, 82.0), ("colony", camp, 47.0)] {
         for (projection, cam) in [
             ("locked", CoreCamera::orthographic(focus, locked.yaw_deg(), locked.pitch_deg(), width * 9.0 / 16.0)),
@@ -206,11 +216,11 @@ fn main() -> Result<()> {
                 for _ in 0..5 {
                     let (_, stamp) = sink.render_core(&view, look, size, None)?;
                     let t = stamp.context("GPU timestamps unavailable")?;
-                    samples.push((timing(t), t.frame() + t.resolve));
+                    samples.push(timing(t));
                 }
                 let mut row = vec![mode.name().to_owned()];
-                for i in 0..=13 {
-                    let mut values = samples.iter().map(|(passes, sum)| if i == 13 { *sum } else { passes[i] }).collect::<Vec<_>>();
+                for i in 0..COLUMNS.len() {
+                    let mut values = samples.iter().map(|passes| passes[i]).collect::<Vec<_>>();
                     values.sort_by(f64::total_cmp);
                     row.push(format!("{:.4}", values[2]));
                 }
