@@ -179,7 +179,7 @@ fn main() -> Result<()> {
         (Some(w), Some(h)) => (w.parse()?, h.parse()?),
         _ => (960u32, 720u32),
     };
-    let camp_size = (size.0 * 2, size.1 * 5 / 4);
+    let camp_size = (size.0 * 2, size.1 * 3 / 2);
     std::fs::create_dir_all(out.join("panels"))?;
     let lib = ModelLibrary::load(&lib_root, VOXEL_M)?;
     // The 0.25 m set must load too (it is drawn by nothing here).
@@ -318,7 +318,7 @@ fn main() -> Result<()> {
         }
         inst.push(put(bar, 38.0, 34.0, SQUARE));
         let name = format!("camp-{letter}.png");
-        shot(&mut st, inst, [58.0, ground + 2.0, 46.0], 30.0, 36.0, 60.0, camp_size, &out.join("panels").join(&name))?;
+        shot(&mut st, inst, [60.0, ground + 2.0, 45.0], 30.0, 38.0, 84.0, camp_size, &out.join("panels").join(&name))?;
         list.push_str(&format!("panel\t{name}\tcamp, every subject's design {letter}\n"));
         eprintln!("{name}");
     }
