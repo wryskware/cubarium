@@ -29,8 +29,10 @@ fn vertex(@builtin(vertex_index) vertexId: u32, @location(0) cell: vec4<u32>) ->
     if (faceId / 2u == 2u) { local = vec3(uv.x, uv.y, side); }
     let world = vec3<f32>(cell.xyz) + local + vec3(lap.x, 0., lap.y);
     var clip = camera.projection * vec4(world, 1.);
-    if (f32(cell.y) >= camera.forwardTop.w) { clip = vec4(2., 2., 2., 1.); }
-    return Face(clip, uv, dot(world - camera.eye.xyz, camera.forwardTop.xyz), cell.w);
+    let sliceCap = faceId == 3u && f32(cell.y + 1u) == camera.forwardTop.w;
+    let hidden = ((cell.w >> (8u + faceId)) & 1u) != 0u && !sliceCap;
+    if (hidden || f32(cell.y) >= camera.forwardTop.w) { clip = vec4(2., 2., 2., 1.); }
+    return Face(clip, uv, dot(world - camera.eye.xyz, camera.forwardTop.xyz), cell.w & 255u);
 }
 
 @fragment

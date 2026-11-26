@@ -35,6 +35,25 @@ impl RenderCore {
     }
 }
 
+// Keep the shell of adjoining cells. Interior coplanar faces would compound the
+// emission dozens of times through a wall, hiding both its outline and any selection.
+fn shell_instances(cells: &[PlanMarkCell], dims: [u32; 3], wrap_z: bool) -> Vec<[u32; 4]> {
+    let states: std::collections::HashMap<_, _> = cells.iter().map(|m| (m.cell, m.state)).collect();
+    cells.iter().map(|m| {
+        let mut hidden = 0;
+        for face in 0..6 {
+            let axis = face / 2;
+            let mut other = m.cell;
+            let mut n = i64::from(other[axis]) + if face % 2 == 0 { -1 } else { 1 };
+            if axis == 0 || (axis == 2 && wrap_z) { n = n.rem_euclid(i64::from(dims[axis].max(1))); }
+            let Ok(value) = u32::try_from(n) else { continue };
+            other[axis] = value;
+            if states.get(&other) == Some(&m.state) { hidden |= 1 << face; }
+        }
+        [m.cell[0], m.cell[1], m.cell[2], m.state | (hidden << 8)]
+    }).collect()
+}
+
 struct MarkGpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -98,7 +117,8 @@ impl PlanMarkLayer {
             data.instances = buffer(gpu, "plan mark cells", bytes, wgpu::BufferUsages::VERTEX);
         }
         if self.dirty {
-            gpu.queue.write_buffer(&data.instances, 0, bytemuck::cast_slice(&self.cells));
+            let shell = shell_instances(&self.cells, [w,h,d], wrap_z);
+            gpu.queue.write_buffer(&data.instances, 0, bytemuck::cast_slice(&shell));
             self.dirty = false;
         }
         let [a, b, c, e] = view.view_proj;

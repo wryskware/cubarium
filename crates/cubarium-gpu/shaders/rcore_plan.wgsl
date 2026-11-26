@@ -83,11 +83,19 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
     let radius = max(1, i32(round(width * 0.65)));
     var edge = 0.0;
     var lifeDetail = 0.0;
+    var terrace = 0.0;
+    let interval = max(0.25, look.mode.w);
     let own = textureLoad(colour, p, 0).rgb;
     for (var i = 0; i < 4; i++) {
         let step = array(vec2(1,0), vec2(-1,0), vec2(0,1), vec2(0,-1))[i];
         let q = clamp(p + step * radius, vec2(0), dims - 1);
-        edge = max(edge, boundary(h, hit(q)));
+        let neighbour = hit(q);
+        edge = max(edge, boundary(h, neighbour));
+        if (look.mode.y > 1.5 && h.kind == 1u && neighbour.kind == 1u) {
+            let y = (h.cell >> 12u) & 511u;
+            let ny = (neighbour.cell >> 12u) & 511u;
+            if (floor(f32(y) / interval) != floor(f32(ny) / interval)) { terrace = 1.0; }
+        }
         if (h.kind == 3u) {
             let other = textureLoad(colour, q, 0).rgb;
             lifeDetail = max(lifeDetail, length(own - other) / (0.08 + length(own) + length(other)));
@@ -119,7 +127,7 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
             let d = normalize(cam.ray.xyz + px.x * cam.turnX.xyz + px.y * cam.turnY.xyz);
             let inset = pos + d * 0.003;
             let next = floor(inset) + select(vec3(0.0), vec3(1.0), d >= vec3(0.0));
-            let dist = (next - inset) / (sign(d + vec3(1e-8)) * max(abs(d), vec3(1e-6)));
+            let dist = (next - inset) / (select(vec3(-1.0), vec3(1.0), d >= vec3(0.0)) * max(abs(d), vec3(1e-6)));
             let t = max(0.0, min(dist.x, min(dist.y, dist.z)));
             let backFace = select(select(0u, 3u, t == dist.x), 1u, t == dist.y);
             let rear = lattice(inset + t * d, footprint, backFace, width, 1.0);
@@ -129,10 +137,16 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         // C. Closed dark planes with elevation bands following the exposed terrain faces.
         if (!isLife) {
-            edge = max(edge, max(0.046 * grid, 0.13 * major));
             if (h.kind == 1u && side) {
-                let interval = max(0.25, look.mode.w);
-                edge = max(edge, periodic(pos.y / interval, footprint.y / interval, width * 1.5));
+                terrace = max(terrace, periodic(pos.y / interval, footprint.y / interval, width * 1.6));
+            }
+            // A dark, continuous plane between survey lines. Give major elevations a
+            // separate colour so the contour can be followed around a bluff.
+            if (h.kind == 1u) {
+                hue = mix(look.violet.rgb, look.blue.rgb, terrace);
+                edge = max(0.56 * edge, terrace);
+            } else {
+                edge = max(edge, 0.32 * major);
             }
         }
         fill *= 0.4 + 0.6 * elevation;

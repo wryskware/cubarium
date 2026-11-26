@@ -41,8 +41,10 @@ impl PlanTreatment {
                 scanline_strength: 0.08, fill_opacity: 0.22, ..palette
             },
             Self::Solid => PlanStyle {
-                line_width: 1.1, glow_strength: 1.05, bloom_strength: 0.38,
-                scanline_strength: 0.04, fill_opacity: 0.038, ..palette
+                line_width: 1.5, glow_strength: 1.15, bloom_strength: 0.32,
+                scanline_strength: 0.04, fill_opacity: 0.058,
+                terrain_blue: [0.026, 0.47, 0.92], terrain_violet: [0.34, 0.072, 0.77],
+                contour_interval: 3.0, ..palette
             },
         }
     }
