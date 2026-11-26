@@ -60,6 +60,7 @@ pub mod model;
 pub mod patches;
 pub mod placement;
 pub mod plant_motion;
+pub mod plan;
 pub mod present;
 pub mod project;
 pub mod rig;
@@ -246,6 +247,8 @@ pub struct VoxelConfig {
     /// Free-camera water (`[water]`): weather-driven screen water by default; traced
     /// water and fixed presets remain selectable. Presentation only.
     pub water: WaterConfig,
+    /// The hosted render core's plan view. Each treatment keeps its own editable look.
+    pub plan: plan::PlanConfig,
     /// **The built cells' looks** (`[built]`, colony P1 MAT-BUILT): which interim wall and
     /// door pattern the GPU renderer draws. Interim until Wrysk picks (plan §8 Q3).
     pub built: BuiltConfig,
@@ -291,6 +294,7 @@ impl Default for VoxelConfig {
             drape: DrapeConfig::default(),
             render: RenderConfig::default(),
             water: WaterConfig::default(),
+            plan: plan::PlanConfig::default(),
             built: BuiltConfig::default(),
             serve: None,
             sim: SimParams::default(),
