@@ -1364,6 +1364,121 @@ fn plan_view_reads_preview_list_and_highlight() {
     assert!(session.query("order_cells", &Value::Null).is_err());
 }
 
+fn plan_view_cells(reply: Value) -> Vec<[u32; 3]> {
+    let mut cells: Vec<[u32; 3]> = serde_json::from_value(reply["cells"].clone()).unwrap();
+    cells.sort_unstable();
+    cells
+}
+
+#[test]
+fn independent_plan_preview_matches_edit_without_changing_colony() {
+    let session = colony_session();
+    let before_colony = session.query("colony", &Value::Null).unwrap();
+    let before_buildings = session.query("buildings", &Value::Null).unwrap();
+    let terms = json!({"kind": "shelter", "at": [17, 1, 7], "face": [0, 1, 0], "wall": "stone"});
+
+    for (at, face) in [([17, 1, 7], [1, 0, 0]), ([17, 8, 7], [0, 1, 0])] {
+        let mut bad = terms.clone();
+        bad["at"] = json!(at);
+        bad["face"] = json!(face);
+        let preview = session.query("blueprint_preview", &bad).unwrap();
+        bad["op"] = json!("blueprint");
+        let edit = colony_edit(&session, json!({"colony": bad}));
+        assert!(!edit.ok, "invalid placement {bad} unexpectedly succeeded");
+        let reason = edit.error.expect("the edit supplies refusal words");
+        assert!(!reason.is_empty());
+        assert_eq!(preview["error"], reason, "preview and edit refuse {bad} alike");
+        assert!(plan_view_cells(preview).is_empty());
+    }
+
+    let preview = session.query("blueprint_preview", &terms).unwrap();
+    assert!(preview["error"].is_null(), "{preview}");
+    let predicted = plan_view_cells(preview);
+    assert!(!predicted.is_empty(), "the shelter has a footprint");
+    assert_eq!(session.query("colony", &Value::Null).unwrap(), before_colony,
+        "preview reads and refused edits must not open orders or change the colony");
+    assert_eq!(session.query("buildings", &Value::Null).unwrap(), before_buildings,
+        "preview reads and refused edits must not create blueprints");
+
+    let mut edit = terms;
+    edit["op"] = json!("blueprint");
+    let placed = colony_edit(&session, json!({"colony": edit}));
+    assert!(placed.ok, "{placed:?}");
+    let id = placed.id.unwrap();
+    let actual = session.query("order_cells", &json!({"id": id})).unwrap();
+    assert_eq!(plan_view_cells(actual), predicted, "preview matches the placed footprint");
+}
+
+#[test]
+fn independent_plan_queries_list_unbuilt_and_resolve_order_cells() {
+    use cubarium_voxel::Material;
+    use cubarium_voxel_sim::colony::{self, BuildingKind, SiteCell};
+
+    let built = [15, 2, 3];
+    let complete = [25, 2, 3];
+    let unbuilt = [16, 2, 3];
+    let mut completed_id = 0;
+    let mut unfinished_id = 0;
+    let session = colony_session_with(|world, _, fauna| {
+        for [x, y, z] in [built, complete] {
+            world.apply(cubarium_voxel::Command::SetMaterial {
+                x: i64::from(x),
+                y,
+                z,
+                material: Material::Soil,
+            });
+        }
+        let mut finished_site = SiteCell::new(built, Material::Soil, None);
+        finished_site.built = true;
+        unfinished_id = colony::place_building(
+            fauna, BuildingKind::Shelter, [15, 1, 3],
+            vec![finished_site.clone(), SiteCell::new(unbuilt, Material::Soil, None)], 0.0,
+        ).unwrap();
+        completed_id = colony::place_building(
+            fauna, BuildingKind::Shelter, [25, 1, 3],
+            vec![SiteCell { cell: complete, ..finished_site }], 0.0,
+        ).unwrap();
+    });
+    let listed = session.query("buildings", &Value::Null).unwrap();
+    let rows = listed["buildings"].as_array().unwrap();
+    let listed_ids: Vec<_> = rows.iter().map(|row| row["id"].as_u64().unwrap()).collect();
+    assert_eq!(listed_ids, [unfinished_id], "completed blueprint {completed_id} must drop out");
+    assert_eq!(rows[0]["built"], 1, "partially built blueprints remain listed");
+
+    let order = colony_edit(&session, json!({"colony": {
+        "op": "designate", "kind": "dig", "box": {"x": [8, 2], "y": [1, 1], "z": [6, 1]},
+        "layer": "slice", "face": [0, 1, 0], "instant": true
+    }}));
+    let beacon = colony_edit(&session, json!({"colony": {
+        "op": "beacon", "kind": "gather", "at": [11, 1, 8], "radius": 2.5, "crew": 1, "instant": true
+    }}));
+    let piece_cells = [[21, 2, 9], [21, 3, 9]];
+    let plan = colony_edit(&session, json!({"colony": {
+        "op": "plan", "cells": piece_cells, "target": "earth"
+    }}));
+    assert!(order.ok && beacon.ok && plan.ok, "{order:?}, {beacon:?}, {plan:?}");
+    let plans = session.query("plan", &Value::Null).unwrap();
+    let pieces = plans["pieces"].as_array().unwrap();
+    assert_eq!(pieces.len(), 1, "fixture creates one contiguous plan piece");
+    let piece_id = pieces[0]["id"].as_u64().unwrap();
+
+    for (id, expected) in [
+        (order.id.unwrap(), vec![[8, 1, 6], [9, 1, 6]]),
+        (unfinished_id, vec![unbuilt]),
+        (beacon.id.unwrap(), vec![[11, 1, 8]]),
+        (piece_id, piece_cells.to_vec()),
+    ] {
+        let reply = session.query("order_cells", &json!({"id": id})).unwrap();
+        assert_eq!(reply["id"], id);
+        assert_eq!(plan_view_cells(reply), expected, "exact highlight cells for {id}");
+    }
+    let unknown = u32::MAX as u64;
+    match session.query("order_cells", &json!({"id": unknown})) {
+        Ok(reply) => assert!(plan_view_cells(reply).is_empty(), "unknown id has no cells"),
+        Err(message) => assert!(message.contains(&unknown.to_string()), "{message}"),
+    }
+}
+
 #[test]
 fn colony_malformed_payloads_are_refused_without_applying_anything() {
     let session = colony_session();
