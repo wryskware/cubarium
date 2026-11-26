@@ -142,9 +142,11 @@ func _ready() -> void:
 		var b: BaseButton = get_node("Head/Tabs/Margin/Strip/" + k.capitalize())
 		tabs[k] = b
 		b.pressed.connect(func(): set_tab(k))
-	(get_node("Head/Tabs/Margin/Strip/Build/Label") as Label).text = Words.PLAN["tab_build"]
-	(get_node("Head/Tabs/Margin/Strip/Beacons/Label") as Label).text = Words.PLAN["tab_beacons"]
-	(get_node("Head/Tabs/Margin/Strip/Orders/Label") as Label).text = Words.PLAN["tab_orders"]
+	for k in ["build", "beacons", "orders"]:
+		var l := get_node("Head/Tabs/Margin/Strip/%s/Label" % k.capitalize()) as Label
+		l.text = Words.PLAN["tab_" + k]
+		# The selected tab's lit plate (one space each side) goes on again over the new text.
+		l.call("set_pressed_look", tabs[k].button_pressed)
 	($Head/Title as Label).text = Words.PLAN["title"]
 	($Head/Leave/Margin/Button/Content/Label as Label).text = " %s " % Words.PLAN["leave"]
 	($Head/Leave/Margin/Button/Content/Keycap as Label).text = " %s " % Bindings.key_label("plan_view")
@@ -177,18 +179,18 @@ func _ready() -> void:
 	($Detail/Margin/List/Until/Label as Label).text = Words.PLAN["until"]
 	($Detail/Margin/List/Crew/Label as Label).text = Words.PLAN["crew"]
 	($Detail/Margin/List/Priority/Label as Label).text = Words.PLAN["priority"]
-	($Detail/Margin/List/Priority/Down as Label).text = " %s " % Bindings.key_label("dots_down")
-	($Detail/Margin/List/Priority/Up as Label).text = " %s " % Bindings.key_label("dots_up")
+	($Detail/Margin/List/Priority/Keys/Down as Label).text = " %s " % Bindings.key_label("dots_down")
+	($Detail/Margin/List/Priority/Keys/Up as Label).text = " %s " % Bindings.key_label("dots_up")
 	$Detail/Margin/List/Material/Arrows.changed.connect(_on_material)
 	$Detail/Margin/List/Radius/Slider.changed.connect(func(i: int): _on_beacon_term("radius", i))
 	$Detail/Margin/List/Crew/Slider.changed.connect(func(i: int): _on_beacon_term("crew", i))
 	$Detail/Margin/List/Until/Arrows.changed.connect(func(i: int): _on_beacon_term("until", i))
 	$Detail/Margin/List/Priority/Dots.changed.connect(func(i: int): set_dots(i + 1))
 	$Detail/Margin/List/Actions/Button.pressed.connect(_on_action)
-	$Detail/Margin/List/Priority/Down.mouse_filter = Control.MOUSE_FILTER_STOP
-	$Detail/Margin/List/Priority/Up.mouse_filter = Control.MOUSE_FILTER_STOP
-	$Detail/Margin/List/Priority/Down.gui_input.connect(_keycap_click.bind(-1))
-	$Detail/Margin/List/Priority/Up.gui_input.connect(_keycap_click.bind(1))
+	$Detail/Margin/List/Priority/Keys/Down.mouse_filter = Control.MOUSE_FILTER_STOP
+	$Detail/Margin/List/Priority/Keys/Up.mouse_filter = Control.MOUSE_FILTER_STOP
+	$Detail/Margin/List/Priority/Keys/Down.gui_input.connect(_keycap_click.bind(-1))
+	$Detail/Margin/List/Priority/Keys/Up.gui_input.connect(_keycap_click.bind(1))
 	($Telemetry/Margin/Rows/Drones/Key as Label).text = Words.PLAN["drones"]
 	($Telemetry/Margin/Rows/Plan/Key as Label).text = Words.PLAN["plan"]
 	($Telemetry/Margin/Rows/Time/Key as Label).text = Words.PLAN["time"]
@@ -891,6 +893,9 @@ func _process(delta: float) -> void:
 	_sync_telemetry()
 	_sync_log()
 	_sync_orders()
+	# Frames fit what they hold (fields come and go with the tab and the tool).
+	_fit($Detail, true)
+	_fit($Menu, false)
 	$Overlay.queue_redraw()
 
 
@@ -972,7 +977,7 @@ func _sync_controls() -> void:
 	for k in rows:
 		var row: BaseButton = rows[k]
 		row.set_pressed_no_signal(k == tool or (k == "f_" + filter and tab == "orders"))
-	$Menu.reset_size()
+	_fit($Menu, false)
 	var levels := int(_knobs().get("levels", 5))
 	var d := $Detail/Margin/List/Priority/Dots as NeonPriorityDots
 	d.levels = levels
@@ -1031,8 +1036,8 @@ func _sync_head() -> void:
 	if tool != "":
 		title = Words.PLAN_TOOLS.get(tool, tool)
 		if BEACON_JOBS.has(tool):
-			title = Words.PLAN["beacon"].format({"kind": title})
-			text = Words.PLAN["beacon_new"]
+			# Round 5's beacon settings start at the radius: no head for a new beacon.
+			title = ""
 		elif preview_error != "" and KIND.has(tool):
 			text = preview_error.substr(0, 1).to_upper() + preview_error.substr(1) + ("" if preview_error.ends_with(".") else ".")
 			bad = true
@@ -1046,10 +1051,7 @@ func _sync_head() -> void:
 		var b := _beacon(picked_beacon)
 		title = Words.PLAN["beacon"].format({"kind": Words.PLAN_TOOLS.get(str(b.get("kind", "")), "")})
 		text = beacon_line(b)
-	elif not picked_order.is_empty():
-		title = str(picked_order.get("name", ""))
-		text = Words.PLAN["state_" + str(picked_order.get("state", "open"))]
-		text = text.substr(0, 1).to_upper() + text.substr(1)
+	# A picked order is its selected row (the Orders tab's list): no head over it.
 	head.visible = title != ""
 	($Detail/Margin/List/Head/List/Name as Label).text = title
 	($Detail/Margin/List/Head/List/Line as Label).text = text
@@ -1073,7 +1075,7 @@ func _sync_detail_visible() -> void:
 		if c.visible:
 			any = true
 	$Detail.visible = any
-	$Detail.reset_size()
+	_fit($Detail, true)
 
 
 func beacon_line(b: Dictionary) -> String:
@@ -1232,6 +1234,20 @@ func _sync_tags() -> void:
 			continue
 		var k := "%s%d" % [e["what"], e["id"]]
 		want[k] = [state, title, line, int(e["priority"]), at]
+	# The beacon about to be placed: its terms on a pending tag at its ring's lower left.
+	if BEACON_JOBS.has(tool) and not pointer_pick.is_empty():
+		var c: Array = pointer_pick["cell"]
+		var r := float(radius_stops[radius_index])
+		var at: Vector2 = hud._world_local(Vector3(c[0] + 0.5 - r, c[1] + 1.0, c[2] + 0.5 + r))
+		if at.x >= 0.0:
+			var u = _until(tool, until_index)
+			var names: Array = Words.UNTIL.get(tool, ["wood", "felled"])
+			var until_words := ""
+			if u != null:
+				until_words = Words.PLAN["until_tag"].format({"until": "%d %s" % [until_stored, names[0]] if until_index == 1 else "%d %s" % [until_done, names[1]]})
+			want["new_beacon"] = ["pend", Words.PLAN["beacon"].format({"kind": Words.PLAN_TOOLS[tool]}),
+				Words.PLAN["tag_beacon"].format({"radius": int(r), "crew": int(crew_stops[crew_index]), "until": until_words}), dots,
+				at - TAG_LIFT + Vector2(0, 12 + 60)]
 	for k in _tags.keys():
 		if not want.has(k):
 			_tags[k].queue_free()
@@ -1268,12 +1284,14 @@ func _draw_overlay() -> void:
 	if BEACON_JOBS.has(tool) and not pointer_pick.is_empty():
 		var c: Array = pointer_pick["cell"]
 		var centre := Vector3(c[0] + 0.5, c[1] + 1.0, c[2] + 0.5)
-		_ring(o, centre, float(radius_stops[radius_index]), pending_color, 3.0, 12.0)
+		var fill := pending_color
+		fill.a = 0.07
+		_ring(o, centre, float(radius_stops[radius_index]), pending_color, 3.0, 12.0, fill)
 		_marker(o, hud._world_local(centre), pending_color)
 
 
-## A dashed circle of `radius` cells round `centre` (voxels), projected.
-func _ring(o: Control, centre: Vector3, radius: float, col: Color, width: float, dash: float) -> void:
+## A dashed circle of `radius` cells round `centre` (voxels), projected; `fill` its inside.
+func _ring(o: Control, centre: Vector3, radius: float, col: Color, width: float, dash: float, fill := Color(0, 0, 0, 0)) -> void:
 	var pts := PackedVector2Array()
 	for i in 49:
 		var a := TAU * i / 48.0
@@ -1281,6 +1299,10 @@ func _ring(o: Control, centre: Vector3, radius: float, col: Color, width: float,
 		if p.x < 0.0:
 			return
 		pts.append(p)
+	if fill.a > 0.0:
+		var poly := pts.slice(0, pts.size() - 1)
+		if Geometry2D.triangulate_polygon(poly).size() > 0:
+			o.draw_colored_polygon(poly, fill)
 	for i in pts.size() - 1:
 		var a := pts[i]
 		var b := pts[i + 1]
@@ -1295,6 +1317,17 @@ func _marker(o: Control, p: Vector2, col: Color) -> void:
 		return
 	o.draw_rect(Rect2(p + Vector2(-1.5, -96), Vector2(3, 96)), col)
 	o.draw_rect(Rect2(p + Vector2(-9, -114), Vector2(18, 18)), col)
+
+
+## Size `frame` to what it holds, keeping its right edge (`right`: anchored to the screen's
+## right) or its left, and its top.
+static func _fit(frame: Control, right: bool) -> void:
+	var m := frame.get_combined_minimum_size()
+	if right:
+		frame.offset_left = frame.offset_right - m.x
+	else:
+		frame.offset_right = frame.offset_left + m.x
+	frame.offset_bottom = frame.offset_top + m.y
 
 
 func _clamp(at: Vector2, box_size: Vector2) -> Vector2:

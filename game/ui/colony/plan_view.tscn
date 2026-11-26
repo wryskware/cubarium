@@ -8,7 +8,7 @@
 [ext_resource type="Script" path="res://ui/neon/neon_priority_dots.gd" id="6_dots"]
 [ext_resource type="Script" path="res://ui/neon/neon_arrows.gd" id="7_arrows"]
 [ext_resource type="Script" path="res://ui/neon/neon_dot_slider.gd" id="8_slider"]
-[ext_resource type="StyleBox" path="res://ui/colony/styles/plan_tag.tres" id="9_tagbox"]
+[ext_resource type="StyleBox" path="res://ui/colony/styles/plan_head.tres" id="9_tagbox"]
 
 [ext_resource type="PackedScene" path="res://ui/colony/plan_tag.tscn" id="10_tag"]
 
@@ -194,9 +194,9 @@ theme_type_variation = &"BracketFrame"
 [node name="Margin" type="MarginContainer" parent="Menu"]
 layout_mode = 2
 mouse_filter = 2
-theme_override_constants/margin_left = 16
+theme_override_constants/margin_left = 18
 theme_override_constants/margin_top = 18
-theme_override_constants/margin_right = 16
+theme_override_constants/margin_right = 12
 theme_override_constants/margin_bottom = 18
 
 [node name="List" type="VBoxContainer" parent="Menu/Margin"]
@@ -440,6 +440,7 @@ horizontal_alignment = 2
 vertical_alignment = 1
 
 [node name="Detail" type="PanelContainer" parent="."]
+custom_minimum_size = Vector2(380, 0)
 layout_mode = 1
 anchors_preset = 1
 anchor_left = 1.0
@@ -525,6 +526,7 @@ uppercase = true
 
 [node name="Slider" type="Control" parent="Detail/Margin/List/Radius"]
 custom_minimum_size = Vector2(339, 0)
+padding = Vector2i(0, 0)
 layout_mode = 2
 size_flags_horizontal = 0
 focus_mode = 0
@@ -567,6 +569,7 @@ uppercase = true
 
 [node name="Slider" type="Control" parent="Detail/Margin/List/Crew"]
 custom_minimum_size = Vector2(339, 0)
+padding = Vector2i(0, 0)
 layout_mode = 2
 size_flags_horizontal = 0
 focus_mode = 0
@@ -597,13 +600,18 @@ size_flags_horizontal = 3
 script = ExtResource("6_dots")
 lit_color = Color(1, 0.70980394, 0.2784314, 1)
 
-[node name="Down" type="Label" parent="Detail/Margin/List/Priority"]
+[node name="Keys" type="HBoxContainer" parent="Detail/Margin/List/Priority"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_constants/separation = 0
+
+[node name="Down" type="Label" parent="Detail/Margin/List/Priority/Keys"]
 layout_mode = 2
 theme_type_variation = &"Keycap"
 text = " - "
 vertical_alignment = 1
 
-[node name="Up" type="Label" parent="Detail/Margin/List/Priority"]
+[node name="Up" type="Label" parent="Detail/Margin/List/Priority/Keys"]
 layout_mode = 2
 theme_type_variation = &"Keycap"
 text = " + "
