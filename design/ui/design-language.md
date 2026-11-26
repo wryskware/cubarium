@@ -181,6 +181,23 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     selected. Wrysk, 2026-11-23, on tab only / own screen from the HUD / tab plus shortcut: "C works". The key is
     not chosen.
 
+- **The Populations tab is a table with a detail panel.** Wrysk, 2026-11-25/26. On round 5's first three
+  proposals: "A is good, except that its probably important to also keep a view where you can see all the
+  populations at once. i dont liek C because the scales differ. cards arent great either if we start having more
+  species. but something more like B with a detail view when clicking the card could be good". Then, from D rows
+  with the detail beside them, E small cards that open the detail, and F small cards with the detail beside them:
+  "D".
+  - Left: every species as a row under a fixed header, grouped Animals then Plants: colour mark, name, count
+    now, change over the span, and a small bar chart on that species' own scale. The span (6 h, 1 day, 10 days)
+    is set once for the page. The list scrolls.
+  - Right: the picked species' detail: its role and name, the count large with adults and juveniles, a tall count
+    chart over the span, born today, died today with causes, what it eats most and what eats it.
+  - No chart puts several species on one scale.
+  - Proposals, not in the game: sorting by a column.
+  - Mockup: `design/ui/round5/index.html`, Populations D; side by side in
+    `art/gen/runs/ui-round5-2026-10-26/sheets/populations-def.png` (D, E, F) and `populations-abc.png` (not in
+    git).
+
 - **A tool button is a list row with a keycap.** Wrysk, 2026-11-23, on round 5's three tool buttons (A chip + key,
   B glyph tile, C list row): "i like C the most too i think. B is great but C keeps the shortcut keys more readable
   which i think is more important for a game like this, especially if we implement controller use".
@@ -255,16 +272,6 @@ These come from `round2/godot/specimen.gd`.
 
 ## Not designed yet
 
-- The populations / viewer metrics screen. Wrysk on round 5's three proposals (2026-11-25): "A is good, except
-  that its probably important to also keep a view where you can see all the populations at once. i dont liek C
-  because the scales differ. cards arent great either if we start having more species. but something more like B
-  with a detail view when clicking the card could be good".
-  - So far: the detail is A's (the picked species' count large, a tall count chart over 6 h, 1 day or 10 days,
-    born and died today, what it eats and what eats it). All species must also show at once, each small chart on
-    its own scale. One shared chart of every species (C) is out.
-  - Open: how all species show. Mockup options: D rows with count, change and a small chart, the detail beside
-    them; E a page of small cards, and picking one opens A; F small cards with the detail beside them. Side by
-    side in `art/gen/runs/ui-round5-2026-10-26/sheets/populations-def.png`; A to C in `populations-abc.png`.
 - Long field-guide entries.
 - Palette review.
 - Sound.

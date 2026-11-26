@@ -611,7 +611,9 @@ ambient piece stays a mode.
   is good, except that its probably important to also keep a view where you can see all the populations at once.
   i dont liek C because the scales differ. cards arent great either if we start having more species. but
   something more like B with a detail view when clicking the card could be good" = the list-and-chart detail, plus
-  a view of every species at once that still works with many species; no shared-scale chart.
+  a view of every species at once that still works with many species; no shared-scale chart. 2026-11-26, from
+  rows with the detail beside them, small cards that open the detail, and small cards with the detail beside
+  them: "D" = a table of every species with the picked one's detail beside it.
 
 ## Ideas not decided
 
