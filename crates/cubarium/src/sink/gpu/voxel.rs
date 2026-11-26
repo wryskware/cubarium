@@ -85,6 +85,10 @@ mod fast_preview_tests;
 #[path = "hosted.rs"]
 pub mod hosted;
 
+#[path = "plan_cells.rs"]
+mod plan_cells;
+use cubarium_gpu::wgpu_backend::render_core::plan_marks::PlanMarkCell;
+
 /// Shader pipelines compiled in the background ahead of need.
 #[path = "warm.rs"]
 pub mod warm;
@@ -222,6 +226,7 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// beside the walk: built on the first [`Self::render_core`] call, and the content
     /// version its bricks were built from.
     core: Option<(cubarium_gpu::wgpu_backend::render_core::RenderCore, Option<u64>)>,
+    plan_cells: Arc<[PlanMarkCell]>,
     /// Turns a tick's world into texels.
     packer: Packer,
     capture: Option<PathBuf>,
@@ -496,6 +501,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             renderer,
             target,
             core: None,
+            plan_cells: Arc::default(),
             packer,
             capture: options.capture,
             water_hz: cfg.light.water_hz,
@@ -829,6 +835,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.gpu.pipeline_cache_stats()
     }
 
+    /// Replace the colony plan and its highlighted cells beside the volume, including
+    /// before the first frame creates its render core.
+    pub fn set_colony_plan_marks(&mut self, marks: &cubarium_voxel_sim::colony::ColonyMarks, highlight: &[[u32; 3]]) {
+        self.plan_cells = plan_cells::instances(marks, highlight);
+        if let Some((core, _)) = self.core.as_mut() {
+            core.set_plan_marks(self.plan_cells.clone());
+        }
+    }
+
     /// The render path switch's free-camera side: the newest finished frame's world drawn
     /// by the render core through `view` at `size` (the sRGB picture and each pass's GPU
     /// time), the walk's own frame untouched. The bricks are rebuilt in full when the world
@@ -856,6 +871,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 if let Some(f) = self.feed_world.as_ref() {
                     core.set_life_draw(f.life_draw());
                 }
+                core.set_plan_marks(self.plan_cells.clone());
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {

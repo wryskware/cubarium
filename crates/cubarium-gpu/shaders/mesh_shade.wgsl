@@ -87,7 +87,8 @@ fn msCell(c: vec3<i32>) -> u32 {
 fn msShade(h: MsHit, v: vec4<u32>, f: RcFace, d: vec3<f32>) -> Shade {
     var s: Shade;
     if (h.kind == KIND_TERRAIN) {
-        s = rcSolidFace(h.c, h.n, v, f, d);
+        // The settled plan consumes the terrain hit without lighting its texel.
+        if (cam.dirY.w < 0.5) { s = rcSolidFace(h.c, h.n, v, f, d); }
     } else {
         s.bands = 0u;
         var rgb = vec3(0.0);
@@ -331,7 +332,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
     }
-    if (g.known > 1) {
+    if (g.known > 1 && cam.dirY.w < 0.5) {
         let i = atomicAdd(&msList.head.count, 1u);
         if (i % 64u == 0u) {
             let grow = msDispatchGrow(i / 64u, i / 64u + 1u);

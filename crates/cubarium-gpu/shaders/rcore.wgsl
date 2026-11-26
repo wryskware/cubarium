@@ -56,7 +56,7 @@ struct CoreCam {
     originY: vec4<f32>,  // a pixel down; w: the longest ray, voxels
     dir: vec4<f32>,      // the direction at pixel (0, 0), unnormalised; w: the visible top
     dirX: vec4<f32>,     // w: samples per pixel axis in the primary pass (1: one ray)
-    dirY: vec4<f32>,
+    dirY: vec4<f32>,     // w: settled plan mode, terrain needs visibility only
     fwd: vec4<f32>,      // the view axis (unit)
     prevVP: mat4x4<f32>, // last frame's view-projection, in this frame's coordinates
     opts: vec4<u32>,     // edge rules (0 off, 1 fixed, 2 facing); stamped cells (bit 0), the
@@ -981,7 +981,7 @@ fn rcShade(pr: Probe) -> Shade {
     if (pr.kind == KIND_SKY) {
         s.rgb = rcSkyDir(pr.d);
     } else if (pr.kind == KIND_TERRAIN) {
-        s = rcSolidFace(pr.c, pr.n, pr.v, pr.f, pr.d);
+        if (cam.dirY.w < 0.5) { s = rcSolidFace(pr.c, pr.n, pr.v, pr.f, pr.d); }
     } else {
         var rgb = vec3(0.0);
         rcGlyphFace(pr.c, pr.n, pr.v, pr.f, &rgb);

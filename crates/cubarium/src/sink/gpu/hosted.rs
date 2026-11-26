@@ -70,7 +70,11 @@ use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
-use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
+use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, plan::PlanTreatment};
+
+#[path = "plan_view.rs"]
+mod plan_view;
+use plan_view::PlanView;
 
 /// RC-GODOT: the free camera, drawn through the render core.
 #[path = "free_cam.rs"]
@@ -92,6 +96,10 @@ mod hosted_warm_tests;
 #[cfg(test)]
 #[path = "hosted_frame_tests.rs"]
 mod hosted_frame_tests;
+
+#[cfg(test)]
+#[path = "plan_independent_tests.rs"]
+mod plan_independent_tests;
 
 // RF-SWITCH: the hosted pack's lists, adopted, build the live world.
 #[cfg(test)]
@@ -1044,6 +1052,7 @@ fn detail_origin(center: [f32; 2], factor: u32, raster_w: u32, raster_h: u32, s:
 }
 
 struct Controls {
+    plan: PlanView,
     view_x: i32,
     camera: Option<Camera>,
     highlight: Option<u64>,
@@ -1142,6 +1151,7 @@ struct SinkState {
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
     free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw), (Option<u64>, Option<FigureMotion>))>,
+    plan_revision: u64,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
@@ -1242,6 +1252,7 @@ struct Shared {
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// The free camera's cursor pick, and the camera and size of its newest frame.
     free_pick: Mutex<Option<FreePick>>,
+    plan_cells: Mutex<super::plan_cells::PlanCells>,
     /// RB-UNTANGLE-3 (Astra P2.6): bumped, under `free_pick`'s lock, by every write of a new
     /// pick (or none) into it: a plant pick's stand answer lands only in the very pick it was
     /// asked for, never a newer one of the same frame.
@@ -1351,6 +1362,7 @@ impl Shared {
             ready,
             drawn_version: None,
             free_drawn: None,
+            plan_revision: 0,
             free_uploaded: None,
             free_picked: None,
             free_flight: FreeFlight::default(),
@@ -1387,6 +1399,7 @@ impl Shared {
                     self.pick_serial.fetch_add(1, Ordering::SeqCst);
                 }
                 self.stand_ask.clear();
+                self.plan_cells.lock().unwrap_or_else(|e| e.into_inner()).install(generation);
                 s.replace(state)
             }
         });
@@ -2164,7 +2177,8 @@ impl Shared {
         let params = st.sink.renderer.params();
         let fs = {
             let Ok(mut c) = self.controls.lock() else { return Ok(()) };
-            let Some(fs) = c.free.as_mut() else { return Ok(()) };
+            let Controls { free, plan, .. } = &mut *c;
+            let Some(fs) = free.as_mut() else { return Ok(()) };
             fs.elevation_deg = elevation;
             if fs.rig.is_none() {
                 let mut rig = FreeRig::new(framing.flatten().unwrap_or_else(|| {
@@ -2195,7 +2209,9 @@ impl Shared {
             }
             rig.advance_over_torus(dt, wraps, collide, |x, z| ground.as_ref().and_then(|m| m.ground(x, z)),
                 fs.size, &params);
-            *fs
+            let mut frame = *fs;
+            frame.look.plan = plan.advance(dt, &self.cfg.plan);
+            frame
         };
         let cam = fs.rig.unwrap().camera();
         // FREE-CAM-OOM: the size the fit draws the asked one at (smaller only after an
@@ -2225,6 +2241,14 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
+        if fs.look.plan.amount > 0.0 {
+            let changed = self.plan_cells.lock().ok().and_then(|p| p.changed(st.generation, st.plan_revision));
+            if let Some((revision, marks, highlight)) = changed {
+                st.sink.set_colony_plan_marks(&marks, &highlight);
+                st.plan_revision = revision;
+                st.free_drawn = None;
+            }
+        }
         let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw), figure_controls);
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.
@@ -2573,6 +2597,7 @@ impl Hosted {
         let mut cfg = load_config(&options.config)
             .with_context(|| format!("the presentation config {}", options.config.display()))?;
         let pins = cfg.figures.apply_env_overrides()?;
+        let plan = PlanView::new(&cfg.plan);
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);
         cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
@@ -2589,7 +2614,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -2606,6 +2631,7 @@ impl Hosted {
             light_wait: Mutex::new(STATIC_LIGHT_WAIT),
             threads: Mutex::new(Vec::new()),
             free_pick: Mutex::new(None),
+            plan_cells: Mutex::default(),
             free_shown: Mutex::new(None),
             lane: PackLane::default(),
             packing: AtomicBool::new(false),
@@ -2751,6 +2777,20 @@ impl Hosted {
     }
 
     // --- the free camera (RC-GODOT) -------------------------------------------------------
+
+    /// Ease into the colony's plan view or back to the lit world on the frame clock.
+    pub fn set_plan_mode(&self, enabled: bool) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.plan.enabled = enabled;
+        }
+    }
+
+    /// Select the treatment, including before enabling plan mode or attaching a world.
+    pub fn set_plan_treatment(&self, treatment: PlanTreatment) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.plan.treatment = treatment;
+        }
+    }
 
     /// Draw through the free camera (the render core) or today's view (the default). The
     /// free camera starts where today's view is looking, and keeps its place while it is
@@ -3144,6 +3184,13 @@ impl Hosted {
             .unwrap_or(self.shared.cfg.render.fine.animal_draw)
     }
 
+    /// The highlighted world cells in the colony plan. An empty set clears the highlight.
+    pub fn set_plan_highlight(&self, cells: Vec<[u32; 3]>) {
+        if let Ok(mut plan) = self.shared.plan_cells.lock() {
+            plan.highlight(cells);
+        }
+    }
+
     /// Draw animal `id` highlighted, or none.
     pub fn set_highlight(&self, id: Option<u64>) {
         if let Ok(mut c) = self.shared.controls.lock() {
@@ -3384,6 +3431,15 @@ impl LiveHook {
         }
     }
 
+    fn publish_plan(&self, fauna: &Fauna) {
+        use cubarium_voxel_sim::colony::marks::PublishedMarks;
+        if let Some(marks) = fauna.ecs().get_resource::<PublishedMarks>()
+            && let Ok(mut plan) = self.shared.plan_cells.lock()
+        {
+            plan.publish(self.generation, &marks.0);
+        }
+    }
+
     /// Copy the world into a snapshot for the pack thread. False when the last one is still
     /// waiting to be packed (the world stays owed).
     fn post(&mut self, world: &World, flora: &Flora, fauna: &Fauna) -> bool {
@@ -3523,6 +3579,7 @@ impl LoopHook for LiveHook {
                 match self.shared.install(sink, proj, ready, ticket) {
                     Ok(g) => {
                         self.generation = g;
+                        self.publish_plan(fauna);
                         side.generation = g;
                         self.shared.handover.reset(g, (p.width, p.height, p.depth));
                         if let Ok(mut s) = self.shared.pack_side.lock() {
@@ -3548,6 +3605,7 @@ impl LoopHook for LiveHook {
 
     fn period(&mut self, world: &World, flora: &Flora, fauna: &Fauna, moved: bool, clock: HookClock) {
         self.clock(clock);
+        self.publish_plan(fauna);
         if moved || self.owed {
             self.owed = !self.post(world, flora, fauna);
         }

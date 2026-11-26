@@ -34,6 +34,7 @@ const RUNS: usize = 5;
 
 /// The bake-off's terrain-alone look (both primaries draw it).
 const TERRAIN: CoreLook = CoreLook {
+    plan: cubarium_gpu::wgpu_backend::render_core::plan::PlanLook::NORMAL,
     primary: Primary::Ray,
     edges: EdgeRules::Fixed,
     stamped: false,
