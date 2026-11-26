@@ -342,6 +342,10 @@ func checkpoint_2() -> void:
 			"the visible water keycap arms " + picked)
 	press_key(KEY_TAB)
 	check(not editor.panel.visible and editor.armed_tool == "Spring", "Tab folds while keeping the armed tool")
+	press_key(KEY_F4)
+	check(editor.books_label.is_visible_in_tree() and editor.water_tick_label.is_visible_in_tree()
+		and not editor.panel.visible, "F4 opens the water ledger and diagnostics independently of the panel")
+	press_key(KEY_F4)
 	press_key(KEY_TAB)
 	check(editor.panel.visible and editor.tab == "Water", "Tab restores the same page")
 	editor.disarm()
@@ -1005,6 +1009,7 @@ func screen_texts() -> Array:
 func press_key(code: Key) -> void:
 	var event := InputEventKey.new()
 	event.keycode = code
+	event.physical_keycode = code
 	event.pressed = true
 	root.push_input(event, true)
 

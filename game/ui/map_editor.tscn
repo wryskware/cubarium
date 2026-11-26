@@ -38,37 +38,34 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 mouse_filter = 2
 
-[node name="Panel" type="PanelContainer" parent="Canvas"]
+[node name="PanelAnchor" type="MarginContainer" parent="Canvas"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+theme_override_constants/margin_right = 28
+theme_override_constants/margin_top = 28
+
+[node name="Panel" type="PanelContainer" parent="Canvas/PanelAnchor"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(632, 0)
+size_flags_horizontal = 8
+size_flags_vertical = 0
 theme_type_variation = &"BracketFrame"
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -660.0
-offset_top = 28.0
-offset_right = -28.0
-grow_horizontal = 0
 
-[node name="Margin" type="MarginContainer" parent="Canvas/Panel"]
+[node name="Margin" type="MarginContainer" parent="Canvas/PanelAnchor/Panel"]
 theme_override_constants/margin_left = 22
 theme_override_constants/margin_top = 20
 theme_override_constants/margin_right = 22
 theme_override_constants/margin_bottom = 24
 
-[node name="PanelStack" type="VBoxContainer" parent="Canvas/Panel/Margin"]
+[node name="PanelStack" type="VBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin"]
 unique_name_in_owner = true
 theme_override_constants/separation = 16
 
-[node name="TabStrip" type="PanelContainer" parent="Canvas/Panel/Margin/PanelStack"]
+[node name="TabStrip" type="PanelContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack"]
 theme_type_variation = &"TabBarBox"
 
-[node name="Margin" type="MarginContainer" parent="Canvas/Panel/Margin/PanelStack/TabStrip"]
-theme_override_constants/margin_left = 6
-theme_override_constants/margin_top = 6
-theme_override_constants/margin_right = 6
-theme_override_constants/margin_bottom = 6
-
-[node name="Tabs" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/TabStrip/Margin"]
+[node name="Tabs" type="HBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/TabStrip"]
 theme = SubResource("CompactTabs")
 unique_name_in_owner = true
 theme_override_constants/separation = 6
@@ -152,6 +149,7 @@ uppercase = true
 [node name="SizeSlider" type="Control" parent="Canvas/Pieces/BrushFrame/Margin/Row/Brush"]
 unique_name_in_owner = true
 script = ExtResource("3_slider")
+padding = Vector2i(0, 2)
 stops = PackedStringArray("1", "2", "4", "8", "16")
 index = 2
 tooltip_text = "Brush radius in cells, for the terrain brushes and cover."
@@ -261,24 +259,24 @@ theme_type_variation = &"SmallText"
 text = ""
 vertical_alignment = 1
 
-[node name="WaterPage" type="VBoxContainer" parent="Canvas/Panel/Margin/PanelStack"]
+[node name="WaterPage" type="VBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack"]
 unique_name_in_owner = true
 visible = false
 
-[node name="Scroll" type="ScrollContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage"]
+[node name="Scroll" type="ScrollContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage"]
 custom_minimum_size = Vector2(0, 366)
 horizontal_scroll_mode = 0
 follow_focus = true
 
-[node name="WaterContent" type="VBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll"]
+[node name="WaterContent" type="VBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll"]
 unique_name_in_owner = true
 size_flags_horizontal = 3
 theme_override_constants/separation = 16
 
-[node name="States" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
+[node name="States" type="HBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
 theme_override_constants/separation = 10
 
-[node name="WaterTitle" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/States"]
+[node name="WaterTitle" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/States"]
 unique_name_in_owner = true
 theme_type_variation = &"ChipText"
 theme_override_styles/normal = ExtResource("4_chip")
@@ -286,7 +284,7 @@ custom_minimum_size = Vector2(0, 34)
 vertical_alignment = 1
 text = "Water"
 
-[node name="WaterStage" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/States"]
+[node name="WaterStage" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/States"]
 unique_name_in_owner = true
 theme_type_variation = &"ChipText"
 theme_override_styles/normal = ExtResource("4_chip")
@@ -294,7 +292,7 @@ custom_minimum_size = Vector2(0, 34)
 vertical_alignment = 1
 text = ""
 
-[node name="WaterRun" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/States"]
+[node name="WaterRun" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/States"]
 unique_name_in_owner = true
 theme_type_variation = &"ChipTextSelected"
 theme_override_styles/normal = ExtResource("5_selected")
@@ -302,53 +300,64 @@ custom_minimum_size = Vector2(0, 34)
 vertical_alignment = 1
 text = ""
 
-[node name="Warning" type="PanelContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
+[node name="Warning" type="PanelContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
 unique_name_in_owner = true
 theme_override_styles/panel = SubResource("WarmNotice")
 
-[node name="Row" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Warning"]
+[node name="Row" type="HBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Warning"]
 theme_override_constants/separation = 14
 
-[node name="Mark" type="ColorRect" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Warning/Row"]
+[node name="Mark" type="ColorRect" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Warning/Row"]
 custom_minimum_size = Vector2(10, 10)
 size_flags_vertical = 4
 color = Color(0.992, 0.635, 0.263, 1)
 mouse_filter = 2
 
-[node name="RebuildNote" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Warning/Row"]
+[node name="RebuildNote" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Warning/Row"]
 unique_name_in_owner = true
 theme_type_variation = &"SmallText"
 autowrap_mode = 3
 size_flags_horizontal = 3
 
-[node name="Prepare" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
+[node name="Prepare" type="HBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
 unique_name_in_owner = true
 theme_override_constants/separation = 16
 
-[node name="Playback" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
+[node name="Playback" type="HBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
 unique_name_in_owner = true
 theme_override_constants/separation = 16
 
-[node name="Rule" type="HSeparator" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
+[node name="Rule" type="HSeparator" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
 theme_override_styles/separator = ExtResource("6_rule")
 
-[node name="Volume" type="VBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
+[node name="Volume" type="VBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent"]
 theme_override_constants/separation = 4
 
-[node name="Label" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume"]
+[node name="Label" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume"]
 theme_type_variation = &"FactLabel"
 text = "World water"
 uppercase = true
 
-[node name="Value" type="HBoxContainer" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume"]
+[node name="Value" type="HBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume"]
 theme_override_constants/separation = 12
 
-[node name="WorldWater" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume/Value"]
+[node name="WorldWater" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume/Value"]
 unique_name_in_owner = true
 theme_type_variation = &"BigNumber"
 
-[node name="Unit" type="Label" parent="Canvas/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume/Value"]
+[node name="Unit" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage/Scroll/WaterContent/Volume/Value"]
 unique_name_in_owner = true
 theme_type_variation = &"SmallText"
 size_flags_vertical = 8
 text = "m³"
+
+[node name="StatusScroll" type="ScrollContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack"]
+unique_name_in_owner = true
+horizontal_scroll_mode = 0
+
+[node name="Status" type="Label" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/StatusScroll"]
+unique_name_in_owner = true
+size_flags_horizontal = 3
+theme_type_variation = &"SmallText"
+text = "Create or load a dry map."
+autowrap_mode = 3

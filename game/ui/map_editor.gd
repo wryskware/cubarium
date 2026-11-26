@@ -51,6 +51,7 @@ const FACE_NORMALS := [Vector3i(0, 0, -1), Vector3i(0, 1, 0), Vector3i(0, 0, 1),
 ## Operations the shared Cancel stops (the binding's cancel()). A chunked undo or redo is
 ## committing from its start and has no Cancel (contract §3.5).
 const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "fill", "apply_life"]
+const INPUTS_CHANGED := "Water inputs changed · Rebuild to apply them."
 const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["removed", "Removed by edits"]]
 ## Check and lake rows wrap their text at this width (px) inside the panel.
 const ROW_TEXT_WIDTH := 510
@@ -475,6 +476,7 @@ func refresh() -> void:
 			operation = ""
 	_take_edits()
 	var working := _working()
+	progress.get_parent().visible = working
 	progress.visible = working
 	progress.value = float(state.get("progress", 0.0))
 	cancel_button.visible = working and (operation in CANCELLABLE or str(state.get("op", "")) in CANCELLABLE)
@@ -485,7 +487,10 @@ func refresh() -> void:
 	var info := _current_map()
 	if status_label.text == "":
 		status_label.text = "Create or load a dry map." if info.is_empty() else _summary()
-	status_label.visible = tab != "Water" or working or not _message.is_empty() or state.get("state") == "failed"
+	# The Water page already shows its normal state and the stale-input warning.
+	var repeats_water_state: bool = _message.is_empty() or (_message == INPUTS_CHANGED
+		and _water_state().get("stage") == "stale")
+	status_label.get_parent().visible = tab != "Water" or working or not repeats_water_state or state.get("state") == "failed"
 	map_report.text = "No map yet."
 	if not info.is_empty():
 		map_report.text = "%d × %d × %d cells · %s\n%s" % [info.get("width", 0), info.get("height", 0),
@@ -681,7 +686,7 @@ func _take_edits() -> void:
 			if op in ["hose", "drain"]:
 				pouring = false
 		elif op in ["water_table", "lake_level", "raised_lake"] and reply.get("stale", false):
-			_message = "Water inputs changed · Rebuild to apply them."
+			_message = INPUTS_CHANGED
 		elif op == "checks_run":
 			checks_run_id = _int(reply.get("run", -1))
 		elif op in ["undo", "redo", "life_place", "life_remove", "life_move", "life_den"]:
@@ -1382,6 +1387,10 @@ func _refresh_water(working: bool, no_map: bool) -> void:
 	run_button.disabled = working or not wet
 	Kit.button_text(run_button).text = " Pause " if water.get("running", false) else " Run "
 	speed_choice.disabled = working or not wet
+	if wet and water.get("running", false) and not "water_run" in edit_tickets.values():
+		var speed_index := SPEEDS.find(float(water.get("speed", 1.0)))
+		if speed_index >= 0 and speed_choice.index != speed_index:
+			speed_choice.index = speed_index
 	books_label.text = books_text(books) if wet and books is Dictionary and not books.is_empty() else "No water yet."
 	hose_choice.disabled = not wet
 	var hose_options := PackedStringArray(HOSE_SCALES.map(func(k): return "%s× · %s m³/s" % [_num(k),
@@ -1680,6 +1689,8 @@ func list_maps() -> void:
 	for info in listed:
 		var title := str(info.get("name", "Unreadable map"))
 		var row := Kit.button(&"ListRow", title)
+		Kit.button_text(row).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		Kit.button_text(row).custom_minimum_size.x = ROW_TEXT_WIDTH
 		row.tooltip_text = str(info.get("error", "Load " + title))
 		if info.has("error"):
 			row.set_meta("error", true)
@@ -1739,16 +1750,19 @@ func _build() -> void:
 	progress_row.add_child(progress)
 	cancel_button = _button(progress_row, " Cancel ", cancel_operation)
 	cancel_button.visible = false
-	status_label = Kit.label("Create or load a dry map.", &"SmallText")
-	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	stack.add_child(status_label)
+	var status_scroll: ScrollContainer = %StatusScroll
+	stack.move_child(status_scroll, -1)
+	status_label = %Status
+	# Opening the panel can reveal several refusals. Let their text scroll before
+	# it pushes any of the controls offscreen.
+	status_label.minimum_size_changed.connect(func():
+		status_scroll.custom_minimum_size.y = minf(status_label.get_minimum_size().y, status_label.get_line_height() * 4.0))
 	_build_floating_controls()
 	_build_topdown()
 	canvas.move_child(%DevMenu, -1)
-	panel.minimum_size_changed.connect(panel.reset_size)
 	show_tab("Terrain")
 	for label in canvas.find_children("*", "Label", true, false):
-		if label.theme_type_variation in [&"FactLabel", &"ChromeLabel", &"TabLabel", &"TabLabelSelected", &"ButtonLabelSecondary"]:
+		if label.theme_type_variation in [&"FactLabel", &"ChromeLabel", &"TabLabel", &"TabLabelSelected", &"ButtonLabelSecondary", &"ButtonLabelMain"]:
 			label.uppercase = true
 
 
@@ -1802,6 +1816,7 @@ func _build_terrain(parent: Control) -> void:
 func _build_map(parent: Control) -> void:
 	map_name = _text_field(parent, "Map name", "Name this map")
 	map_report = Kit.label("No map yet.", &"ListText")
+	map_report.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(map_report)
 	save_button = _button(parent, " Save ", save_map)
 	_rule(parent)
@@ -1824,6 +1839,7 @@ func _build_floating_controls() -> void:
 	_keycap(redo_button, "Y")
 	panel_toggle = Kit.button(&"GroupToggle", " Hide panel ")
 	Kit.button_text(panel_toggle).look = &"ChromeLabel"
+	Kit.button_text(panel_toggle).pressed_look = &"ChromeLabel"
 	_keycap(panel_toggle, "Tab")
 	panel_toggle.pressed.connect(toggle_panel)
 	%FoldRow.add_child(panel_toggle)
@@ -1905,6 +1921,7 @@ func _build_water(parent: Control) -> void:
 	run_button = _button(%Playback, " Run ", toggle_run)
 	_keycap(run_button, "P")
 	speed_choice = Arrows.new()
+	speed_choice.tooltip_text = "Speed"
 	speed_choice.options = PackedStringArray(SPEEDS.map(func(k): return "%s×" % _num(k)))
 	speed_choice.index = SPEEDS.find(1.0)
 	speed_choice.custom_minimum_size.x = 250
@@ -1920,6 +1937,7 @@ func _build_water(parent: Control) -> void:
 	_rule(parent)
 	parent.add_child(Kit.label("Spring", &"FactLabel"))
 	spring_label = Kit.label("", &"ListText")
+	spring_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(spring_label)
 	var spring_row := _row(parent, 16)
 	spring_rate = _inline_field(spring_row, "Rate m³/s (blank: session default)", 260)
@@ -1927,7 +1945,9 @@ func _build_water(parent: Control) -> void:
 	supply_choice.options = PackedStringArray(SUPPLIES.map(func(k): return k.capitalize()))
 	supply_choice.custom_minimum_size = Vector2(260, 60)
 	spring_row.add_child(supply_choice)
-	var spring_actions := _row(parent, 16)
+	var spring_actions := HFlowContainer.new()
+	spring_actions.add_theme_constant_override("h_separation", 16)
+	parent.add_child(spring_actions)
 	spring_set_button = _button(spring_actions, " Set rate and supply ", set_spring_params)
 	spring_remove_button = _button(spring_actions, " Remove spring ", remove_spring)
 	_rule(parent)
@@ -1978,6 +1998,7 @@ func _build_life(parent: Control) -> void:
 	_rule(parent)
 	parent.add_child(Kit.label("Entries", &"FactLabel"))
 	life_label = Kit.label("No map yet.", &"ListText")
+	life_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	parent.add_child(life_label)
 	entry_kind_choice = Arrows.new()
 	entry_kind_choice.options = PackedStringArray(LIFE_KINDS.map(func(k): return k[1]))
@@ -2085,7 +2106,9 @@ func _button(parent: Node, text: String, action: Callable) -> BaseButton:
 
 
 func _field(parent: Node, title: String, control: Control) -> void:
-	parent.add_child(Kit.label(title, &"FactLabel"))
+	var label := Kit.label(title, &"FactLabel")
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(label)
 	control.custom_minimum_size.y = 60
 	parent.add_child(control)
 

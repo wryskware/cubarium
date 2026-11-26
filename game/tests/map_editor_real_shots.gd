@@ -3,6 +3,7 @@ extends SceneTree
 ## renderer, so it runs on a private display (never on Wrysk's screen):
 ##   CUBARIUM_GODOT_GPU=1 scripts/hidden.sh godot --path game --resolution 1920x1080 \
 ##       --script res://tests/map_editor_real_shots.gd -- --out DIR [--size w512] [--seed 1]
+## With --layout-k, writes the Water page open and folded over the same live map.
 ## Writes DIR/a-generated-terrain-tab.png (catalog default terrain preset, Terrain tab),
 ## b-panel-hidden.png, c-map-tab-saved.png (Map tab with the saved map listed) and
 ## d-badge-failed-load.png (panel hidden after a forced failed load). Maps go to DIR/maps.
@@ -94,6 +95,9 @@ func run() -> void:
 	editor.seed.text = seed
 	var shown: int = main.world_view.frames_shown
 	var asked := Time.get_ticks_msec()
+	# This shot series uses the free three-quarter overview.
+	Input.warp_mouse(Vector2(610, 520))
+	main.world_view.set_camera_locked(false)
 	editor.generate()
 	check(await until(func(): editor.refresh(); return not editor._working(), 270.0), "Generate finishes")
 	print("TIMING generate %d ms; map %s; status %s" % [Time.get_ticks_msec() - asked, editor._current_map(), editor.status_label.text])
@@ -108,6 +112,12 @@ func run() -> void:
 	print("EDITOR SKY ", main.session.take_view().get("sky", {}))
 	check(not camera.is_empty() and float(camera.get("pitch", 0)) > 0.0
 		and float(camera.get("yaw", 0)) != 0.0, "map starts in an elevated three-quarter overview")
+	if "--layout-k" in OS.get_cmdline_user_args():
+		await capture_layout()
+		main.queue_free()
+		await process_frame
+		quit(0 if failures == 0 else 1)
+		return
 	editor.show_tab("Terrain")
 	await shot("a-generated-terrain-tab")
 	editor.toggle_panel()
@@ -131,3 +141,32 @@ func run() -> void:
 	main.queue_free()
 	await process_frame
 	quit(0 if failures == 0 else 1)
+
+
+func capture_layout() -> void:
+	editor.show_tab("Water")
+	editor.add_water()
+	check(await until(func(): return not editor._working(), 90.0) and editor._wet(), "water prepared")
+	if not editor._wet():
+		return
+	editor.toggle_run()
+	check(await until(func(): return editor._water_state().get("running", false), 10.0), "water running")
+	var head_m: float = editor._water_state()["inputs"]["water_table_head_m"]
+	editor.table_field.text = str(head_m + 0.125)
+	editor.set_water_table()
+	check(await until(func(): return editor._water_state().get("stage") == "stale", 10.0), "real input change warns")
+	editor.arm("Hose")
+	# Adding water installs a new generation. Wait for its overview to reach the
+	# screen so both pictures are taken on the same terrain and camera.
+	var view = main.world_view
+	var shown: int = view.frames_shown
+	view.frame_map(editor._current_map())
+	check(await until(func(): return view.frames_shown >= shown + 6 and view.map_framing_ready(), 60.0),
+		"the wet generation's overview is drawn")
+	if root.gui_get_focus_owner():
+		root.gui_get_focus_owner().release_focus()
+	await shot("open")
+	editor.toggle_panel()
+	if root.gui_get_focus_owner():
+		root.gui_get_focus_owner().release_focus()
+	await shot("folded")
