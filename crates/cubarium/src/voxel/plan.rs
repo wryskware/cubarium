@@ -37,6 +37,13 @@ pub struct PlanTuning {
     pub bloom_strength: Option<f32>,
     pub scanline_strength: Option<f32>,
     pub fill_opacity: Option<f32>,
+    /// Terrain edge colours, water and background, as linear RGB triplets.
+    pub terrain_blue: Option<[f32; 3]>,
+    pub terrain_violet: Option<[f32; 3]>,
+    pub water_colour: Option<[f32; 3]>,
+    pub background: Option<[f32; 3]>,
+    /// Spacing of the solid treatment's height contours, in voxels.
+    pub contour_interval: Option<f32>,
 }
 
 impl PlanConfig {
@@ -53,6 +60,11 @@ impl PlanConfig {
             bloom_strength: overrides.bloom_strength.unwrap_or(base.bloom_strength),
             scanline_strength: overrides.scanline_strength.unwrap_or(base.scanline_strength),
             fill_opacity: overrides.fill_opacity.unwrap_or(base.fill_opacity),
+            terrain_blue: overrides.terrain_blue.unwrap_or(base.terrain_blue),
+            terrain_violet: overrides.terrain_violet.unwrap_or(base.terrain_violet),
+            water_colour: overrides.water_colour.unwrap_or(base.water_colour),
+            background: overrides.background.unwrap_or(base.background),
+            contour_interval: overrides.contour_interval.unwrap_or(base.contour_interval),
         }
     }
 
@@ -63,6 +75,13 @@ impl PlanConfig {
             let s = self.style(treatment);
             for (name, value) in [("line_width", s.line_width), ("glow_strength", s.glow_strength), ("bloom_strength", s.bloom_strength)] {
                 ensure!(value.is_finite() && value >= 0.0, "[plan] {treatment:?} {name} must be finite and non-negative");
+            }
+            ensure!(s.contour_interval.is_finite() && s.contour_interval > 0.0,
+                "[plan] {treatment:?} contour_interval must be positive and finite");
+            for (name, rgb) in [("terrain_blue", s.terrain_blue), ("terrain_violet", s.terrain_violet),
+                                ("water_colour", s.water_colour), ("background", s.background)] {
+                ensure!(rgb.iter().all(|c| c.is_finite() && *c >= 0.0),
+                    "[plan] {treatment:?} {name} channels must be finite and non-negative");
             }
             for (name, value) in [("scanline_strength", s.scanline_strength), ("fill_opacity", s.fill_opacity)] {
                 ensure!((0.0..=1.0).contains(&value), "[plan] {treatment:?} {name} must be in [0, 1]");
