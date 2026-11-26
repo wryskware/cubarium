@@ -34,6 +34,7 @@ const FOV: f32 = 35.0;
 /// Both arms draw terrain alone: the mesh path does not mesh the core's interim stamped
 /// plant and animal cells (their own passes replace them).
 const LOOK: CoreLook = CoreLook {
+    plan: cubarium_gpu::wgpu_backend::render_core::plan::PlanLook::NORMAL,
     primary: cubarium_gpu::wgpu_backend::render_core::Primary::Ray,
     edges: EdgeRules::Fixed,
     stamped: false,

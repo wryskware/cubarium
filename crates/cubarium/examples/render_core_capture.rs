@@ -127,6 +127,7 @@ impl Angle {
 }
 
 const FIXED: CoreLook = CoreLook {
+    plan: cubarium_gpu::wgpu_backend::render_core::plan::PlanLook::NORMAL,
     primary: cubarium_gpu::wgpu_backend::render_core::Primary::Ray,
     edges: EdgeRules::Fixed,
     stamped: true,

@@ -47,9 +47,14 @@ pub struct PlanLook {
     pub style: PlanStyle,
 }
 
+impl PlanLook {
+    pub const NORMAL: Self = Self {
+        amount: 0.0, treatment: PlanTreatment::Minimal, style: PlanTreatment::Minimal.style(),
+    };
+}
+
 impl Default for PlanLook {
     fn default() -> Self {
-        let treatment = PlanTreatment::default();
-        Self { amount: 0.0, style: treatment.style(), treatment }
+        Self::NORMAL
     }
 }
