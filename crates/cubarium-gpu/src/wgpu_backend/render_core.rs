@@ -39,6 +39,8 @@ mod layer_b;
 pub mod particles;
 pub mod plant_cull;
 pub mod plan;
+pub mod plan_marks;
+mod plan_pass;
 pub mod screen_water;
 pub mod sky;
 pub mod skycut;
@@ -601,6 +603,9 @@ struct Bricks {
 }
 
 pub struct RenderCore {
+    plan_marks: plan_marks::PlanMarkLayer,
+    plan_pass: Option<plan_pass::PlanPass>,
+    drew_plan: bool,
     world_size: (u32, u32, u32),
     /// WRAP-RENDER: the world wraps in z too (a torus; [`Self::wrap_z`]).
     wrap_z: bool,
@@ -1405,6 +1410,9 @@ impl RenderCore {
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
         let mut core = Self {
+            plan_marks: Default::default(),
+            plan_pass: None,
+            drew_plan: false,
             world_size,
             wrap_z: p.wrap_z,
             primary,
@@ -2294,6 +2302,8 @@ impl RenderCore {
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
         self.targets = None;
+        if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
+        self.drew_plan = false;
         self.sky.targets = None;
         self.life.release_targets();
         if let Some(m) = &mut self.mesh {
@@ -2433,11 +2443,13 @@ impl RenderCore {
             depth: &t.depth.view,
             surface: &t.final_surface(self.drew_water).view,
             motion: &t.motion.view,
-            shown: self
+            shown: if self.drew_plan {
+                self.plan_pass.as_ref()?.targets.as_ref().map(|p| &p.shown.view)
+            } else { self
                 .sky_look
                 .on
                 .then(|| self.sky.targets.as_ref().map(|s| &s.shown.view))
-                .flatten(),
+                .flatten() },
         })
     }
 
@@ -2454,6 +2466,9 @@ impl RenderCore {
         timing: Option<&super::timing::Frame>,
     ) -> Result<()> {
         let sky = self.sky_look.resolved_focus(view, size, self.world_size, self.wrap_z);
+        let plan_on = look.plan.amount > 0.0;
+        let plan_only = look.plan.amount >= 1.0;
+        let normal_sky = sky.on && !plan_only;
         // Carry one shared cutoff to every raster layer; the ray's colour is completed
         // by the atmosphere pass with the identical distance curve.
         let (torus_start, torus_full) = sky::torus_haze_depths(
@@ -2521,7 +2536,7 @@ impl RenderCore {
         put(r.origin_y, r.reach);
         put(r.dir, top as f32);
         put(r.dir_x, samples as f32);
-        put(r.dir_y, 0.0);
+        put(r.dir_y, f32::from(plan_only));
         put(view.forward, 0.0);
         let prev = self.prev_view_proj.unwrap_or(view.view_proj);
         for col in prev {
@@ -2563,7 +2578,7 @@ impl RenderCore {
         // samples write their own).
         let post: Vec<u8> = [threshold, adaptive, 0.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
         gpu.queue.write_buffer(&self.post_buffer, 0, &post);
-        if sky.on {
+        if normal_sky {
             let t = self.targets.as_ref().unwrap();
             self.sky.ensure_targets(gpu, t, &self.resolve_layout);
         }
@@ -2779,7 +2794,7 @@ impl RenderCore {
         self.drew_water = look.water;
         self.water_none = !look.water;
         let t = self.targets.as_ref().unwrap();
-        let resolve_group = if sky.on {
+        let normal_resolve = if normal_sky {
             let params = renderer.params();
             self.sky.record_atmos(gpu, encoder, world, &self.cam_group, view, &sky, &params, look.water);
             stamp(encoder, 8);
@@ -2801,10 +2816,33 @@ impl RenderCore {
             &self.sky.targets.as_ref().unwrap().resolve_group
         } else {
             self.particles.stats = particles::ParticleStats::default();
-            stamp(encoder, 8);
-            stamp(encoder, 18);
-            stamp(encoder, 9);
+            if !plan_on {
+                stamp(encoder, 8);
+                stamp(encoder, 18);
+                stamp(encoder, 9);
+            }
             &t.resolve_group[usize::from(look.water)]
+        };
+        self.drew_plan = plan_on;
+        let resolve_group = if plan_on {
+            let pass = self.plan_pass.get_or_insert_with(|| plan_pass::PlanPass::new(gpu));
+            let sky_image = self.sky.targets.as_ref().filter(|_| normal_sky).map(|s| &s.shown);
+            pass.prepare(gpu, t, &self.cam_buffer, &self.resolve_layout, sky_image, look.plan);
+            pass.record_scene(encoder, look.water, size);
+            let targets = pass.targets.as_ref().unwrap();
+            let style = look.plan.style;
+            self.plan_marks.record(gpu, encoder, view, self.world_size, self.wrap_z,
+                &t.surface.view, &targets.scene.view, style.fill_opacity,
+                style.line_width * size.1 as f32 / 1080.0, style.glow_strength);
+            if !normal_sky {
+                stamp(encoder, 8); // model surfaces and marks replace the atmosphere
+                stamp(encoder, 18);
+            }
+            pass.record_post(encoder, look.water, normal_sky, size);
+            if !normal_sky { stamp(encoder, 9); }
+            &targets.resolve
+        } else {
+            normal_resolve
         };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3213,6 +3251,7 @@ mod tests {
     fn render_core_shaders_validate() {
         validate(&super::source().unwrap());
         validate(super::POST);
+        validate(super::plan_pass::SOURCE);
         validate(super::BRICKS);
         validate(include_str!("../../shaders/rcore_bloom.wgsl"));
         validate(&format!("{}\n{}", super::source().unwrap(), super::strip_imports(super::skycut::SKYCUT)));
