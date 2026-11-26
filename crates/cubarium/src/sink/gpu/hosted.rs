@@ -97,6 +97,10 @@ mod hosted_warm_tests;
 #[path = "hosted_frame_tests.rs"]
 mod hosted_frame_tests;
 
+#[cfg(test)]
+#[path = "plan_independent_tests.rs"]
+mod plan_independent_tests;
+
 // RF-SWITCH: the hosted pack's lists, adopted, build the live world.
 #[cfg(test)]
 #[path = "tests/hosted_feed.rs"]
