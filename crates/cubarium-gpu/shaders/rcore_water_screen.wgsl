@@ -255,9 +255,14 @@ fn mwsShade(gid: vec2<u32>) {
         // The model uses the surface depth and the dry organism hues. Skip reflection,
         // refraction and lighting. As in the lit path, a thin film stays damp ground.
         let cell = at(h.c.x, h.c.y, h.c.z);
-        let film = h.n.y > 0 && !solidV(cell) && cell.g != 0u && !fallingAt(h.c.x, h.c.y, h.c.z);
-        mwDry(p, dry, life, centreDry, surf);
-        if (!film || rcThin(h.c).x > 0.0) { textureStore(outWater, p, vec4(zs, 0.0, 0.0, 0.0)); }
+        let film = h.n.y > 0 && !solidV(cell) && cell.g != 0u && !fallingAt(h.c.x, h.c.y, h.c.z)
+            && !(rcStreamLook() == SL_SMOOTH && mwField(h.c.x, h.c.y, h.c.z, cell));
+        let visible = !film || rcThin(h.c).x > 0.0;
+        let covered = life + (1.0 - life.a) * dry;
+        textureStore(outFinal, p, covered);
+        textureStore(outCentre, p, centreDry);
+        textureStore(outWater, p, vec4(select(SKY_DEPTH, zs, visible), 0.0, 0.0, 0.0));
+        textureStore(outWetSurface, p, vec4(surf.xyz, surf.w | select(0u, 0xFF000000u, visible)));
         return;
     }
     // The floor behind, along the ray: the mesh's terrain at the sample, else the frame's depth.
