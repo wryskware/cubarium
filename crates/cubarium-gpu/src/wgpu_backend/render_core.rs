@@ -38,6 +38,7 @@ pub mod life;
 mod layer_b;
 pub mod particles;
 pub mod plant_cull;
+pub mod plan;
 pub mod screen_water;
 pub mod sky;
 pub mod skycut;
@@ -147,6 +148,7 @@ mod haze_cull_tests {
 /// What the core draws and how.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoreLook {
+    pub plan: plan::PlanLook,
     /// What finds each pixel's surface; `Ray` by default.
     pub primary: Primary,
     pub edges: EdgeRules,
@@ -272,6 +274,7 @@ impl CoreLook {
 impl Default for CoreLook {
     fn default() -> Self {
         Self {
+            plan: Default::default(),
             primary: Primary::Ray,
             edges: EdgeRules::Fixed,
             stamped: true,
