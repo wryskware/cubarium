@@ -89,9 +89,9 @@ impl PlanMarkLayer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &CoreView,
         (w, h, d): (u32, u32, u32), wrap_z: bool, surface: &wgpu::TextureView, target: &wgpu::TextureView,
-        opacity: f32, line_width: f32, glow: f32,
+        fill_opacity: f32, line_width: f32, glow: f32,
     ) {
-        if self.cells.is_empty() || opacity <= 0.0 { return; }
+        if self.cells.is_empty() { return; }
         let bytes = std::mem::size_of_val(&*self.cells) as u64;
         let data = self.gpu.get_or_insert_with(|| MarkGpu::new(gpu, bytes));
         if data.instances.size() < bytes {
@@ -104,7 +104,7 @@ impl PlanMarkLayer {
         let [a, b, c, e] = view.view_proj;
         let [ex, ey, ez] = view.eye;
         let [fx, fy, fz] = view.forward;
-        let frame = [a, b, c, e, [ex, ey, ez, 0.], [fx, fy, fz, view.visible_top(h) as f32], [opacity, line_width, glow, 0.]];
+        let frame = [a, b, c, e, [ex, ey, ez, 0.], [fx, fy, fz, view.visible_top(h) as f32], [fill_opacity, line_width, glow, 0.]];
         gpu.queue.write_buffer(&data.camera, 0, bytemuck::cast_slice(&frame));
         let inputs = group(gpu, "plan marks", &data.layout, &[
             (0, data.camera.as_entire_binding()), (1, wgpu::BindingResource::TextureView(surface)),

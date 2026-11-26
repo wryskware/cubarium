@@ -40,11 +40,11 @@ fn fragment(f: Face) -> @location(0) vec4<f32> {
     let edgePixels = min(uvPixels.x, uvPixels.y);
     if (f.depth > sceneDepth + 0.035) { discard; }
     let stroke = 1. - smoothstep(0., max(0.5, camera.style.y), edgePixels);
-    // sRGB pink #FF4F6E converted to scene-linear light.
-    var rgb = vec3(1., 0.39, 0.025);
+    // UI amber #FFB547, blocked #FF4F6E and highlighted white, in scene-linear light.
+    var rgb = vec3(1., 0.46207700, 0.06301002);
     if (f.state == 1u) { rgb = vec3(1., 0.07818742, 0.15592647); }
     if (f.state == 2u) { rgb = vec3(1.); }
     let glow = exp2(-edgePixels / max(0.5, camera.style.y)) * camera.style.z;
-    let a = clamp(camera.style.x * (0.085 + 0.915 * stroke + 0.15 * glow), 0., 1.);
+    let a = clamp(mix(camera.style.x, 1., stroke) + 0.15 * glow, 0., 1.);
     return vec4(rgb * (1. + glow * 0.33) * a, a);
 }
