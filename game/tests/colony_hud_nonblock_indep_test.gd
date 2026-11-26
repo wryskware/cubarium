@@ -299,28 +299,29 @@ func test_bar_fits_every_count_at_real_canvases() -> void:
 		await frames(1)
 
 
-## Why the bar does not fit, or "" when it does. Global rects: the canvas's scale applies to
-## all of them alike, and the screen is the window.
+## Why the rail (round 5 option F; it replaced the colonist bar) does not fit, or "" when it
+## does. Global rects: the canvas's scale applies to all of them alike, and the screen is the
+## window.
 func _bar_fault(hud, screen: Vector2, n: int) -> String:
-	if not hud.bar_scroll.visible:
+	if not hud.rail.visible:
 		return "hidden"
-	var chips: Array = hud.bar.get_children().filter(func(c): return c.visible and not c.is_queued_for_deletion())
-	if chips.size() != n:
-		return "%d chips for %d colonists" % [chips.size(), n]
+	var rows: Array = hud.rail_rows.get_children().filter(func(c): return c.visible and not c.is_queued_for_deletion())
+	if rows.size() != n:
+		return "%d rows for %d colonists" % [rows.size(), n]
 	var win := Rect2(Vector2.ZERO, screen)
-	var bar: Rect2 = hud.bar_scroll.get_global_rect()
+	var bar: Rect2 = hud.rail.get_global_rect()
 	if not win.encloses(bar):
 		return "off screen %s" % bar
-	for other in [["Brush button", hud.brush_button], ["tools column", hud.tools], ["log", hud.log_box]]:
+	for other in [["Brush row", hud.brush_button], ["tools", hud.tools], ["log", hud.log_line]]:
 		var r: Rect2 = other[1].get_global_rect()
 		if other[1].is_visible_in_tree() and bar.intersects(r):
 			return "overlaps the %s (%s vs %s)" % [other[0], bar, r]
 	if hud.dev_menu.is_visible_in_tree() and bar.intersects(hud.dev_menu.get_global_rect()):
 		return "overlaps the dev menu"
-	for chip in chips:
-		var r: Rect2 = chip.get_global_rect()
+	for row in rows:
+		var r: Rect2 = row.get_global_rect()
 		if r.position.x < bar.position.x - 0.5 or r.end.x > bar.end.x + 0.5:
-			return "a chip runs past the bar's sides (%s vs %s)" % [r, bar]
+			return "a row runs past the rail's sides (%s vs %s)" % [r, bar]
 	return ""
 
 

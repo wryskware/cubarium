@@ -1,26 +1,25 @@
 extends RefCounted
-## **The colony HUD's interim look, named in one place** (ORDERS-UI-SHELL). The look is
-## Wrysk's: everything here is a stand-in made from the neon kit as it is. The only colours
-## he has called are amber glow = pending and white glow = highlighted
-## (design/art-direction/cyber-model.md, 2026-10-22); nothing else is coloured.
+## **What is left of the colony HUD's interim look** (ORDERS-UI-SHELL). The HUD itself is
+## Wrysk's round 5 pick (colony_hud.tscn, from the neon kit: bracket frames, tool rows, the
+## rail, NeonMark); what stays here is the interim overlay on the world, which no round has
+## designed: the brush's footprint and ring, the drones, and the marks' hover reach.
 ##
-## Each entry's name is what the report lists for him.
+## Each entry's name is what the report lists for them.
 
-## His two calls. The exact amber is not his (no value was given): an interim pick.
+## Wrysk's call: amber glow = pending (the brush's footprint and the drones). The exact amber is
+## not theirs (no value was given): an interim pick, the same as the marks' `pending`.
 const AMBER := Color(1.0, 0.71, 0.28)
-const WHITE := Color(1.0, 1.0, 1.0)
 
-## The marks: one per state, a kit Keycap label holding one of these.
+## The marks' states as characters, one per state: each mark's Label holds one (the hover and
+## the tests read it); its NeonMark (ui/neon/neon_mark.gd) draws it.
 const GLYPHS := {
 	"open": "+",            # an order with nothing wrong (pending: amber)
 	"not_delivered": "...", # its drone en route, or failed
-	"impossible": "!",
+	"impossible": "X",
+	"stuck": "!",
 	"interrupted": "||",
 	"refused": "X",
 }
-## Theme variation of a mark (the kit's keycap label).
-const GLYPH_VARIATION := &"Keycap"
-
 ## The brush's intent footprint: amber circles at the stroke's projected samples, this wide
 ## (screen px) and this opaque.
 const FOOTPRINT_WIDTH := 2.0

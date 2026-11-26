@@ -219,8 +219,9 @@ func test_delayed_ask_then_release_paints() -> void:
 # --- the colonist bar ------------------------------------------------------------------------
 
 ## At the smallest logical canvas (1920x1080; window_fit.gd never makes it smaller) and wider
-## or taller ones, with 6 colonists and more, the bar stays on screen and clear of the tools
-## column (the Brush button, the dev menu) and the log.
+## or taller ones, with 6 colonists and more, the rail (round 5 option F; it replaced the
+## colonist bar) stays on screen and clear of the tools (the Brush row, the dev menu) and the
+## log's line, with a row for every colonist inside its width.
 func test_colonist_bar_fits() -> void:
 	for canvas in [Vector2(1920, 1080), Vector2(2880, 1080), Vector2(1920, 1620)]:
 		for n in [6, 12, 40]:
@@ -252,24 +253,25 @@ func _bar_case(canvas: Vector2, n: int, dev: bool) -> void:
 	hud.dev_menu.visible = dev
 	hud.refresh()
 	await frames(3)
-	var label := "bar %dx%d, %d colonists%s" % [canvas.x, canvas.y, n, ", dev menu" if dev else ""]
+	var label := "rail %dx%d, %d colonists%s" % [canvas.x, canvas.y, n, ", dev menu" if dev else ""]
 	var screen := Rect2(Vector2.ZERO, canvas)
-	var bar: Rect2 = hud.bar_scroll.get_global_rect()
-	check(hud.bar_scroll.visible and hud.bar.get_child_count() == n, label + ": shown with every chip")
+	var bar: Rect2 = hud.rail.get_global_rect()
+	check(hud.rail.visible and hud.rail_rows.get_child_count() == n, label + ": shown with a row for every colonist")
 	check(screen.encloses(bar), label + ": on screen (%s)" % bar)
 	var tools: Rect2 = hud.tools.get_global_rect()
 	var brush: Rect2 = hud.brush_button.get_global_rect()
-	check(not bar.intersects(brush) and not bar.intersects(tools), label + ": clear of the Brush button and tools (%s vs %s)" % [bar, tools])
-	check(not bar.intersects(hud.log_box.get_global_rect()), label + ": clear of the log")
-	# Every chip is inside the bar's own width (wrapped, never running off the right).
+	check(not bar.intersects(brush) and not bar.intersects(tools), label + ": clear of the Brush row and tools (%s vs %s)" % [bar, tools])
+	check(not bar.intersects(hud.log_line.get_global_rect()), label + ": clear of the log")
+	# Every row is inside the rail's own width.
 	var inside := true
-	for chip in hud.bar.get_children():
-		var r: Rect2 = chip.get_global_rect()
+	for row in hud.rail_rows.get_children():
+		var r: Rect2 = row.get_global_rect()
 		if r.position.x < bar.position.x - 0.5 or r.end.x > bar.end.x + 0.5:
 			inside = false
-	check(inside, label + ": every chip within the bar's width")
+	check(inside, label + ": every row within the rail's width")
 	if n == 6:
-		check(hud.bar.size.y <= hud.bar_scroll.size.y + 0.5, label + ": six chips all show without scrolling")
+		var shown: Rect2 = hud.rail_rows.get_parent().get_global_rect()
+		check(hud.rail_rows.size.y <= shown.size.y + 0.5, label + ": six rows all show without scrolling")
 	frame.queue_free()
 	await frames(1)
 

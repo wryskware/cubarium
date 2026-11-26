@@ -1,0 +1,48 @@
+[gd_scene format=3]
+
+[ext_resource type="Theme" path="res://ui/neon/neon_theme.tres" id="1_theme"]
+[ext_resource type="Script" path="res://ui/neon/neon_tool_row.gd" id="2_row"]
+[ext_resource type="Script" path="res://ui/neon/neon_pixels.gd" id="3_pixels"]
+[ext_resource type="Script" path="res://ui/neon/neon_label.gd" id="4_label"]
+
+[node name="ToolRow" type="BaseButton"]
+custom_minimum_size = Vector2(300, 0)
+offset_right = 300.0
+offset_bottom = 46.0
+focus_mode = 0
+theme = ExtResource("1_theme")
+theme_type_variation = &"ListRow"
+toggle_mode = true
+script = ExtResource("2_row")
+
+[node name="Content" type="HBoxContainer" parent="."]
+layout_mode = 0
+mouse_filter = 2
+theme_type_variation = &"RowContent"
+
+[node name="Glyph" type="Control" parent="Content"]
+layout_mode = 2
+size_flags_vertical = 4
+mouse_filter = 2
+script = ExtResource("3_pixels")
+pixel_size = 3
+
+[node name="Name" type="Label" parent="Content"]
+layout_mode = 2
+theme_type_variation = &"ListText"
+text = "Brush"
+vertical_alignment = 1
+script = ExtResource("4_label")
+look = &"ListText"
+pressed_look = &"ListTextSelected"
+
+[node name="Spacer" type="Control" parent="Content"]
+layout_mode = 2
+size_flags_horizontal = 3
+mouse_filter = 2
+
+[node name="Keycap" type="Label" parent="Content"]
+layout_mode = 2
+theme_type_variation = &"ToolKeycap"
+text = " B "
+vertical_alignment = 1
