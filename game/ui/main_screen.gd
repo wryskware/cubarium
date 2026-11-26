@@ -53,9 +53,9 @@ func show_save(slot: Dictionary) -> void:
 	_details.text = details(meta) if meta is Dictionary else "No details."
 
 
-## "Day 11, night  ·  6 colonists  ·  saved 22:40": the day and time of day, the colonists
-## when there are any, and when it was saved (the time alone on the day it was saved, the
-## date too before that). The separators are the Load page's.
+## "Day 11, 22:15 · 6 colonists · saved 22:40": the day and time of day, the colonists when
+## there are any, and when it was saved (the time alone on the day it was saved, the date too
+## before that).
 static func details(meta: Dictionary, now_unix_s := -1) -> String:
 	var parts := []
 	var when := str(meta.get("time_of_day", ""))
@@ -66,7 +66,7 @@ static func details(meta: Dictionary, now_unix_s := -1) -> String:
 	var saved_s := int(meta.get("saved_unix_s", 0))
 	if saved_s > 0:
 		parts.append("saved " + saved_at(saved_s, now_unix_s))
-	return "  ·  ".join(parts)
+	return " · ".join(parts)
 
 
 ## The living colonists the save holds: its `colonist` lineage, 0 without one.

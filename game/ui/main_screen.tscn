@@ -245,10 +245,9 @@ layout_mode = 2
 mouse_filter = 2
 theme_override_constants/separation = 12
 
-[node name="Thumb" type="PanelContainer" parent="Center/Page/Card/Margin/Stack"]
+[node name="Thumb" type="MarginContainer" parent="Center/Page/Card/Margin/Stack"]
 layout_mode = 2
 mouse_filter = 2
-theme_type_variation = &"InnerBox"
 
 [node name="Picture" type="TextureRect" parent="Center/Page/Card/Margin/Stack/Thumb"]
 clip_contents = true
@@ -259,6 +258,11 @@ mouse_filter = 2
 texture = ExtResource("2_world")
 expand_mode = 1
 stretch_mode = 6
+
+[node name="Ring" type="Panel" parent="Center/Page/Card/Margin/Stack/Thumb"]
+layout_mode = 2
+mouse_filter = 2
+theme_type_variation = &"InnerBox"
 
 [node name="Head" type="HBoxContainer" parent="Center/Page/Card/Margin/Stack"]
 layout_mode = 2
@@ -283,5 +287,5 @@ uppercase = true
 [node name="Details" type="Label" parent="Center/Page/Card/Margin/Stack"]
 layout_mode = 2
 theme_type_variation = &"SmallTextLabel"
-text = "Day 3, afternoon  ·  6 colonists  ·  saved 22:40"
+text = "Day 3, 14:20 · 6 colonists · saved 22:40"
 autowrap_mode = 3
