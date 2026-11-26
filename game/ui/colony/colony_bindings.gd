@@ -13,6 +13,13 @@ const KEYS := {
 	# Arms or disarms the brush. In colony mode this takes B from the free camera's falling-
 	# water toggle (world_view.gd STREAM_KEY), which keeps B outside colony mode.
 	"arm": [KEY_B],
+	# The placements the plan view will take over (round 5 moves Hunter's rack and Latrine
+	# into its Build tab); until it is built they stay here. Interim keys: 1 and 2 are the
+	# mockup's Build and Beacon.
+	"rack": [KEY_3],
+	"latrine": [KEY_4],
+	# Opens or folds the AI log (the mockup's proposal, L; Wrysk hasn't chosen the key).
+	"log": [KEY_L],
 	"size_down": [KEY_BRACKETLEFT],
 	"size_up": [KEY_BRACKETRIGHT],
 	# More or fewer priority dots on the order under the pointer (or the open order card).
@@ -56,6 +63,10 @@ const ROWS := [
 	["left drag / click", "unarmed", "pan / inspect (unchanged); a click on an order mark pins its card"],
 	["hover an order mark", "always", "its line, and its order card"],
 	["+ / -", "pointer on an order mark or card", "one more / fewer priority dot"],
+	["3, or the HUD's Hunter's rack row", "colony mode", "place a hunter's rack (one click)"],
+	["4, or the HUD's Latrine row", "colony mode", "place a latrine (one click)"],
+	["L, or a click on the log's line", "colony mode", "open / fold the AI log"],
+	["a click on a rail row, a colonist's log line, or the colonist in the world", "colony mode", "follow it and slide the rail out to the full table; Esc folds it"],
 	["F4", "colony mode", "dev menu (box tool, spawn, instant delivery)"],
 	["F5", "any world", "dev: colony mode on / off"],
 ]
@@ -63,3 +74,16 @@ const ROWS := [
 
 static func is_key(action: String, event: InputEventKey) -> bool:
 	return event.physical_keycode in KEYS.get(action, [])
+
+
+## How `action`'s first key reads in a keycap ("B", "3", "L", "+").
+static func key_label(action: String) -> String:
+	var keys: Array = KEYS.get(action, [])
+	if keys.is_empty():
+		return ""
+	match int(keys[0]):
+		KEY_EQUAL, KEY_KP_ADD:
+			return "+"
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			return "-"
+	return OS.get_keycode_string(int(keys[0]))

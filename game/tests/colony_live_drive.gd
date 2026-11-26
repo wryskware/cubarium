@@ -896,9 +896,9 @@ func _click_log(index: int) -> void:
 
 
 func _click_chip(index: int) -> void:
-	var chips: Array = hud.bar.get_children()
+	var chips: Array = hud.rail_rows.get_children()
 	if chips.is_empty():
-		say("SKIP follow: no colonist chips")
+		say("SKIP follow: no colonist rows")
 		return
 	var chip: Control = chips[clampi(index, 0, chips.size() - 1)]
 	var p := chip.get_global_rect().get_center()
@@ -1104,7 +1104,7 @@ func _aim_clear(path: Array, mid: Array, span_m: float) -> void:
 ## and the order card when shown), padded by PANEL_PAD so a crop round the pointer stays clear.
 func _panel_rects() -> Array:
 	var out := []
-	for c in [hud.log_box, hud.bar_scroll, hud.tools, hud.dev_menu, hud.card]:
+	for c in [hud.log_box, hud.log_line, hud.rail, hud.clock, hud.tools, hud.dev_menu, hud.card]:
 		if c != null and c.is_visible_in_tree():
 			out.append(c.get_global_rect().grow(PANEL_PAD))
 	return out
@@ -1205,10 +1205,12 @@ func _rect_box(c: Control, pad: float) -> Array:
 ## The colonist bar's crop: its first chips at a readable scale (16:9 from the bar's left end,
 ## the world under it for context), not the whole 1920-px strip.
 func _bar_box() -> Array:
-	var r: Rect2 = hud.bar_scroll.get_global_rect() if hud.bar_scroll.visible else hud.bar.get_global_rect()
+	# HUD-RAIL: the rail replaced the bar; its crop is the rail's top, at the right.
+	var r: Rect2 = hud.rail.get_global_rect()
 	var w := minf(r.size.x + 48.0, 960.0)
 	var x0 := clampi(int(r.position.x - 24.0), 0, 1920 - int(w))
-	return [x0, 0, x0 + int(w), int(w * 9.0 / 16.0)]
+	var y0 := clampi(int(r.position.y - 24.0), 0, 1080 - int(w * 9.0 / 16.0))
+	return [x0, y0, x0 + int(w), y0 + int(w * 9.0 / 16.0)]
 
 
 func _named_box(name: String) -> Array:

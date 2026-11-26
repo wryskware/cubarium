@@ -54,6 +54,12 @@ const LoadingScreen := preload("res://ui/loading_screen.tscn")
 const LoadBar := preload("res://ui/load_bar.gd")
 const ColonyHudScene := preload("res://ui/colony/colony_hud.tscn")
 const ColonyBindings := preload("res://ui/colony/colony_bindings.gd")
+## The animal panel in colony mode (round 5 option F): its left edge and width, and the room
+## kept under it for the notices.
+const COLONY_EDGE := 24.0
+const COLONY_INSPECT_LEFT := 24.0
+const COLONY_INSPECT_W := 440.0
+const COLONY_INSPECT_FOOT := 110.0
 ## How often the shell looks for colonists in the running world (the populations snapshot).
 const COLONY_CHECK_S := 2.0
 const THEME := preload("res://ui/theme.tres")
@@ -302,6 +308,7 @@ func _build_ui() -> void:
 	inspect.shell = self
 	inspect.closed.connect(_on_inspect_closed)
 	ui.add_child(inspect)
+	colony.avoid(inspect)
 
 	busy_panel = BusyPanel.instantiate()
 	busy_panel.visible = false
@@ -383,6 +390,38 @@ func _build_ui() -> void:
 func _fit_ui() -> void:
 	WindowFit.apply(ui, get_viewport().get_visible_rect().size)
 	WindowFit.fit_inspector(inspect, ui)
+	_place_inspect()
+
+
+## The animal panel: in colony mode a bracket frame under the HUD's tools, 440 wide, short of
+## the notices at the bottom (round 5 option F); elsewhere its own place on the right.
+func _place_inspect() -> void:
+	var framed: bool = colony != null and colony.active
+	if framed != bool(inspect.get_meta("framed", false)):
+		inspect.set_framed(framed)
+		inspect.set_meta("framed", framed)
+		if not framed:
+			inspect.anchor_left = 1.0
+			inspect.anchor_right = 1.0
+			inspect.offset_left = -560.0
+			inspect.offset_right = -40.0
+			WindowFit.fit_inspector(inspect, ui)
+	# The notices keep the HUD's 24 px margin in colony mode (round 5 option F), 40 elsewhere.
+	var margin := COLONY_EDGE if framed else 40.0
+	notices.offset_left = margin
+	notices.offset_right = margin + 720.0
+	notices.offset_top = -margin
+	notices.offset_bottom = -margin
+	if not framed:
+		return
+	inspect.anchor_left = 0.0
+	inspect.anchor_right = 0.0
+	inspect.anchor_top = 0.0
+	inspect.anchor_bottom = 0.0
+	inspect.offset_left = COLONY_INSPECT_LEFT
+	inspect.offset_right = COLONY_INSPECT_LEFT + COLONY_INSPECT_W
+	inspect.offset_top = colony.inspect_top()
+	inspect.offset_bottom = maxf(inspect.offset_top + 200.0, ui.size.y - COLONY_INSPECT_FOOT)
 
 
 # --- State --------------------------------------------------------------------------
@@ -699,10 +738,9 @@ func _process(delta: float) -> void:
 		else:
 			_request_autosave("quit")
 	world_view.set("input_enabled", not overlay_open() and busy() != "loading" and not _typing())
-	paused_label.visible = player_paused and not overlay_open()
-	# Interim (cubarium-b7): in colony mode the badge moves clear of the HUD's tools column,
-	# which also sits at (40, 40); elsewhere it keeps its own place.
-	paused_label.position = colony.badge_at(paused_label.size) if colony.active else Vector2(40, 40)
+	# In colony mode Paused is the HUD clock's (round 5 option F); elsewhere the badge shows.
+	paused_label.visible = player_paused and not overlay_open() and not colony.active
+	_place_inspect()
 	# UI-LOAD: a load shows the loading screen instead (the busy panel sat under the title
 	# menu, so Continue showed nothing).
 	busy_panel.visible = pending_autosave in ["initial", "attach", "quit"] and not slots.visible and not loading.visible
@@ -1530,6 +1568,9 @@ func _on_clicked(id: int) -> void:
 	inspect.open(id)
 	world_view.set_highlight(id)
 	world_view.follow(id)
+	# A colonist picked in the world slides the HUD's rail out to the table on it.
+	if colony.active:
+		colony.pick_colonist(id)
 
 
 func _on_inspect_closed() -> void:
