@@ -164,6 +164,7 @@ fn main() -> Result<()> {
     let (marks, highlight, camp) = colony_scene(&mut sim, site)?;
     eprintln!("habitat focus {habitat:?}, colony focus {camp:?}, saved tick {}", sim.world().tick());
     let projection = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
+    let locked = free_cam::Locked::nearest(0.0, (projection.rise as f32).atan2(projection.s as f32).to_degrees());
     let mut sink = VoxelGpuSink::new(&cfg, projection, VoxelGpuSinkOptions {
         models: cubarium::voxel::load_models(&cfg), ..Default::default()
     })?;
@@ -186,7 +187,7 @@ fn main() -> Result<()> {
         args.save.display(), size.0, size.1);
     for (scene, focus, width) in [("habitat", habitat, 82.0), ("colony", camp, 47.0)] {
         for (projection, cam) in [
-            ("locked", CoreCamera::orthographic(focus, 0.0, cfg.tilt_degrees as f32, width * 9.0 / 16.0)),
+            ("locked", CoreCamera::orthographic(focus, locked.yaw_deg(), locked.pitch_deg(), width * 9.0 / 16.0)),
             ("free", CoreCamera::framing(focus, 29.0, 34.0, 35.0, width, size)),
         ] {
             if args.timing && (scene != "colony" || projection != "free") { continue; }
