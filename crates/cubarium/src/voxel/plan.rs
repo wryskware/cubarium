@@ -31,7 +31,7 @@ impl Default for PlanConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanTuning {
-    /// Pixel width at the render resolution.
+    /// Line width in pixels at 1080 lines of render height.
     pub line_width: Option<f32>,
     pub glow_strength: Option<f32>,
     pub bloom_strength: Option<f32>,
