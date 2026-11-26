@@ -21,6 +21,9 @@
 //! - `--unlit`: the material is `KHR_materials_unlit` (flat colours); default a plain
 //!   matte PBR material, so the faces shade as the model turns.
 //! - `--suffix S`: appended to every file name (`vaulttree-A.glb` from `--suffix -A`).
+//! - `--coats FILE`: a specimen's colours from FILE instead of `colours::specimen` (BUILD-MODELS:
+//!   `art/buildings/build.py`'s `coats.json`, per model each palette slot's `srgb` and whether
+//!   it `glows`), for candidates that have no coat in the renderer yet.
 //!
 //! Writes `OUT/NAME[-vK][-sN][-stepN][SUFFIX].glb` (`-vK` only for `all` or a non-zero
 //! variant). Each cell is a cube of the library's voxel size in metres, y up; only faces
@@ -58,6 +61,7 @@ fn main() -> Result<()> {
     let mut unlit = false;
     let mut suffix = String::new();
     let mut list = false;
+    let mut coats = serde_json::Value::Null;
     let mut names = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -74,6 +78,10 @@ fn main() -> Result<()> {
             "--unlit" => unlit = true,
             "--suffix" => suffix = args.next().context("--suffix S")?,
             "--list" => list = true,
+            "--coats" => {
+                let p = args.next().context("--coats FILE")?;
+                coats = serde_json::from_str(&std::fs::read_to_string(&p).with_context(|| p.clone())?)?;
+            }
             s if s.starts_with("--") => bail!("unknown option {s}"),
             _ => names.push(a),
         }
@@ -98,7 +106,7 @@ fn main() -> Result<()> {
             "veilhound" | "chorister" => ("chorister", "veilhound"),
             n => (n, n),
         };
-        for (file_tag, cells) in resolve(&lib, name, step, variant, state, opts)? {
+        for (file_tag, cells) in resolve(&lib, name, step, variant, state, opts, &coats)? {
             let mesh = build_mesh(&cells, voxel_m as f32);
             let glb = write_glb(&mesh, &format!("{shown}{file_tag}{suffix}"), unlit, voxel_m)?;
             let path = out_dir.join(format!("{shown}{file_tag}{suffix}.glb"));
@@ -161,6 +169,7 @@ fn resolve(
     variant: Variant,
     state: usize,
     paint: Paint,
+    coats: &serde_json::Value,
 ) -> Result<Vec<(String, Vec<Painted>)>> {
     let step_tag = step.map(|s| format!("-step{s}")).unwrap_or_default();
     if let Some(sp) = Species::parse(name) {
@@ -185,6 +194,20 @@ fn resolve(
             out.push((format!("{vt}{s_tag}{step_tag}"), paint_plant(sp, cells, paint)));
         }
         return Ok(out);
+    }
+    if let (Some(m), Some(coat)) = (lib.specimen(name), coats.get(name).and_then(|c| c.get("coat"))) {
+        // `--coats`: each cell in its slot's colour, a glowing slot emitting it.
+        let bin = m.bins.last().with_context(|| format!("{name} has no bin"))?;
+        let mut cells = Vec::with_capacity(bin.cells.len());
+        for c in &bin.cells {
+            let slot = model::PALETTE[usize::from(c.material)].0;
+            let e = coat.get(slot).with_context(|| format!("{name}: no coat colour for {slot}"))?;
+            let hex = e.get("srgb").and_then(|v| v.as_str()).context("srgb")?;
+            let base = srgb_linear(u32::from_str_radix(hex.trim_start_matches('#'), 16)?);
+            let glows = e.get("glows").and_then(|v| v.as_bool()).unwrap_or(false);
+            cells.push(Painted { offset: c.offset, base, glow: glows.then_some(base) });
+        }
+        return Ok(vec![(String::new(), cells)]);
     }
     let (model, coat): (_, Box<dyn Fn(u8, u8, bool) -> Option<u32>>) =
         if let Some(f) = Founder::ALL.into_iter().find(|f| f.name() == name) {
