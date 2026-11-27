@@ -261,17 +261,22 @@ fn still(st: &mut Stage, shot: &Value, index: &HashMap<String, usize>, out: &Pat
     Ok(format!("levels in view {:?}, faces {}", &stats.per_level[..6], stats.faces))
 }
 
-/// A film: the camera's `across` moves through `keys` ([seconds, across], eased in log space)
-/// while each instance picks its level on the frame clock, so a change of level cross-fades.
+/// A film: the camera's `across` (eased in log space) and focus move through `keys` while each
+/// instance picks its level on the frame clock, so a change of level cross-fades.
 fn film(st: &mut Stage, shot: &Value, index: &HashMap<String, usize>, out: &Path) -> Result<String> {
     let size = size_of(shot)?;
     let fps = num(shot, "fps", 60.0);
-    let keys: Vec<[f32; 2]> = shot
+    // [seconds, across] or [seconds, across, focus x, y, z] (the shot's focus where a key names none)
+    let rest: [f32; 3] = f32s(shot, "focus")?;
+    let keys: Vec<[f32; 5]> = shot
         .get("keys")
         .and_then(Value::as_array)
         .context("keys")?
         .iter()
-        .map(|k| Ok([k.get(0).and_then(Value::as_f64).context("key")? as f32, k.get(1).and_then(Value::as_f64).context("key")? as f32]))
+        .map(|k| {
+            let n = |i: usize, default: Option<f32>| k.get(i).and_then(Value::as_f64).map(|x| x as f32).or(default).context("key");
+            Ok([n(0, None)?, n(1, None)?, n(2, Some(rest[0]))?, n(3, Some(rest[1]))?, n(4, Some(rest[2]))?])
+        })
         .collect::<Result<_>>()?;
     ensure!(keys.len() >= 2, "a film needs two keys");
     let (look, level) = look_of(shot);
@@ -297,7 +302,8 @@ fn film(st: &mut Stage, shot: &Value, index: &HashMap<String, usize>, out: &Path
         let e = u * u * (3.0 - 2.0 * u);
         let across = (a[1].ln() + (b[1].ln() - a[1].ln()) * e).exp();
         st.core.set_fine_clock(f64::from(t));
-        let cam = camera(shot, across, size)?;
+        let f = [2, 3, 4].map(|i| a[i] + (b[i] - a[i]) * e);
+        let cam = CoreCamera::framing([f[0], (GROUND + 1) as f32 + f[1], f[2]], num(shot, "yaw", 30.0), num(shot, "pitch", 32.0), num(shot, "fov", 30.0), across, size);
         st.core.set_sky(SkyLook::for_camera(&cam));
         let view = cam.view(size);
         let (gpu, renderer) = st.sink.renderer_parts();

@@ -182,10 +182,11 @@ def main():
             camps.append(shot)
     if "film" in groups:
         inst, boxes = camp(layout, info, "wood", 1)
-        wide = framed("", inst, boxes, (1920, 1080), margin=1.25, pitch=34)
-        # the focus rests on the workbench's top; only the distance moves
-        camps.append({"name": "camp-wood-zoom.mp4", "size": [1920, 1080], "focus": [63.5, 3.5, 28.5], "yaw": 30, "pitch": 34, "fov": FOV, "fps": 60,
-                      "keys": [[0, wide["across"]], [1.0, wide["across"]], [5.5, 15], [7.0, 15], [11.5, wide["across"]], [12.0, wide["across"]]],
+        wide = framed("", inst, boxes, (1920, 1080), margin=0.98, pitch=34)
+        # from the whole camp to the workbench's top and back: the focus and the distance both move
+        far, near = [wide["across"]] + wide["focus"], [15, 63.5, 3.5, 28.5]
+        camps.append({"name": "camp-wood-zoom.mp4", "size": [1920, 1080], "focus": wide["focus"], "yaw": 30, "pitch": 34, "fov": FOV, "fps": 60,
+                      "keys": [[0] + far, [1.0] + far, [5.5] + near, [7.0] + near, [11.5] + far, [12.0] + far],
                       "level": None, "target_px": NORMAL_PX_1080, "instances": inst})
     stages = []
     if flat:
