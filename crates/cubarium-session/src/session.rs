@@ -2441,6 +2441,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.dims = [0; 3];
                 h.chunk_dims = [0; 3];
                 h.vitals.clear();
+                h.counts = crate::counts::CountSeries::new();
                 if let Ok(mut t) = shared.text.lock() {
                     t.0.clear();
                 }
@@ -3996,6 +3997,10 @@ mod watch_session_tests {
 #[cfg(test)]
 #[path = "watch_reset_tests.rs"]
 mod watch_reset_tests;
+
+#[cfg(test)]
+#[path = "counts_close_tests.rs"]
+mod counts_close_tests;
 
 #[cfg(test)]
 #[path = "wrap_app_tests.rs"]
