@@ -5,20 +5,21 @@
 @group(0) @binding(2) var<storage, read> offsets: array<u32>;
 @group(0) @binding(3) var<storage, read> bins: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read> marks: array<u32>;
-@group(0) @binding(5) var atlas: texture_storage_2d<r32uint, write>;
+@group(0) @binding(5) var atlas: texture_storage_2d<rg32uint, write>;
 var<workgroup> cells: array<u32, 512>;
+var<workgroup> handles: array<u32, 512>;
 var<workgroup> occupied: atomic<u32>;
 
-fn storeWord(i: u32, v: u32) {
+fn storeWord(i: u32, v: u32, handle: u32) {
     let w = textureDimensions(atlas).x;
-    textureStore(atlas, vec2(i % w, i / w), vec4(v, 0u, 0u, 0u));
+    textureStore(atlas, vec2(i % w, i / w), vec4(v, handle, 0u, 0u));
 }
 
 @compute @workgroup_size(64)
 fn publish(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let job = jobs[group.x];
     if (job.z != 0u || job.y == 0u) {
-        if (lane == 0u) { storeWord(job.x, job.y); }
+        if (lane == 0u) { storeWord(job.x, job.y, 0u); }
         return;
     }
     let b = job.x;
@@ -28,6 +29,7 @@ fn publish(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     for (var i = offsets[2u * b] + lane; i < offsets[2u * b + 1u]; i += 64u) {
         let e = bins[i];
         if ((e.y & 64u) != 0u) {
+            handles[e.x & 511u] = e.z + 1u;
             cells[e.x & 511u] = (e.y & 0x00ffff3fu) | (1u << 30u) | (((e.x >> 9u) & 7u) << 24u);
         }
     }
@@ -49,8 +51,8 @@ fn publish(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
             let sub = local / 4u;
             atomicOr(&occupied, 1u << (sub.x + 2u * sub.y + 4u * sub.z));
         }
-        storeWord(job.y + c, word);
+        storeWord(job.y + c, word, handles[c]);
     }
     workgroupBarrier();
-    if (lane == 0u) { storeWord(b, job.y | atomicLoad(&occupied)); }
+    if (lane == 0u) { storeWord(b, job.y | atomicLoad(&occupied), 0u); }
 }

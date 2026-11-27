@@ -82,6 +82,7 @@ pub(super) struct Composer {
     compose: wgpu::ComputePipeline,
     scrub: wgpu::ComputePipeline,
     no_canopy: wgpu::TextureView,
+    unused_bins: wgpu::Buffer,
     /// The next brick the scrub takes.
     cursor: u32,
 }
@@ -226,6 +227,7 @@ impl Composer {
             layout_out,
             layout_in,
             no_canopy,
+            unused_bins: super::super::upload::buffer(gpu, "unused compose bins", 16, wgpu::BufferUsages::STORAGE),
             cursor: 0,
         })
     }
@@ -234,7 +236,7 @@ impl Composer {
 impl WorldFeed {
     /// The volume is `dims` of `Rgba8Uint` with [`VOLUME_USAGE`]; the canopy plane, if any,
     /// `w × 2d` of `Rgba16Uint` (the shaders' `canopyTex`).
-    fn check_inputs(&self, volume: &wgpu::Texture, bins: &LifeBins, canopy: Option<&wgpu::Texture>) -> Result<()> {
+    fn check_inputs(&self, volume: &wgpu::Texture, bins: Option<&LifeBins>, canopy: Option<&wgpu::Texture>) -> Result<()> {
         let (w, h, d) = self.dims;
         ensure!(
             (volume.width(), volume.height(), volume.depth_or_array_layers()) == (w, h, d)
@@ -243,12 +245,12 @@ impl WorldFeed {
             "the volume is not this world's {w}x{h}x{d} Rgba8Uint"
         );
         ensure!(volume.usage().contains(VOLUME_USAGE), "the volume lacks {VOLUME_USAGE:?}");
-        ensure!(
+        if let Some(bins) = bins { ensure!(
             bins.bricks == self.bricks()
                 && bins.offsets.size() >= (u64::from(self.bricks()) + 1) * 4 && bins.cells.size() >= 16,
             "the life bins are not this world's {} bricks",
             self.bricks()
-        );
+        ); }
         if let Some(c) = canopy {
             ensure!(
                 (c.width(), c.height()) == (w, 2 * d) && c.format() == wgpu::TextureFormat::Rgba16Uint,
@@ -259,11 +261,11 @@ impl WorldFeed {
         Ok(())
     }
 
-    fn compose_params(&self, budget: u32, canopy: bool, scrub: (u32, u32)) -> [u32; 16] {
+    fn compose_params(&self, budget: u32, canopy: bool, terrain_only: bool, scrub: (u32, u32)) -> [u32; 16] {
         let (w, h, d) = self.dims;
         let (bw, bh, bd) = crate::voxel::brick_dims(w, h, d);
         let mut p = [0u32; 16];
-        p[..12].copy_from_slice(&[
+        p[..13].copy_from_slice(&[
             w,
             h,
             d,
@@ -276,11 +278,12 @@ impl WorldFeed {
             u32::from(canopy),
             scrub.0,
             scrub.1,
+            u32::from(terrain_only),
         ]);
         p
     }
 
-    fn compose_group(&self, gpu: &Gpu, bins: &LifeBins, canopy: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+    fn compose_group(&self, gpu: &Gpu, bins: Option<&LifeBins>, canopy: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let c = &self.composer;
         fn e(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
@@ -294,8 +297,8 @@ impl WorldFeed {
                 e(2, &self.terrain),
                 e(3, &self.marks),
                 e(4, &self.dirty),
-                e(5, &bins.offsets),
-                e(6, &bins.cells),
+                e(5, bins.map_or(&c.unused_bins, |b| &b.offsets)),
+                e(6, bins.map_or(&c.unused_bins, |b| &b.cells)),
                 e(7, &c.work),
                 wgpu::BindGroupEntry {
                     binding: 8,
@@ -311,16 +314,17 @@ impl WorldFeed {
     /// *b from canopy* reads; without it such a mark writes its own `b`. Bricks past the
     /// budget stay dirty. See the module header for the texel rule.
     #[allow(clippy::too_many_arguments)]
-    pub fn record_compose(
+    pub fn record_compose<'a>(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         upload: &mut Upload<'_>,
         volume: &wgpu::Texture,
-        bins: &LifeBins,
+        bins: impl Into<Option<&'a LifeBins>>,
         canopy: Option<&wgpu::Texture>,
         budget: u32,
     ) -> Result<ComposeStats> {
+        let bins = bins.into();
         self.check_inputs(volume, bins, canopy)?;
         let budget = budget.min(self.bricks()).min(self.max_groups);
         let stats = ComposeStats { budget };
@@ -329,7 +333,7 @@ impl WorldFeed {
         if budget == 0 {
             return Ok(stats);
         }
-        upload.bytes(encoder, &c.params, 0, bytemuck::cast_slice(&self.compose_params(budget, canopy.is_some(), (0, 0))))?;
+        upload.bytes(encoder, &c.params, 0, bytemuck::cast_slice(&self.compose_params(budget, canopy.is_some(), bins.is_none(), (0, 0))))?;
         let canopy_view = canopy.map(|t| t.create_view(&Default::default()));
         let group = self.compose_group(gpu, bins, canopy_view.as_ref());
         let out = gpu.bind_group(&wgpu::BindGroupDescriptor {
@@ -365,16 +369,17 @@ impl WorldFeed {
     /// `scrub_fixed_texels` ([`Self::read_counters`]); a brick already dirty is skipped.
     /// Record it before the frame's compose, which then rewrites the brick.
     #[allow(clippy::too_many_arguments)]
-    pub fn record_scrub(
+    pub fn record_scrub<'a>(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         upload: &mut Upload<'_>,
         volume: &wgpu::Texture,
-        bins: &LifeBins,
+        bins: impl Into<Option<&'a LifeBins>>,
         canopy: Option<&wgpu::Texture>,
         bricks: u32,
     ) -> Result<()> {
+        let bins = bins.into();
         self.check_inputs(volume, bins, canopy)?;
         let total = self.bricks();
         let n = bricks.min(total);
@@ -384,7 +389,7 @@ impl WorldFeed {
         let first = self.composer.cursor;
         self.composer.cursor = ((u64::from(first) + u64::from(n)) % u64::from(total)) as u32;
         let c = &self.composer;
-        upload.bytes(encoder, &c.params, 0, bytemuck::cast_slice(&self.compose_params(0, canopy.is_some(), (first, n))))?;
+        upload.bytes(encoder, &c.params, 0, bytemuck::cast_slice(&self.compose_params(0, canopy.is_some(), bins.is_none(), (first, n))))?;
         let canopy_view = canopy.map(|t| t.create_view(&Default::default()));
         let group = self.compose_group(gpu, bins, canopy_view.as_ref());
         let vol = gpu.bind_group(&wgpu::BindGroupDescriptor {

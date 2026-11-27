@@ -213,7 +213,7 @@ fn rcFineSun(p0: vec3<f32>) -> f32 {
     }
     return 1.0 - shade * rxF(18);
 }
-fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(at(c.x, c.y, c.z)); }
+fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(terrainAt(c.x, c.y, c.z)); }
 fn rcCell(c: vec3<i32>) -> vec4<u32> {
     if (!rcShown(c)) { return vec4(0u); }
     return at(c.x, c.y, c.z);
@@ -313,6 +313,22 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
 fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, wrapZ(c.z) >> 2u); }
 fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, wrapZ(c.z) >> 4u); }
 
+// The plant directory is updated independently of terrain's 4³/16³ images.
+fn rcPlantBits(c: vec3<i32>, coarse: bool) -> u32 {
+    if (textureDimensions(plantLight).x == 1u) { return 0u; }
+    let pos = vec3<u32>(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
+    if (coarse) {
+        let grid = (vec3<u32>(vec3(W,H,D)) + 7u) / 8u;
+        let parent = (grid + 1u) / 2u;
+        let b = pos / 16u;
+        let i = grid.x * grid.y * grid.z + b.x + parent.x * (b.y + parent.y * b.z);
+        return select(0u, BIT_DRAWN | BIT_SUN, lightWord(i) != 0u);
+    }
+    let sub = (pos / 4u) & vec3(1u);
+    let bit = 1u << (sub.x + 2u * sub.y + 4u * sub.z);
+    return select(0u, BIT_DRAWN | BIT_SUN, (lightPage(pos) & bit) != 0u);
+}
+
 struct Hit {
     c: vec3<i32>,
     axis: i32,
@@ -339,13 +355,13 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             if (any(b1 != known)) {
                 // A 16^3 brick holding water is walked in 4^3 bricks, so the water a ray
                 // passes is known to a 4^3 brick (RC_SEEN, for the water passes).
-                let k2 = textureLoad(brick2, rcB2(c), 0).r;
+                let k2 = (textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true));
                 if ((k2 & (mask | select(0u, BIT_WATER, WATER_ON))) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
-                let k1 = textureLoad(brick1, b1, 0).r;
+                let k1 = (textureLoad(brick1, b1, 0).r | rcPlantBits(c, false));
                 RC_SEEN |= k1;
                 if ((k1 & mask) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 4);
@@ -407,12 +423,12 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
-                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u) {
+                if (((textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true)) & mask) == 0u) {
                     cur = rcSkip(p, L, rcp, st, c, 16);
                     tMax = rcBounds(p, L, rcp, st, cur.c);
                     continue;
                 }
-                if ((textureLoad(brick1, b1, 0).r & mask) == 0u) {
+                if (((textureLoad(brick1, b1, 0).r | rcPlantBits(c, false)) & mask) == 0u) {
                     cur = rcSkip(p, L, rcp, st, c, 4);
                     tMax = rcBounds(p, L, rcp, st, cur.c);
                     continue;
@@ -583,7 +599,7 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
         let c = vec3<i32>(floor(q));
         var B = 0;
         if (SKIP) {
-            if ((textureLoad(brick2, rcB2(c), 0).r & BIT_SOLID) == 0u) { B = 16; }
+            if (((textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true)) & BIT_SOLID) == 0u) { B = 16; }
             else if ((textureLoad(brick1, rcB1(c), 0).r & BIT_SOLID) == 0u) { B = 4; }
         }
         if (B > 0) {
@@ -591,7 +607,7 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
             k = max(k + 1, i32(ceil(out.t * 4.0)));
             continue;
         }
-        if (solidV(at(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
+        if (solidV(terrainAt(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
         k++;
     }
     return res;

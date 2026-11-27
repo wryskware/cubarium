@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 pub struct PlantOccupancy {
     dims: (u32, u32, u32),
     atlas: wgpu::Texture,
+    view: wgpu::TextureView,
     pipe: wgpu::ComputePipeline,
     pages: BTreeMap<u32, u32>,
     slots: Spans,
@@ -15,7 +16,7 @@ pub struct PlantOccupancy {
 
 fn texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
     gpu.texture("plant light pages", wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        wgpu::TextureDimension::D2, wgpu::TextureFormat::R32Uint,
+        wgpu::TextureDimension::D2, wgpu::TextureFormat::Rg32Uint,
         wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST)
 }
@@ -29,9 +30,13 @@ impl PlantOccupancy {
             label: Some("publish plant light pages"), layout: None, module: &module, entry_point: Some("publish"),
             compilation_options: Default::default(), cache: gpu.disk_pipeline_cache(),
         });
-        Self { dims, atlas: texture(gpu, 1, 1), pipe, pages: Default::default(), slots: Default::default(),
+        let atlas = texture(gpu, 1, 1);
+        let view = atlas.create_view(&Default::default());
+        Self { dims, atlas, view, pipe, pages: Default::default(), slots: Default::default(),
             canopy_marks: Default::default(), changed: Default::default() }
     }
+
+    pub fn view(&self) -> &wgpu::TextureView { &self.view }
 
     pub fn texture(&self) -> &wgpu::Texture { &self.atlas }
 
@@ -102,18 +107,18 @@ impl PlantOccupancy {
             if self.atlas.width() == width {
                 encoder.copy_texture_to_texture(self.atlas.as_image_copy(), new.as_image_copy(), self.atlas.size());
             }
+            self.view = new.create_view(&Default::default());
             self.atlas = new;
         }
         let (w,h,d) = self.dims;
         let dims = filled(gpu,"plant light dimensions",bytemuck::cast_slice(&[w,h,d,0]),wgpu::BufferUsages::UNIFORM)?;
-        let view = self.atlas.create_view(&Default::default());
         for chunk in jobs.chunks(gpu.device.limits().max_compute_workgroups_per_dimension as usize) {
             let list = filled(gpu,"plant light page updates",bytemuck::cast_slice(chunk),wgpu::BufferUsages::STORAGE)?;
             let buffers = [&dims, &list, &feed.bins, &feed.bin_cells, marks];
             let mut entries: Vec<_> = buffers.iter().enumerate().map(|(i,b)| wgpu::BindGroupEntry {
                 binding: i as u32, resource: b.as_entire_binding(),
             }).collect();
-            entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&view) });
+            entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.view) });
             let group = gpu.bind_group(&wgpu::BindGroupDescriptor { label: Some("plant light pages"),
                 layout: &self.pipe.get_bind_group_layout(0), entries: &entries });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

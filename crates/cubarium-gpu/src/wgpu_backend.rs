@@ -100,7 +100,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use wgpu::util::DeviceExt;
 
-pub const WORLD_SAMPLED_TEXTURES: u32 = 21;
+pub const WORLD_SAMPLED_TEXTURES: u32 = 22;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CreationCounts {

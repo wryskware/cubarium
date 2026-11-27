@@ -198,6 +198,7 @@ struct VoxelScene {
 // cell's colour this frame and its on share, open-addressed by texture index plus one:
 // entries (key, rg, b on as half floats, -); this frame's `view.w` of them from entry
 // `view.z`, none when `view.w` is 0.
+@group(0) @binding(19) var plantLight: texture_2d<u32>;
 @group(0) @binding(14) var<storage, read> emitCells: array<vec4<u32>>;
 // The trilinear sampler of the glow and sun volumes (x repeats round the ring). Every
 // other read is a texel load.
@@ -261,7 +262,42 @@ fn offZ(z: i32) -> bool { return !WRAP_Z && (z < 0 || z >= D); }
 
 fn inY(y: i32) -> bool { return y >= 0 && y < H; }
 
-fn at(x: i32, y: i32, z: i32) -> vec4<u32> { return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0); }
+fn terrainAt(x: i32, y: i32, z: i32) -> vec4<u32> {
+    return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0);
+}
+
+fn lightWord(i: u32) -> u32 {
+    let w = textureDimensions(plantLight).x;
+    return textureLoad(plantLight, vec2(i % w, i / w), 0).r;
+}
+
+fn lightPage(c: vec3<u32>) -> u32 {
+    let grid = (vec3<u32>(vec3(W,H,D)) + 7u) / 8u;
+    let b = c / 8u;
+    return lightWord(b.x + grid.x * (b.y + grid.y * b.z));
+}
+
+// The same effective texel as stamped tools, including marks under a leaving
+// plant and transmitted canopy over a ground mark. Wetness stays in the lane.
+fn at(x: i32, y: i32, z: i32) -> vec4<u32> {
+    let pos = vec3(wrapX(x), y, wrapZ(z));
+    var v = textureLoad(voxels, pos, 0);
+    if (textureDimensions(plantLight).x > 1u && inY(y) && !offZ(z) && (v.r & 3u) == 0u) {
+        let page = lightPage(vec3<u32>(pos)) & ~511u;
+        if (page != 0u) {
+            let local = vec3<u32>(pos) & vec3(7u);
+            let word = lightWord(page + local.x + 8u * local.y + 64u * local.z);
+            if ((word & (1u << 30u)) != 0u && (((word >> 24u) & 7u) != 2u || v.g == 0u)) {
+                v.r = (v.r & 3u) | ((word & 63u) << 2u);
+                v.b = (word >> 8u) & 255u;
+                v.a = (word >> 16u) & 255u;
+            } else if (LIT && (word & (1u << 31u)) != 0u) {
+                v.b = u32(floor(canopyAt(x, z, y) * 15.0 + 0.5));
+            }
+        }
+    }
+    return v;
+}
 
 fn matOf(v: vec4<u32>) -> i32 { return i32(v.r & 3u); }
 fn partOf(v: vec4<u32>) -> i32 { return i32((v.r >> 2u) & 7u); }
@@ -280,12 +316,12 @@ fn solidV(v: vec4<u32>) -> bool { return matOf(v) != 0; }
 
 // Out-of-range y reads as air, which is what makes the top of the world an open sky and
 // the autotiling work at y = 0 (`present::solid`).
-fn solidAt(x: i32, y: i32, z: i32) -> bool { return inY(y) && solidV(at(x, y, z)); }
+fn solidAt(x: i32, y: i32, z: i32) -> bool { return inY(y) && solidV(terrainAt(x, y, z)); }
 
 // The free-water byte: 0 is dry, and any water at all is at least 1 (see VoxelTexel).
 fn freeQ(x: i32, y: i32, z: i32) -> i32 {
     if (!inY(y)) { return 0; }
-    return i32(at(x, y, z).g);
+    return i32(terrainAt(x, y, z).g);
 }
 
 // The fraction a free-water byte holds: the byte is its square root (`VoxelTexel::free`).
