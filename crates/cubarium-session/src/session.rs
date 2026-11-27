@@ -2220,14 +2220,14 @@ impl Loop {
             None => json!({ "ok": false, "refused": "no world is running" }),
             Some(r) => {
                 let Run { sim, held, observer, .. } = r;
-                let out = if cmd.get("colony").is_some() {
-                    colony_edit_value(sim, cmd)
+                let (out, scene_changed) = if cmd.get("colony").is_some() {
+                    dispatch_colony_edit(sim, cmd)
                 } else {
-                    sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd))
+                    (sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd)), true)
                 };
                 observer.request();
-                r.moved = true;
-                self.hook_moved = true;
+                r.moved |= scene_changed;
+                self.hook_moved |= scene_changed;
                 out
             }
         };
@@ -2505,11 +2505,17 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
 /// (`{"colony": {...}}`, CONTRACT's `EditEnvelope`), with the loop's reply: for probes that step
 /// a [`Sim`] themselves (WRAP-APP-3), so their edits take the app's path.
 pub fn colony_edit_value(sim: &mut Sim, cmd: &Value) -> Value {
-    colony_reply(
-        serde_json::from_value::<EditEnvelope>(cmd.clone())
-            .map_err(|e| format!("invalid colony edit: {e}"))
-            .and_then(|e| colony_edit(sim, e.colony)),
-    )
+    dispatch_colony_edit(sim, cmd).0
+}
+
+/// Colony work normally changes orders or marks. A landing also adds bodies to the scene.
+fn dispatch_colony_edit(sim: &mut Sim, cmd: &Value) -> (Value, bool) {
+    let scene = |sim: &Sim| (sim.world().terrain_version(), sim.fauna().view().animals.len());
+    let before = scene(sim);
+    let result = serde_json::from_value::<EditEnvelope>(cmd.clone())
+        .map_err(|e| format!("invalid colony edit: {e}"))
+        .and_then(|e| colony_edit(sim, e.colony));
+    (colony_reply(result), scene(sim) != before)
 }
 
 fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {

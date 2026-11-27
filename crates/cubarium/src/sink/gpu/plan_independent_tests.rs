@@ -133,6 +133,7 @@ impl Scene {
         host.shared.shutdown();
         let shared = Arc::get_mut(&mut host.shared).expect("idle presenter joined");
         shared.quit.store(false, Ordering::SeqCst);
+        shared.lane = PackLane::default();
         shared.cfg = VoxelConfig {
             textures: false,
             vine_tiles: false,
@@ -360,6 +361,69 @@ fn plan_paused_marks_only_edit_redraws_without_terrain_uploads() {
     let after = scene.picture();
     assert_ne!(difference(&before, &after), 0, "paused marks edit changed no pixels");
     assert_eq!(scene.terrain_uploads(), uploads, "a marks-only redraw requested terrain work");
+}
+
+/// Signal after the production hook has completed the paused period being observed.
+struct ObservePlan {
+    live: Box<dyn LoopHook>,
+    shared: Arc<Shared>,
+    seen: Option<u64>,
+    published: std::sync::mpsc::Sender<u64>,
+}
+
+impl LoopHook for ObservePlan {
+    fn installed(&mut self, world: &World, flora: &Flora, fauna: &Fauna, clock: HookClock) {
+        self.live.installed(world, flora, fauna, clock);
+    }
+
+    fn period(&mut self, world: &World, flora: &Flora, fauna: &Fauna, moved: bool, clock: HookClock) {
+        self.live.period(world, flora, fauna, moved, clock);
+        let version = cubarium_voxel_sim::colony::marks(fauna).version;
+        if clock.paused && self.shared.stats.lock().unwrap().packs > 0 && self.seen != Some(version) {
+            self.seen = Some(version);
+            let _ = self.published.send(version);
+        }
+    }
+}
+
+#[test]
+fn paused_session_plan_edit_publishes_without_snapshot_pack_or_terrain_upload() {
+    use cubarium_session::{Prepared, Session, SessionOptions, SimParams};
+    let Some(scene) = Scene::new() else { return };
+    let exec = SimParams { threads: 1, ..Default::default() };
+    let session = Session::new(SessionOptions { exec: exec.clone(), feed: false, ..Default::default() });
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.set_hook(Some(Box::new(ObservePlan {
+        live: scene.host.hook(), shared: scene.host.shared.clone(), seen: None, published: tx,
+    })));
+    session.install(Prepared {
+        world: World::empty(scene.world.config().clone()), flora: Flora::new(Default::default()),
+        fauna: Fauna::new(Default::default()), label: "paused plan".into(), exec,
+    });
+    session.command(cubarium_observatory::Command::Pause);
+    let deadline = Duration::from_secs(30);
+    let revision = rx.recv_timeout(deadline).expect("paused install's initial pack");
+    {
+        let shared = &scene.host.shared;
+        shared.adopt_ready(shared.sink.lock().unwrap().as_mut().unwrap());
+        shared.controls.lock().unwrap().free.as_mut().unwrap().rig = Some(FreeRig::new(scene.cam));
+        // Upload the installed world. The feed composes the last dirty bricks on the next frame.
+        shared.present_free(shared.sink.lock().unwrap().as_mut().unwrap(), &mut Vec::new()).unwrap();
+    }
+    let before = scene.plan(PlanTreatment::Volumetric);
+    let work = || {
+        let stats = scene.host.stats();
+        (stats.snapshots, stats.packs, scene.terrain_uploads())
+    };
+    let baseline = work();
+    let reply = session.edit(&serde_json::json!({"colony": {
+        "op": "plan", "cells": [GHOST], "target": "soil"
+    }}), deadline).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(rx.recv_timeout(deadline).unwrap() > revision);
+    let after = scene.picture();
+    scene.assert_mark(&before, &after, GHOST, "new blocked fill", red);
+    assert_eq!(work(), baseline, "a paused mark-only edit requested scene work");
 }
 
 #[test]
