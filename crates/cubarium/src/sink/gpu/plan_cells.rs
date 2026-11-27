@@ -1,10 +1,9 @@
 //! The versioned plan beside the terrain feed. The sim hook publishes only a
 //! shared pointer. A presenter rebuilds its cell instances when a changed plan
 //! is actually visible, including a paused edit or a change of selection.
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cubarium_gpu::wgpu_backend::render_core::plan_marks::PlanMarkCell;
+use cubarium_gpu::wgpu_backend::render_core::{RenderCore, plan_marks::{PlanMarkCell, PlanMarkTiles}};
 use cubarium_voxel_sim::colony::ColonyMarks;
 
 /// Newest publication and selection for one installed world.
@@ -23,8 +22,10 @@ impl PlanCells {
 
     pub(super) fn publish(&mut self, generation: u64, marks: &Arc<ColonyMarks>) {
         if generation == self.generation && self.marks.version != marks.version {
+            if marks.plan_version == 0 || self.marks.plan_version != marks.plan_version {
+                self.revision = self.revision.wrapping_add(1);
+            }
             self.marks = marks.clone();
-            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -43,26 +44,48 @@ impl PlanCells {
     }
 }
 
-pub(super) fn instances(marks: &ColonyMarks, highlight: &[[u32; 3]]) -> Arc<[PlanMarkCell]> {
-    let mut cells = BTreeMap::new();
-    for p in marks.ghosts.iter().map(|g| g.cell).chain(marks.pending.iter().map(|p| p.cell)) {
-        cells.insert(p, PlanMarkCell::PENDING);
-    }
-    for designation in marks.designations.iter().filter(|m| m.status != "done") {
-        let blocked = designation.blocked.is_some() || designation.refused;
-        let state = if blocked { PlanMarkCell::BLOCKED } else { PlanMarkCell::PENDING };
-        for &cell in &designation.cells {
-            let old = cells.entry(cell).or_insert(state);
-            *old = (*old).max(state);
+fn plan_marks(marks: &ColonyMarks) -> impl Iterator<Item = PlanMarkCell> + '_ {
+    marks.plan_cells().map(|(cell, blocked)| PlanMarkCell { cell, state: u32::from(blocked) })
+}
+
+fn highlights(cells: &[[u32; 3]]) -> impl Iterator<Item = PlanMarkCell> + '_ {
+    cells.iter().map(|&cell| PlanMarkCell { cell, state: PlanMarkCell::HIGHLIGHTED })
+}
+
+/// Owned by the presenter. The sim hook only exchanges publication pointers.
+#[derive(Default)]
+pub(super) struct PresenterPlan {
+    marks: Arc<ColonyMarks>,
+    highlight: Arc<[[u32; 3]]>,
+    plan: Arc<PlanMarkTiles>,
+    selection: Arc<PlanMarkTiles>,
+}
+
+impl PresenterPlan {
+    pub(super) fn update(&mut self, marks: Arc<ColonyMarks>, highlight: Arc<[[u32; 3]]>) -> bool {
+        let mut changed = false;
+        if !Arc::ptr_eq(&self.marks, &marks) {
+            // Stock, supplies and order metadata can change without changing a single mark.
+            let new_plan = if marks.plan_version == 0 {
+                !marks.plan_cells().eq(self.marks.plan_cells())
+            } else { marks.plan_version != self.marks.plan_version };
+            if new_plan {
+                self.plan = Arc::new(plan_marks(&marks).collect());
+                changed = true;
+            }
+            self.marks = marks;
         }
+        if !Arc::ptr_eq(&self.highlight, &highlight) && self.highlight != highlight {
+            self.selection = Arc::new(highlights(&highlight).collect());
+            self.highlight = highlight;
+            changed = true;
+        }
+        changed
     }
-    for &cell in &marks.blocked_cells {
-        cells.insert(cell, PlanMarkCell::BLOCKED);
+
+    pub(super) fn apply(&self, core: &mut RenderCore) {
+        core.set_plan_tiles(self.plan.clone(), self.selection.clone());
     }
-    for &cell in highlight {
-        cells.insert(cell, PlanMarkCell::HIGHLIGHTED);
-    }
-    cells.into_iter().map(|(cell, state)| PlanMarkCell { cell, state }).collect()
 }
 
 #[cfg(test)]
@@ -79,8 +102,8 @@ mod tests {
         marks.designations.push(DesignationMark { cells: vec![[4; 3]], status: "done".into(), ..dig.clone() });
         marks.designations.push(DesignationMark { cells: vec![[6; 3]], blocked: None, refused: true, ..dig.clone() });
         marks.designations.push(dig);
-        let cells = instances(&marks, &[[3; 3], [5; 3]]);
-        assert_eq!(cells.iter().map(|m| (m.cell, m.state)).collect::<Vec<_>>(), vec![
+        let cells: PlanMarkTiles = plan_marks(&marks).chain(highlights(&[[3; 3], [5; 3]])).collect();
+        assert_eq!((1..=6).filter_map(|i| cells.state([i; 3]).map(|s| ([i; 3], s))).collect::<Vec<_>>(), vec![
             ([1; 3], PlanMarkCell::PENDING), ([2; 3], PlanMarkCell::BLOCKED),
             ([3; 3], PlanMarkCell::HIGHLIGHTED), ([5; 3], PlanMarkCell::HIGHLIGHTED), ([6; 3], PlanMarkCell::BLOCKED),
         ]);
@@ -107,9 +130,9 @@ mod tests {
             assert_eq!(reply["ok"], true, "{reply}");
         }
         let published = colony::marks(sim.fauna());
-        let drawn = instances(&published, &[]);
+        let drawn: PlanMarkTiles = plan_marks(&published).collect();
         for cell in [floating, support] {
-            assert_eq!(drawn.iter().find(|mark| mark.cell == cell).map(|mark| mark.state),
+            assert_eq!(drawn.state(cell),
                 Some(PlanMarkCell::BLOCKED), "blocked cell {cell:?}");
         }
     }

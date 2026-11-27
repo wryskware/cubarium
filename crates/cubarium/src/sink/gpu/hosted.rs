@@ -2244,9 +2244,10 @@ impl Shared {
         if fs.look.plan.amount > 0.0 {
             let changed = self.plan_cells.lock().ok().and_then(|p| p.changed(st.generation, st.plan_revision));
             if let Some((revision, marks, highlight)) = changed {
-                st.sink.set_colony_plan_marks(&marks, &highlight);
+                if st.sink.update_plan_marks(marks, highlight) {
+                    st.free_drawn = None;
+                }
                 st.plan_revision = revision;
-                st.free_drawn = None;
             }
         }
         let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw), figure_controls);

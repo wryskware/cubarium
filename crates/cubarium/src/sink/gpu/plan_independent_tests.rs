@@ -86,6 +86,55 @@ fn marks() -> ColonyMarks {
     }
 }
 
+fn mark_cost(world_side: u32, length: u32, depth: u32) {
+    let Some(mut scene) = Scene::with_size(world_side, world_side, 1) else { return };
+    let cells: Vec<_> = (0..length).flat_map(|x| (0..depth).map(move |z| [x, 1, z])).collect();
+    let mut marks = ColonyMarks {
+        version: 1, designations: vec![DesignationMark { cells, ..designation(1, [0; 3]) }],
+        ..Default::default()
+    };
+    let stats = |scene: &Scene| scene.host.shared.sink.lock().unwrap().as_ref().unwrap()
+        .sink.core.as_ref().unwrap().0.plan_mark_stats();
+    scene.publish(marks.clone());
+    scene.plan(PlanTreatment::Volumetric);
+    let first = stats(&scene);
+    scene.host.set_plan_highlight(vec![[0, 1, 0]]);
+    scene.picture();
+    let selected = stats(&scene);
+    scene.host.set_plan_highlight(vec![[1, 1, 0]]);
+    scene.picture();
+    let moved = stats(&scene);
+    eprintln!("{length}x{depth} marks: {} vertices/copy, {} uploads ({} bytes); moved highlight: {} vertices, +{} uploads ({} bytes)",
+        first.vertices, first.uploads, first.bytes, moved.vertices, moved.uploads - selected.uploads, moved.bytes - selected.bytes);
+    // A change to loose stock also publishes a new version.
+    marks.version += 1;
+    use cubarium_voxel_sim::colony::{Item, marks::ItemMark};
+    marks.items.push(ItemMark { id: 9, item: Item::Spoil, at: [0.; 3], items: 1. });
+    scene.publish(marks.clone());
+    let shared = &scene.host.shared;
+    shared.present_free(shared.sink.lock().unwrap().as_mut().unwrap(), &mut Vec::new()).unwrap();
+    let stock = stats(&scene);
+    eprintln!("stock: +{} uploads ({} bytes)", stock.uploads - moved.uploads, stock.bytes - moved.bytes);
+    assert!(first.vertices < u64::from(length) * u64::from(depth) * 36, "hidden faces submitted");
+    assert_eq!(moved.geometry_uploads, first.geometry_uploads, "selecting occupied cells rebuilt their geometry");
+    assert_eq!(stock.uploads, moved.uploads, "stock update uploaded marks");
+    if length == world_side && depth == world_side {
+        assert!(first.vertices < u64::from(length) * u64::from(depth), "one contiguous layer should merge its planar faces");
+        marks.version += 1;
+        marks.blocked_cells.push([0, 1, 0]);
+        scene.publish(marks);
+        scene.picture();
+        let edit = stats(&scene);
+        assert_eq!(edit.geometry_uploads - stock.geometry_uploads, 1, "one changed tile uploads its own geometry");
+    }
+}
+
+#[test]
+fn plan_mark_cost_two_adjoining_cells() { mark_cost(16, 2, 1); }
+
+#[test]
+fn plan_mark_cost_full_layer() { mark_cost(512, 512, 512); }
+
 struct Scene {
     host: Hosted,
     world: World,
@@ -96,7 +145,9 @@ struct Scene {
 }
 
 impl Scene {
-    fn new() -> Option<Self> {
+    fn new() -> Option<Self> { Self::with_size(16, 12, VoxelConfig::default().px_per_voxel) }
+
+    fn with_size(width: u32, depth: u32, px_per_voxel: u32) -> Option<Self> {
         let gpu = match warm::shared_gpu() {
             Ok(gpu) => gpu,
             Err(error) => {
@@ -110,7 +161,7 @@ impl Scene {
             assert_eq!((info.vendor, info.device), (0x10de, 0x2b85));
         }
 
-        let config = Config { width: 16, height: 8, depth: 12, ..Config::default() };
+        let config = Config { width, height: 8, depth, ..Config::default() };
         let mut world = World::empty(config);
         for x in 0..16 {
             for z in 0..12 {
@@ -135,6 +186,7 @@ impl Scene {
         shared.quit.store(false, Ordering::SeqCst);
         shared.lane = PackLane::default();
         shared.cfg = VoxelConfig {
+            px_per_voxel,
             textures: false,
             vine_tiles: false,
             lighting: Lighting::Lit,
