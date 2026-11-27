@@ -63,6 +63,12 @@ use std::sync::Arc;
 
 use super::feed::{FieldDelta, FieldFeed, Lane, MaterialFeed};
 
+/// STEP3-FLORA: what a snapshot's flora changed since an earlier fill
+/// ([`PackSnapshot::flora_changes`]).
+#[path = "flora_changes.rs"]
+pub mod flora_changes;
+use flora_changes::{FloraChanges, FloraTrack};
+
 use cubarium_gpu::voxel::BRICK;
 use cubarium_voxel::weather::WeatherView;
 use cubarium_voxel::{Config, Ledger, Material, VoxelView};
@@ -128,6 +134,9 @@ pub struct PackSnapshot {
     /// RF-SWITCH 4b: the last post's producer milliseconds (the water and pore records).
     producer_ms: f64,
     fields: FieldDelta,
+    /// STEP3-FLORA: its flora's changes since an earlier fill ([`flora_changes`]); `None`
+    /// before its first fill.
+    flora_changes: Option<flora_changes::Held>,
 }
 
 struct WorldPart {
@@ -218,6 +227,7 @@ impl Default for PackSnapshot {
             feed_material: Lane::default(),
             producer_ms: 0.0,
             fields: FieldDelta::default(),
+            flora_changes: None,
         }
     }
 }
@@ -302,6 +312,13 @@ impl PackSnapshot {
         cols.sort_unstable();
         cols.dedup();
         Some(cols)
+    }
+
+    /// **STEP3-FLORA: how its flora differs from an earlier fill's** ([`flora_changes`]):
+    /// immutable, read as often as wanted by any number of readers (each keeps its place in
+    /// a [`flora_changes::FloraReader`]); `None` before its first fill (read it whole).
+    pub fn flora_changes(&self) -> Option<FloraChanges<'_>> {
+        self.flora_changes.as_ref().map(|h| FloraChanges::of(self.generation, h))
     }
 
     /// RENDER-FEED: drop the records it still holds (a snapshot of another world).
@@ -411,6 +428,8 @@ pub struct SnapshotCopier {
     soil_how: f64,
     /// RENDER-FEED: the material records of [`SnapshotCopier::fill_scene`].
     material_feed: MaterialFeed,
+    /// STEP3-FLORA: its place in the live flora's change list ([`flora_changes`]).
+    flora_track: FloraTrack,
 }
 
 /// Every copier's soil copies, numbered from 1 across the process, so a mirror fed by a
@@ -438,6 +457,7 @@ impl SnapshotCopier {
             soil_key: None,
             soil_how: 0.0,
             material_feed: MaterialFeed::new(),
+            flora_track: FloraTrack::default(),
         }
     }
 
@@ -460,6 +480,7 @@ impl SnapshotCopier {
         self.free_key = None;
         self.soil_key = None;
         self.material_feed.reset();
+        self.flora_track.reset();
     }
 
     /// Copy what the pack reads of this tick's world into `snap`.
@@ -483,6 +504,8 @@ impl SnapshotCopier {
         }
         self.last_tick = Some(view.tick);
         let world_id = view.terrain_cache_key().map(|k| k.0);
+        // STEP3-FLORA: no reader took the snapshot since its last fill.
+        let flora_kept = !snap.applied;
         // What the snapshot's terrain differs in from the copier's previous fill: `Some`
         // bricks, or `None` for whole.
         let mut dirty: Option<Vec<u32>> = Some(Vec::new());
@@ -641,6 +664,9 @@ impl SnapshotCopier {
             crate::voxel::tufts::merge_into(flora.stands, self.tufts.drawn(), &mut f.stands);
         }
         lap("copy stands");
+        snap.flora_changes = Some(self.flora_track.fill(flora, world_id, snap.flora_changes.as_ref(), flora_kept));
+        let f = &mut snap.flora;
+        lap("flora changes");
         // RB-PACK-2: field by field into the grounds already held, each seed bank's vector
         // reused (a derived clone made a new one per site every fill).
         f.ground.truncate(flora.ground.len());
@@ -746,11 +772,11 @@ impl SnapshotCopier {
         w.weather = view.weather;
         let terrain_ms = at.elapsed().as_secs_f64() * 1e3;
 
-        let SnapshotCopier { tufts, material_feed, .. } = self;
-        let PackSnapshot { flora: f, fauna: a, fields, feed_material, .. } = snap;
+        let SnapshotCopier { tufts, material_feed, flora_track, .. } = self;
+        let PackSnapshot { flora: f, fauna: a, fields, feed_material, flora_changes: changes, .. } = snap;
         let pool = feed.pool().clone();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
-        let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms) = (0.0, 0.0, 0.0, 0.0);
+        let (mut fields_ms, mut stands_ms, mut ground_ms, mut rest_ms, mut changes_ms) = (0.0, 0.0, 0.0, 0.0, 0.0);
         pool.install(|| {
             rayon::scope(|s| {
                 s.spawn(|_| {
@@ -780,6 +806,13 @@ impl SnapshotCopier {
                         crate::voxel::tufts::merge_into(flora.stands, tufts.drawn(), stands);
                     }
                     stands_ms = ms(t);
+                });
+                // STEP3-FLORA: the changes, read off the live view's change list (beside the
+                // copies: it reads the live view only).
+                s.spawn(|_| {
+                    let t = std::time::Instant::now();
+                    *changes = Some(flora_track.fill(flora, world_id, changes.as_ref(), kept));
+                    changes_ms = ms(t);
                 });
                 s.spawn(|_| {
                     let t = std::time::Instant::now();
@@ -812,7 +845,14 @@ impl SnapshotCopier {
             });
         });
         if timed {
-            parts.extend([("copy terrain", terrain_ms), ("feed fields", fields_ms), ("copy stands", stands_ms), ("copy ground", ground_ms), ("copy cover+animals", rest_ms)]);
+            parts.extend([
+                ("copy terrain", terrain_ms),
+                ("feed fields", fields_ms),
+                ("copy stands", stands_ms),
+                ("flora changes", changes_ms),
+                ("copy ground", ground_ms),
+                ("copy cover+animals", rest_ms),
+            ]);
         }
         snap.copy_parts = parts;
         snap.applied = false;
