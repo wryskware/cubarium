@@ -6,6 +6,7 @@ mod brush_reason;
 mod brush_reason_indep;
 mod brush_target;
 mod brush_target_indep;
+mod cancel_indep;
 mod fellable;
 mod fellable_indep;
 mod grown_load_indep;

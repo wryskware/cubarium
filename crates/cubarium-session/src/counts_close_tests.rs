@@ -70,3 +70,63 @@ fn closing_a_world_drops_its_history_life_records_and_events() {
     assert_eq!(samples(&session), 1, "the next world's history starts with its own sample");
     assert!(session.query("animal", &json!({"id": 43})).is_ok(), "the next world's life record");
 }
+
+/// REV-LEFTOVERS-TESTS (independent): a world installed after a close (its `Reset`, as
+/// `install` sends it) starts clean and reads normally — none of the closed world's life
+/// records or queued events come back with it, its history and counts hold only its own
+/// sample, and its own events are handed out. Between the close and the install nothing of the
+/// first world answers.
+#[test]
+fn a_world_installed_after_a_close_never_reads_the_closed_worlds_records() {
+    use cubarium_observatory::{LifeEvent, What};
+    let session = Session::new(SessionOptions { feed: false, ..Default::default() });
+    let world = World::empty(cubarium_voxel::Config { width: 8, height: 4, depth: 2, ..Default::default() });
+    let flora = Flora::new(Default::default());
+    let fauna = Fauna::new(cubarium_voxel_fauna::FaunaConfig::placeholder());
+    let mut observer = Observer::new("close then install test", Cadence::default());
+    let controls = Controls { speed: 1.0, paused: true, min_speed: MIN_SPEED, max_speed: MAX_SPEED };
+    let snap = observer.publish(&world, &flora, &fauna, controls, Instant::now()).snapshot;
+    let reset = |generation: u64, label: &str| ToReader::Reset {
+        generation,
+        label: label.into(),
+        dims: [8, 4, 2],
+        chunk_dims: [0; 3],
+        voxel_m: 1.0,
+        history: HistoryConfig::default(),
+        vitals: VitalsConfig::default(),
+        chunks: Vec::new(),
+        frame: None,
+    };
+    let born = |animal: u64| LifeEvent { tick: 1, animal, what: What::Born { species: "bellwing".into(), how: "introduced".into(), parent: None } };
+    let samples = |s: &Session, q: &str| s.query(q, &Value::Null).unwrap()["samples"].as_array().map_or(0, Vec::len);
+    let remembered = |s: &Session, id: u64| s.query("animal", &json!({"id": id})).is_ok();
+
+    // World one: a sample, two life records, one of them still queued at the close.
+    deliver(&session, vec![
+        reset(1, "world one"),
+        ToReader::Publication(Box::new(snap.clone()), Vec::new()),
+        ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(41)] },
+    ]);
+    assert_eq!(session.take_events().len(), 1, "fixture: world one's first event is handed out");
+    deliver(&session, vec![
+        ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(42)] },
+        ToReader::Closed,
+    ]);
+    assert_eq!((samples(&session, "history"), samples(&session, "counts")), (0, 0), "closed: no series");
+    assert!(!remembered(&session, 41) && !remembered(&session, 42), "closed: no life record");
+    assert!(session.query("summary", &Value::Null).is_err(), "closed: no snapshot");
+
+    // World two is installed and publishes.
+    deliver(&session, vec![
+        reset(2, "world two"),
+        ToReader::Publication(Box::new(snap), Vec::new()),
+        ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(43)] },
+    ]);
+    assert!(!remembered(&session, 41) && !remembered(&session, 42), "world one's records never come back");
+    assert!(remembered(&session, 43), "world two's own record reads");
+    let events: Vec<u64> = session.take_events().iter().map(|e| e.animal).collect();
+    assert_eq!(events, vec![43], "only world two's events are handed out");
+    assert_eq!(samples(&session, "history"), 1, "world two's history is its own sample");
+    assert_eq!(samples(&session, "counts"), 1, "world two's counts are its own sample");
+    assert!(session.query("summary", &Value::Null).is_ok(), "world two's snapshot reads");
+}
