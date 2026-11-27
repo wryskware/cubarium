@@ -495,3 +495,7 @@ fn a_new_slot_is_new_geometry_boxed_round_its_cells() {
         assert!((0..3).all(|k| bx.lo[k] <= at[k] && at[k] <= bx.hi[k]), "cell {at:?} inside the box {bx:?}");
     }
 }
+
+/// STEP3-ENCODE-TESTS: the independent checks.
+#[path = "encode_changes_independent.rs"]
+mod independent;
