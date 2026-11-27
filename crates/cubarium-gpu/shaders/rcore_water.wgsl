@@ -129,7 +129,7 @@ fn rcFallsV(v: vec4<u32>, below: vec4<u32>, y: i32) -> bool {
 
 fn rcFallsCell(x: i32, y: i32, z: i32) -> bool {
     if (y < 1 || y >= TOP || offZ(z)) { return false; }
-    return rcFallsV(at(x, y, z), at(x, y - 1, z), y);
+    return rcFallsV(terrainAt(x, y, z), terrainAt(x, y - 1, z), y);
 }
 
 // B's field: trilinear over cell centres, its surface at ISO. A falling cell's value is 0.8
@@ -155,9 +155,9 @@ fn rcNearFalls(c: vec3<i32>) -> bool {
 // The values of cells (x, y, z) and (x, y + 1, z), from three loads.
 fn rcStreamPair(x: i32, y: i32, z: i32) -> vec2<f32> {
     if (offZ(z) || y + 1 < 0 || y >= TOP) { return vec2(0.0); }
-    let a = at(x, clamp(y - 1, 0, TOP - 1), z);
-    let b = at(x, clamp(y, 0, TOP - 1), z);
-    let c = at(x, clamp(y + 1, 0, TOP - 1), z);
+    let a = terrainAt(x, clamp(y - 1, 0, TOP - 1), z);
+    let b = terrainAt(x, clamp(y, 0, TOP - 1), z);
+    let c = terrainAt(x, clamp(y + 1, 0, TOP - 1), z);
     return vec2(rcStreamCellValue(b, a, y), rcStreamCellValue(c, b, y + 1));
 }
 
@@ -247,7 +247,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                     }
                 }
                 let tOut = min(min(tMax.x, min(tMax.y, tMax.z)), t1);
-                let v = at(c.x, c.y, c.z);
+                let v = terrainAt(c.x, c.y, c.z);
                 // Terrain ends the walk: what lies behind it is hidden (WATER-RASTER walks from the
                 // raster's entry to as far as the sample's own terrain).
                 if (solidV(v)) { break; }
@@ -256,7 +256,7 @@ fn rcWaterWalk(o: vec3<f32>, d: vec3<f32>, tFrom: f32, tEnd: f32) -> RcWalk {
                 var free = false;        // and in free fall (A, C): its whole cell
                 if (look != SL_FLAT && h > 0.0) {
                     fall = fallingAt(c.x, c.y, c.z);
-                    free = fall && (rcWetOpen(at(c.x, c.y + 1, c.z)) || freeQ(c.x, c.y - 1, c.z) == 0);
+                    free = fall && (rcWetOpen(terrainAt(c.x, c.y + 1, c.z)) || freeQ(c.x, c.y - 1, c.z) == 0);
                 }
                 // B: the field above a pool cell's water that a fall runs into.
                 var fieldTo = cur.t;
@@ -563,7 +563,7 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> RcTerms {
 
 // A lit entry's open cell: the one its light is taken at.
 fn rcLitOpen(w: RcWalk) -> vec3<i32> {
-    let v = at(w.ec.x, w.ec.y, w.ec.z);
+    let v = terrainAt(w.ec.x, w.ec.y, w.ec.z);
     let up = vec3(0, 1, 0);
     return select(w.ec + w.en, select(w.ec + up, w.ec, fillPxQ(i32(v.g)) < S), w.en.y > 0);
 }
@@ -575,7 +575,7 @@ fn rcLitTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk, base: RcTerms, p: vec3<f32>
     let ec = w.ec;
     let en = w.en;
     let top = en.y > 0;
-    let v = at(ec.x, ec.y, ec.z);
+    let v = terrainAt(ec.x, ec.y, ec.z);
     let fill = fillPxQ(i32(v.g));
     let open = rcLitOpen(w);
     let canopy = select(canopyAt(open.x, open.z, ec.y), canopyAt(ec.x, ec.z, ec.y), top);
@@ -630,7 +630,7 @@ fn rcColumnSurface(x: i32, y: i32, z: i32, own: f32) -> f32 {
     for (var k = 1; k >= -1; k--) {
         let yy = y + k;
         if (yy < 0 || yy >= TOP) { continue; }
-        let v = at(x, yy, z);
+        let v = terrainAt(x, yy, z);
         if (!solidV(v) && v.g != 0u) { res = f32(yy) + f32(fillPxQ(i32(v.g))) / f32(S); break; }
     }
     return res;

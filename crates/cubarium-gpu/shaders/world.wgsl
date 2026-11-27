@@ -198,6 +198,7 @@ struct VoxelScene {
 // cell's colour this frame and its on share, open-addressed by texture index plus one:
 // entries (key, rg, b on as half floats, -); this frame's `view.w` of them from entry
 // `view.z`, none when `view.w` is 0.
+@group(0) @binding(19) var plantLight: texture_2d<u32>;
 @group(0) @binding(14) var<storage, read> emitCells: array<vec4<u32>>;
 // The trilinear sampler of the glow and sun volumes (x repeats round the ring). Every
 // other read is a texel load.
@@ -261,6 +262,25 @@ fn offZ(z: i32) -> bool { return !WRAP_Z && (z < 0 || z >= D); }
 
 fn inY(y: i32) -> bool { return y >= 0 && y < H; }
 
+fn terrainAt(x: i32, y: i32, z: i32) -> vec4<u32> {
+    return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0);
+}
+
+// The atlas is 4096 words wide (`plant_occupancy.rs`'s `ATLAS_WIDTH`), so no load waits on a
+// size query (a query is a texture-unit round trip). The empty atlas (1x1, zero) reads as no
+// page anywhere.
+fn lightWord(i: u32) -> u32 {
+    let w = 4096u;
+    return textureLoad(plantLight, vec2(i & (w - 1u), i >> firstTrailingBit(w)), 0).r;
+}
+
+fn lightPage(c: vec3<u32>) -> u32 {
+    let grid = (vec3<u32>(vec3(W,H,D)) + 7u) / 8u;
+    let b = c / 8u;
+    return lightWord(b.x + grid.x * (b.y + grid.y * b.z));
+}
+
+// The feed resolves its published pages here before drawing.
 fn at(x: i32, y: i32, z: i32) -> vec4<u32> { return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0); }
 
 fn matOf(v: vec4<u32>) -> i32 { return i32(v.r & 3u); }
@@ -280,12 +300,12 @@ fn solidV(v: vec4<u32>) -> bool { return matOf(v) != 0; }
 
 // Out-of-range y reads as air, which is what makes the top of the world an open sky and
 // the autotiling work at y = 0 (`present::solid`).
-fn solidAt(x: i32, y: i32, z: i32) -> bool { return inY(y) && solidV(at(x, y, z)); }
+fn solidAt(x: i32, y: i32, z: i32) -> bool { return inY(y) && solidV(terrainAt(x, y, z)); }
 
 // The free-water byte: 0 is dry, and any water at all is at least 1 (see VoxelTexel).
 fn freeQ(x: i32, y: i32, z: i32) -> i32 {
     if (!inY(y)) { return 0; }
-    return i32(at(x, y, z).g);
+    return i32(terrainAt(x, y, z).g);
 }
 
 // The fraction a free-water byte holds: the byte is its square root (`VoxelTexel::free`).
@@ -547,10 +567,11 @@ fn roofShade(gap: i32) -> f32 {
 // CPU built or walked here; the two give the same number.
 fn roofGap(x: i32, y: i32, z: i32) -> i32 {
     if (u.geom.w != 0) { return i32(textureLoad(roofTex, vec3(wrapX(x), y, wrapZ(z)), 0).r); }
+    var gap = 0;
     for (var yy = y + 1; yy < H; yy++) {
-        if (solidV(at(x, yy, z))) { return yy - y; }
+        if (solidV(terrainAt(x, yy, z))) { gap = yy - y; break; }
     }
-    return 0;
+    return gap;
 }
 
 fn styleAt(style: i32, part: i32) -> vec3<f32> { return textureLoad(styleTex, vec2(part, style), 0).rgb; }

@@ -237,6 +237,7 @@ pub(super) struct Planes {
     lane: Option<(wgpu::Buffer, [u32; 8])>,
     crown_mask: wgpu::Buffer,
     glow_out: wgpu::Buffer,
+    glow_occupancy: wgpu::TextureView,
     glow_args: wgpu::Buffer,
     marks: Vec<[u32; 4]>,
     extras: Vec<[u32; 4]>,
@@ -258,6 +259,7 @@ impl Planes {
 
     pub(super) fn publish(&mut self, front: &mut Self) {
         self.copy_canopy = true;
+        self.glow_occupancy = front.glow_occupancy.clone();
         self.glow = front.glow;
         self.marks = std::mem::take(&mut front.marks);
         self.extras = std::mem::take(&mut front.extras);
@@ -315,6 +317,9 @@ impl Planes {
             terrain_pending: None,
             lane: None,
             crown_mask: uniform(gpu, "crown mask", std::mem::size_of::<CrownMask>() as u64),
+            glow_occupancy: gpu.texture("empty glow occupancy", wgpu::Extent3d::default(),
+                wgpu::TextureDimension::D2, wgpu::TextureFormat::Rg32Uint,
+                wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default()),
             glow_out: storage(gpu, "glow volume", u64::from(n.max(1)) * 4, none),
             glow_args: storage(gpu, "glow dispatch", 16, wgpu::BufferUsages::INDIRECT),
             marks: Vec::new(),
@@ -401,6 +406,10 @@ impl LifeFeed {
         if let Some(stage) = &mut self.stage { stage.back.rebuild_planes(); }
         self.planes.canopy_stale = true;
         self.planes.bytes_stale = true;
+    }
+
+    pub fn set_glow_occupancy(&mut self, view: &wgpu::TextureView) {
+        self.planes.glow_occupancy = view.clone();
     }
 
     /// **The glow's air from RF-WORLD's terrain lane** (RF-SWITCH 3; `set_glow_terrain`'s
@@ -565,6 +574,9 @@ impl LifeFeed {
             }
         }
         if columns.is_empty() { return Ok(()); }
+        self.update.dirty_pages.extend(&pages);
+        self.update.dirty_pages.sort_unstable();
+        self.update.dirty_pages.dedup();
         let colour = self.colour_params(0.0, 0.0, &[]);
         let pl = &self.planes;
         let mut staging = Staging::default();
@@ -811,11 +823,7 @@ impl LifeFeed {
         };
         encoder.clear_buffer(&pl.glow_work, 0, None);
         let p = &pl.pipes;
-        let sources = bind(
-            gpu,
-            &p.glow_sources,
-            "glow sources",
-            &[
+        let buffers = [
                 (0, &pl.glow_colour),
                 (1, &self.cells),
                 (2, &self.cell_keys),
@@ -829,8 +837,14 @@ impl LifeFeed {
                 (13, &pl.crown_mask),
                 (14, pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0)),
                 (15, &self.bins),
-            ],
-        );
+        ];
+        let mut entries: Vec<_> = buffers.iter().map(|&(binding,b)| wgpu::BindGroupEntry {
+            binding, resource: b.as_entire_binding(),
+        }).collect();
+        entries.push(wgpu::BindGroupEntry { binding: 29,
+            resource: wgpu::BindingResource::TextureView(&pl.glow_occupancy) });
+        let sources = gpu.bind_group(&wgpu::BindGroupDescriptor { label: Some("glow sources"),
+            layout: &p.glow_sources.get_bind_group_layout(0), entries: &entries });
         let glow_marks = bind(
             gpu,
             &p.glow_marks,

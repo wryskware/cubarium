@@ -156,7 +156,7 @@ const ENTRY_BYTES: u64 = 8 * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
-const MAX_ENTRIES: usize = 16384;
+pub(super) const MAX_ENTRIES: usize = 16384;
 const MAX_FINE_BONES: usize = 32768;
 /// Voxels past an instance's sphere a lap's culling allows for (the pose's bones, the sway).
 const CULL_MARGIN: f32 = 4.0;
@@ -225,6 +225,7 @@ pub(super) struct FineFrame {
     /// RF-SWITCH 4a: the plant indices a fine instance stands in for, ascending (under
     /// FEED_LIFE their slots: the plant pass's cull draws none of their cells).
     pub(super) hidden_plants: Vec<u32>,
+    pub(super) casting_plants: Vec<u32>,
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
     /// MODELS-SHADOW: the sun map's window and draws this frame (`None`: nothing casts).
@@ -1144,6 +1145,7 @@ impl FinePass {
         // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
         // laps, after the camera's entries.
         let window = super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z);
+        let mut casting_plants = Vec::new();
         let sun = window.map(|win| {
             casts.truncate(MAX_ENTRIES.saturating_sub(entries.len()));
             casts.sort_by_key(|c| c.0);
@@ -1160,6 +1162,9 @@ impl FinePass {
                         break 'casts;
                     }
                     let mut e = *e;
+                    if faces > 0 && life_tips.is_some() && e.sway[2] > 0.5 {
+                        casting_plants.push(e.sway[0] as u32);
+                    }
                     e.cast[0] = sx;
                     e.cast[1] = sz;
                     let at = entries.len() as u32;
@@ -1229,7 +1234,9 @@ impl FinePass {
         hidden_plants.sort_unstable();
         self.stats.casters = sun.as_ref().map_or(0, |s| s.casters);
         self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live, sun })
+        casting_plants.sort_unstable();
+        casting_plants.dedup();
+        Ok(FineFrame { casting_plants, pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live, sun })
     }
 }
 

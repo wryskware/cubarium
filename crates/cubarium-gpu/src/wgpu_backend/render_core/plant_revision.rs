@@ -34,6 +34,10 @@ pub(super) fn private_buffer(gpu: &Gpu, enc: &mut wgpu::CommandEncoder, buf: &mu
 }
 
 impl LifeFeed {
+    pub fn staging_revision(&self) -> bool { self.stage.is_some() }
+
+    pub fn revisions_owed(&self) -> bool { self.stage.is_some() || !self.queued.is_empty() }
+
     /// Maximum changed stands in one dense batch. Installation can publish whole.
     pub fn set_revision_budget(&mut self, slots: usize) {
         self.revision_budget = slots.max(1);

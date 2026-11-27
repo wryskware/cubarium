@@ -1,7 +1,7 @@
 // RF-WORLD: the compose and the rolling scrub (render-feed plan §4.2, §4.3, §4.5, §5.3).
 // `world_feed/compose.rs` is the host.
 //
-// The volume's texels are built from the terrain lane, the mark lane and the life bins,
+// Hosted volume texels use the terrain and mark lanes. Stamped tools also supply life bins,
 // brick by brick (8³ cells, `brick_of` order). One workgroup of 256 takes one brick, each
 // invocation two cells (`c` and `c + 256`, cell order `lx + 8·ly + 64·lz`).
 //
@@ -29,7 +29,7 @@ struct Params {
     canopy_on: u32,
     scrub_first: u32,
     scrub_count: u32,
-    _p0: u32,
+    terrain_only: u32,
     _p1: u32,
     _p2: u32,
     _p3: u32,
@@ -255,6 +255,11 @@ fn texel(k: Cell, key: u32, entry: vec4<u32>) -> vec4<u32> {
 fn brick_texels(brick: u32, li: u32, k0: ptr<function, Cell>, k1: ptr<function, Cell>) -> array<vec4<u32>, 2> {
     *k0 = cell_of(brick, li);
     *k1 = cell_of(brick, li + 256u);
+    // The hosted feed owns an independent light atlas. Only the compact-bin
+    // tools below request a stamped volume; its old result is also our oracle.
+    if (P.terrain_only != 0u) {
+        return array(texel(*k0, NONE, vec4(0u)), texel(*k1, NONE, vec4(0u)));
+    }
     atomicStore(&best[li], NONE);
     atomicStore(&best[li + 256u], NONE);
     atomicStore(&pick[li], NONE);

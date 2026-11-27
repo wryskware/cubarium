@@ -67,6 +67,7 @@ struct GlowMask {
 @group(0) @binding(14) var<storage, read> glowLane: array<u32>;
 // The claim bins' offsets; glowMask.w/h carry the world dimensions even without terrain.
 @group(0) @binding(15) var<storage, read> glowBins: array<u32>;
+@group(0) @binding(29) var glowOccupancy: texture_2d<u32>;
 
 // `glow_build.wgsl`'s fixed point.
 const GLOW_SCALE: f32 = 65536.0;
@@ -159,8 +160,8 @@ fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
 }
 
 // Draw coverage stays full until the winner is whole. Light instead hands over during
-// grow-in. Only a leaving emitter with nonzero size scans its brick; settled losers
-// return immediately. Ordinary departing winners keep their own fade unchanged.
+// grow-in. A leaving emitter with nonzero size looks up its published winner.
+// Ordinary departing winners keep their own fade.
 fn glowWeight(i: u32, c: vec4<u32>) -> f32 {
     let leaving = (c.y & 0x80000u) != 0u;
     let size = cellScale(cp.now, bitcast<f32>(c.z), leaving);
@@ -172,18 +173,31 @@ fn glowWeight(i: u32, c: vec4<u32>) -> f32 {
     let bh = (glowMask.h + 7u) >> 3u;
     let brick = (xyz.x >> 3u) + bw * ((xyz.y >> 3u) + bh * (xyz.z >> 3u));
     let local = (xyz.x & 7u) | ((xyz.y & 7u) << 3u) | ((xyz.z & 7u) << 6u);
-    let end = min(glowBins[brick + 1u], arrayLength(&binCells));
-    for (var b = glowBins[brick]; b < end; b += 1u) {
-        let e = binCells[b];
-        if ((e.x & 511u) == local && (e.y & WINNER_BIT) != 0u) {
-            if (e.z == i) {
-                return size;
+    var handle = 0u;
+    let w = textureDimensions(glowOccupancy).x;
+    if (w > 1u) {
+        let page = textureLoad(glowOccupancy, vec2(brick % w, brick / w), 0).r & ~511u;
+        if (page != 0u) {
+            let address = page + local;
+            handle = textureLoad(glowOccupancy, vec2(address % w, address / w), 0).g & 0xffffffu;
+        }
+    } else {
+        // Standalone LifeFeed tools can draw glow before publishing an atlas.
+        let end = min(glowBins[brick + 1u], arrayLength(&binCells));
+        for (var b = glowBins[brick]; b < end; b += 1u) {
+            let e = binCells[b];
+            if ((e.x & 511u) == local && (e.y & WINNER_BIT) != 0u) {
+                handle = e.z + 1u;
+                break;
             }
-            let winner = cells[e.z];
-            return size * (1.0 - cellScale(cp.now, bitcast<f32>(winner.z), (winner.y & 0x80000u) != 0u));
         }
     }
-    return size;
+    var weight = size;
+    if (handle != 0u && handle != i + 1u) {
+        let winner = cells[handle - 1u];
+        weight *= 1.0 - cellScale(cp.now, bitcast<f32>(winner.z), (winner.y & 0x80000u) != 0u);
+    }
+    return weight;
 }
 
 fn gainOf(curve: u32) -> f32 {

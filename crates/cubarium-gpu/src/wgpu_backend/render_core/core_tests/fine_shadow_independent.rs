@@ -710,3 +710,297 @@ mod traced {
     }
 }
 
+
+// These fixtures upload terrain directly, so each new terrain scene represents a
+// whole refresh of the resolved texture (the hosted feed supplies its compose list).
+fn resolve_fixture(rig: &mut Rig, core: &mut RenderCore,
+    world: &crate::wgpu_backend::world_feed::WorldFeed,
+    atlas: &mut crate::wgpu_backend::life_feed::PlantOccupancy) {
+    rig.r.set_plant_light(&rig.gpu, atlas.texture(), atlas.resolved());
+    core.rebind(&rig.gpu, &rig.r);
+    let mut ring = crate::wgpu_backend::upload::UploadRing::new(&rig.gpu, 4096, 1);
+    let mut up = ring.begin(&rig.gpu, 0).unwrap();
+    let mut e = rig.gpu.encoder("resolve fixture light");
+    atlas.resolve(&rig.gpu, &mut e, world, rig.r.volume_texture(), rig.r.canopy_texture(),
+        true, &[], true, Some(core.bricks()), &mut up).unwrap();
+    up.finish(&mut e);
+    rig.gpu.queue.submit([e.finish()]);
+}
+
+/// A ray crosses the seam before it hits an off-camera trunk. Stamp the
+/// reference independently at its authored coordinates. Compare the floor
+/// receiver through a full grow/shrink cycle, including the submerged case.
+#[test]
+fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
+    use crate::voxel::EmitCell;
+    use crate::wgpu_backend::life_feed::{KeyLayout, LifeFeed, PlantOccupancy, ShapeCell, ShapeLib};
+    use crate::wgpu_backend::world_feed::WorldFeed;
+    let sun = [0.95, 0.3, 0.0213];
+    for torus in [false, true] {
+        let motion = crate::plants::PlantMotion { feed_life: true, ..Default::default() };
+        let Some(mut rig) = rig_with_params(VoxelParams { wrap_z: torus, plants: Some(motion), ..params() }) else { return };
+        let dims = (W,H,D);
+        let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+        let stem: Vec<_> = (0..6).map(|y| ShapeCell { offset: [0,y,0], tag: 0, material: 1, rank: 0 }).collect();
+        let tree = lib.push(&stem, 6, None).unwrap();
+        let leaf = lib.push(&[ShapeCell { offset: [0,0,0], tag: 0x10, material: 2, rank: 0 }], 1, None).unwrap();
+        let mut feed = LifeFeed::new(&rig.gpu, dims, torus, &lib).unwrap();
+        let mut atlas = PlantOccupancy::new(&rig.gpu, dims);
+        let world = WorldFeed::new(&rig.gpu, dims, torus, &[]).unwrap();
+        let z = 11;
+        let x = 1;
+        let mut raw = Scene::empty().floor();
+        if torus {
+            for y in 2..8 { raw.cells[idx(x,y,z)].0[1] = 255; }
+        }
+        let mut stamp = raw.clone();
+        for y in 2..8 {
+            stamp.part(x, y, z, 1);
+            stamp.cells[idx(x,y,z)].0[1] = raw.cells[idx(x,y,z)].0[1];
+        }
+        let dy = 3.1;
+        let focus = shade_of(unit(sun), x as f32 + 0.5, z as f32 + 0.5, dy);
+        let focus = [focus[0] + W as f32, G, focus[1] + if torus { D as f32 } else { 0.0 }];
+        let view = CoreCamera::orthographic(focus, 0.0, PITCH_MAX, 4.0).view(PIC);
+        let sizes = [0., 0.4, 1., 0.4, 0.];
+        let sequence = |rig: &mut Rig, core: &mut RenderCore| -> Vec<f32> {
+            sizes.iter().map(|&size| {
+                let emit: Vec<_> = (2..8).map(|y| EmitCell {
+                    plant: Some(size), ..EmitCell::none(idx(x,y,z) as u32)
+                }).collect();
+                rig.r.set_emit_cells(&emit);
+                set_sun(rig, sun);
+                let shot = rig.shot(core, &view, CoreLook::default());
+                mean_lum(&shot, &floor_patch(&view, &shot, focus[0], focus[2], "plant receiver"))
+            }).collect()
+        };
+        rig.load(&stamp);
+        let mut core = rig.core();
+        let reference = sequence(&mut rig, &mut core);
+        rig.load(&raw);
+        let mut core = rig.core();
+        let trunk = super::life_feed::instance(4,tree,(x,2,z));
+        let crown = super::life_feed::instance(5,leaf,(x,5,z));
+        feed.upsert(&[trunk,crown]);
+        let publish = |rig: &mut Rig, core: &mut RenderCore, feed: &mut LifeFeed, atlas: &mut PlantOccupancy| {
+            let mut e = rig.gpu.encoder("plant receiver");
+            feed.record_expand(&rig.gpu,&mut e,None).unwrap();
+            feed.record_plant_bytes(&rig.gpu,&mut e).unwrap();
+            let n = atlas.record(&rig.gpu,&mut e,feed,world.marks()).unwrap();
+            rig.gpu.queue.submit([e.finish()]);
+            resolve_fixture(rig, core, &world, atlas);
+            n
+        };
+        assert_eq!(publish(&mut rig, &mut core, &mut feed, &mut atlas), 1);
+        let observed = sequence(&mut rig, &mut core);
+        assert!(observed[0] > observed[1] + 2. && observed[1] > observed[2] + 2.,
+            "the receiver darkens as the trunk grows: {observed:?}, stamp {reference:?}");
+        for (&actual,&old) in observed.iter().zip(&reference) {
+            assert!((actual-old).abs() <= 2., "torus {torus}: {observed:?}, stamp {reference:?}");
+        }
+        assert!((observed[1]-observed[3]).abs() <= 2. && (observed[0]-observed[4]).abs() <= 2.);
+        // A hidden wall occupies the trunk. Its model owns its shadow while
+        // the wall exists. Digging the wall reveals the already published trunk.
+        if !torus {
+            let mut wall = raw.clone();
+            let hidden: Vec<_> = (2..8).map(|y| [x,y,z]).collect();
+            for &[x,y,z] in &hidden { wall.solid(x,y,z,2); }
+            rig.load(&wall);
+            set_sun(&mut rig, sun);
+            let mut wall_core = rig.core();
+            resolve_fixture(&mut rig, &mut wall_core, &world, &mut atlas);
+            wall_core.sync_meshes(&rig.gpu,&rig.r,&wall.cells).unwrap();
+            wall_core.set_hidden_cells(&rig.gpu, &hidden).unwrap();
+            wall_core.set_fine(&rig.gpu,&rig.r,Some(FineScene {
+                models: vec![block("low building",1,1,1,GREY), block("tall building",1,6,1,GREY)], ..Default::default()
+            })).unwrap();
+            wall_core.set_fine_instances(vec![building(1,0,[x as f32,G,z as f32])],look_now(),Some(0));
+            let sample = |rig: &Rig, core: &mut RenderCore| {
+                let shot = rig.shot(core,&view,CoreLook::default());
+                mean_lum(&shot,&floor_patch(&view,&shot,focus[0],focus[2],"hidden plant footprint"))
+            };
+            assert!((sample(&rig,&mut wall_core)-reference[0]).abs() <= 2.);
+            let wide = CoreCamera::orthographic([focus[0]+5.,G,focus[2]],0.,PITCH_MAX,16.).view(PIC);
+            for (name,look) in primaries() {
+                let mut model_shadow = |model| {
+                    wall_core.set_fine_instances(vec![building(1,model,[x as f32,G,z as f32])],look_now(),Some(0));
+                    let shot = shoot(&rig,&mut wall_core,&wall,&wide,look);
+                    mean_lum(&shot,&floor_patch(&wide,&shot,focus[0],focus[2],"building over a plant"))
+                };
+                let low = model_shadow(0);
+                let tall = model_shadow(1);
+                assert!(low > tall + 5., "{name}: paused building switch above a hidden trunk: {low} vs {tall}");
+            }
+            rig.load(&raw);
+            rig.r.set_emit_cells(&[]);
+            set_sun(&mut rig,sun);
+            let mut dug = rig.core();
+            resolve_fixture(&mut rig, &mut dug, &world, &mut atlas);
+            assert!((sample(&rig,&mut dug)-reference[2]).abs() <= 2., "dig reveals the trunk");
+            // Replace the tall voxel trunk with a short model whose own
+            // shadow cannot reach this receiver. Turning the fine map off
+            // hands the shadow back to the trunk.
+            dug.set_fine(&rig.gpu,&rig.r,Some(FineScene {
+                models: vec![block("short replacement",1,1,1,GREY)], ..Default::default()
+            })).unwrap();
+            let wind = crate::wgpu_backend::life_feed::LifeWind {
+                breeze: Default::default(), seconds: 0., rain: [0.;3]
+            };
+            let mut e = rig.gpu.encoder("fine slot tips");
+            let draw = feed.record_draw(&rig.gpu,&mut e,0.,&wind,&[1.;20]).unwrap();
+            rig.gpu.queue.submit([e.finish()]);
+            dug.set_life_draw(Some(draw));
+            dug.set_fine_instances(vec![FineInstance { key: 4, model: 0, place: FinePlace::Plant {
+                root: [x as f32,G,z as f32], quarter: 0, plant: Some(4), exponent: 1., top: 1.,
+            }}],look_now(),Some(0));
+            for (_,look) in primaries() {
+                let replacement = |core: &mut RenderCore| {
+                    let shot = shoot(&rig,core,&raw,&wide,look);
+                    mean_lum(&shot,&floor_patch(&wide,&shot,focus[0],focus[2],"short replacement"))
+                };
+                dug.set_fine_shadow_plants(true);
+                let lit = replacement(&mut dug);
+                assert_eq!(dug.fine_stats().unwrap().casters,1);
+                dug.set_fine_shadow_plants(false);
+                let shadow = replacement(&mut dug);
+                assert!(lit > shadow + 5., "only the replacement casts: {lit} vs {shadow}");
+            }
+            // A short fine animal crosses the same shadow. Compare its top
+            // with the same pose after removing and restoring the plant.
+            dug.set_fine(&rig.gpu,&rig.r,Some(FineScene {
+                models: vec![block("animal",1,1,1,GREY)], ..Default::default()
+            })).unwrap();
+            let show_animal = |rig: &Rig, core: &mut RenderCore, dz: f32| {
+                let ax = focus[0];
+                let az = focus[2]+dz;
+                core.set_fine_instances(vec![FineInstance { key: 7, model: 0, place: FinePlace::Posed {
+                    pos: [ax-0.5,G,az-0.5], heading: std::f32::consts::FRAC_PI_2, first: 0, count: 0,
+                }}],look_now(),Some(0));
+                let cam = CoreCamera::orthographic([ax,G+1.,az],0.,PITCH_MAX,3.).view(PIC);
+                let shot = rig.shot(core,&cam,CoreLook::default());
+                let px = pix(&cam,[ax,G+1.,az]).unwrap();
+                assert!(core.fine_stats().unwrap().instances > 0);
+                lum(&shot,px)
+            };
+            let with = [show_animal(&rig,&mut dug,3.),show_animal(&rig,&mut dug,0.)];
+            feed.remove(&[4,5]);
+            publish(&mut rig,&mut dug,&mut feed,&mut atlas);
+            let without = [show_animal(&rig,&mut dug,3.),show_animal(&rig,&mut dug,0.)];
+            assert!((with[0]-without[0]).abs() <= 3 && without[1] > with[1]+5,
+                "animal clear and under the trunk: {with:?}, after removal {without:?}");
+            feed.upsert(&[trunk,crown]);
+            publish(&mut rig,&mut dug,&mut feed,&mut atlas);
+        }
+        feed.remove(&[4,5]);
+        assert_eq!(publish(&mut rig, &mut core, &mut feed, &mut atlas), 1);
+        let cleared = sequence(&mut rig, &mut core);
+        assert!(cleared.iter().all(|&v| (v-reference[0]).abs() <= 2.), "last caster removed: {cleared:?}");
+        rig.no_errors();
+    }
+}
+
+/// STEP3-LIGHT-TESTS: **the fine sun map stands in for the replaced stand only, and the
+/// fine scene keeps its light through a plant update.** Two published trunks, one (slot 4)
+/// replaced by a short fine model that casts in the fine sun map, one (slot 9) drawn as
+/// voxels; a fine building and a fine animal stand away from both shadows. With the fine
+/// sun map on, the replaced trunk's voxel shadow is gone (its receiver reads as the bare
+/// floor: one caster, never two) while the other trunk's stays; then the voxel trunk moves
+/// along z (draw, light pages and slot tips republished together): its old receiver lightens, its
+/// new one darkens, the replaced receiver stays lit, and the building and the animal read
+/// the same as before the update. Rejects a sun map that suppresses every plant's voxel
+/// shadow, one keyed by the wrong id, a stale page after the move, and a plant update that
+/// disturbs the fine scene's lists or its sun map.
+#[test]
+fn only_the_replaced_stand_loses_its_voxel_shadow_and_the_fine_scene_survives_a_plant_update() {
+    use crate::wgpu_backend::life_feed::{KeyLayout, LifeFeed, LifeWind, PlantOccupancy, ShapeCell, ShapeLib};
+    use crate::wgpu_backend::world_feed::WorldFeed;
+    let sun = [0.95, 0.3, 0.0213];
+    let motion = crate::plants::PlantMotion { feed_life: true, ..Default::default() };
+    let Some(mut rig) = rig_with_params(VoxelParams { plants: Some(motion), ..params() }) else { return };
+    let dims = (W, H, D);
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let stem: Vec<_> = (0..6).map(|y| ShapeCell { offset: [0, y, 0], tag: 0, material: 1, rank: 0 }).collect();
+    let tree = lib.push(&stem, 6, None).unwrap();
+    let mut feed = LifeFeed::new(&rig.gpu, dims, false, &lib).unwrap();
+    let mut atlas = PlantOccupancy::new(&rig.gpu, dims);
+    let world = WorldFeed::new(&rig.gpu, dims, false, &[]).unwrap();
+    let raw = Scene::empty().floor();
+    rig.load(&raw);
+    let l = set_sun(&mut rig, sun);
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene {
+        models: vec![block("short replacement", 1, 1, 1, GREY), block("building", 2, 3, 1, GREY), block("animal", 1, 1, 1, GREY)],
+        ..Default::default()
+    })).unwrap();
+    core.set_fine_shadow_plants(true);
+    let wind = LifeWind { breeze: Default::default(), seconds: 0., rain: [0.; 3] };
+    // Publish the plants' light pages and the draw (its slot tips) of the same revision.
+    let publish = |rig: &mut Rig, core: &mut RenderCore, feed: &mut LifeFeed, atlas: &mut PlantOccupancy| {
+        let mut e = rig.gpu.encoder("fine scene plant update");
+        feed.record_expand(&rig.gpu, &mut e, None).unwrap();
+        feed.record_plant_bytes(&rig.gpu, &mut e).unwrap();
+        atlas.record(&rig.gpu, &mut e, feed, world.marks()).unwrap();
+        let draw = feed.record_draw(&rig.gpu, &mut e, 0., &wind, &[1.; 20]).unwrap();
+        rig.gpu.queue.submit([e.finish()]);
+        resolve_fixture(rig, core, &world, atlas);
+        core.set_life_draw(Some(draw));
+    };
+    let (replaced, voxel_z) = ((30u32, 6u32), 16u32);
+    let fine = || vec![
+        FineInstance { key: 4, model: 0, place: FinePlace::Plant {
+            root: [replaced.0 as f32, G, replaced.1 as f32], quarter: 0, plant: Some(4), exponent: 1., top: 1.,
+        } },
+        building(1, 1, [12., G, 1.]),
+        FineInstance { key: 7, model: 2, place: FinePlace::Posed {
+            pos: [24., G, 21.], heading: std::f32::consts::FRAC_PI_2, first: 0, count: 0,
+        } },
+    ];
+    // Where a trunk point 4 voxels over the floor puts its shade; the short model (one
+    // voxel tall) shades only the first 3.2 voxels of that path.
+    let receiver = |x: u32, z: u32| shade_of(l, x as f32 + 0.5, z as f32 + 0.5, 4.0);
+    let view = CoreCamera::orthographic([20., G, 11.], 0., PITCH_MAX, 24.).view(PIC);
+    let building_top = [13., G + 3., 2.];
+    let animal_top = [24.5, G + 1., 21.5];
+    for (name, look) in primaries() {
+        feed.remove(&[4, 9]);
+        publish(&mut rig, &mut core, &mut feed, &mut atlas);
+        core.set_fine_instances(fine(), look_now(), Some(0));
+        let bare = shoot(&rig, &mut core, &raw, &view, look);
+        let floor = |shot: &Shot, x: u32, z: u32, what: &str| {
+            let [fx, fz] = receiver(x, z);
+            mean_lum(shot, &floor_patch(&view, shot, fx, fz, what))
+        };
+        let lit = [floor(&bare, replaced.0, replaced.1, "replaced receiver"), floor(&bare, 30, voxel_z, "voxel receiver"),
+            floor(&bare, 30, voxel_z + 3, "moved receiver")];
+        feed.upsert(&[super::life_feed::instance(4, tree, (replaced.0, 2, replaced.1)),
+            super::life_feed::instance(9, tree, (30, 2, voxel_z))]);
+        publish(&mut rig, &mut core, &mut feed, &mut atlas);
+        core.set_fine_instances(fine(), look_now(), Some(0));
+        let before = shoot(&rig, &mut core, &raw, &view, look);
+        assert!(core.fine_stats().unwrap().casters >= 1, "{name}: the replacement casts in the fine sun map");
+        let a = floor(&before, replaced.0, replaced.1, "replaced receiver");
+        let b = floor(&before, 30, voxel_z, "voxel receiver");
+        assert!((a - lit[0]).abs() <= 3., "{name}: the replaced trunk still casts its voxel shadow: {a} vs bare {}", lit[0]);
+        assert!(b < lit[1] - 5., "{name}: the voxel trunk lost its shadow: {b} vs bare {}", lit[1]);
+        let pb = pix(&view, building_top).expect("building on the picture");
+        let pa = pix(&view, animal_top).expect("animal on the picture");
+        assert!((lum(&before, pb) - lum(&bare, pb)).abs() <= 3 && (lum(&before, pa) - lum(&bare, pa)).abs() <= 3,
+            "{name}: publishing plants away from the fine models changed their light");
+        // The voxel trunk moves 3 along z, off its old shadow's path.
+        feed.upsert(&[super::life_feed::instance(9, tree, (30, 2, voxel_z + 3))]);
+        publish(&mut rig, &mut core, &mut feed, &mut atlas);
+        core.set_fine_instances(fine(), look_now(), Some(0));
+        let after = shoot(&rig, &mut core, &raw, &view, look);
+        let old = floor(&after, 30, voxel_z, "old voxel receiver");
+        let new = floor(&after, 30, voxel_z + 3, "moved receiver");
+        let a2 = floor(&after, replaced.0, replaced.1, "replaced receiver");
+        assert!((old - lit[1]).abs() <= 3., "{name}: a stale shadow stays where the trunk stood: {old} vs bare {}", lit[1]);
+        assert!(new < lit[2] - 5., "{name}: the moved trunk casts nothing: {new} vs bare {}", lit[2]);
+        assert!((a2 - lit[0]).abs() <= 3., "{name}: the plant update brought back the replaced trunk's voxel shadow: {a2}");
+        assert!((lum(&after, pb) - lum(&before, pb)).abs() <= 3 && (lum(&after, pa) - lum(&before, pa)).abs() <= 3,
+            "{name}: the building or the animal changed under a plant update: building {} -> {}, animal {} -> {}",
+            lum(&before, pb), lum(&after, pb), lum(&before, pa), lum(&after, pa));
+        assert!(core.fine_stats().unwrap().instances >= 2, "{name}: the fine models left the picture");
+    }
+    rig.no_errors();
+}

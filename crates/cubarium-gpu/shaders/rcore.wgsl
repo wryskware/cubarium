@@ -213,7 +213,7 @@ fn rcFineSun(p0: vec3<f32>) -> f32 {
     }
     return 1.0 - shade * rxF(18);
 }
-fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(at(c.x, c.y, c.z)); }
+fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(terrainAt(c.x, c.y, c.z)); }
 fn rcCell(c: vec3<i32>) -> vec4<u32> {
     if (!rcShown(c)) { return vec4(0u); }
     return at(c.x, c.y, c.z);
@@ -312,6 +312,41 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
 
 fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, wrapZ(c.z) >> 2u); }
 fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, wrapZ(c.z) >> 4u); }
+
+// The hardware plant leg uses the sun bit of the resolved hierarchy.
+fn rcPlantBits(c: vec3<i32>, coarse: bool) -> u32 {
+    if (coarse) { return textureLoad(brick2, rcB2(c), 0).r; }
+    let b1 = rcB1(c);
+    return textureLoad(brick1, b1, 0).r;
+}
+
+// A fed plant that actually wrote the fine sun map has one caster in this
+// frame. Its porous voxel still contributes its normal AO and surface bytes.
+fn rcPlantSize(c: vec3<i32>) -> f32 {
+    var size = plantSize(c.x, c.y, c.z);
+    if (rcExtra[22] != 0u) {
+        let pos = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
+        let local = pos & vec3(7u);
+        let base = lightPage(pos) & ~511u;
+        if (base != 0u) {
+            let i = base + local.x + 8u*local.y + 64u*local.z;
+            let w = 4096u;
+            let cell = textureLoad(plantLight, vec2(i % w, i / w), 0);
+            if ((cell.r & (1u << 30u)) != 0u) {
+                let slot = ((cell.r >> 18u) & 4095u) | ((cell.g >> 24u) << 12u);
+                var lo = 0u;
+                var hi = rcExtra[22];
+                while (lo < hi) {
+                    let mid = (lo + hi) / 2u;
+                    let k = rcExtra[rcExtra[23] + mid];
+                    if (k == slot) { size = 0.0; break; }
+                    if (k < slot) { lo = mid + 1u; } else { hi = mid; }
+                }
+            }
+        }
+    }
+    return size;
+}
 
 struct Hit {
     c: vec3<i32>,
@@ -428,7 +463,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             let part = partOf(v);
             if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
             if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-                through *= 1.0 - plantSize(c.x, c.y, c.z);
+                through *= 1.0 - rcPlantSize(c);
                 if (through <= 0.0) { through = 0.0; break; }
             }
         }
@@ -591,7 +626,7 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
             k = max(k + 1, i32(ceil(out.t * 4.0)));
             continue;
         }
-        if (solidV(at(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
+        if (solidV(terrainAt(c.x, c.y, c.z))) { res = select(1, 2, c.y >= TOP); break; }
         k++;
     }
     return res;

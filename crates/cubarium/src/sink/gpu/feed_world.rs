@@ -9,7 +9,7 @@
 //! 1. the versions carried, in order: the scatter of their lane and mark records into
 //!    [`WorldFeed`] (`record_apply`; a whole lane or mark list first flushes what precedes it),
 //!    their instances, shapes and colour rows into [`LifeFeed`];
-//! 2. `LifeFeed::record_expand`, whose bins the compose reads;
+//! 2. expand the plant revision and publish its canopy, shading bytes and sparse light pages;
 //! 3. the rolling scrub, then the compose of at most `COMPOSE_BUDGET` dirty bricks (terrain,
 //!    water and mark bricks first);
 //! 4. the brick hierarchy of the bricks composed (`record_hierarchy`, over the core's
@@ -38,14 +38,14 @@ use anyhow::{Context, Result};
 use cubarium_gpu::Gpu;
 use cubarium_gpu::voxel::{MAX_STYLES, VoxelStyle};
 use cubarium_gpu::wgpu_backend::life_feed::{
-    GlowParams, GpuInstance, LifeDraw, KeyLayout as GpuKeys, LifeFeed, PLANT_ROLE_BASE, PLANT_ROLES, ShapeCell as GpuCell, ShapeLib as GpuShapes,
+    GlowParams, GpuInstance, LifeDraw, PlantOccupancy, KeyLayout as GpuKeys, LifeFeed, PLANT_ROLE_BASE, PLANT_ROLES, ShapeCell as GpuCell, ShapeLib as GpuShapes,
 };
 use cubarium_gpu::wgpu_backend::render_core::{RenderCore, TerrainChange};
 use cubarium_gpu::wgpu_backend::sky_bake::SkyBakeTables;
 use cubarium_gpu::wgpu_backend::upload::{Upload, UploadRing};
 use cubarium_gpu::wgpu_backend::voxel::VoxelRenderer;
 use cubarium_gpu::wgpu_backend::world_feed::{
-    COMPOSE_BUDGET, Columns, FeedMaterial, LIST_CAP, Lane, LaneList, LaneLists, LifeBins, MarkList, SCRUB, SKY_FRAME_STEPS, SkyResident, WholeSlice,
+    COMPOSE_BUDGET, Columns, FeedMaterial, LIST_CAP, Lane, LaneList, LaneLists, MarkList, SCRUB, SKY_FRAME_STEPS, SkyResident, WholeSlice,
     WorldFeed, roof_storage_ok,
 };
 use rustc_hash::FxHashMap;
@@ -126,6 +126,13 @@ pub(super) struct FeedFrame {
 pub(super) struct FeedWorld {
     world: WorldFeed,
     life: LifeFeed,
+    occupancy: PlantOccupancy,
+    // Fine replacements captured with the carried plant records. While a dense
+    // revision is building, later packets go to the following revision.
+    pub(super) fine_plants: Option<Vec<super::PlantSlot>>,
+    fine_building: Option<Vec<super::PlantSlot>>,
+    pub(super) fine_next: Option<Vec<super::PlantSlot>>,
+    terrain_pending: bool,
     sky: Option<SkyResident>,
     /// The shape library as the GPU has it (it only grows).
     shapes: GpuShapes,
@@ -247,8 +254,15 @@ impl FeedWorld {
         renderer.take_feed_life(gpu)?;
         // No whole volume goes up in slices: the lanes do.
         renderer.set_sliced_whole(false);
+        let occupancy = PlantOccupancy::new(gpu, dims);
+        renderer.set_plant_light(gpu, occupancy.texture(), occupancy.resolved());
         Ok(FeedWorld {
             world: feed,
+            occupancy,
+            fine_plants: None,
+            fine_building: None,
+            fine_next: None,
+            terrain_pending: false,
             life,
             sky,
             shapes,
@@ -283,6 +297,7 @@ impl FeedWorld {
     pub(super) fn rebind(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer) -> Result<()> {
         renderer.take_feed_planes(gpu, roof_storage_ok(gpu), self.sky.is_some())?;
         renderer.take_feed_life(gpu)?;
+        renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
         renderer.set_sliced_whole(false);
         self.life.rebuild_planes();
         let d = self.world.dims().2;
@@ -299,6 +314,7 @@ impl FeedWorld {
 
     /// **A pick's stand** (RF-SWITCH 3): the stand whose instance holds `slot` in the versions
     /// applied (what the frames since show).
+    #[cfg(test)]
     pub(super) fn stand_of_slot(&self, slot: u32) -> Option<u64> {
         self.live.get(&slot).copied()
     }
@@ -351,7 +367,7 @@ impl FeedWorld {
     /// Frames are owed whether or not anything moves: the load, a version to apply, the
     /// compose's leftover, the sky bake.
     pub(super) fn owed(&self) -> bool {
-        self.withholds() || self.compose_tail > 0 || self.sky.as_ref().is_some_and(|s| !s.idle())
+        self.withholds() || self.life.revisions_owed() || self.compose_tail > 0 || self.sky.as_ref().is_some_and(|s| !s.idle())
     }
 
     /// The mark style table of version `e`, if it carries one: the slots the encoder gave its
@@ -518,10 +534,13 @@ impl FeedWorld {
                 // What came before goes first: a whole list replaces it.
                 self.world.record_apply(gpu, encoder, up)?;
             }
+            self.terrain_pending |= !v.whole.is_empty() || v.marks_whole || !v.marks.cells.is_empty()
+                || !v.lanes.material.cells.is_empty() || !v.lanes.water.cells.is_empty() || !v.lanes.pore.cells.is_empty();
             self.terrain_moved |= !v.lanes.material.cells.is_empty() || v.whole.iter().any(|(l, _)| *l == Lane::Material);
             for (lane, bytes) in &v.whole {
                 self.world.upload_whole(gpu, encoder, up, &[WholeSlice::Byte { lane: *lane, first: 0, bytes }])?;
             }
+            self.occupancy.marks(v.marks_whole, &v.marks.cells, &v.marks.words);
             if v.marks_whole {
                 self.world.clear_marks(encoder, up)?;
             }
@@ -642,19 +661,27 @@ impl FeedWorld {
             // The life clock: the frame clock from the records' epoch.
             let clock = (now - self.epoch) as f32;
             self.life.expire(clock);
-            let life = self.life.record_expand(gpu, &mut encoder, Some(self.world.dirty()))?;
+            if lanes_up && !self.life.staging_revision() && self.fine_next.is_some() {
+                self.fine_building = self.fine_next.take();
+            }
+            self.life.record_expand(gpu, &mut encoder, None)?;
+            if !self.life.staging_revision() && self.fine_building.is_some() {
+                self.fine_plants = self.fine_building.take();
+            }
             mark(&mut encoder);
             if !lanes_up {
+                // The light pages publish against the whole mark lane, so only once the load
+                // is up; until then this frame's dirty pages wait (a revision or a fade's end
+                // landing mid-load would otherwise never reach its pages).
+                self.occupancy.carry(&self.life);
                 return Ok(());
             }
-            // The plants' planes (RF-SWITCH 3): the canopy, into the renderer's plane (the
-            // compose and the passes read it there), then the plant bytes and role slots the
-            // compose writes plant cells with.
+            // Publish the front revision’s canopy and cell bytes before its light pages.
             if planes.life && lit {
                 if std::mem::take(&mut self.terrain_moved) {
                     self.life.record_glow_terrain(gpu, &mut encoder, self.world.terrain(), self.solid)?;
                 }
-                let canopy = self.life.record_canopy(gpu, &mut encoder, clock, Some(self.world.dirty()))?;
+                let canopy = self.life.record_canopy(gpu, &mut encoder, clock, None)?;
                 if canopy.rebuilt {
                     let (cw, ch) = renderer.params().canopy_extent();
                     copy_plane(&mut encoder, &canopy.buffer, renderer.canopy_texture(), (cw, ch, 1), 8);
@@ -662,13 +689,14 @@ impl FeedWorld {
             }
             mark(&mut encoder);
             self.life.record_plant_bytes(gpu, &mut encoder)?;
-            let bins = LifeBins { offsets: life.bins.offsets.clone(), cells: life.bins.cells.clone(), bricks: life.bins.bricks };
+            self.occupancy.record(gpu, &mut encoder, &self.life, self.world.marks())?;
+            self.life.set_glow_occupancy(self.occupancy.view());
+            renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
             let volume = renderer.volume_texture();
-            let canopy = (planes.life && lit).then(|| renderer.canopy_texture());
-            self.world.record_scrub(gpu, &mut encoder, &mut up, volume, &bins, canopy, SCRUB)?;
-            self.world.record_compose(gpu, &mut encoder, &mut up, volume, &bins, canopy, COMPOSE_BUDGET)?;
+            self.world.record_scrub(gpu, &mut encoder, &mut up, volume, None, None, SCRUB)?;
+            self.world.record_compose(gpu, &mut encoder, &mut up, volume, None, None, COMPOSE_BUDGET)?;
             mark(&mut encoder);
-            if out.applied > 0 {
+            if std::mem::take(&mut self.terrain_pending) {
                 self.compose_tail = self.world.bricks().div_ceil(COMPOSE_BUDGET);
             } else {
                 self.compose_tail = self.compose_tail.saturating_sub(1);
@@ -682,8 +710,10 @@ impl FeedWorld {
             };
             let whole = !loading && self.load.take().is_some();
             out.loaded = whole;
+            self.occupancy.resolve(gpu, &mut encoder, &self.world, volume, renderer.canopy_texture(),
+                lit, &self.life.last_plant_update().dirty_columns, whole,
+                core.as_ref().map(|c| c.bricks()), &mut up)?;
             if let Some(core) = core.as_mut() {
-                self.world.record_hierarchy(gpu, &mut encoder, &mut up, volume, core.bricks(), whole)?;
                 if !loading {
                     let cols = self.world.take_columns();
                     let terrain = std::mem::take(&mut self.terrain);

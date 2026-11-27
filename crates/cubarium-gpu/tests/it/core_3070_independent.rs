@@ -76,6 +76,11 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("mwFaceShade", shader!("rcore_water_pass"), None),
     ("rcHidden", shader!("rcore"), None),
     ("rcFineSun", shader!("rcore"), None),
+    ("rcPlantSize", shader!("rcore"), None),
+    ("rcPlantBits", shader!("rcore"), None),
+    ("lightPage", shader!("world"), None),
+    ("terrainAt", shader!("world"), None),
+    ("lightWord", shader!("world"), None),
     ("rxF", shader!("rcore"), None),
     ("rxHeight", shader!("rcore"), None),
 ];
@@ -279,6 +284,10 @@ fn source(group: &Group, main: bool) -> String {
     // Read substitution only. These statements are the sole difference from the
     // source functions; neither arm's predicates, arithmetic, or exits are edited.
     for (from, to) in [
+        ("textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0)", "at(x, y, z)"),
+        ("textureDimensions(plantLight)", "vec2(1u)"),
+        ("textureLoad(plantLight, vec2(i % w, i / w), 0)", "vec4(0u)"),
+        ("textureLoad(plantLight, vec2(i & (w - 1u), i >> firstTrailingBit(w)), 0)", "vec4(0u)"),
         ("textureLoad(brick2, rcB2(c), 0)", "brick(2, rcB2(c))"),
         ("textureLoad(brick1, rcB1(c), 0)", "brick(1, rcB1(c))"),
         ("textureLoad(brick1, b1, 0)", "brick(1, b1)"),

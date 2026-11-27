@@ -1764,5 +1764,7 @@ mod fine_style;
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
+// STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
+mod plant_light_independent;
 
 mod w5_independent;

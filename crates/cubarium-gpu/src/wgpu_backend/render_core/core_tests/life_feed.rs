@@ -22,7 +22,7 @@ fn shape(h: i32) -> Vec<ShapeCell> {
     v
 }
 
-fn instance(slot: u32, shape: u32, at: (u32, u32, u32)) -> GpuInstance {
+pub(super) fn instance(slot: u32, shape: u32, at: (u32, u32, u32)) -> GpuInstance {
     let look = pack_look(0, 0, false, false);
     GpuInstance {
         slot,
@@ -1588,4 +1588,55 @@ fn mesh_sun_timestamps() {
     for (k, v) in times {
         println!("sun-bench: {k}: {:.3} ms (median of {})", median(v.clone()), v.len());
     }
+}
+
+/// A queued replacement cannot change a submitted pick or an old front's light.
+#[test]
+fn plant_light_pages_and_pick_slots_publish_with_the_same_dense_revision() {
+    use crate::wgpu_backend::life_feed::PlantOccupancy;
+    use crate::wgpu_backend::world_feed::WorldFeed;
+    let Some(rig) = rig() else { return };
+    let gpu = &rig.gpu;
+    let dims = (W,H,D);
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let stem = lib.push(&[ShapeCell { offset: [0;3], tag: 0, material: 1, rank: 0 }], 1, None).unwrap();
+    let world = WorldFeed::new(gpu, dims, false, &[]).unwrap();
+    let mut feed = LifeFeed::new(gpu, dims, false, &lib).unwrap();
+    let mut pages = PlantOccupancy::new(gpu, dims);
+    let mut publish = |feed: &mut LifeFeed| {
+        let mut enc = gpu.encoder("publish matched plant front");
+        feed.record_expand(gpu, &mut enc, None).unwrap();
+        feed.record_plant_bytes(gpu, &mut enc).unwrap();
+        pages.record(gpu, &mut enc, feed, world.marks()).unwrap();
+        gpu.queue.submit([enc.finish()]);
+        let words = read_raw(gpu, pages.texture(), 8);
+        let word = |i: u32| u32::from_le_bytes(words[8*i as usize..8*i as usize+4].try_into().unwrap());
+        let present = |x: u32| {
+            let directory = word(crate::voxel::brick_of(W,H,x,3,4));
+            let base = directory & !511;
+            base != 0 && word(base + (x & 7) + 3*8 + 4*64) & (1<<30) != 0
+        };
+        ([3,12,30,38].map(present),feed.out().picks)
+    };
+    let a = instance(1,stem,(3,3,4));
+    let b = instance(2,stem,(12,3,4));
+    feed.upsert(&[a,b]);
+    let (old,pick) = publish(&mut feed);
+    assert_eq!(old,[true,true,false,false]);
+    feed.set_revision_budget(1);
+    feed.upsert(&[GpuInstance { anchor: pack_anchor(30,3,4), id: split_id(80), ..a },
+                  GpuInstance { anchor: pack_anchor(38,3,4), ..b }]);
+    let (building,old_map) = publish(&mut feed);
+    assert_eq!(building,old);
+    assert_eq!(old_map.stand(1),Some(a.stand_id()));
+    feed.remove(&[2]);
+    let (moved,new_map) = publish(&mut feed);
+    assert_eq!(moved,[false,false,true,true]);
+    assert_eq!(new_map.stand(1),Some(80));
+    assert_eq!(new_map.stand(2),Some(b.stand_id()));
+    let (removed,latest) = publish(&mut feed);
+    assert_eq!(removed,[false,false,true,false]);
+    assert_eq!(latest.stand(2),None);
+    assert_eq!(pick.stand(1),Some(a.stand_id()));
+    rig.no_errors();
 }

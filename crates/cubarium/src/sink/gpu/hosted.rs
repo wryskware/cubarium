@@ -1183,6 +1183,7 @@ struct SinkState {
     free_held: bool,
     /// FIGURE-PICK: the figures each free frame drew, by its tag, newest last
     /// ([`FREE_FIGURES`] of them): a pick names the figure its frame drew at the pixel.
+    free_plants: VecDeque<(u64, cubarium_gpu::wgpu_backend::life_feed::PlantPickMap)>,
     free_figures: VecDeque<(u64, Arc<FigurePick>)>,
     /// `(tag, view_x, tick)` of the frames in flight.
     flight: VecDeque<(u64, HostedFrame)>,
@@ -1407,6 +1408,7 @@ impl Shared {
             free_flight: FreeFlight::default(),
             free_held: false,
             free_figures: VecDeque::new(),
+            free_plants: VecDeque::new(),
             flight: VecDeque::new(),
             shown_from: if sink_complete { 0 } else { u64::MAX },
             highlight_drawn: None,
@@ -2156,7 +2158,8 @@ impl Shared {
                 None => None,
                 // RF-SWITCH 3: a plant the GPU instances drew names its slot; the GPU world's
                 // slot table names its stand.
-                Some((_, Some(slot))) if st.sink.feeds() => st.sink.feed_stand(slot),
+                Some((_, Some(slot))) if st.sink.feeds() => st.free_plants.iter().rev()
+                    .find(|(frame, _)| *frame == tag).and_then(|(_, map)| map.stand(slot)),
                 Some((cell, _)) if st.sink.split().is_some() => match self.stand_now(st.generation, cell) {
                     Some(stand) => stand,
                     None => {
@@ -2403,6 +2406,10 @@ impl Shared {
                 s.free_faults += 1;
             }
             if sub.submitted {
+                if let Some(picks) = st.sink.feed_picks() {
+                    if st.free_plants.len() >= FREE_FIGURES { st.free_plants.pop_front(); }
+                    st.free_plants.push_back((sub.tag, picks));
+                }
                 if let Some(d) = drawn_figures {
                     *self.figures.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
                     st.poses.meter_draw(&d, st.sink.renderer.upload_totals().0 - bytes_before);

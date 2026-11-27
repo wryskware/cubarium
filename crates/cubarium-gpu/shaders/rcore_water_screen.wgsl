@@ -254,7 +254,7 @@ fn mwsShade(gid: vec2<u32>) {
     if (cam.dirY.w > 0.5) {
         // The model uses the surface depth and the dry organism hues. Skip reflection,
         // refraction and lighting. As in the lit path, a thin film stays damp ground.
-        let cell = at(h.c.x, h.c.y, h.c.z);
+        let cell = terrainAt(h.c.x, h.c.y, h.c.z);
         let film = h.n.y > 0 && !solidV(cell) && cell.g != 0u && !fallingAt(h.c.x, h.c.y, h.c.z)
             && !(rcStreamLook() == SL_SMOOTH && mwField(h.c.x, h.c.y, h.c.z, cell));
         let visible = !film || rcThin(h.c).x > 0.0;
@@ -281,7 +281,7 @@ fn mwsShade(gid: vec2<u32>) {
     if (life.a > 0.0) { lifeZ = mwLifeDepth(p, isize); }
     let lifeFront = life.a > 0.0 && lifeZ <= zs + 1e-3;
     let c = h.c;
-    let v = at(c.x, c.y, c.z);
+    let v = terrainAt(c.x, c.y, c.z);
     let lit = h.n.y > 0 && !solidV(v) && v.g != 0u && !fallingAt(c.x, c.y, c.z)
         && !(rcStreamLook() == SL_SMOOTH && mwField(c.x, c.y, c.z, v));
     var water: vec3<f32>;

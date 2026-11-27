@@ -55,7 +55,7 @@ fn skyCutCount(@builtin(global_invocation_id) gid: vec3<u32>) {
     var cheap = 0u;
     for (var x = 0; x < W; x++) {
         let c = vec3(x, y, z);
-        if (solidV(at(x, y, z))
+        if (solidV(terrainAt(x, y, z))
             && (textureLoad(brick1, rcB1(c), 0).r & BIT_SOLID) != 0u
             && (textureLoad(brick2, rcB2(c), 0).r & BIT_SOLID) != 0u) {
             cheap++;
