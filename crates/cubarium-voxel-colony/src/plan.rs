@@ -713,8 +713,14 @@ pub fn clear(fauna: &mut Fauna, world: &VoxelView<'_>, cells: &[Cell]) -> Result
 ///
 /// `spoil` is [`spoil_coming`]'s answer, read once for a whole query.
 pub fn cell_state(state: &ColonyState, world: &VoxelView<'_>, piece: &Piece, pc: &PlanCell, spoil: bool, job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>) -> (&'static str, Option<&'static str>) {
+    let orders = state.designations.list.iter().filter(|d| d.plan == Some(piece.id) && d.status != Status::Done);
+    state_with_orders(state, world, piece, pc, spoil, job_blocked, orders)
+}
+
+pub(crate) fn state_with_orders<'a>(state: &ColonyState, world: &VoxelView<'_>, piece: &Piece, pc: &PlanCell, spoil: bool,
+    job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>, orders: impl Iterator<Item = &'a Designation>) -> (&'static str, Option<&'static str>) {
     let building = piece.building.and_then(|b| state.buildings.get(b));
-    let mine = |kind: fn(&DesignationKind) -> bool| state.designations.list.iter().filter(move |d| d.plan == Some(piece.id) && d.status != Status::Done && kind(&d.kind));
+    let mine = |kind: fn(&DesignationKind) -> bool| orders.filter(move |d| kind(&d.kind));
     let by_order = |d: &Designation| match d.status {
         Status::Claimed(by) => match job_blocked(by) {
             Some(b) => ("blocked", Some(b.name())),
@@ -729,7 +735,7 @@ pub fn cell_state(state: &ColonyState, world: &VoxelView<'_>, piece: &Piece, pc:
         Work::Held => ("blocked", Some("holds_support")),
         Work::Dig if pending => ("working", None),
         Work::Dig => {
-            let order = mine(|k| matches!(k, DesignationKind::Dig { .. })).find(|d| matches!(&d.kind, DesignationKind::Dig { cells } if cells.contains(&pc.cell)));
+            let order = mine(|k| matches!(k, DesignationKind::Dig { .. })).find(|d| matches!(&d.kind, DesignationKind::Dig { cells } if cells.binary_search(&pc.cell).is_ok()));
             match order.map(by_order) {
                 Some(("", Some(why))) => ("blocked", Some(why)),
                 Some(("", None)) | None => ("dig", None),

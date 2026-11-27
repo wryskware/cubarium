@@ -7,6 +7,7 @@ struct Plan {
     violet: vec4<f32>,
     water: vec4<f32>,
     dark: vec4<f32>,
+    volShade: vec4<f32>,  // solid only: share of the volumetric shading, its fill opacity, its bloom gain
 }
 struct Rays {
     origin: vec4<f32>, stepX: vec4<f32>, stepY: vec4<f32>,
@@ -62,6 +63,18 @@ fn onPlane(px: vec2<f32>, pos: vec3<f32>, axis: u32) -> vec3<f32> {
     let denom = select(-1.0, 1.0, component >= 0.0) * max(0.0001, abs(component));
     return origin + dir * ((pos[axis] - origin[axis]) / denom);
 }
+// The volumetric treatment's path through one cell: the distance to the cell's back face
+// and the recessed lattice found there.
+fn throughCell(px: vec2<f32>, pos: vec3<f32>, footprint: vec3<f32>, width: f32) -> vec2<f32> {
+    let d = normalize(cam.ray.xyz + px.x * cam.turnX.xyz + px.y * cam.turnY.xyz);
+    let inset = pos + d * 0.003;
+    let next = floor(inset) + select(vec3(0.0), vec3(1.0), d >= vec3(0.0));
+    let dist = (next - inset) / (select(vec3(-1.0), vec3(1.0), d >= vec3(0.0)) * max(abs(d), vec3(1e-6)));
+    let t = max(0.0, min(dist.x, min(dist.y, dist.z)));
+    let backFace = select(select(0u, 3u, t == dist.x), 1u, t == dist.y);
+    return vec2(t, lattice(inset + t * d, footprint, backFace, width, 1.0));
+}
+fn traversal(t: f32) -> f32 { return 0.25 + 0.75 * (1.0 - exp(-1.8 * t)); }
 
 @compute @workgroup_size(8, 8)
 fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -124,15 +137,9 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
         // B. Light passing through the cell to its back face reveals a second, recessed
         // lattice. Integrated emission increases with the distance traversed in the cell.
         if (!isLife) {
-            let d = normalize(cam.ray.xyz + px.x * cam.turnX.xyz + px.y * cam.turnY.xyz);
-            let inset = pos + d * 0.003;
-            let next = floor(inset) + select(vec3(0.0), vec3(1.0), d >= vec3(0.0));
-            let dist = (next - inset) / (select(vec3(-1.0), vec3(1.0), d >= vec3(0.0)) * max(abs(d), vec3(1e-6)));
-            let t = max(0.0, min(dist.x, min(dist.y, dist.z)));
-            let backFace = select(select(0u, 3u, t == dist.x), 1u, t == dist.y);
-            let rear = lattice(inset + t * d, footprint, backFace, width, 1.0);
-            fill *= (0.25 + 0.75 * (1.0 - exp(-1.8 * t)));
-            edge = max(edge, max(0.22 * grid, max(0.30 * major, 0.10 * rear)));
+            let through = throughCell(px, pos, footprint, width);
+            fill *= traversal(through.x);
+            edge = max(edge, max(0.22 * grid, max(0.30 * major, 0.10 * through.y)));
         }
     } else {
         // C. Closed dark planes with elevation bands following the exposed terrain faces.
@@ -150,6 +157,18 @@ fn scene(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
         fill *= 0.4 + 0.6 * elevation;
+        // A share of the volumetric treatment's face shading on top of the dark planes:
+        // its fill lift, grown by the distance through each cell, and the recessed lattice.
+        let share = look.volShade.x;
+        if (share > 0.0) {
+            var lift = look.volShade.y * planeLight;
+            if (!isLife) {
+                let through = throughCell(px, pos, footprint, width);
+                lift *= traversal(through.x);
+                edge = max(edge, share * 0.10 * through.y);
+            }
+            fill += share * lift;
+        }
     }
     let ink = hue * (fill + edge * look.style.y);
     textureStore(sceneOut, p, vec4(dark + ink, 1.0));
@@ -191,7 +210,7 @@ fn finish(@builtin(global_invocation_id) gid: vec3<u32>) {
         halo += 0.1875 * textureSampleLevel(haloIn, linearSampler, uv + spread * delta, 0.0).rgb;
     }
     let scan = 0.5 + 0.5 * cos(6.2831853 * (f32(p.y) + 0.5) / max(2.0, 3.0 * f32(dims.y) / 1080.0));
-    var rgb = (textureLoad(sceneIn, p, 0).rgb + max(halo - look.dark.rgb, vec3(0.0)) * look.style.z)
+    var rgb = (textureLoad(sceneIn, p, 0).rgb + max(halo - look.dark.rgb, vec3(0.0)) * mix(look.style.z, look.volShade.z, look.volShade.x))
         * (1.0 - look.style.w * scan);
     if (look.mode.z < 1.0) { rgb = mix(textureLoad(normalIn, p, 0).rgb, rgb, look.mode.z); }
     textureStore(shownOut, p, vec4(rgb, 1.0));

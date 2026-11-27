@@ -2225,14 +2225,14 @@ impl Loop {
             None => json!({ "ok": false, "refused": "no world is running" }),
             Some(r) => {
                 let Run { sim, held, observer, .. } = r;
-                let out = if cmd.get("colony").is_some() {
-                    colony_edit_value(sim, cmd)
+                let (out, scene_changed) = if cmd.get("colony").is_some() {
+                    dispatch_colony_edit(sim, cmd)
                 } else {
-                    sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd))
+                    (sim.edit(|e| cubarium_voxel_sim::edit::command(e, held, cmd)), true)
                 };
                 observer.request();
-                r.moved = true;
-                self.hook_moved = true;
+                r.moved |= scene_changed;
+                self.hook_moved |= scene_changed;
                 out
             }
         };
@@ -2511,11 +2511,17 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
 /// (`{"colony": {...}}`, CONTRACT's `EditEnvelope`), with the loop's reply: for probes that step
 /// a [`Sim`] themselves (WRAP-APP-3), so their edits take the app's path.
 pub fn colony_edit_value(sim: &mut Sim, cmd: &Value) -> Value {
-    colony_reply(
-        serde_json::from_value::<EditEnvelope>(cmd.clone())
-            .map_err(|e| format!("invalid colony edit: {e}"))
-            .and_then(|e| colony_edit(sim, e.colony)),
-    )
+    dispatch_colony_edit(sim, cmd).0
+}
+
+/// Colony work normally changes orders or marks. A landing also adds bodies to the scene.
+fn dispatch_colony_edit(sim: &mut Sim, cmd: &Value) -> (Value, bool) {
+    let scene = |sim: &Sim| (sim.world().terrain_version(), sim.fauna().view().animals.len());
+    let before = scene(sim);
+    let result = serde_json::from_value::<EditEnvelope>(cmd.clone())
+        .map_err(|e| format!("invalid colony edit: {e}"))
+        .and_then(|e| colony_edit(sim, e.colony));
+    (colony_reply(result), scene(sim) != before)
 }
 
 fn colony_reply(result: Result<(Option<u64>, u32, Vec<u64>), String>) -> Value {
@@ -2881,7 +2887,7 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
 
 fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec<u64>), String> {
     use colony::query::DesignateKind;
-    use colony::{ColonyState, DesignationKind as K};
+    use colony::DesignationKind as K;
     let result = match edit {
         ColonyEdit::Designate {
             kind,
@@ -3011,17 +3017,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
     };
     if result.is_ok() {
         // Publish commands while paused too, without advancing the simulation or committing jobs.
-        let units = sim.fauna().config().settlement.units;
-        let voxel_m = sim.world().config().voxel_m;
-        let ecs = sim.ecs();
-        let fresh = colony::marks::of(ecs.resource::<ColonyState>(), &units, voxel_m);
-        let mut published = ecs.resource_mut::<colony::marks::PublishedMarks>();
-        if !published.0.same_content(&fresh) {
-            published.0 = Arc::new(colony::ColonyMarks {
-                version: published.0.version.wrapping_add(1),
-                ..fresh
-            });
-        }
+        sim.with_layers_mut(|world, _, fauna| colony::marks::publish(fauna.ecs_mut(), &world.view()));
     }
     result
 }

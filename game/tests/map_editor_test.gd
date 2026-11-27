@@ -236,8 +236,8 @@ func run() -> void:
 	check(editor.notice_count.text == "0 warnings", "seen notices do not count again")
 	editor.panel_toggle.pressed.emit()
 	editor.add_notice("Check: a sample check error", "check")
-	check(not editor.notice_badge.visible and editor.notices.size() == 3,
-		"a notice while the panel is open is shown, not badged; checks append to the same list")
+	check(not editor.notice_badge.visible and editor.notices.is_empty() and editor.unseen_notices() == 0,
+		"a notice while the panel is open is shown, not badged, and not kept once seen")
 	backend.fail_next = "Unsupported map capability"
 	editor.blank()
 	settle()
@@ -342,10 +342,10 @@ func checkpoint_2() -> void:
 			"the visible water keycap arms " + picked)
 	press_key(KEY_TAB)
 	check(not editor.panel.visible and editor.armed_tool == "Spring", "Tab folds while keeping the armed tool")
-	press_key(KEY_F4)
+	press_key(KEY_QUOTELEFT)
 	check(editor.books_label.is_visible_in_tree() and editor.water_tick_label.is_visible_in_tree()
-		and not editor.panel.visible, "F4 opens the water ledger and diagnostics independently of the panel")
-	press_key(KEY_F4)
+		and not editor.panel.visible, "Backquote opens the water ledger and diagnostics independently of the panel")
+	press_key(KEY_QUOTELEFT)
 	press_key(KEY_TAB)
 	check(editor.panel.visible and editor.tab == "Water", "Tab restores the same page")
 	editor.disarm()
@@ -570,6 +570,8 @@ func checkpoint_2() -> void:
 	editor.pour(1.0)
 	editor.tool_input(mouse(false))
 	editor.disarm()
+	# The rows are fetched only while the Checks page shows (review 2026-11-26, finding 5).
+	editor.show_tab("Checks")
 	editor.refresh()
 	rows = editor.check_rows.get_children().filter(func(c): return c is BaseButton)
 	check(rows.all(func(r): return not r.get_meta("current") and Kit.button_text(r).text.begins_with("Out of date")),

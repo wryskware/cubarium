@@ -412,21 +412,21 @@ func developer_menu() -> void:
 	for folded in [false, true]:
 		if folded:
 			key(KEY_TAB)
-		push_key(KEY_F4, true)
+		push_key(KEY_QUOTELEFT, true)
 		expect(menu.is_visible_in_tree() and readouts.all(func(label): return label.is_visible_in_tree())
 			and books.text.to_lower().contains("authored net") and books.text.to_lower().contains("residual")
 			and dev_tick.text.contains(str(tick)) and not brush_water.text.is_empty(),
-			"F4 should show water books and developer numbers with folded=%s" % folded)
-		push_key(KEY_F4, false)
-		expect(menu.is_visible_in_tree(), "releasing F4 should leave the developer menu open with folded=%s" % folded)
-		expect(editor.panel.is_visible_in_tree() != folded, "F4 should leave the panel's fold state alone")
+			"Backquote should show water books and developer numbers with folded=%s" % folded)
+		push_key(KEY_QUOTELEFT, false)
+		expect(menu.is_visible_in_tree(), "releasing backquote should leave the developer menu open with folded=%s" % folded)
+		expect(editor.panel.is_visible_in_tree() != folded, "Backquote should leave the panel's fold state alone")
 		var leaked := panel_labels.filter(func(label):
 			var content: String = label.text.to_lower()
 			return label.is_visible_in_tree() and (content.contains("authored net") or
 				content.contains("water.bin") or content.begins_with("dev · brush water")))
 		expect(leaked.is_empty(), "the panel should show no water books or developer numbers")
-		key(KEY_F4)
-		expect(not menu.is_visible_in_tree(), "a second F4 should close the developer menu")
+		key(KEY_QUOTELEFT)
+		expect(not menu.is_visible_in_tree(), "a second backquote should close the developer menu")
 
 
 func brush_size() -> void:

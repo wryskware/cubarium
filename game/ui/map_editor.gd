@@ -53,6 +53,9 @@ const FACE_NORMALS := [Vector3i(0, 0, -1), Vector3i(0, 1, 0), Vector3i(0, 0, 1),
 const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "fill", "apply_life"]
 const INPUTS_CHANGED := "Water inputs changed · Rebuild to apply them."
 const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["removed", "Removed by edits"]]
+## The unseen notices kept for the status line when the panel opens (the newest; the count
+## still counts every one).
+const NOTICE_KEEP := 10
 ## Check and lake rows wrap their text at this width (px) inside the panel.
 const ROW_TEXT_WIDTH := 510
 const THUMB := Vector2i(320, 180)
@@ -140,14 +143,19 @@ var size_note: Label
 var preview: TextureRect
 var preview_note: Control
 @onready var canvas: Control = %Canvas
-## Notices the panel holds, oldest first: {text, kind, seen}. 1a adds refusals of saves,
-## loads and generations; the Checks work appends its errors with add_notice().
+## The unseen notices the panel holds, oldest first: {text, kind, seen}, at most NOTICE_KEEP;
+## a notice is retired once seen. 1a adds refusals of saves, loads and generations; the Checks
+## work appends its errors with add_notice().
 var notices: Array = []
+## How many notices arrived unseen since the panel was last open (kept as they arrive).
+var _unseen := 0
 @onready var notice_badge: Label = %NoticeCount
 @onready var notice_count: Label = %NoticeCount
 var cancel_button: BaseButton
 ## The latest map_checks() (checkpoint 2).
 var checks := {}
+## What the rows in `checks` were fetched at (checks.rev and the revisions); "" fetches again.
+var _checks_key := ""
 ## Edit and checks tickets awaiting their replies: ticket → op name.
 var edit_tickets := {}
 ## The armed stage tool ("" none), whether the left button is down with it, the
@@ -284,8 +292,10 @@ func open() -> void:
 	dev_lines = false
 	_message = ""
 	notices.clear()
+	_unseen = 0
 	edit_tickets.clear()
 	_rows_key = ""
+	_checks_key = ""
 	_lakes_key = ""
 	_entries_key = ""
 	_topdown_t = -1
@@ -365,21 +375,24 @@ func check_errors() -> int:
 ## Add a notice to the panel's list. Shown at once while the panel is open; otherwise
 ## the hide/show button carries a badge until the panel opens.
 func add_notice(text: String, kind := "refusal") -> void:
-	notices.append({"text": text, "kind": kind, "seen": panel.visible})
+	if not panel.visible:
+		_unseen += 1
+		notices.append({"text": text, "kind": kind, "seen": false})
+		if notices.size() > NOTICE_KEEP:
+			notices.pop_front()
 	_sync_toggle()
 
 
 func unseen_notices() -> int:
-	return notices.filter(func(n): return not n["seen"]).size()
+	return _unseen
 
 
-## Opening the panel shows what it held unseen in the status line and clears the badge.
+## Opening the panel shows what it held unseen in the status line, retires it and clears the badge.
 func _show_notices() -> void:
-	var unseen: Array = notices.filter(func(n): return not n["seen"])
-	if not unseen.is_empty():
-		_message = "\n".join(unseen.map(func(n): return n["text"]))
-	for n in notices:
-		n["seen"] = true
+	if not notices.is_empty():
+		_message = "\n".join(notices.map(func(n): return n["text"]))
+	notices.clear()
+	_unseen = 0
 
 
 func _process(delta: float) -> void:
@@ -444,7 +457,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 ## The developer lines (the water's tick and file, the brush-water mode): hidden unless the dev
-## key (the colony dev menu's, F4) shows them (Wrysk 2026-10-25: dev text only in dev mode).
+## key (the colony dev menu's, backquote) shows them (Wrysk 2026-10-25: dev text only in dev mode).
 func set_dev_lines(on: bool) -> void:
 	dev_lines = on
 	%DevMenu.visible = on
@@ -466,8 +479,7 @@ func history_key(event: InputEvent) -> bool:
 func refresh() -> void:
 	if session == null:
 		return
-	state = session.map_state()
-	checks = session.map_checks() if session.has_method("map_checks") else {}
+	_read_session()
 	if ticket >= 0:
 		var answer: Dictionary = session.take_reply(ticket)
 		if answer.get("state") != "pending":
@@ -535,6 +547,31 @@ func refresh() -> void:
 	_refresh_topdown(info.is_empty())
 	_sync_tool_state()
 	_sync_toggle()
+
+
+## The frame's reads never wait for the sim (review 2026-11-26, finding 5): while its command
+## point holds the editor (the heightmap rebuild, a chunked undo) map_state_try gives nothing
+## and the last state stands until a later frame reads again. The check rows are fetched only
+## while the Checks page shows, and then only when checks.rev or the revisions moved.
+func _read_session() -> void:
+	var read = session.map_state_try() if session.has_method("map_state_try") else session.map_state()
+	if read is Dictionary and not read.is_empty():
+		state = read
+	if not session.has_method("map_checks"):
+		checks = {}
+		return
+	if not (panel.visible and tab == "Checks"):
+		_checks_key = ""
+		return
+	var summary = state.get("checks")
+	var rev = summary.get("rev") if summary is Dictionary else null
+	var key := "" if rev == null else "%s|%s" % [str(rev), str(state.get("revisions"))]
+	if key != "" and key == _checks_key:
+		return
+	var got = session.map_checks_try() if session.has_method("map_checks_try") else session.map_checks()
+	if got is Dictionary and not got.is_empty():
+		checks = got
+		_checks_key = key
 
 
 func _refusal_text(reply: Dictionary) -> String:
