@@ -34,10 +34,15 @@ const KEYS := {
 	"dots_down": [KEY_MINUS, KEY_KP_SUBTRACT],
 	# Esc is the shell's (main.gd shell_menu): it disarms or closes the ring first.
 	"disarm": [KEY_ESCAPE],
-	# Dev only.
-	"dev_menu": [KEY_F4],
-	"dev_colony_mode": [KEY_F5],
+	# Dev only. No F keys (Wrysk 2026-11-26, design/direction.md "No F keys"): the backquote
+	# opens the dev menu, Shift + backquote toggles dev colony mode (SHIFT tells them apart).
+	"dev_menu": [KEY_QUOTELEFT],
+	"dev_colony_mode": [KEY_QUOTELEFT],
 }
+
+## Actions that share a key with another and differ by Shift: true needs Shift held, false
+## needs it up. Every other action ignores Shift.
+const SHIFT := {"dev_menu": false, "dev_colony_mode": true}
 
 ## Mouse: what each button does while armed or unarmed (read by colony_hud.gd).
 const MOUSE := {
@@ -79,12 +84,14 @@ const ROWS := [
 	["Esc, right click", "plan view", "let the tool go, else unpick, else leave the plan view"],
 	["L, or a click on the log's line", "colony mode", "open / fold the AI log"],
 	["a click on a rail row, a colonist's log line, or the colonist in the world", "colony mode", "follow it and slide the rail out to the full table; Esc folds it"],
-	["F4", "colony mode", "dev menu (box tool, spawn, instant delivery)"],
-	["F5", "any world", "dev: colony mode on / off"],
+	["` (backquote)", "colony mode", "dev menu (box tool, spawn, instant delivery)"],
+	["Shift + ` (backquote)", "any world", "dev: colony mode on / off"],
 ]
 
 
 static func is_key(action: String, event: InputEventKey) -> bool:
+	if SHIFT.has(action) and event.shift_pressed != SHIFT[action]:
+		return false
 	return event.physical_keycode in KEYS.get(action, [])
 
 
@@ -98,4 +105,6 @@ static func key_label(action: String) -> String:
 			return "+"
 		KEY_MINUS, KEY_KP_SUBTRACT:
 			return "-"
+		KEY_QUOTELEFT:
+			return "`"
 	return OS.get_keycode_string(int(keys[0]))

@@ -1618,6 +1618,41 @@ fn plan_frames_show_marks_and_highlight_and_restore_the_normal_picture() {
 }
 
 
+/// The solid treatment's share of the volumetric shading: no share draws the plain solid
+/// picture whatever the borrowed amounts are; a share changes it without becoming the
+/// volumetric picture.
+#[test]
+fn solid_plan_takes_a_share_of_the_volumetric_shading() {
+    use super::plan::{PlanLook, PlanTreatment};
+
+    let Some(mut rig) = rig() else { return };
+    let scene = mesh_glyphs::stamped_scene();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+    let view = CoreCamera::orthographic([20.5, 6.5, 12.5], 0.0, 30.0, 20.0).view(PIC);
+    let normal = CoreLook { primary: super::MESH_4X, ..Default::default() };
+    let plan = |treatment: PlanTreatment, style| CoreLook { plan: PlanLook { amount: 1.0, treatment, style }, ..normal };
+    // The share is set here, whatever the preset's tuned value is.
+    let solid = super::plan::PlanStyle { volumetric_shading: 0.0, ..PlanTreatment::Solid.style() };
+    let plain = rig.shot(&mut core, &view, plan(PlanTreatment::Solid, solid)).rgba;
+    let unshared = rig.shot(&mut core, &view, plan(PlanTreatment::Solid,
+        super::plan::PlanStyle { volumetric_fill: 1.0, volumetric_bloom: 4.0, ..solid })).rgba;
+    assert!(plain == unshared, "with no share, the volumetric amounts changed the solid picture");
+    let shared = rig.shot(&mut core, &view, plan(PlanTreatment::Solid,
+        super::plan::PlanStyle { volumetric_shading: 0.6, ..solid })).rgba;
+    let volumetric = rig.shot(&mut core, &view, plan(PlanTreatment::Volumetric, PlanTreatment::Volumetric.style())).rgba;
+    assert!(shared != plain, "a share of the volumetric shading changed no pixels");
+    assert!(shared != volumetric, "the shared solid picture is the volumetric picture");
+    let luma = |px: &[u8]| px.chunks_exact(4).map(|c| u64::from(c[0]) + u64::from(c[1]) + u64::from(c[2])).sum::<u64>();
+    assert!(luma(&shared) > luma(&plain), "the volumetric share added no light to the solid picture");
+    let volumetric_style = PlanTreatment::Volumetric.style();
+    let b_shared = rig.shot(&mut core, &view, plan(PlanTreatment::Volumetric,
+        super::plan::PlanStyle { volumetric_shading: 0.6, ..volumetric_style })).rgba;
+    assert!(b_shared == volumetric, "the share leaked into the volumetric treatment");
+    rig.no_errors();
+}
+
 #[test]
 fn switching_fine_off_draws_no_fine_instances() {
     use crate::fine::{Colour, Fill, Grid, Model, ModelSpec};

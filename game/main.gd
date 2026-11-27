@@ -12,16 +12,16 @@ extends Node
 ## it, back to the screen it was asked from, with the reason in a notice.
 ## Esc: closes a dialog, then the open screen, then the inspect panel, then toggles the
 ## pause menu. Esc never quits; only the menu's Quit does. Gamepad: Start toggles the
-## menu, B goes back, Select (or P) pauses the world without a menu. F3 opens the dev
+## menu, B goes back, Select (or P) pauses the world without a menu. Backslash (\) opens the dev
 ## metrics panel over the running world (the pause menu's Dev metrics opens it too); back,
-## Esc or F3 again closes it. G or the pad's Y opens the tabbed page on the Field guide (the
+## Esc or backslash again closes it. G or the pad's Y opens the tabbed page on the Field guide (the
 ## pause menu's Field guide and Settings open it on that tab); back or Esc closes it, to
 ## the pause menu when it came from there; inside, LB / RB (or Q / E) switch tabs and Y
 ## is Show in world. Only the pause menu pauses the world: from it the tabbed page
 ## resumes the world (unless the player paused it), and back to the menu pauses it again.
 ##
 ## **Colony mode** (ORDERS-UI-SHELL): on while the running world has colonists, or by the dev
-## toggle (F5, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
+## toggle (Shift + backquote, ui/colony/colony_bindings.gd). It turns the free camera on and shows the colony
 ## HUD (ui/colony/colony_hud.gd), which takes the world view's input first; Esc closes its
 ## ring or disarms its brush before anything else here. Off, today's view is untouched.
 ##
@@ -273,7 +273,7 @@ func _actions() -> void:
 	for a in [["shell_menu", [key.call(KEY_ESCAPE), pad.call(JOY_BUTTON_START)]],
 			["shell_back", [pad.call(JOY_BUTTON_B)]],
 			["shell_pause", [key.call(KEY_P), pad.call(JOY_BUTTON_BACK)]],
-			["shell_metrics", [key.call(KEY_F3)]],
+			["shell_metrics", [key.call(KEY_BACKSLASH)]],
 			["shell_guide", [key.call(KEY_G), pad.call(JOY_BUTTON_Y)]],
 			["shell_tab_prev", [key.call(KEY_Q), pad.call(JOY_BUTTON_LEFT_SHOULDER)]],
 			["shell_tab_next", [key.call(KEY_E), pad.call(JOY_BUTTON_RIGHT_SHOULDER)]]]:
@@ -282,6 +282,14 @@ func _actions() -> void:
 		InputMap.add_action(a[0])
 		for e in a[1]:
 			InputMap.action_add_event(a[0], e)
+	# No F keys (Wrysk 2026-11-26, design/direction.md "No F keys"): drop Godot's own F-key
+	# defaults too (ui_filedialog_refresh's F5), so nothing in the app answers to F1–F12.
+	var f_key := RegEx.create_from_string("^F([1-9]|1[0-2])$")
+	for action in InputMap.get_actions():
+		for e in InputMap.action_get_events(action):
+			if e is InputEventKey and (f_key.search(OS.get_keycode_string(e.keycode)) != null
+					or f_key.search(OS.get_keycode_string(e.physical_keycode)) != null):
+				InputMap.action_erase_event(action, e)
 
 
 func _build_ui() -> void:
@@ -901,7 +909,7 @@ func _take_summon_replies() -> void:
 # --- Dev metrics --------------------------------------------------------------------
 
 ## The dev metrics panel over the world. From the pause menu it stands in for the menu
-## (the world stays paused) and goes back to it; from F3 the world keeps running under it.
+## (the world stays paused) and goes back to it; from backslash the world keeps running under it.
 func open_metrics() -> void:
 	metrics_from_menu = menu.visible
 	menu.visible = false

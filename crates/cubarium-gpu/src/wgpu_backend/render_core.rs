@@ -2302,6 +2302,7 @@ impl RenderCore {
     /// nothing made then is drawn with).
     pub fn release_targets(&mut self) {
         self.targets = None;
+        self.plan_marks.release_target();
         if let Some(plan) = &mut self.plan_pass { plan.targets = None; }
         self.drew_plan = false;
         self.sky.targets = None;
@@ -2831,7 +2832,7 @@ impl RenderCore {
             pass.record_scene(encoder, look.water, size);
             let targets = pass.targets.as_ref().unwrap();
             let style = look.plan.style;
-            self.plan_marks.record(gpu, encoder, view, self.world_size, self.wrap_z,
+            self.plan_marks.record(gpu, encoder, view, self.world_size, self.wrap_z, t.generation,
                 &t.surface.view, &targets.scene.view, style.fill_opacity,
                 style.line_width * size.1 as f32 / 1080.0, style.glow_strength);
             if !normal_sky {
