@@ -74,7 +74,7 @@ we should potentially think ahead to how map editing might work on cube worlds."
 **Look calls (2026-10-25).** On the panel sheets (art/gen/runs/map-editor-3-ui-2026-10-24/), asked to take the
 heatmap in the game's palette instead of the rainbow, to show developer text only in dev mode and keep Rebuild an
 ordinary button, and to leave undo without a Cancel, Wrysk: "sure go ahead". The heatmap runs mid violet → cyan →
-magenta → warm accent (this replaces "the standard heatmap gradient" he asked for on 10-24); the dev lines show on F4.
+magenta → warm accent (this replaces "the standard heatmap gradient" he asked for on 10-24); the dev lines show on the dev key (backquote; F4 until 2026-11-26, no F keys).
 
 ## 1. What exists to build on
 

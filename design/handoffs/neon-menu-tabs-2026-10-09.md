@@ -46,7 +46,7 @@ Keep it **editor-first**: scenes laid out in the editor format, scripts only for
     - A short summary of the running world on the left: the save name if it has one, day and time, size, terrain, climate, seed. Use the field guide's label/value fact rows and what the session already reports. If a fact isn't available, leave it out.
     - The actions: Save, Load, New world, Quit. Save and Load open the existing save-slots screen, New world opens the existing picker, and Quit does what the pause menu's Quit did. Each of those screens goes back to the World tab.
     - Make the smallest call on button styles, matching the pause menu's current choices, and list it.
-  - **Settings:** the settings page's content (Movement, Subpixel) inside the tab, not as its own full screen. Put a secondary "Dev metrics" button at the bottom, so the pad can still reach the dev panel. The dev panel itself stays as it is, and F3 still opens it.
+  - **Settings:** the settings page's content (Movement, Subpixel) inside the tab, not as its own full screen. Put a secondary "Dev metrics" button at the bottom, so the pad can still reach the dev panel. The dev panel itself stays as it is, and its key still opens it (F3 then; backslash since 2026-11-26, no F keys).
 - **Opening and closing:**
   - Start or Esc opens the menu on the last tab used (Field guide the first time) and pauses the world, as the pause menu did.
   - B, Esc or Start closes it and resumes, unless the player had paused with Select or P.
