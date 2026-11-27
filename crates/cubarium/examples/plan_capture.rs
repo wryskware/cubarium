@@ -1,5 +1,5 @@
 //! Headless plan-view comparison, with one fixed simulation tick, presenter clock and camera per row.
-//! plan_capture --save DIR --out DIR [--config FILE] [--mode normal|a|b|c] [--timing]
+//! plan_capture --save DIR --out DIR [--config FILE] [--mode normal|a|b|c] [--shade 0..1] [--timing]
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
@@ -17,6 +17,9 @@ struct Args {
     #[arg(long)] out: PathBuf,
     #[arg(long, default_value = "config/desktop/terrarium-512.toml")] config: PathBuf,
     #[arg(long)] mode: Option<Mode>,
+    /// The solid treatment's share of the volumetric shading (0 to 1). Solid pictures and
+    /// timing rows are then named c-shadeNN.
+    #[arg(long)] shade: Option<f32>,
     /// Measure four settled modes at 3840x2160 from the same colony camera.
     #[arg(long)] timing: bool,
 }
@@ -167,6 +170,14 @@ fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(std::env::var("MESA_VK_DEVICE_SELECT").as_deref() == Ok("10de:2b85!"), "select only the 5090");
     let mut cfg = cubarium::voxel::load_config(&args.config)?;
+    if let Some(shade) = args.shade {
+        ensure!((0.0..=1.0).contains(&shade), "--shade must be in [0, 1]");
+        cfg.plan.solid.volumetric_shading = Some(shade);
+    }
+    let name = |mode: Mode| match (mode, args.shade) {
+        (Mode::C, Some(shade)) => format!("c-shade{:02}", (shade * 100.0).round() as u32),
+        _ => mode.name().to_owned(),
+    };
     let mut sim = load(&args.save)?;
     cfg.sim.world = sim.world().config().clone();
     let habitat = habitat(&sim)?;
@@ -210,7 +221,7 @@ fn main() -> Result<()> {
                 sink.render_core(&view, look, size, None)?;
                 let (pixels, _) = sink.render_core(&view, look, size, None)?;
                 if !args.timing {
-                    let path = args.out.join(format!("{scene}-{projection}-{}.png", mode.name()));
+                    let path = args.out.join(format!("{scene}-{projection}-{}.png", name(*mode)));
                     cubarium_gpu::target::write_png(&path, size.0, size.1, &pixels)?;
                     eprintln!("wrote {}", path.display());
                     continue;
@@ -221,7 +232,7 @@ fn main() -> Result<()> {
                     let t = stamp.context("GPU timestamps unavailable")?;
                     samples.push(timing(t));
                 }
-                let mut row = vec![mode.name().to_owned()];
+                let mut row = vec![name(*mode)];
                 for i in 0..COLUMNS.len() {
                     let mut values = samples.iter().map(|passes| passes[i]).collect::<Vec<_>>();
                     values.sort_by(f64::total_cmp);

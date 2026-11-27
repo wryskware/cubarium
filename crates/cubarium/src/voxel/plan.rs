@@ -44,6 +44,9 @@ pub struct PlanTuning {
     pub background: Option<[f32; 3]>,
     /// Spacing of the solid treatment's height contours, in voxels.
     pub contour_interval: Option<f32>,
+    /// Solid treatment: how much of the volumetric treatment's shading (the glow through
+    /// each cell, the surface lift and, in proportion, its bloom) it takes, 0 to 1.
+    pub volumetric_shading: Option<f32>,
 }
 
 impl PlanConfig {
@@ -65,6 +68,10 @@ impl PlanConfig {
             water_colour: overrides.water_colour.unwrap_or(base.water_colour),
             background: overrides.background.unwrap_or(base.background),
             contour_interval: overrides.contour_interval.unwrap_or(base.contour_interval),
+            volumetric_shading: overrides.volumetric_shading.unwrap_or(base.volumetric_shading),
+            // A share of the volumetric treatment as configured, not only its preset.
+            volumetric_fill: self.volumetric.fill_opacity.unwrap_or(PlanTreatment::Volumetric.style().fill_opacity),
+            volumetric_bloom: self.volumetric.bloom_strength.unwrap_or(PlanTreatment::Volumetric.style().bloom_strength),
         }
     }
 
@@ -83,7 +90,8 @@ impl PlanConfig {
                 ensure!(rgb.iter().all(|c| c.is_finite() && *c >= 0.0),
                     "[plan] {treatment:?} {name} channels must be finite and non-negative");
             }
-            for (name, value) in [("scanline_strength", s.scanline_strength), ("fill_opacity", s.fill_opacity)] {
+            for (name, value) in [("scanline_strength", s.scanline_strength), ("fill_opacity", s.fill_opacity),
+                                  ("volumetric_shading", s.volumetric_shading)] {
                 ensure!((0.0..=1.0).contains(&value), "[plan] {treatment:?} {name} must be in [0, 1]");
             }
         }
