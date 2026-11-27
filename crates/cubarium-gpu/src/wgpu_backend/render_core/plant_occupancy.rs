@@ -3,6 +3,9 @@
 use super::*;
 use std::collections::{BTreeSet, HashSet};
 
+/// The atlas's row width in words (`world.wgsl`'s `lightWord` reads it as a constant).
+pub const ATLAS_WIDTH: u32 = 4096;
+
 pub struct PlantOccupancy {
     dims: (u32, u32, u32),
     atlas: wgpu::Texture,
@@ -96,18 +99,17 @@ impl PlantOccupancy {
         }
         if jobs.is_empty() { return Ok(0); }
         let count = jobs.len();
+        // A 16³ block's drawn and sun flags come from its pages' kept winners, by part
+        // (`plant_occupancy.wgsl`'s `parent`), so a block of sprouts alone never stops the
+        // sun march's 16³ skip.
         for (x,y,z) in parents {
-            let mut present = false;
-            for dz in 2*z..(2*z+2).min(bd) {
-                for dy in 2*y..(2*y+2).min(bh) {
-                    present |= (2*x..(2*x+2).min(bw)).any(|dx| feed.ranges.pages.contains_key(&(dx + bw*(dy + bh*dz))));
-                }
-            }
-            jobs.push([bricks + x + cw * (y + ch*z), u32::from(present), 1, 0]);
+            jobs.push([bricks + x + cw * (y + ch*z), 0, 1, 0]);
         }
         let limit = gpu.device.limits().max_texture_dimension_2d;
-        // Power-of-two rows let shader lookups use a shift and mask.
-        let width = 1 << limit.min(4096).ilog2();
+        // The shaders' readers take this width as a constant (`world.wgsl`'s `lightWord`), a
+        // power of two for a shift and mask.
+        let width = ATLAS_WIDTH;
+        anyhow::ensure!(limit >= width, "plant light atlas needs {width}-texel rows, limit {limit}");
         let rows = (data + 512 * self.slots.top).div_ceil(width);
         if self.atlas.width() != width || rows > self.atlas.height() {
             anyhow::ensure!(rows <= limit, "plant light atlas needs {rows} rows, limit {limit}");

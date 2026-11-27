@@ -599,7 +599,7 @@ fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<
     for (var i = 0; i < g.known; i++) {
         let h = msDecode(textureLoad(visTex, p, g.first[i]));
         let o = h.c + h.n;
-        wet = wet || (rcShown(o) && at(o.x, o.y, o.z).g != 0u);
+        wet = wet || (rcShown(o) && terrainAt(o.x, o.y, o.z).g != 0u);
     }
     var e = 0u;
     let n = u32(g.n);

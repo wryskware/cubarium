@@ -266,8 +266,11 @@ fn terrainAt(x: i32, y: i32, z: i32) -> vec4<u32> {
     return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0);
 }
 
+// The atlas is 4096 words wide (`plant_occupancy.rs`'s `ATLAS_WIDTH`), so no load waits on a
+// size query (a query is a texture-unit round trip). The empty atlas (1x1, zero) reads as no
+// page anywhere.
 fn lightWord(i: u32) -> u32 {
-    let w = textureDimensions(plantLight).x;
+    let w = 4096u;
     return textureLoad(plantLight, vec2(i & (w - 1u), i >> firstTrailingBit(w)), 0).r;
 }
 
@@ -282,7 +285,8 @@ fn lightPage(c: vec3<u32>) -> u32 {
 fn at(x: i32, y: i32, z: i32) -> vec4<u32> {
     let pos = vec3(wrapX(x), y, wrapZ(z));
     var v = textureLoad(voxels, pos, 0);
-    if (textureDimensions(plantLight).x > 1u && inY(y) && !offZ(z) && (v.r & 3u) == 0u) {
+    // A solid cell (most cells read here: a terrain face's own) needs no plant read.
+    if (inY(y) && !offZ(z) && (v.r & 3u) == 0u) {
         let page = lightPage(vec3<u32>(pos)) & ~511u;
         if (page != 0u) {
             let local = vec3<u32>(pos) & vec3(7u);

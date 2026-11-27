@@ -74,6 +74,7 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
     cur.t = 0.0;
     var tMax = rcBounds(p, L, rcp, st, cell);
     var known = vec3(-1);
+    var page = 0u;
     var through = 1.0;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
@@ -81,19 +82,41 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
         if (c.y < 0) { through = 0.0; break; }
         let b1 = rcB1(c);
         if (any(b1 != known)) {
-            if ((textureLoad(brick2, rcB2(c), 0).r & BIT_SUN) == 0u && (rcPlantBits(c, true) & BIT_SUN) == 0u) {
+            // The terrain's and the plants' 16³ words first, side by side (most of a ray's
+            // blocks are empty sky); then, side by side, the 4³ word and the block's
+            // directory word (its sun bits and its page) (`rcSunMarch`'s).
+            let k2 = textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true);
+            if ((k2 & BIT_SUN) == 0u) {
                 cur = rcSkip(p, L, rcp, st, c, 16);
                 tMax = rcBounds(p, L, rcp, st, cur.c);
                 continue;
             }
-            if ((textureLoad(brick1, b1, 0).r & BIT_SUN) == 0u && (rcPlantBits(c, false) & BIT_SUN) == 0u) {
+            let pos = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
+            let k1 = textureLoad(brick1, b1, 0).r;
+            let dir = lightPage(pos);
+            let sub = (pos / 4u) & vec3(1u);
+            if ((k1 & BIT_SUN) == 0u && (dir & (1u << (sub.x + 2u * sub.y + 4u * sub.z))) == 0u) {
                 cur = rcSkip(p, L, rcp, st, c, 4);
                 tMax = rcBounds(p, L, rcp, st, cur.c);
                 continue;
             }
             known = b1;
+            page = dir & ~511u;
         }
-        let v = at(c.x, c.y, c.z);
+        var v = terrainAt(c.x, c.y, c.z);
+        if (page != 0u) {
+            let local = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z))) & vec3(7u);
+            let word = lightWord(page + local.x + 8u * local.y + 64u * local.z);
+            if ((v.r & 3u) == 0u) {
+                if ((word & (1u << 30u)) != 0u && ((word & (1u << 17u)) == 0u || v.g == 0u)) {
+                    v.r = (v.r & 3u) | ((word & 63u) << 2u);
+                    v.b = (word >> 6u) & 255u;
+                    v.a = 251u + ((word >> 14u) & 7u);
+                } else if ((word & (1u << 31u)) != 0u) {
+                    v = at(c.x, c.y, c.z);
+                }
+            }
+        }
         let part = partOf(v);
         if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
         if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
