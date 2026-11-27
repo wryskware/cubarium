@@ -199,8 +199,8 @@ func run() -> void:
 		voxel_m = float(s["voxel_m"])
 	say("loaded: %s" % JSON.stringify(session.query("clock", null)))
 
-	# Colony mode by the dev toggle (F5) so the free camera is on before anyone lands.
-	_key(KEY_F5)
+	# Colony mode by the dev toggle (Shift + backquote) so the free camera is on before anyone lands.
+	_key(KEY_QUOTELEFT, true)
 	await until(func(): return hud.active and bool(view.get("frame_free")), 120.0)
 	site = _anchor(plan.get("site", [40.0, 4.0, 6.0]))
 	if site.is_empty():
@@ -216,7 +216,7 @@ func run() -> void:
 	# The video starts as the colonists land: the dev menu's spawn at the camera's focus.
 	spawn_tick = tick
 	_start_video()
-	_key(KEY_F4)
+	_key(KEY_QUOTELEFT)
 	await frames(4)
 	await still("dev", _rect_box(hud.dev_menu, 40))
 	# The dev menu's spawn edit at the site; up or down a metre at a time until it finds ground.
@@ -226,7 +226,7 @@ func run() -> void:
 		if r is Dictionary and bool(r.get("ok", false)):
 			break
 	await wait_sim(1.0)
-	_key(KEY_F4)
+	_key(KEY_QUOTELEFT)
 
 	var steps: Array = plan.get("steps", [])
 	for st in steps:
@@ -961,11 +961,12 @@ func _auto_stills() -> void:
 
 # --- input -----------------------------------------------------------------------------------
 
-func _key(code: Key) -> void:
+func _key(code: Key, shift := false) -> void:
 	for pressed in [true, false]:
 		var e := InputEventKey.new()
 		e.physical_keycode = code
 		e.keycode = code
+		e.shift_pressed = shift
 		e.pressed = pressed
 		root.push_input(e)
 

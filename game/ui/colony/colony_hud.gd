@@ -718,7 +718,7 @@ func _bind() -> void:
 	_sync_controls()
 
 
-## Dev menu, under the tools (F4): not the player's interface.
+## Dev menu, under the tools (backquote): not the player's interface.
 func _build_dev_menu() -> void:
 	var dev_list := VBoxContainer.new()
 	dev_list.add_theme_constant_override("separation", 6)

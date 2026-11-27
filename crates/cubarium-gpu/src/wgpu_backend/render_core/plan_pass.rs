@@ -54,7 +54,7 @@ impl PlanPass {
         let down = compute(gpu, "plan emission", &shader, "downsample", &[Some(&down_layout)], &[]);
         let finish = compute(gpu, "plan bloom and scanlines", &shader, "finish", &[Some(&finish_layout)], &[]);
         let style = gpu.buffer(&wgpu::BufferDescriptor {
-            label: Some("plan treatment"), size: 6 * 16,
+            label: Some("plan treatment"), size: 7 * 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -106,10 +106,12 @@ impl PlanPass {
             PlanTreatment::Minimal => 0.0, PlanTreatment::Volumetric => 1.0, PlanTreatment::Solid => 2.0,
         };
         let rgb = |[r,g,b]: [f32; 3]| [r,g,b,0.0];
+        let shading = if look.treatment == PlanTreatment::Solid { style.volumetric_shading.clamp(0.0, 1.0) } else { 0.0 };
         let block = [
             [style.line_width, style.glow_strength, style.bloom_strength, style.scanline_strength],
             [style.fill_opacity, treatment, look.amount.clamp(0.0, 1.0), style.contour_interval],
             rgb(style.terrain_blue), rgb(style.terrain_violet), rgb(style.water_colour), rgb(style.background),
+            [shading, style.volumetric_fill, style.volumetric_bloom, 0.0],
         ];
         gpu.queue.write_buffer(&self.style, 0, bytemuck::cast_slice(&block));
     }
