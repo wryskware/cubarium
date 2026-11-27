@@ -104,5 +104,144 @@ class SummaryTest(unittest.TestCase):
             self.assertEqual(row['list_bytes'], 16)
             self.assertEqual(row['scrub_fixed_texels'], 0)
 
+def write_run(out, windows, rows, lines):
+    (out / 'windows.json').write_text(json.dumps({'flood_m3': 0, 'windows': windows}))
+    (out / 'frames.jsonl').write_text('\n'.join(json.dumps(r) for r in rows))
+    (out / 'game.log').write_text('\n'.join(l if isinstance(l, str) else 'RENDER_METER ' + json.dumps(l) for l in lines))
+
+
+def window(name, start_ms, end_ms, wall_start, wall_end):
+    return dict(name=name, start_ms=start_ms, end_ms=end_ms, wall_start=wall_start, wall_end=wall_end,
+                command='', weather_start={}, weather_end={})
+
+
+def pose(event, wall_s, seq, tick, **more):
+    return dict(event='pose_' + event, wall_s=wall_s, generation=1, seq=seq, tick=tick, age_ms=10.0 * seq, skipped=0, **more)
+
+
+def draw(wall_s, seq, x, upload=0, mover=7):
+    return dict(event='pose_draw', wall_s=wall_s, generation=1, seq=seq, tick=seq, age_ms=20.0,
+                moving_id=mover, position=[x, 1.0, 2.0] if mover is not None else None, world_upload_bytes=upload)
+
+
+class Step3Test(unittest.TestCase):
+    """STEP3-MEASURE: the step 3 counters, worked by hand on small logs (2 s windows)."""
+
+    def run_summary(self, windows, rows, lines):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            write_run(out, windows, rows, lines)
+            driver.summary(out)
+            return json.loads((out / 'summary.json').read_text())
+
+    def test_one_skipped_sample_is_counted_and_never_drawn(self):
+        # Samples 1, 2, 3 are published; the presenter applies 1, then 3 (it skipped 2), and
+        # draws 1 twice and 3 twice; the mover's position changes on every draw but the first.
+        lines = [pose('published', 100.1, 1, 10), pose('applied', 100.15, 1, 10),
+                 draw(100.2, 1, 5.0), draw(100.3, 1, 5.5),
+                 pose('published', 100.4, 2, 11), pose('published', 100.5, 3, 12),
+                 dict(pose('applied', 100.6, 3, 12), skipped=1),
+                 draw(100.7, 3, 6.0), draw(100.8, 3, 6.5)]
+        rows = [dict(t_ms=900, tick=9), dict(t_ms=1500, tick=12, free_frames=4)]
+        row = self.run_summary([window('w', 1000, 3000, 100, 102)], rows, lines)['windows'][0]
+        self.assertEqual(row['pose_published_s'], 1.5)
+        self.assertEqual(row['pose_applied_s'], 1.0)
+        self.assertEqual(row['pose_skipped'], 1)
+        # Two distinct samples reached a draw (1 and 3), not the three published.
+        self.assertEqual(row['pose_samples_drawn_s'], 1.0)
+        # Three draws showed the mover somewhere new: 5.0 -> 5.5 -> 6.0 -> 6.5.
+        self.assertEqual(row['motion_pictures_s'], 1.5)
+
+    def test_a_dropped_sample_never_counts_as_a_motion_picture(self):
+        # Sample 2 is published and dropped; the draws hold sample 1's position (a hold, no
+        # new picture) until sample 3 arrives. Only the move to sample 3's spot is a picture.
+        lines = [pose('published', 100.1, 1, 10), pose('applied', 100.1, 1, 10),
+                 draw(100.2, 1, 5.0), pose('published', 100.3, 2, 11),
+                 draw(100.4, 1, 5.0), draw(100.6, 1, 5.0),
+                 pose('published', 101.0, 3, 12), dict(pose('applied', 101.0, 3, 12), skipped=1),
+                 draw(101.2, 3, 7.0)]
+        rows = [dict(t_ms=900, tick=9), dict(t_ms=1500, tick=12, free_frames=4)]
+        row = self.run_summary([window('w', 1000, 3000, 100, 102)], rows, lines)['windows'][0]
+        self.assertEqual(row['motion_pictures_s'], 0.5)
+        self.assertEqual(row['pose_samples_drawn_s'], 1.0)
+        # The mover held 5.0 from its first draw (100.2) to the move (101.2).
+        self.assertAlmostEqual(row['moving_pose_hold_s_max'], 1.0)
+        self.assertEqual(row['moving_pose_hold_id'], 7)
+
+    def test_a_pose_only_frame_is_a_motion_picture_without_world_bytes(self):
+        # Two moves: one on a frame that also uploaded world bytes, one on a pose-only frame.
+        lines = [pose('published', 100.1, 1, 10), pose('applied', 100.1, 1, 10), draw(100.2, 1, 5.0),
+                 pose('published', 100.3, 2, 11), pose('applied', 100.3, 2, 11),
+                 draw(100.4, 2, 6.0, upload=4096), draw(100.5, 2, 7.0, upload=0)]
+        rows = [dict(t_ms=900, tick=9), dict(t_ms=1500, tick=11, free_frames=3)]
+        row = self.run_summary([window('w', 1000, 3000, 100, 102)], rows, lines)['windows'][0]
+        self.assertEqual(row['motion_pictures_s'], 1.0)
+        self.assertEqual(row['pose_only_motion_pictures_s'], 0.5)
+
+    def test_an_empty_window_is_unknown_not_zero(self):
+        # The second window has no frame rows and no events: it is recorded as empty with
+        # unknown measures; the first window keeps its numbers.
+        lines = [dict(event='free_frame', wall_s=100.1, ms=9.0, hold_ms=1.0),
+                 dict(event='free_frame', wall_s=100.3, ms=11.0, hold_ms=1.0),
+                 dict(event='tick', wall_s=100.2, ms=50.0, tick=10), pose('published', 100.1, 1, 10)]
+        rows = [dict(t_ms=900, tick=9), dict(t_ms=1500, tick=11, free_frames=2)]
+        result = self.run_summary([window('full', 1000, 3000, 100, 102), window('empty', 3000, 5000, 102, 104)], rows, lines)
+        full, empty = result['windows']
+        self.assertEqual(full['camera_pictures_s'], 1)
+        self.assertTrue(empty['empty'])
+        for key in ('camera_pictures_s', 'world_versions_s', 'sim_ticks_s', 'camera_frame_gap_ms_p95',
+                    'tick_ms_p50', 'pose_published_s', 'motion_pictures_s', 'plant_meter'):
+            self.assertIsNone(empty[key], key)
+        self.assertEqual(empty['budget']['statement'], 'empty: no camera frames measured')
+
+    def test_counters_a_revision_never_printed_are_absent_not_zero(self):
+        # A base revision: frame rows and packs, but no hooks and no pose or plant meter.
+        lines = [dict(event='pack', wall_s=100.1, ms=2.0, hold_ms=0.0)]
+        rows = [dict(t_ms=900, tick=9), dict(t_ms=1500, tick=11, free_frames=2, frame_ms=20.0)]
+        result = self.run_summary([window('w', 1000, 3000, 100, 102)], rows, lines)
+        row = result['windows'][0]
+        self.assertEqual(result['counters_absent'], ['free_frame', 'pose_draw', 'tick', 'vram', 'plant_meter'])
+        self.assertIsNone(result['memory'])
+        for key in ('camera_frame_gap_ms_p95', 'camera_frame_gpu_ms_p50', 'tick_ms_max', 'vram_reserved_mib_max',
+                    'pose_samples_drawn_s', 'pose_skipped', 'motion_pictures_s', 'plant_meter'):
+            self.assertIsNone(row[key], key)
+        self.assertEqual(row['display_frame_ms_max'], 20.0)
+
+    def test_frame_gaps_ticks_memory_and_plant_meter(self):
+        # Camera frames at 100.0, .1, .2, .5 s: gaps 100, 100, 300 ms. Ticks 40, 60, 80 ms.
+        # VRAM: one sample before the window (the install), two inside. PLANT_GPU lines take
+        # the wall time of the meter line before them: one inside the window, one after it.
+        lines = [dict(event='vram', wall_s=99.5, live_mib=100.0, reserved_mib=150.0),
+                 dict(event='free_frame', wall_s=100.0, ms=8.0, hold_ms=1.0),
+                 'PLANT_GPU expand 0.5 3 1',
+                 dict(event='free_frame', wall_s=100.1, ms=10.0, hold_ms=1.0),
+                 dict(event='free_frame', wall_s=100.2, ms=12.0, hold_ms=1.0),
+                 dict(event='free_frame', wall_s=100.5, ms=30.0, hold_ms=1.0),
+                 dict(event='tick', wall_s=100.05, ms=40.0, tick=10), dict(event='tick', wall_s=100.15, ms=60.0, tick=11),
+                 dict(event='tick', wall_s=100.25, ms=80.0, tick=12),
+                 dict(event='vram', wall_s=100.3, live_mib=200.0, reserved_mib=300.0),
+                 dict(event='vram', wall_s=100.4, live_mib=180.0, reserved_mib=320.0),
+                 dict(event='pack', wall_s=102.5, ms=1.0, hold_ms=0.0), 'PLANT_GPU expand 9.0 99 2']
+        rows = [dict(t_ms=900, tick=9), dict(t_ms=1500, tick=12, free_frames=4,
+                pass_free_n=4, passes={'free_primary': 12.0, 'free_plants': 6.0, 'feed_expand': 1.0})]
+        result = self.run_summary([window('w', 1000, 3000, 100, 102)], rows, lines)
+        row = result['windows'][0]
+        self.assertAlmostEqual(row['camera_frame_gap_ms_p95'], 300.0)
+        self.assertAlmostEqual(row['camera_frame_gap_ms_max'], 300.0)
+        self.assertAlmostEqual(row['camera_frame_gap_ms_p50'], 100.0)
+        self.assertEqual(row['camera_frame_gpu_ms_p50'], 10.0)
+        self.assertEqual(row['camera_frame_gpu_ms_max'], 30.0)
+        self.assertEqual([row[k] for k in ('tick_ms_p50', 'tick_ms_max')], [60.0, 80.0])
+        self.assertEqual([row[k] for k in ('vram_live_mib_max', 'vram_reserved_mib_max')], [200.0, 320.0])
+        self.assertEqual(result['memory']['install']['reserved_mib_max'], 150.0)
+        self.assertEqual(result['memory']['run']['live_mib_max'], 200.0)
+        self.assertEqual(row['plant_meter'], {'expand': {'submissions': 1, 'items': 3, 'ms': 0.5, 'ms_per_camera_frame': 0.125}})
+        # 4 camera frames in 2 s: one every 500 ms; the passes are named largest first.
+        budget = row['budget']
+        self.assertEqual(budget['camera_frame_ms'], 500.0)
+        self.assertEqual(list(budget['largest_passes_ms']), ['free_primary', 'free_plants'])
+        self.assertEqual(budget['sim_tick_ms'], 60.0)
+
+
 if __name__ == '__main__':
     unittest.main()
