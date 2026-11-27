@@ -497,3 +497,7 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
     assert!(quiet_ground > 0, "fixture: the mark aged on posts whose changes did not name its site");
     assert!(vine_moved, "fixture: the edit moved marks on the vine's wall");
 }
+
+/// STEP3-FLORA-TESTS: the independent pass's tests, on these fixtures.
+#[path = "flora_changes_independent_tests.rs"]
+mod independent;
