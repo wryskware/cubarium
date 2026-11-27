@@ -22,7 +22,7 @@ fn shape(h: i32) -> Vec<ShapeCell> {
     v
 }
 
-fn instance(slot: u32, shape: u32, at: (u32, u32, u32)) -> GpuInstance {
+pub(super) fn instance(slot: u32, shape: u32, at: (u32, u32, u32)) -> GpuInstance {
     let look = pack_look(0, 0, false, false);
     GpuInstance {
         slot,

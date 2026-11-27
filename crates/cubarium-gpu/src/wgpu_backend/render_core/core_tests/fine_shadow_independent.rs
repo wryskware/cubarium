@@ -710,3 +710,162 @@ mod traced {
     }
 }
 
+
+/// A ray crosses the seam before it hits an off-camera trunk. Stamp the
+/// reference independently at its authored coordinates. Compare the floor
+/// receiver through a full grow/shrink cycle, including the submerged case.
+#[test]
+fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
+    use crate::voxel::EmitCell;
+    use crate::wgpu_backend::life_feed::{KeyLayout, LifeFeed, PlantOccupancy, ShapeCell, ShapeLib};
+    use crate::wgpu_backend::world_feed::WorldFeed;
+    let sun = [0.95, 0.3, 0.0213];
+    for torus in [false, true] {
+        let motion = crate::plants::PlantMotion { feed_life: true, ..Default::default() };
+        let Some(mut rig) = rig_with_params(VoxelParams { wrap_z: torus, plants: Some(motion), ..params() }) else { return };
+        let dims = (W,H,D);
+        let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+        let stem: Vec<_> = (0..6).map(|y| ShapeCell { offset: [0,y,0], tag: 0, material: 1, rank: 0 }).collect();
+        let tree = lib.push(&stem, 6, None).unwrap();
+        let leaf = lib.push(&[ShapeCell { offset: [0,0,0], tag: 0x10, material: 2, rank: 0 }], 1, None).unwrap();
+        let mut feed = LifeFeed::new(&rig.gpu, dims, torus, &lib).unwrap();
+        let mut atlas = PlantOccupancy::new(&rig.gpu, dims);
+        let world = WorldFeed::new(&rig.gpu, dims, torus, &[]).unwrap();
+        let z = 11;
+        let x = 1;
+        let mut raw = Scene::empty().floor();
+        if torus {
+            for y in 2..8 { raw.cells[idx(x,y,z)].0[1] = 255; }
+        }
+        let mut stamp = raw.clone();
+        for y in 2..8 {
+            stamp.part(x, y, z, 1);
+            stamp.cells[idx(x,y,z)].0[1] = raw.cells[idx(x,y,z)].0[1];
+        }
+        let dy = 3.1;
+        let focus = shade_of(unit(sun), x as f32 + 0.5, z as f32 + 0.5, dy);
+        let focus = [focus[0] + W as f32, G, focus[1] + if torus { D as f32 } else { 0.0 }];
+        let view = CoreCamera::orthographic(focus, 0.0, PITCH_MAX, 4.0).view(PIC);
+        let sizes = [0., 0.4, 1., 0.4, 0.];
+        let sequence = |rig: &mut Rig, core: &mut RenderCore| -> Vec<f32> {
+            sizes.iter().map(|&size| {
+                let emit: Vec<_> = (2..8).map(|y| EmitCell {
+                    plant: Some(size), ..EmitCell::none(idx(x,y,z) as u32)
+                }).collect();
+                rig.r.set_emit_cells(&emit);
+                set_sun(rig, sun);
+                let shot = rig.shot(core, &view, CoreLook::default());
+                mean_lum(&shot, &floor_patch(&view, &shot, focus[0], focus[2], "plant receiver"))
+            }).collect()
+        };
+        rig.load(&stamp);
+        let mut core = rig.core();
+        let reference = sequence(&mut rig, &mut core);
+        rig.load(&raw);
+        let mut core = rig.core();
+        let trunk = super::life_feed::instance(4,tree,(x,2,z));
+        let crown = super::life_feed::instance(5,leaf,(x,5,z));
+        feed.upsert(&[trunk,crown]);
+        let publish = |rig: &mut Rig, feed: &mut LifeFeed, atlas: &mut PlantOccupancy| {
+            let mut e = rig.gpu.encoder("plant receiver");
+            feed.record_expand(&rig.gpu,&mut e,None).unwrap();
+            feed.record_plant_bytes(&rig.gpu,&mut e).unwrap();
+            let n = atlas.record(&rig.gpu,&mut e,feed,world.marks()).unwrap();
+            rig.gpu.queue.submit([e.finish()]);
+            rig.r.set_plant_light(&rig.gpu, atlas.texture());
+            n
+        };
+        assert_eq!(publish(&mut rig, &mut feed, &mut atlas), 1);
+        let observed = sequence(&mut rig, &mut core);
+        assert!(observed[0] > observed[1] + 2. && observed[1] > observed[2] + 2.,
+            "the receiver darkens as the trunk grows: {observed:?}, stamp {reference:?}");
+        for (&actual,&old) in observed.iter().zip(&reference) {
+            assert!((actual-old).abs() <= 2., "torus {torus}: {observed:?}, stamp {reference:?}");
+        }
+        assert!((observed[1]-observed[3]).abs() <= 2. && (observed[0]-observed[4]).abs() <= 2.);
+        // A hidden wall occupies the trunk. Its model owns its shadow while
+        // the wall exists. Digging the wall reveals the already published trunk.
+        if !torus {
+            let mut wall = raw.clone();
+            let hidden: Vec<_> = (2..8).map(|y| [x,y,z]).collect();
+            for &[x,y,z] in &hidden { wall.solid(x,y,z,2); }
+            rig.load(&wall);
+            set_sun(&mut rig, sun);
+            let mut wall_core = rig.core();
+            wall_core.set_hidden_cells(&rig.gpu, &hidden).unwrap();
+            wall_core.set_fine(&rig.gpu,&rig.r,Some(FineScene {
+                models: vec![block("footprint",1,1,1,GREY)], ..Default::default()
+            })).unwrap();
+            wall_core.set_fine_instances(vec![building(1,0,[x as f32,G,z as f32])],look_now(),Some(0));
+            let sample = |rig: &Rig, core: &mut RenderCore| {
+                let shot = rig.shot(core,&view,CoreLook::default());
+                mean_lum(&shot,&floor_patch(&view,&shot,focus[0],focus[2],"hidden plant footprint"))
+            };
+            assert!((sample(&rig,&mut wall_core)-reference[0]).abs() <= 2.);
+            rig.load(&raw);
+            rig.r.set_emit_cells(&[]);
+            set_sun(&mut rig,sun);
+            let mut dug = rig.core();
+            assert!((sample(&rig,&mut dug)-reference[2]).abs() <= 2., "dig reveals the trunk");
+            // Replace the tall voxel trunk with a short model whose own
+            // shadow cannot reach this receiver. Turning the fine map off
+            // hands the shadow back to the trunk.
+            dug.set_fine(&rig.gpu,&rig.r,Some(FineScene {
+                models: vec![block("short replacement",1,1,1,GREY)], ..Default::default()
+            })).unwrap();
+            let wind = crate::wgpu_backend::life_feed::LifeWind {
+                breeze: Default::default(), seconds: 0., rain: [0.;3]
+            };
+            let mut e = rig.gpu.encoder("fine slot tips");
+            let draw = feed.record_draw(&rig.gpu,&mut e,0.,&wind,&[1.;20]).unwrap();
+            rig.gpu.queue.submit([e.finish()]);
+            dug.set_life_draw(Some(draw));
+            dug.set_fine_instances(vec![FineInstance { key: 4, model: 0, place: FinePlace::Plant {
+                root: [x as f32,G,z as f32], quarter: 0, plant: Some(4), exponent: 1., top: 1.,
+            }}],look_now(),Some(0));
+            let wide = CoreCamera::orthographic([focus[0]+5.,G,focus[2]],0.,PITCH_MAX,16.).view(PIC);
+            for (_,look) in primaries() {
+                let replacement = |core: &mut RenderCore| {
+                    let shot = shoot(&rig,core,&raw,&wide,look);
+                    mean_lum(&shot,&floor_patch(&wide,&shot,focus[0],focus[2],"short replacement"))
+                };
+                dug.set_fine_shadow_plants(true);
+                let lit = replacement(&mut dug);
+                assert_eq!(dug.fine_stats().unwrap().casters,1);
+                dug.set_fine_shadow_plants(false);
+                let shadow = replacement(&mut dug);
+                assert!(lit > shadow + 5., "only the replacement casts: {lit} vs {shadow}");
+            }
+            // A short fine animal crosses the same shadow. Compare its top
+            // with the same pose after removing and restoring the plant.
+            dug.set_fine(&rig.gpu,&rig.r,Some(FineScene {
+                models: vec![block("animal",1,1,1,GREY)], ..Default::default()
+            })).unwrap();
+            let show_animal = |rig: &Rig, core: &mut RenderCore, dz: f32| {
+                let ax = focus[0];
+                let az = focus[2]+dz;
+                core.set_fine_instances(vec![FineInstance { key: 7, model: 0, place: FinePlace::Posed {
+                    pos: [ax-0.5,G,az-0.5], heading: std::f32::consts::FRAC_PI_2, first: 0, count: 0,
+                }}],look_now(),Some(0));
+                let cam = CoreCamera::orthographic([ax,G+1.,az],0.,PITCH_MAX,3.).view(PIC);
+                let shot = rig.shot(core,&cam,CoreLook::default());
+                let px = pix(&cam,[ax,G+1.,az]).unwrap();
+                assert!(core.fine_stats().unwrap().instances > 0);
+                lum(&shot,px)
+            };
+            let with = [show_animal(&rig,&mut dug,3.),show_animal(&rig,&mut dug,0.)];
+            feed.remove(&[4,5]);
+            publish(&mut rig,&mut feed,&mut atlas);
+            let without = [show_animal(&rig,&mut dug,3.),show_animal(&rig,&mut dug,0.)];
+            assert!((with[0]-without[0]).abs() <= 3 && without[1] > with[1]+5,
+                "animal clear and under the trunk: {with:?}, after removal {without:?}");
+            feed.upsert(&[trunk,crown]);
+            publish(&mut rig,&mut feed,&mut atlas);
+        }
+        feed.remove(&[4,5]);
+        assert_eq!(publish(&mut rig, &mut feed, &mut atlas), 1);
+        let cleared = sequence(&mut rig, &mut core);
+        assert!(cleared.iter().all(|&v| (v-reference[0]).abs() <= 2.), "last caster removed: {cleared:?}");
+        rig.no_errors();
+    }
+}

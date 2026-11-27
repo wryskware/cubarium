@@ -101,11 +101,8 @@ fn the_plant_role_slots_hold_their_roles() {
     assert_slots(&sink, r.image(), "loaded");
 }
 
-/// **The composed volume holds the image's terrain, water and marks** (the compose's rule): a
-/// solid cell its material's texel with its water and (porous only) pore byte; every air cell
-/// its water in `g`; an air cell's mark over plants exactly its mark texel, any other mark its
-/// texel (its plant byte the canopy's where the mark says so) unless a plant (`a` a role slot)
-/// took the cell. Returns the cells with marks checked.
+/// The hosted texture contains raw terrain, water and mark bytes, even when
+/// a living plant wins the same cell or supplies a mark's displayed shade.
 pub(in super::super) fn assert_volume(sink: &VoxelGpuSink<Offscreen>, image: &FeedImage, materials: &cubarium_voxel::material::Materials, what: &str) -> usize {
     let mats = super::feed_materials(materials);
     let got = feed(sink).world().read_volume(&sink.gpu, sink.renderer.volume_texture()).expect("read back");
@@ -118,22 +115,13 @@ pub(in super::super) fn assert_volume(sink: &VoxelGpuSink<Offscreen>, image: &Fe
             assert_eq!(*t, VoxelTexel([m.r, water, if m.porous { pore } else { 0 }, m.a]), "{what}: solid cell {i}");
             continue;
         }
-        assert_eq!(t.0[1], water, "{what}: air cell {i}'s water");
-        if let Some(&w) = image.marks.get(&(i as u32)) {
-            let mut mark = VoxelTexel([air.r | ((w & 0x3F) as u8) << 2, water, (w >> 8) as u8, (w >> 16) as u8]);
-            // A part whose plant byte the canopy sets (bit 26) takes it from the canopy plane.
-            if w & (1 << 26) != 0 {
-                mark.0[2] = t.0[2];
-            }
-            if w & (1 << 25) != 0 {
-                assert_eq!(*t, mark, "{what}: cell {i}'s mark over plants");
-            } else {
-                // Else a plant may take the cell: its `a` a role slot (RF-SWITCH 3).
-                let plant = u32::from(t.0[3]) >= cubarium_gpu::wgpu_backend::life_feed::PLANT_ROLE_BASE;
-                assert!(*t == mark || plant, "{what}: cell {i}'s mark {w:#x} is {:?}", t.0);
-            }
+        let expected = if let Some(&w) = image.marks.get(&(i as u32)) {
             marked += 1;
-        }
+            VoxelTexel([air.r | ((w & 0x3F) as u8) << 2, water, (w >> 8) as u8, (w >> 16) as u8])
+        } else {
+            VoxelTexel([air.r, water, 0, air.a])
+        };
+        assert_eq!(*t, expected, "{what}: raw air cell {i}");
     }
     marked
 }
@@ -259,4 +247,56 @@ fn a_withheld_frame_rebuilds_nothing_whole() {
     let c = feed(&sink).world().read_counters(&sink.gpu).expect("counters");
     assert_eq!(c.composed, 2, "the flip composes the two bricks its records touched ({c:?})");
     assert_lanes(&sink, &want, "flipped");
+}
+
+#[test]
+fn a_plant_only_edit_lights_receivers_without_terrain_writes_or_mesh_work() {
+    use super::super::encode::{self, Encoded, Instance, ShapeCell, ShapeDef};
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore};
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 24, ..config(Topology::Ring) });
+    let Some(mut sink) = loaded(&mut r) else { return };
+    let size = (96,80);
+    let view = CoreCamera::orthographic([24.,3.,12.],0.,85.,16.).view(size);
+    let look = CoreLook { stamped: false, life: false, water: false, ..Default::default() };
+    assert!(sink.stage_fed(&r.world.view()));
+    sink.free_frame(&view,look,size,true).expect("upload the first world uniforms");
+    let bare = sink.render_core(&view,look,size,None).unwrap().0;
+    let world = feed(&sink).world();
+    let raw = world.read_volume(&sink.gpu,sink.renderer.volume_texture()).unwrap();
+    let counts = world.read_counters(&sink.gpu).unwrap();
+    let (core,_) = sink.core.as_mut().unwrap();
+    core.sync_meshes(&sink.gpu,&sink.renderer,&raw).unwrap();
+    let before = sink.renderer.upload_totals();
+    let shape = feed(&sink).shapes_held();
+    let mut parts = Vec::new();
+    for x in 0..3 {
+        for y in 0..7 {
+            for z in 0..3 { parts.push(ShapeCell { offset: [x,y,z], material: 1, ..Default::default() }); }
+        }
+    }
+    let plant = Instance {
+        slot: 7, id: [123,0], shape, prev_shape: shape, anchor: encode::pack_anchor(23,3,11),
+        bits: encode::BIT_ALIVE, fill: [encode::FULL;4], prev_fill: [encode::FULL;4], ..Default::default()
+    };
+    sink.stage_lists(Box::new(Encoded {
+        tick: 1, shapes_from: shape, shapes: vec![ShapeDef { cells: parts, top: 7, fruit: None }],
+        upserts: vec![plant], slots: vec![(7,123)], ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    let f = feed(&sink);
+    let work = f.world().read_counters(&sink.gpu).unwrap();
+    assert_eq!((work.seen,work.composed,work.deferred),(0,0,0));
+    assert_eq!(work.scrub_fixed_texels, counts.scrub_fixed_texels);
+    assert_eq!(raw,f.world().read_volume(&sink.gpu,sink.renderer.volume_texture()).unwrap());
+    let pages = f.life().last_plant_update().dirty_pages.len();
+    assert!(pages > 0);
+    let (core,_) = sink.core.as_mut().unwrap();
+    let edit = RenderCore::sync_meshes(core,&sink.gpu,&sink.renderer,&raw).unwrap().unwrap();
+    assert_eq!((edit.chunks,edit.quads),(0,0));
+    let shaded = sink.render_core(&view,look,size,None).unwrap().0;
+    let changed = bare.chunks_exact(4).zip(shaded.chunks_exact(4)).filter(|(a,b)|
+        (0..3).any(|i| a[i].saturating_sub(b[i]) > 2)).count();
+    assert!(changed > 0, "a plant whose geometry is disabled must still darken its receivers");
+    assert_eq!(before,sink.renderer.upload_totals());
+    eprintln!("plant edit: {pages} dirty life pages, {changed} darker receiver pixels, {} dirty terrain bricks, {} composed, {} remeshed chunks, 0 terrain upload bytes",work.seen,work.composed,edit.chunks);
 }
