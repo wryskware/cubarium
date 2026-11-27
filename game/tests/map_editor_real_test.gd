@@ -89,15 +89,16 @@ func run() -> void:
 			"map.json names the map and its dimensions")
 	check(FileAccess.file_exists(dir.path_join("terrain.bin")) and FileAccess.file_exists(dir.path_join("thumb.png")),
 		"terrain.bin and the view thumbnail are saved beside it")
+	editor.blank()
+	await until_idle()
+	editor.map_name.text = ""
+	# Blank repopulates this tab. Press the row from the current list.
 	editor.list_maps()
 	var row = null
 	for child in editor.load_rows.get_children():
 		if not child.has_meta("error") and child.tooltip_text.contains("Real round trip"):
 			row = child
 	check(row != null, "map_list lists the saved map")
-	editor.blank()
-	await until_idle()
-	editor.map_name.text = ""
 	if row != null:
 		row.pressed.emit()
 	check(await until_idle(), "Load finishes")
