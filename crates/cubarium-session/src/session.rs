@@ -2430,9 +2430,16 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.events.clear();
             }
             ToReader::Closed => {
+                // Nothing of the closed world stays readable: its snapshot, life records and
+                // events, and every series (history, vitals, counts); the next install starts
+                // them afresh.
                 h.snapshot = None;
                 h.watches.clear();
                 h.guide = None;
+                h.book = LifeBook::default();
+                h.history = History::new(h.history.config());
+                h.events.clear();
+                h.voxel_m = 0.0;
                 h.chunks.clear();
                 h.frame = None;
                 h.full = false;
@@ -3147,7 +3154,9 @@ fn colony_beacon_cell(world: &World, at: [i64; 3]) -> Result<colony::Cell, Strin
 
 fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     use colony::{ColonyState, DesignationKind as K};
-    let state = colony::state(sim.fauna());
+    // Read borrowed, never cloned (the plan reads' rule, PLAN-VIEW review 2026-11-26); the
+    // borrow ends before the edit.
+    let state = colony_state_ref(sim.fauna());
     // BEACONS: a beacon's removal cancels its orders not done the way `cancel` does any order
     // (their workers idle, their ops cancelled), then the beacon goes.
     let beacon = colony::beacons::live_orders(&state, id);
@@ -3188,6 +3197,7 @@ fn colony_cancel(sim: &mut Sim, id: u64) -> Result<(Option<u64>, u32), String> {
     let ops: Vec<_> = state.ops.0.values().filter(|op| op.colonist.is_some_and(|c| workers.contains(&c))
         || matches!(op.request, colony::Request::Build { blueprint, .. } | colony::Request::Supply { blueprint, .. }
             if Some(blueprint) == building)).map(|op| op.id).collect();
+    drop(state);
     sim.with_layers_mut(|world, _, fauna| {
         for op in ops {
             colony::cancel(fauna, op)?;

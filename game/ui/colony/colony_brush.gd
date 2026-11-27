@@ -96,9 +96,10 @@ func cancel() -> void:
 	_stands_seen = {}
 
 
-## A press at `at` (HUD pixels) while armed: ask what can be done with what is picked.
+## A press at `at` (HUD pixels) while armed: ask what can be done with what is picked:
+## `pick` (the picker's `free_pick()` at the press's own pixel; null: the picker's newest).
 ## Returns the state it leaves the brush in.
-func press(at: Vector2) -> State:
+func press(at: Vector2, pick = null) -> State:
 	cancel()
 	hint = ""
 	last_payload = {}
@@ -106,7 +107,8 @@ func press(at: Vector2) -> State:
 	if session == null:
 		_say(Words.hint("no_session"))
 		return state
-	var pick: Dictionary = picker.free_pick() if picker != null else {}
+	if pick == null:
+		pick = picker.free_pick() if picker != null else {}
 	var animal := int(pick.get("animal", -1))
 	var cell = pick.get("cell")
 	if cell == null and animal < 0:
@@ -221,21 +223,29 @@ func sample() -> void:
 		_add(picker.free_pick())
 
 
-## The release at `at`: commit the stroke (send `paint`), or cancel inside the ring. While
-## `jobs_at` has not answered, the stroke waits for it (see the header). Returns the payload
-## sent, or {} when nothing was (yet).
-func release(_at: Vector2) -> Dictionary:
+## The release at `at`: commit the stroke (send `paint`), or cancel inside the ring. `pick`
+## (the picker's at the release's own pixel; null: the picker's newest) joins the stroke first.
+## While `jobs_at` has not answered, the stroke waits for it (see the header). Returns the
+## payload sent, or {} when nothing was (yet).
+func release(_at: Vector2, pick = null) -> Dictionary:
 	if state == State.ASKING:
-		sample()
+		_release_pick(pick)
 		_released = true
 		return {}
 	var sent := {}
 	if state == State.PAINTING:
-		sample()
+		_release_pick(pick)
 		sent = _commit()
 	cancel()
 	poll()
 	return sent
+
+
+func _release_pick(pick) -> void:
+	if pick == null:
+		sample()
+	else:
+		_add(pick)
 
 
 ## Send the stroke as it stands; it stays in flight until its reply lands.

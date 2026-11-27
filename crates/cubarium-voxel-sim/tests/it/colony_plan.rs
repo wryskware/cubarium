@@ -436,3 +436,65 @@ fn clearing_a_claimed_dig_empties_its_cells() {
     let s = colony::state(sim.fauna());
     assert!(matches!(&s.designations.get(order).unwrap().kind, DesignationKind::Dig { cells } if cells.is_empty()));
 }
+
+/// **A cell's state is its piece's indexed order, as a scan of every order finds it**
+/// (`plan::PlanOrders`): three dig pieces in three tiles, one with a second Dig order (claimed,
+/// later in the list) over one of its cells, one whose first Dig order is done and a second
+/// (blocked) holds a cell, one whose order is claimed. Each planned cell's index lookup is the
+/// first not-done Dig order of its piece that holds it, and its state follows that order.
+#[test]
+fn a_cells_state_is_its_pieces_first_dig_order_holding_it() {
+    let mut sim = sim();
+    let a = [[2, FLOOR, 4], [3, FLOOR, 4]];
+    let b = [[12, FLOOR, 4], [13, FLOOR, 4]];
+    let c = [[20, FLOOR, 12], [21, FLOOR, 12]];
+    let (oa, ob, oc) = (set(&mut sim, &a, PlanTarget::Air).opened[0], set(&mut sim, &b, PlanTarget::Air).opened[0], set(&mut sim, &c, PlanTarget::Air).opened[0]);
+    {
+        let mut s = sim.fauna_mut().ecs_mut().resource_mut::<colony::ColonyState>();
+        assert_eq!(s.plan.pieces.len(), 3, "one piece per tile");
+        let piece_of = |s: &colony::ColonyState, o: u64| s.designations.get(o).unwrap().plan.unwrap();
+        let (pa, pb) = (piece_of(&s, oa), piece_of(&s, ob));
+        // A: a later, claimed Dig order over its first cell (the first order still answers).
+        let id = s.ids.take();
+        let mut extra = colony::Designation::new(id, DesignationKind::Dig { cells: vec![a[0]] }, 0, 3, colony::Delivery::Instant);
+        extra.plan = Some(pa);
+        extra.status = colony::Status::Claimed(77);
+        s.designations.push(extra);
+        // B: its first order done; a second, blocked one holds its second cell.
+        s.designations.get_mut(ob).unwrap().status = colony::Status::Done;
+        let id = s.ids.take();
+        let mut second = colony::Designation::new(id, DesignationKind::Dig { cells: vec![b[1]] }, 0, 3, colony::Delivery::Instant);
+        second.plan = Some(pb);
+        second.blocked = Some(colony::Blocked::NoProgress);
+        s.designations.push(second);
+        // C: claimed by a colonist whose job is not stopped.
+        s.designations.get_mut(oc).unwrap().status = colony::Status::Claimed(78);
+    }
+    let state = colony::state(sim.fauna());
+    let orders = plan::PlanOrders::of(&state);
+    let mut expected = Vec::new();
+    for piece in &state.plan.pieces {
+        for pc in &piece.cells {
+            // The scan: every order in list order, the first not done of this piece holding the cell.
+            let scan = state.designations.list.iter().find(|d| {
+                d.plan == Some(piece.id) && d.status != colony::Status::Done
+                    && matches!(&d.kind, DesignationKind::Dig { cells } if cells.contains(&pc.cell))
+            });
+            assert_eq!(orders.dig(piece.id, pc.cell).map(|d| d.id), scan.map(|d| d.id), "cell {:?}'s order", pc.cell);
+            let want = match scan {
+                Some(d) if matches!(d.status, colony::Status::Claimed(_)) => "working".to_string(),
+                Some(d) if d.blocked.is_some() => "blocked".to_string(),
+                _ => "dig".to_string(),
+            };
+            expected.push((pc.cell, want));
+        }
+    }
+    drop(state);
+    let mut got = states(&sim);
+    got.sort();
+    expected.sort();
+    assert_eq!(got, expected);
+    // The cases the plan was built to reach, read off the expectation (so the test cannot pass empty).
+    let of = |cell: [u32; 3]| expected.iter().find(|(c, _)| *c == cell).map(|(_, s)| s.as_str());
+    assert_eq!((of(a[0]), of(b[0]), of(b[1]), of(c[0])), (Some("dig"), Some("dig"), Some("blocked"), Some("working")));
+}

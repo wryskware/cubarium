@@ -61,14 +61,18 @@ func run() -> void:
 	check(tall.values == reference("lanternjaw", 72, 1.0, session), "the history held is still shown")
 
 	# Nothing new (paused): a refresh draws no chart again.
-	var drawn = pop.get("charts_drawn")
+	var drawn := []
+	var on_drawn := func(id: String, bars: int): drawn.append([id, bars])
+	pop.chart_drawn.connect(on_drawn)
 	pop._refresh()
 	pop._refresh()
-	check(drawn != null and pop.get("charts_drawn") == drawn, "a refresh with nothing new draws no chart (%s, %s)" % [drawn, pop.get("charts_drawn")])
+	check(drawn.is_empty(), "a refresh with nothing new draws no chart (%s)" % [drawn])
 
 	# The span or a new sample draws the charts again.
 	pop.set_span(0)
 	check(tall.values == reference("lanternjaw", 72, 0.25, session), "the 6 h span draws the 6 h chart")
+	check(drawn.any(func(d): return d[0] == "lanternjaw"), "a new span draws the chart afresh (%s)" % [drawn])
+	pop.chart_drawn.disconnect(on_drawn)
 	pop.set_span(1)
 	var c: Dictionary = session.replies["counts"]
 	var counts: Array = c["samples"][-1]["counts"].duplicate()

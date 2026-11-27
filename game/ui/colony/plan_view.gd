@@ -28,10 +28,12 @@ const Bindings := preload("res://ui/colony/colony_bindings.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const Log := preload("res://ui/colony/colony_log.gd")
 const TagScene := preload("res://ui/colony/plan_tag.tscn")
+const PickClicks := preload("res://ui/colony/pick_clicks.gd")
 
 ## Which treatment the render core draws the plan view in. Wrysk, 2026-11-26: "i like C with but
-## with a bit more of the shading from B" = the dark solid forms; how much of the volumetric
-## treatment's shading it takes is being shown in options.
+## with a bit more of the shading from B" = the dark solid forms. The share of the volumetric
+## treatment's shading it takes is a working value of 50 % (render_core/plan.rs, the Solid arm)
+## that Wrysk tunes live from the dev menu's plan shading row.
 @export_enum("minimal", "volumetric", "solid") var treatment := "solid"
 
 @export_group("Plan pieces")
@@ -63,8 +65,6 @@ const HINT_S := 2.5
 ## The data read while open (the unbuilt blueprints) every this many seconds; the plan's
 ## pieces come with the HUD's colony read.
 const READ_S := 0.5
-## A click waits at most this long (s) for the renderer's pick at its own picture pixel.
-const PICK_WAIT_S := 1.0
 ## The detail frame keeps this far (px) off the screen's bottom; its order rows scroll to fit.
 const EDGE := 24.0
 ## The log's last lines shown.
@@ -132,9 +132,8 @@ var _cells_ticket := -1
 var _cells_of := -1
 ## Plan piece edits waiting for that piece's own cells: {"ticket", "id", "op", "dots"}.
 var _piece_edits: Array = []
-## Clicks and drag ends waiting for the renderer's pick at their own picture pixel, oldest
-## first: {"pressed", "pixel": Vector2i, "left": s}.
-var _clicks: Array = []
+## Clicks and drag ends waiting for the renderer's pick at their own picture pixel.
+var _picks := PickClicks.new(_on_pick_click)
 var _since := READ_S
 var _refusal_left := 0.0
 var _log_size := -1
@@ -244,6 +243,7 @@ static func _row_name(k: String) -> String:
 
 func setup(p_hud, p_session, p_view) -> void:
 	if view != p_view:
+		_drop_clicks()
 		if view is Control:
 			view.mouse_exited.disconnect(_on_world_exit)
 		if p_view is Control:
@@ -252,6 +252,7 @@ func setup(p_hud, p_session, p_view) -> void:
 	hud = p_hud
 	session = p_session
 	view = p_view
+	_picks.view = p_view
 
 
 # --- opening, leaving, tabs ----------------------------------------------------------------
@@ -397,7 +398,7 @@ func tool_input(event: InputEvent) -> bool:
 		pointer = hud._to_local(event.position) if hud != null else event.position
 		if tool != "":
 			_preview()
-		return drag_from != null or not _clicks.is_empty()
+		return drag_from != null or _picks.waiting()
 	if not (event is InputEventMouseButton):
 		return false
 	var at: Vector2 = hud._to_local(event.position) if hud != null else event.position
@@ -418,14 +419,9 @@ func tool_input(event: InputEvent) -> bool:
 				return true
 		return false
 	# The renderer's pick is a frame behind the pointer: a press or release waits for the pick
-	# at its own picture pixel (`_take_clicks`), so a quick move and click never lands on the
+	# at its own picture pixel (pick_clicks.gd), so a quick move and click never lands on the
 	# cell the pointer was over before.
-	var pixel = _click_pixel(event.position)
-	if pixel == null:
-		_click(event.pressed, _pick())
-	else:
-		_clicks.append({"pressed": event.pressed, "pixel": pixel, "left": PICK_WAIT_S})
-		_take_clicks()
+	_picks.add(event.pressed, event.position, null, _pointer_outside_world)
 	return true
 
 
@@ -450,48 +446,14 @@ func _click(pressed: bool, pick: Dictionary) -> void:
 		place_at(pick["cell"], pick["face"])
 
 
-## The picture pixel a click at view point `p` waits for, (−1, −1) off the picture, or null
-## when the view's picks carry no pixel (a view without one, or a double's): use the pick now.
-func _click_pixel(p: Vector2):
-	if view == null or not view.has_method("picture_at") or _pointer_outside_world:
-		return null
-	var now: Dictionary = view.free_pick()
-	if not now.is_empty() and not now.has("at"):
-		return null
-	var px: Vector2 = view.picture_at(p)
-	return Vector2i(px) if px.x >= 0.0 and px.y >= 0.0 else Vector2i(-1, -1)
-
-
-## Commit the waiting clicks, oldest first, each once the renderer's pick is the one at its
-## own pixel; the view's pick is held at the oldest's pixel meanwhile.
-func _take_clicks() -> void:
-	while not _clicks.is_empty():
-		var c: Dictionary = _clicks[0]
-		var p := {}
-		var pixel: Vector2i = c["pixel"]
-		if pixel.x >= 0:
-			if view == null:
-				_drop_clicks()
-				return
-			if view.has_method("hold_pick"):
-				view.hold_pick(Vector2(pixel))
-			p = view.free_pick()
-			if p.get("at") != pixel:
-				return
-		_clicks.pop_front()
-		_click(bool(c["pressed"]), _pick_of(p))
-	_release_pick()
+## A click whose pick has come (`_picks`): `p` is `free_pick`'s.
+func _on_pick_click(pressed: bool, p: Dictionary, _data) -> void:
+	_click(pressed, _pick_of(p))
 
 
 ## Forget the waiting clicks (the tool, the tab or the world changed, or they waited too long).
 func _drop_clicks() -> void:
-	_clicks = []
-	_release_pick()
-
-
-func _release_pick() -> void:
-	if view != null and view.has_method("hold_pick"):
-		view.hold_pick(Vector2(-1, -1))
+	_picks.drop()
 
 
 ## The cell and face under the pointer ({} off the ground): {"cell": [x,y,z], "face": [n]}.
@@ -1050,11 +1012,7 @@ func _process(delta: float) -> void:
 	_take_piece_edits()
 	if not is_open:
 		return
-	if not _clicks.is_empty():
-		_clicks[0]["left"] = float(_clicks[0]["left"]) - delta
-		if float(_clicks[0]["left"]) <= 0.0:
-			_drop_clicks()
-		_take_clicks()
+	_picks.tick(delta)
 	# Behind another page (the HUD hidden) there is nothing to show: no reads, no frames.
 	if not is_visible_in_tree():
 		return

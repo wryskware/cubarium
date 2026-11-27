@@ -44,6 +44,7 @@ const Log := preload("res://ui/colony/colony_log.gd")
 const Brush := preload("res://ui/colony/colony_brush.gd")
 const Dev := preload("res://ui/colony/colony_dev.gd")
 const Kit := preload("res://ui/colony/colony_kit.gd")
+const PickClicks := preload("res://ui/colony/pick_clicks.gd")
 const RowScene := preload("res://ui/colony/colony_table_row.tscn")
 
 const REFRESH_S := 0.5
@@ -158,6 +159,9 @@ var _dev_world_only: Array = []
 var _glyphs := {}  # "d<id>" or "c<id>" -> Label (its NeonMark child draws it)
 var _rows := {}    # colonist id -> its table row
 var _ring_chips: Array = []
+## The brush's and the dev box's presses and releases, each waiting for the renderer's pick at
+## its own picture pixel (the review's finding 2, as in the plan view; pick_clicks.gd).
+var _picks := PickClicks.new(_on_pick_click)
 ## The colony read in flight (−1 none), and edits in flight: ticket -> {"on_ok", "on_refused"}.
 var _colony_ticket := -1
 var _colony_read := 0
@@ -184,8 +188,11 @@ func _ready() -> void:
 # --- the contract ---------------------------------------------------------------------------
 
 func setup(p_session, p_view) -> void:
+	if p_view != view:
+		_picks.drop()
 	session = p_session
 	view = p_view
+	_picks.view = p_view
 	brush.session = p_session
 	brush.picker = p_view
 	if plan != null:
@@ -202,6 +209,7 @@ func set_active(on: bool) -> void:
 		set_plan_open(false)
 		brush.disarm()
 		dev_box = ""
+		_picks.drop()
 		pinned = -1
 	else:
 		_read_world()
@@ -222,6 +230,7 @@ func reset() -> void:
 	picked = -1
 	log_open = false
 	brush.forget()
+	_picks.drop()
 	_edit_of = {}
 	_said = {}
 	_edit_read = {}
@@ -256,11 +265,13 @@ func escape() -> bool:
 		return true
 	if brush.state == Brush.State.RING:
 		brush.cancel()
+		_picks.drop()
 		_sync_controls()
 		return true
 	if brush.armed or dev_box != "":
 		brush.disarm()
 		dev_box = ""
+		_picks.drop()
 		_sync_controls()
 		return true
 	if pinned >= 0:
@@ -287,8 +298,11 @@ func tool_input(event: InputEvent) -> bool:
 		if event.button_mask & MOUSE_BUTTON_MASK_RIGHT and pointer.distance_to(_right_at) > Bindings.CLICK_SLOP_PX:
 			_right_moved = true
 		if brush.state != Brush.State.IDLE:
-			brush.motion(pointer)
-			_sync_ring()
+			# A release still waiting for its pick ends the stroke where it was let go: the ring
+			# takes no motion after it.
+			if not _picks.waiting():
+				brush.motion(pointer)
+				_sync_ring()
 			return true
 		return dev_box != "" and dev_box_from != null
 	if not (event is InputEventMouseButton):
@@ -307,22 +321,19 @@ func tool_input(event: InputEvent) -> bool:
 			_right_moved = false
 		elif brush.armed and not _right_moved:
 			brush.disarm()
+			_picks.drop()
 			_sync_controls()
 		# The view keeps its orbit state either way.
 		return false
 	if event.button_index != Bindings.MOUSE["paint"]:
 		return false
+	# The renderer's pick is a frame behind the pointer: a press or release waits for the pick at
+	# its own picture pixel (`_on_pick_click`), so a quick move and click acts where it was made.
 	if dev_box != "":
-		_dev_box_input(event)
+		_picks.add(event.pressed, event.position, {"tool": "dev_box", "shift": event.shift_pressed})
 		return true
 	if brush.armed:
-		if event.pressed:
-			brush.press(at)
-			_after_brush(at)
-		else:
-			var sent := brush.release(at)
-			_after_release(sent, at)
-		_sync_ring()
+		_picks.add(event.pressed, event.position, {"tool": "brush", "at": at})
 		return true
 	if event.pressed and hovered.has("designation"):
 		pinned = int(hovered["designation"])
@@ -380,6 +391,7 @@ func _toggle_dev_menu() -> void:
 	dev_menu.visible = not dev_menu.visible
 	if not dev_menu.visible:
 		dev_box = ""
+		_picks.drop()
 	else:
 		_sync_dev_shading()
 		_sync_hud_frames()
@@ -409,6 +421,7 @@ func set_plan_open(on: bool, tab := "") -> void:
 	if on:
 		brush.disarm()
 		dev_box = ""
+		_picks.drop()
 		pinned = -1
 		# The HUD's hover stays behind: nothing under the plan view may act on it.
 		hovered = {}
@@ -572,6 +585,7 @@ func _process(delta: float) -> void:
 	if not active:
 		return
 	_since += delta
+	_picks.tick(delta)
 	if brush.state in [Brush.State.PAINTING, Brush.State.ASKING]:
 		brush.sample()
 	# The brush's replies before the colony read: a landed stroke's edit is known before the
@@ -907,12 +921,31 @@ func _request_page() -> void:
 # --- the brush and the ring ----------------------------------------------------------------
 
 func _toggle_brush() -> void:
+	_picks.drop()
 	if brush.armed:
 		brush.disarm()
 	else:
 		dev_box = ""
 		brush.arm()
 	_sync_controls()
+
+
+## A brush or dev box press or release whose pick has come (`_picks`; `pick` is `free_pick`'s).
+## The tool that made it is still the armed one: a tool change drops the waiting clicks.
+func _on_pick_click(pressed: bool, pick: Dictionary, data: Dictionary) -> void:
+	if data["tool"] == "dev_box":
+		if dev_box != "":
+			_dev_box_input(pressed, pick, bool(data["shift"]))
+		return
+	if not brush.armed:
+		return
+	var at: Vector2 = data["at"]
+	if pressed:
+		brush.press(at, pick)
+		_after_brush(at)
+	else:
+		_after_release(brush.release(at, pick), at)
+	_sync_ring()
 
 
 func _after_brush(at: Vector2) -> void:
@@ -979,6 +1012,7 @@ func show_hint(text: String, at: Vector2) -> void:
 func _set_dev_box(kind: String) -> void:
 	dev_box = kind
 	dev_box_from = null
+	_picks.drop()
 	if kind != "":
 		brush.disarm()
 	for k in ["dig", "dump", "blueprint"]:
@@ -988,15 +1022,15 @@ func _set_dev_box(kind: String) -> void:
 	_sync_controls()
 
 
-func _dev_box_input(event: InputEventMouseButton) -> void:
-	var pick: Dictionary = view.free_pick() if view != null else {}
+## A dev box press (`pressed`) or release on `pick` (`free_pick`'s); `shift`: a slice.
+func _dev_box_input(pressed: bool, pick: Dictionary, shift: bool) -> void:
 	if pick.get("cell") == null:
-		if not event.pressed:
+		if not pressed:
 			dev_box_from = null
 		return
 	var cell := Brush._cell(pick["cell"])
 	var face := Dev.face_normal(int(pick.get("face", 1)))
-	if event.pressed:
+	if pressed:
 		dev_box_from = cell
 		dev_box_face = face
 		return
@@ -1006,7 +1040,7 @@ func _dev_box_input(event: InputEventMouseButton) -> void:
 	if dev_box == "blueprint":
 		payload = Dev.blueprint_payload("store", cell, face)
 	else:
-		var layer := "top" if dev_box_face == [0, 1, 0] and not event.shift_pressed else "slice"
+		var layer := "top" if dev_box_face == [0, 1, 0] and not shift else "slice"
 		payload = Dev.box_payload(dev_box, dev_box_from, cell, layer, dev_box_face, ring_width, world_depth, wrap_z)
 	if brush.instant and payload["colony"]["op"] == "designate":
 		payload["colony"]["instant"] = true
