@@ -515,6 +515,23 @@ impl WorldRenderer {
         GString::new()
     }
 
+    /// SHADE-LIVE: the solid treatment's share of the volumetric shading, 0 to 1 (clamped),
+    /// for this session; the next frame draws with it. Not saved: the lasting value is
+    /// `[plan.solid] volumetric_shading` or the preset.
+    #[func]
+    fn set_plan_solid_shading(&self, share: f64) {
+        if let Some(h) = &self.hosted {
+            h.set_plan_solid_shading(share as f32);
+        }
+    }
+
+    /// The solid treatment's share in use (set, configured or the preset's); -1 before the
+    /// renderer is hosted.
+    #[func]
+    fn get_plan_solid_shading(&self) -> f64 {
+        self.hosted.as_ref().map_or(-1.0, |h| h.plan_solid_shading() as f64)
+    }
+
     /// Replace the set of white plan-highlight cells in world voxel coordinates.
     /// Pass an empty array to clear it.
     #[func]

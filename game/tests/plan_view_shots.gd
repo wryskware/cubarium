@@ -5,7 +5,7 @@ extends SceneTree
 ## fake session and a flat fake view. Never a window on the screen:
 ##   LIBGL_ALWAYS_SOFTWARE=1 scripts/hidden.sh godot --path game --resolution 1920x1080 \
 ##       --script res://tests/plan_view_shots.gd -- --backdrop PLAN.png --out DIR
-## Writes DIR/plan-build.png, plan-beacon.png and plan-orders.png; `python3
+## Writes DIR/plan-build.png, plan-beacon.png, plan-orders.png and plan-dev.png; `python3
 ## game/tests/plan_view_sheet.py` puts each beside the mockup's.
 
 const HudScene := preload("res://ui/colony/colony_hud.tscn")
@@ -48,6 +48,11 @@ class FakeView:
 	var now := {}
 	var highlight: Array = []
 	var plan_mode := false
+	var shading := 0.5
+	func plan_solid_shading() -> float:
+		return shading
+	func set_plan_solid_shading(share: float) -> void:
+		shading = share
 	func free_pick() -> Dictionary:
 		return now
 	func world_screen(p: Vector3) -> Vector2:
@@ -149,6 +154,9 @@ func run() -> void:
 		if e["what"] == "blueprint":
 			hud.plan.pick_order(e)
 	await _shot("plan-orders")
+	# The dev menu inside the plan view: only its plan shading row.
+	hud._toggle_dev_menu()
+	await _shot("plan-dev")
 	print("plan_view_shots: wrote %s" % out)
 	quit(0)
 
@@ -180,7 +188,7 @@ func _colony() -> Dictionary:
 		"plan": [{"id": 60, "tile": [0, 0], "chunk": 0, "cells": 18, "dig": 18, "fill": 0, "working": 0, "done": 0,
 			"blocked": {}, "orders": [61], "building": null,
 			# The piece's tag aggregates, as the session's plan rows carry them.
-			"centre": cell(Vector2(860, 930), 6), "material": null, "priority": 4}]}
+			"centre": cell(Vector2(715, 860), 6), "material": null, "priority": 4}]}
 
 
 func _log_lines() -> void:

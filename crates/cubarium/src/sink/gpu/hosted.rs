@@ -2793,6 +2793,21 @@ impl Hosted {
         }
     }
 
+    /// SHADE-LIVE: the solid treatment's share of the volumetric shading for this session,
+    /// clamped to 0 to 1; the next frame draws with it, in or out of the plan view.
+    pub fn set_plan_solid_shading(&self, share: f32) {
+        if let Ok(mut c) = self.shared.controls.lock() {
+            c.plan.set_solid_shading(share);
+        }
+    }
+
+    /// The solid treatment's share in use: the one set, else the config's or the preset's.
+    pub fn plan_solid_shading(&self) -> f32 {
+        self.shared.controls.lock().map_or_else(
+            |_| self.shared.cfg.plan.style(PlanTreatment::Solid).volumetric_shading,
+            |c| c.plan.solid_shading(&self.shared.cfg.plan))
+    }
+
     /// Draw through the free camera (the render core) or today's view (the default). The
     /// free camera starts where today's view is looking, and keeps its place while it is
     /// off; [`Hosted::free_reset`] frames it from today's view again.

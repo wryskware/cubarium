@@ -146,8 +146,15 @@ var tip: Control
 var tip_label: Label
 var hint_box: Control
 var hint_label: Label
+## SHADE-LIVE: the plan shading slider's steps (0 to 100 % in fives).
+const SHADING_STEPS := 20
 var dev_menu: Control
 var dev_instant: BaseButton
+## SHADE-LIVE: the dev menu's plan shading row: its slider (21 stops, 0 to 100 % in fives) and
+## the share shown; the dev menu's world tools, hidden inside the plan view.
+var dev_shading: Control
+var dev_shading_value: Label
+var _dev_world_only: Array = []
 var _glyphs := {}  # "d<id>" or "c<id>" -> Label (its NeonMark child draws it)
 var _rows := {}    # colonist id -> its table row
 var _ring_chips: Array = []
@@ -183,6 +190,7 @@ func setup(p_session, p_view) -> void:
 	brush.picker = p_view
 	if plan != null:
 		plan.setup(self, p_session, p_view)
+	_sync_dev_shading()
 
 
 func set_active(on: bool) -> void:
@@ -335,7 +343,14 @@ func tool_key(event: InputEventKey) -> bool:
 	# Inside the plan view only its keys run: the HUD's (a priority key on the order last hovered
 	# under it, say) stay out until it is left.
 	if plan_open():
-		return plan.tool_key(event)
+		# SHADE-LIVE: the dev menu opens inside the plan view too (its plan shading row is for
+		# looking at the plan view); the plan view's keys come first.
+		if plan.tool_key(event):
+			return true
+		if Bindings.is_key("dev_menu", event):
+			_toggle_dev_menu()
+			return true
+		return false
 	if Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
 		set_plan_open(true, "build" if Bindings.is_key("build", event) else "beacons")
 		return true
@@ -356,11 +371,18 @@ func tool_key(event: InputEventKey) -> bool:
 			return true
 		return false
 	if Bindings.is_key("dev_menu", event):
-		dev_menu.visible = not dev_menu.visible
-		if not dev_menu.visible:
-			dev_box = ""
+		_toggle_dev_menu()
 		return true
 	return false
+
+
+func _toggle_dev_menu() -> void:
+	dev_menu.visible = not dev_menu.visible
+	if not dev_menu.visible:
+		dev_box = ""
+	else:
+		_sync_dev_shading()
+		_sync_hud_frames()
 
 
 ## Pick colonist `id` (−1: none): the rail slides out to the full table with its row
@@ -408,9 +430,16 @@ func _sync_hud_frames() -> void:
 	var out := not plan_open()
 	for f in [tools, clock, marks, ring]:
 		f.visible = out and (f != ring or brush.state == Brush.State.RING)
+	# SHADE-LIVE: inside the plan view the dev menu (opened there) keeps only its plan shading
+	# row, under the plan view's menu; the pointer is the plan view's, so its world tools hide.
+	for c in _dev_world_only:
+		c.visible = out
 	if not out:
-		for f in [rail, log_line, log_box, card, tip, dev_menu]:
+		for f in [rail, log_line, log_box, card, tip]:
 			f.visible = false
+		if dev_menu.visible:
+			dev_menu.reset_size()
+			dev_menu.position = Vector2(tools.position.x, plan.menu_bottom() + FRAME_GAP)
 	else:
 		log_box.visible = log_open
 		log_line.visible = not log_open
@@ -745,6 +774,68 @@ func _build_dev_menu() -> void:
 	dev_instant.focus_mode = Control.FOCUS_NONE
 	dev_instant.toggled.connect(func(on: bool): brush.instant = on)
 	dev_list.add_child(dev_instant)
+	_dev_world_only = [dev_list.get_node("Box_dig"), dev_list.get_node("Box_dump"),
+		dev_list.get_node("Box_blueprint"), spawn, dev_instant]
+	dev_list.add_child(_build_dev_shading())
+
+
+## SHADE-LIVE: "Plan shading", the share in use, and the kit's dot slider under them; it drives
+## the renderer's solid treatment share for this session (the tooltip says so).
+func _build_dev_shading() -> Control:
+	var row := VBoxContainer.new()
+	row.name = "PlanShading"
+	row.add_theme_constant_override("separation", 0)
+	row.tooltip_text = Words.HUD["dev_shading_hint"]
+	var head := HBoxContainer.new()
+	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var name_label := Kit.label(Words.HUD["dev_shading"], &"SmallText")
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(name_label)
+	dev_shading_value = Kit.label("", &"SmallText")
+	dev_shading_value.name = "Value"
+	head.add_child(dev_shading_value)
+	row.add_child(head)
+	var stops := PackedStringArray()
+	for i in SHADING_STEPS + 1:
+		stops.append(Words.HUD["dev_shading_value"].format({"pct": i * 100 / SHADING_STEPS}))
+	dev_shading = Kit.dot_slider(stops, 0)
+	dev_shading.name = "Slider"
+	# The value is shown in the head: 21 names would not fit under the track.
+	dev_shading.set("stop_font", null)
+	# One track dot per stop, as the kit's slider draws them (padding, dots on its pitch).
+	var pad: Vector2i = dev_shading.get("padding")
+	dev_shading.custom_minimum_size.x = 2 * pad.x + SHADING_STEPS * int(dev_shading.get("pitch")) + int(dev_shading.get("dot_size"))
+	dev_shading.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	dev_shading.tooltip_text = Words.HUD["dev_shading_hint"]
+	dev_shading.changed.connect(_set_dev_shading)
+	row.add_child(dev_shading)
+	_sync_dev_shading()
+	return row
+
+
+## The slider and the shown share from the view's renderer; greyed with "–" when it has none
+## (no renderer yet, or an extension without the setting).
+func _sync_dev_shading() -> void:
+	if dev_shading == null:
+		return
+	var share := -1.0
+	if view != null and view.has_method("plan_solid_shading"):
+		share = float(view.plan_solid_shading())
+	var known := share >= 0.0
+	dev_shading.set("disabled", not known)
+	if known:
+		dev_shading.set("index", roundi(share * SHADING_STEPS))
+	dev_shading_value.text = Words.HUD["dev_shading_value"].format({"pct": roundi(share * 100.0)}) \
+		if known else Words.HUD["dev_shading_none"]
+
+
+func _set_dev_shading(index: int) -> void:
+	var share := float(index) / SHADING_STEPS
+	if view != null and view.has_method("set_plan_solid_shading"):
+		view.set_plan_solid_shading(share)
+	_sync_dev_shading()
+	# The arrow keys go back to the camera.
+	dev_shading.release_focus()
 
 
 func _dot_names() -> PackedStringArray:
