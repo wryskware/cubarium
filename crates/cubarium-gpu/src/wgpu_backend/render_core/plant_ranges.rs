@@ -1,0 +1,358 @@
+//! Presenter-side reservations and reverse brick membership. Capacity includes cells
+//! thinned or clipped by the shader. The GPU alone decides which fade orphans still show.
+use super::*;
+use std::collections::BTreeSet;
+
+type Footprint = BTreeMap<u32, u32>;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Range {
+    pub start: u32,
+    pub capacity: u32,
+}
+
+impl Range {
+    fn reserve(&mut self, heap: &mut Spans, n: u32) {
+        if n == self.capacity {
+            return;
+        }
+        if n != 0 && n < self.capacity {
+            heap.release(self.start + n, self.capacity - n);
+            self.capacity = n;
+            return;
+        }
+        if self.capacity != 0 {
+            heap.release(self.start, self.capacity);
+        }
+        self.start = if n == 0 { 0 } else { heap.alloc(n) };
+        self.capacity = n;
+    }
+}
+
+#[derive(Clone, Default)]
+struct Stand {
+    range: Range,
+    footprint: Footprint,
+    halo: BTreeSet<u32>,
+    orphan_pages: Footprint,
+    orphan_halo: BTreeSet<u32>,
+    row_keys: BTreeSet<u32>,
+    orphan_keys: BTreeSet<u32>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Page {
+    pub range: Range,
+    pub stands: BTreeSet<u32>,
+    bound: u32,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PlantRanges {
+    stands: HashMap<u32, Stand>,
+    pub pages: BTreeMap<u32, Page>,
+    pub cells: Spans,
+    pub bins: Spans,
+    users_of_row: HashMap<u32, BTreeSet<u32>>,
+}
+
+impl ShapeLib {
+    fn model(&self, id: u32) -> &[[u32; 4]] {
+        self.heads.get(id as usize).map_or(&[], |h| &self.cells[h[0] as usize..(h[0] + h[1]) as usize])
+    }
+
+    fn add_footprint(&self, r: &GpuInstance, id: u32, fill: &[u32; 4],
+        dims: (u32, u32, u32), wrap: bool, pages: &mut Footprint, halo: &mut BTreeSet<u32>) {
+        let (w, h, d) = dims;
+        let (bw, bh, _) = crate::voxel::brick_dims(w, h, d);
+        for c in self.model(id) {
+            let [dx, dy, dz] = unpack(c[0]);
+            let tag = c[1] & 255;
+            let layer = (tag & 15) as usize;
+            if matches!(tag >> 4, 1 | 2) && layer < 4 && fill[layer] < FULL
+                && threshold(r.stand_id(), [dx, dy, dz], layer) >= fill[layer] {
+                continue;
+            }
+            let (x, z) = match r.bits & 3 {
+                0 => (dx, dz),
+                1 => (dz, -dx),
+                2 => (-dx, -dz),
+                _ => (-dz, dx),
+            };
+            let y = ((r.anchor >> 12) & 1023) as i32 + dy;
+            let z = (r.anchor >> 22) as i32 + z;
+            if !(0..h as i32).contains(&y) || (!wrap && !(0..d as i32).contains(&z)) {
+                continue;
+            }
+            let x = ((r.anchor & 4095) as i32 + x).rem_euclid(w as i32);
+            let z = z.rem_euclid(d as i32);
+            let brick = crate::voxel::brick_of(w, h, x as u32, y as u32, z as u32);
+            *pages.entry(brick).or_default() += 1;
+            // Deduplicate each axis before crossing them. Even a partial last brick
+            // wraps at the edge of the world, rather than at the edge of its padding.
+            let axis = |v: i32, size: u32, wraps: bool| {
+                let mut bricks = [u32::MAX; 3];
+                let mut count = 0;
+                for at in v-1..=v+1 {
+                    let at = if wraps { at.rem_euclid(size as i32) } else { at.clamp(0, size as i32-1) };
+                    let b = at as u32 / BRICK;
+                    if !bricks[..count].contains(&b) {
+                        bricks[count] = b;
+                        count += 1;
+                    }
+                }
+                bricks
+            };
+            let xs = axis(x, w, true);
+            let ys = axis(y, h, false);
+            let zs = axis(z, d, wrap);
+            for bz in zs.into_iter().take_while(|&b| b != u32::MAX) {
+                for by in ys.into_iter().take_while(|&b| b != u32::MAX) {
+                    for bx in xs.into_iter().take_while(|&b| b != u32::MAX) {
+                        halo.insert(bx + bw * (by + bh * bz));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Possible table references for this shape/appearance, including previous
+    /// rows during fades. Fill and clipping can only remove references.
+    fn row_keys(&self, r: &GpuInstance, previous: bool, keys: &mut BTreeSet<u32>) {
+        let (id, look, accent) = if previous {
+            (r.prev_shape, r.look >> 8, r.prev_accent)
+        } else {
+            (r.shape, r.look, r.accent)
+        };
+        let Some(&head) = self.heads.get(id as usize) else { return };
+        let layout = self.keys;
+        let bands = layout.bands.max(1);
+        let levels = layout.wilt_levels.max(1);
+        let materials = layout.materials.max(1);
+        let band_of = |y: i32, top: i32| {
+            if top <= 0 { return bands - 1; }
+            (2 * y.clamp(0, top) as u32 * (bands - 1) + top as u32) / (2 * top as u32)
+        };
+        let species = (r.bits >> SPECIES_SHIFT) & 255;
+        let cured = (look >> 6) & 1;
+        let wilt = if cured != 0 { 0 } else { look & 15 };
+        for c in self.model(id) {
+            let off = unpack(c[0]);
+            let kind = (c[1] >> 4) & 15;
+            let material = (c[1] >> 8) & 255;
+            let band = band_of(off[1], head[2] as i32);
+            let (class, band, tint, ripe) = match kind {
+                0 => (0, band, 0, 1),
+                1 | 2 => (kind, band, wilt, 1),
+                3 => (3, band, 0, u32::from(material != u32::from(layout.warm)
+                    || threshold(r.stand_id(), off, 255) < accent)),
+                4 => (1, bands - 1, wilt, 1),
+                _ => {
+                    let base = head[3] as i16 as i32;
+                    let top = (head[3] >> 16) as i16 as i32;
+                    (4, band_of(off[1] - base, top - base), 0, (look >> 7) & 1)
+                }
+            };
+            let lip = if class == 1 && material == u32::from(layout.lip_material) { (look >> 4) & 3 } else { 0 };
+            let cured_key = if matches!(kind, 0 | 3 | 5) { 0 } else { cured };
+            let index = ((species * 5 + class) * materials + material.min(materials - 1)) * bands + band;
+            let index = (index * levels + tint.min(levels - 1)) * 4 + 2 * u32::from(kind == 3) + ripe;
+            keys.insert((index * 3 + lip) * 2 + cured_key);
+        }
+    }
+
+    // Only a crossing of a cell's 24-bit thinning threshold changes the effective fill.
+    pub(super) fn same_fill(&self, id: u32, stand: u64, a: &[u32;4], b: &[u32;4]) -> bool {
+        a == b || self.model(id).iter().all(|c| {
+            let tag = c[1] & 255;
+            let layer = (tag & 15) as usize;
+            if !matches!(tag >> 4, 1 | 2) || layer >= 4 || a[layer] == b[layer] {
+                return true;
+            }
+            let threshold = threshold(stand, unpack(c[0]), layer);
+            (threshold < a[layer]) == (threshold < b[layer])
+        })
+    }
+}
+
+fn unpack(w: u32) -> [i32;3] {
+    [(w << 22) as i32 >> 22, (w << 10) as i32 >> 20, w as i32 >> 22]
+}
+
+fn threshold(stand: u64, [x, y, z]: [i32; 3], layer: usize) -> u32 {
+    let key = (x as u16 as u64) | ((y as u16 as u64) << 16)
+        | ((z as u16 as u64) << 32) | ((layer as u64) << 48);
+    (mix(mix(stand) ^ key) >> 40) as u32
+}
+
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^ (z >> 31)
+}
+
+impl PlantRanges {
+    pub fn touch_row(&self, key: u32, pages: &mut BTreeSet<u32>) {
+        if let Some(slots) = self.users_of_row.get(&key) {
+            for &slot in slots { self.touch(slot, pages); }
+        }
+    }
+
+    pub fn refresh_rows(&mut self, lib: &ShapeLib, r: &GpuInstance, capture: bool, captured: bool) {
+        let Some(stand) = self.stands.get_mut(&r.slot) else { return };
+        let old = std::mem::take(&mut stand.row_keys);
+        if !captured { stand.orphan_keys.clear(); }
+        if captured && capture { stand.orphan_keys.extend(&old); }
+        stand.row_keys.clone_from(&stand.orphan_keys);
+        if r.bits & BIT_LEAVING == 0 { lib.row_keys(r, false, &mut stand.row_keys); }
+        if !settled(r) { lib.row_keys(r, true, &mut stand.row_keys); }
+        for key in old.difference(&stand.row_keys) {
+            if let Some(users) = self.users_of_row.get_mut(key) {
+                users.remove(&r.slot);
+                if users.is_empty() { self.users_of_row.remove(key); }
+            }
+        }
+        for &key in stand.row_keys.difference(&old) {
+            self.users_of_row.entry(key).or_default().insert(r.slot);
+        }
+    }
+
+    /// Physical addresses may fragment while total live capacity still fits.
+    /// All current stands are rewritten together on the exceptional compaction.
+    pub fn compact(&mut self) {
+        self.cells = Spans::default();
+        let mut slots: Vec<_> = self.stands.keys().copied().collect();
+        slots.sort_unstable();
+        for slot in slots {
+            let range = &mut self.stands.get_mut(&slot).expect("live range").range;
+            range.start = self.cells.alloc(range.capacity);
+        }
+    }
+
+    pub fn touch(&self, slot: u32, pages: &mut BTreeSet<u32>) {
+        if let Some(stand) = self.stands.get(&slot) { pages.extend(&stand.halo); }
+    }
+
+    pub fn range(&self, s: u32) -> Range {
+        self.stands.get(&s).map_or(Range::default(), |s| s.range)
+    }
+
+    pub fn update(&mut self, lib: &ShapeLib, old: GpuInstance, r: GpuInstance,
+        dims: (u32,u32,u32), wrap: bool, capture: bool, captured: bool, bound: u32,
+        dirty: &mut BTreeSet<u32>) {
+        let mut stand = self.stands.remove(&r.slot).unwrap_or_default();
+        for (&b,&n) in &stand.footprint {
+            let page = self.pages.get_mut(&b).expect("resident page");
+            page.stands.remove(&r.slot);
+            page.bound -= n;
+            dirty.insert(b);
+        }
+        dirty.extend(&stand.halo);
+        if !captured {
+            stand.orphan_pages.clear();
+            stand.orphan_halo.clear();
+        } else if capture && !settled(&old) && old.bits & BIT_LEAVING == 0 {
+            lib.add_footprint(&old, old.prev_shape, &old.prev_fill, dims, wrap,
+                &mut stand.orphan_pages, &mut stand.orphan_halo);
+        }
+        stand.range.reserve(&mut self.cells, bound);
+        if r.alive() {
+            stand.footprint.clone_from(&stand.orphan_pages);
+            stand.halo.clone_from(&stand.orphan_halo);
+            let leaving = r.bits & BIT_LEAVING != 0;
+            let same_model = r.shape == r.prev_shape;
+            if !leaving {
+                let mut fill = r.fill;
+                if same_model && !settled(&r) {
+                    for (layer, previous) in fill.iter_mut().zip(r.prev_fill) {
+                        *layer = (*layer).max(previous);
+                    }
+                }
+                lib.add_footprint(&r, r.shape, &fill, dims, wrap, &mut stand.footprint, &mut stand.halo);
+            }
+            if leaving || (!same_model && !settled(&r)) {
+                lib.add_footprint(&r, r.prev_shape, &r.prev_fill, dims, wrap, &mut stand.footprint, &mut stand.halo);
+            }
+            dirty.extend(&stand.halo);
+            for (&b,&n) in &stand.footprint {
+                let p = self.pages.entry(b).or_default();
+                p.stands.insert(r.slot);
+                p.bound += n;
+                dirty.insert(b);
+            }
+            self.stands.insert(r.slot, stand);
+        } else {
+            for key in stand.row_keys {
+                if let Some(users) = self.users_of_row.get_mut(&key) {
+                    users.remove(&r.slot);
+                    if users.is_empty() { self.users_of_row.remove(&key); }
+                }
+            }
+        }
+    }
+
+    pub fn reserve_pages(&mut self, dirty: &BTreeSet<u32>) {
+        for b in dirty {
+            let Some(p) = self.pages.get_mut(b) else { continue };
+            p.range.reserve(&mut self.bins, p.bound);
+            if p.stands.is_empty() {
+                self.pages.remove(b);
+            }
+        }
+    }
+}
+
+pub(super) fn moving(lib: &ShapeLib, r: &GpuInstance) -> bool {
+    !settled(r) && (r.bits & (BIT_RETURN | BIT_LEAVING) != 0 || r.shape != r.prev_shape
+        || !lib.same_fill(r.shape, r.stand_id(), &r.fill, &r.prev_fill))
+}
+
+pub(super) fn geometry(lib: &ShapeLib, a: &GpuInstance, b: &GpuInstance, captured: bool) -> bool {
+    let identity = |r: &GpuInstance| (r.id, r.anchor, r.shape, r.prev_shape,
+        r.bits & (BIT_ALIVE | BIT_QUARTER | BIT_LEAVING | BIT_RETURN));
+    if identity(a) != identity(b) { return true; }
+    if !lib.same_fill(b.shape,b.stand_id(),&a.fill,&b.fill)
+        || !lib.same_fill(b.prev_shape,b.stand_id(),&a.prev_fill,&b.prev_fill) { return true; }
+    // Colour-only fades with the same kept cell on each side have no cell motion.
+    let old_motion = moving(lib, a);
+    old_motion != moving(lib, b) || ((old_motion || captured) && (a.t0 != b.t0 || settled(a) != settled(b)))
+}
+
+/// Retain this value with a submitted pick until its readback retires. Empty slots
+/// have their own validity bit because stand id zero is a valid identity.
+#[derive(Clone, Debug, Default)]
+pub struct PlantPickMap {
+    pages: std::sync::Arc<Vec<std::sync::Arc<PickPage>>>,
+}
+
+#[derive(Debug, Clone)]
+struct PickPage {
+    ids: [u64;256],
+    live: [u64;4],
+}
+
+impl PlantPickMap {
+    pub fn stand(&self, slot: u32) -> Option<u64> {
+        let i = slot as usize % 256;
+        let p = self.pages.get(slot as usize / 256)?;
+        (p.live[i/64] & (1 << (i%64)) != 0).then_some(p.ids[i])
+    }
+
+    pub(super) fn set(&mut self, slot: u32, id: Option<u64>) {
+        if self.stand(slot) == id { return; }
+        let pages = std::sync::Arc::make_mut(&mut self.pages);
+        let page = slot as usize / 256;
+        if page >= pages.len() {
+            pages.resize(page+1, std::sync::Arc::new(PickPage { ids: [0;256], live: [0;4] }));
+        }
+        let p = std::sync::Arc::make_mut(&mut pages[page]);
+        let i = slot as usize % 256;
+        let bit = 1 << (i%64);
+        if let Some(id) = id {
+            p.ids[i] = id;
+            p.live[i/64] |= bit;
+        } else {
+            p.live[i/64] &= !bit;
+        }
+    }
+}

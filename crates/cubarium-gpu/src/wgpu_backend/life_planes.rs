@@ -3,7 +3,7 @@
 //! GPU from the instance table and the last expansion.
 //!
 //! - [`LifeFeed::record_canopy`] (`canopy_build.wgsl`): the canopy shade plane, the CPU
-//!   plane's bytes, rebuilt whole when any live instance's discs or site moved; a column
+//!   plane's bytes in the columns touched by changed discs or sites; a column
 //!   whose bytes moved marks its bricks dirty.
 //! - [`LifeFeed::record_plant_bytes`]: every binned life cell's plant byte `b` (its canopy
 //!   without its own stand's layers, a crown cell's pass chance) and its emissive glyph bit
@@ -22,8 +22,8 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 
 use super::{
-    BIT_ALIVE, BIT_LEAVING, ColourParams, Gpu, GpuInstance, LAYERS, LifeFeed, SCAN_BLOCK, Scan,
-    ScanParams, Staging, WG, bind, filled, grid, read_words, storage, uniform,
+    BIT_ALIVE, BIT_LEAVING, ColourParams, Gpu, GpuInstance, LAYERS, LifeFeed,
+    Staging, WG, bind, filled, grid, read_words, storage, uniform,
 };
 use crate::voxel::{CANOPY_STEPS, EMIT_PLANTS, EMIT_VINES, EmitCell, GLOW_CELL, emit_table};
 
@@ -139,33 +139,34 @@ fn glow_grid(dims: (u32, u32, u32)) -> (u32, u32, u32) {
 
 /// Whether a record's discs shade the canopy (alive; a leaving one eases out over its
 /// leave, `canopy_build.wgsl`'s `leaveWeight`).
-fn shading(r: &GpuInstance) -> bool {
-    r.alive()
-}
 
 /// Whether a record's discs cast any shade.
 fn has_discs(r: &GpuInstance) -> bool {
     r.discs.iter().any(|d| d[0] & 0xFFFF != 0 && d[0] >> 16 < 1024)
 }
 
-/// Columns a record's discs reach at most.
-fn disc_cells(r: &GpuInstance) -> u64 {
-    if !shading(r) {
-        return 0;
+/// Each covered column and layer, including repeated hits across short wrapped axes.
+fn disc_columns(r: &GpuInstance, dims: (u32,u32,u32), wrap: bool, mut visit: impl FnMut(u32,u32)) {
+    if !r.alive() { return; }
+    let (w,_,d) = dims;
+    for (k,&[a,b]) in r.discs.iter().enumerate() {
+        if a & 65535 == 0 || a >> 16 >= 1024 { continue; }
+        let reach = (b & 4095) as i32;
+        let r2 = (b >> 12) as i32;
+        for dz in -reach..=reach {
+            let z = (r.site >> 16) as i32 + dz;
+            if !wrap && !(0..d as i32).contains(&z) { continue; }
+            for dx in -reach..=reach {
+                if dx*dx + dz*dz > r2 { continue; }
+                let x = ((r.site & 65535) as i32 + dx).rem_euclid(w as i32) as u32;
+                visit(x + w*z.rem_euclid(d as i32) as u32, r.slot*4 + k as u32);
+            }
+        }
     }
-    r.discs
-        .iter()
-        .filter(|d| d[0] & 0xFFFF != 0 && d[0] >> 16 < 1024)
-        .map(|d| {
-            let side = 2 * u64::from(d[1] & 0xFFF) + 1;
-            side * side
-        })
-        .sum()
 }
 
+#[derive(Clone)]
 struct Pipes {
-    canopy_count: wgpu::ComputePipeline,
-    canopy_write: wgpu::ComputePipeline,
     canopy_resolve: wgpu::ComputePipeline,
     canopy_crowns: wgpu::ComputePipeline,
     canopy_bytes: wgpu::ComputePipeline,
@@ -210,21 +211,19 @@ struct CrownMask {
 }
 
 /// The planes' state, inside [`LifeFeed`].
+#[derive(Clone)]
 pub(super) struct Planes {
     dims: (u32, u32, u32),
     /// The plant bytes need recomputing (an expansion, a canopy rebuild, a colour change).
     pub(super) bytes_stale: bool,
     canopy_stale: bool,
+    copy_canopy: bool,
     /// The frame clock of the last canopy build (`f32::NEG_INFINITY`: none yet).
     canopy_clock: f32,
-    /// Entries the canopy's discs make at most.
-    disc_bound: u64,
+    layers: std::collections::HashMap<u32, Vec<u32>>,
+    changed_columns: std::collections::BTreeSet<u32>,
     canopy_params: wgpu::Buffer,
-    col_counts: wgpu::Buffer,
-    entries: wgpu::Buffer,
-    entry_cap: u64,
     canopy: wgpu::Buffer,
-    canopy_scan: Scan,
     no_dirty: wgpu::Buffer,
     glow: GlowParams,
     glow_grid: (u32, u32, u32),
@@ -249,6 +248,24 @@ pub(super) struct Planes {
 }
 
 impl Planes {
+    pub(super) fn fork_canopy(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        super::revision::private_buffer(gpu, encoder, &mut self.canopy, "plant staging canopy");
+    }
+
+    pub(super) fn clock(&self) -> f32 {
+        if self.canopy_clock.is_finite() { self.canopy_clock } else { 0.0 }
+    }
+
+    pub(super) fn publish(&mut self, front: &mut Self) {
+        self.copy_canopy = true;
+        self.glow = front.glow;
+        self.marks = std::mem::take(&mut front.marks);
+        self.extras = std::mem::take(&mut front.extras);
+        self.extras_vines = front.extras_vines;
+        self.terrain_pending = front.terrain_pending.take();
+        self.lane.clone_from(&front.lane);
+    }
+
     pub(super) fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Planes {
         let cols = dims.0 * dims.2;
         let g = glow_grid(dims);
@@ -259,9 +276,9 @@ impl Planes {
                 source: wgpu::ShaderSource::Wgsl(source.to_owned().into()),
             })
         };
-        let canopy = module("canopy build", include_str!("../../shaders/canopy_build.wgsl"));
+        let canopy = module("canopy build", &super::plant_shader::canopy());
         let glow = module("glow build", include_str!("../../shaders/glow_build.wgsl"));
-        let colour = module("life colour", super::COLOUR_WGSL);
+        let colour = module("life colour", &super::plant_shader::colour());
         let expand = module("life expand", super::EXPAND_WGSL);
         let terrain = module("glow terrain", include_str!("../../shaders/glow_terrain.wgsl"));
         let make = |module: &wgpu::ShaderModule, entry: &str| {
@@ -282,17 +299,12 @@ impl Planes {
             dims,
             bytes_stale: true,
             canopy_stale: true,
+            copy_canopy: false,
             canopy_clock: f32::NEG_INFINITY,
-            disc_bound: 0,
+            layers: Default::default(),
+            changed_columns: Default::default(),
             canopy_params: uniform(gpu, "canopy params", std::mem::size_of::<CanopyParams>() as u64),
-            col_counts: storage(gpu, "canopy column counts", u64::from(2 * cols + 1) * 4, none),
-            entries: storage(gpu, "canopy entries", 8, none),
-            entry_cap: 1,
             canopy: storage(gpu, "canopy plane", u64::from(9 * cols).max(1) * 4, none),
-            canopy_scan: Scan {
-                params: uniform(gpu, "canopy scan", std::mem::size_of::<ScanParams>() as u64),
-                sums: storage(gpu, "canopy scan", u64::from(cols.div_ceil(SCAN_BLOCK).max(1)) * 4, none),
-            },
             no_dirty: storage(gpu, "canopy no dirty bits", 4, none),
             glow: GlowParams { gain: 0.0, reach: 0 },
             glow_grid: g,
@@ -312,9 +324,7 @@ impl Planes {
             table: storage(gpu, "emit table", 16, none),
             side: storage(gpu, "emit table scratch", 16, none),
             pipes: Pipes {
-                canopy_count: make(&canopy, "canopy_count"),
-                canopy_write: make(&canopy, "canopy_write"),
-                canopy_resolve: make(&canopy, "canopy_resolve"),
+                canopy_resolve: make(&canopy, "local_canopy"),
                 canopy_crowns: make(&canopy, "canopy_crowns"),
                 canopy_bytes: make(&canopy, "canopy_bytes"),
                 emissive: make(&colour, "emissive"),
@@ -333,13 +343,21 @@ impl Planes {
     }
 
     /// A slot's record went from `old` to `new`: the canopy is stale when its discs moved.
-    pub(super) fn record_moved(&mut self, old: &GpuInstance, new: &GpuInstance) {
-        self.disc_bound = self.disc_bound + disc_cells(new) - disc_cells(old);
-        let (a, b) = (shading(old), shading(new));
-        let leaving = |r: &GpuInstance| r.bits & BIT_LEAVING != 0;
-        let fade_moved = leaving(old) != leaving(new) || (leaving(new) && old.t0 != new.t0);
-        if a != b || (b && (old.site != new.site || old.discs != new.discs || fade_moved)) {
-            self.canopy_stale = true;
+    pub(super) fn record_moved(&mut self, old: &GpuInstance, new: &GpuInstance, wrap: bool) {
+        if (old.alive(),old.site,old.discs) != (new.alive(),new.site,new.discs) {
+            disc_columns(old,self.dims,wrap,|col,layer| {
+                if let Some(v) = self.layers.get_mut(&col) {
+                    v.retain(|&s| s != layer);
+                    if v.is_empty() { self.layers.remove(&col); }
+                }
+                self.changed_columns.insert(col);
+            });
+            disc_columns(new,self.dims,wrap,|col,layer| {
+                self.layers.entry(col).or_default().push(layer);
+                self.changed_columns.insert(col);
+            });
+        } else if (old.bits ^ new.bits) & BIT_LEAVING != 0 || (new.bits & BIT_LEAVING != 0 && old.t0 != new.t0) {
+            disc_columns(new,self.dims,wrap,|col,_| { self.changed_columns.insert(col); });
         }
     }
 
@@ -380,6 +398,7 @@ impl LifeFeed {
     /// The canopy and the plant bytes are made again at their next record (a new renderer
     /// took the planes: its canopy plane holds nothing yet).
     pub fn rebuild_planes(&mut self) {
+        if let Some(stage) = &mut self.stage { stage.back.rebuild_planes(); }
         self.planes.canopy_stale = true;
         self.planes.bytes_stale = true;
     }
@@ -395,6 +414,10 @@ impl LifeFeed {
         let buf = filled(gpu, "glow terrain params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM)?;
         self.planes.terrain_pending = None;
         // The crown counts follow the lane too.
+        if let Some(stage) = &mut self.stage {
+            stage.back.planes.lane = Some((terrain.clone(), solid));
+            stage.back.planes.bytes_stale = true;
+        }
         self.planes.lane = Some((terrain.clone(), solid));
         self.planes.bytes_stale = true;
         let pl = &self.planes;
@@ -434,7 +457,7 @@ impl LifeFeed {
         pl.extras_vines = pl.extras.iter().any(|e| e[3] & 0xFF_0000 != 0);
     }
 
-    /// **The canopy plane** (`canopy_build.wgsl`) at frame-clock `clock`, rebuilt whole when
+    /// **The canopy plane** (`canopy_build.wgsl`) at frame-clock `clock`, updated where
     /// a live instance's discs or site moved since the last build, or while a leaving
     /// instance's shade eases out (its discs weighted by what is left of its leave, so the
     /// shade under a dying tree fades over `LifeTiming::fade_s` and is gone at its end);
@@ -449,25 +472,40 @@ impl LifeFeed {
     ) -> Result<CanopyOut> {
         let fade = self.timing.fade_s.max(0.0);
         let built = self.planes.canopy_clock;
-        let easing = clock != built
-            && self.changing.iter().any(|(&slot, &t0)| {
-                let r = &self.records[slot as usize];
-                r.bits & BIT_LEAVING != 0 && has_discs(r) && t0 + fade > built
-            });
-        if !self.planes.canopy_stale && !easing {
-            return Ok(self.planes.canopy_out());
-        }
-        self.planes.canopy_clock = clock;
-        let cols = self.dims.0 * self.dims.2;
-        let (bw, bh, _) = self.brick_grid;
-        let slots = self.slots;
         let pl = &mut self.planes;
-        pl.canopy_stale = false;
-        pl.bytes_stale = true;
-        if pl.disc_bound > pl.entry_cap {
-            pl.entry_cap = (pl.disc_bound + pl.disc_bound / 4).max(4096);
-            pl.entries = storage(gpu, "canopy entries", pl.entry_cap * 8, wgpu::BufferUsages::empty());
+        if clock != built {
+            for (&slot,&t0) in &self.changing {
+                let r = &self.records[slot as usize];
+                if r.bits & BIT_LEAVING != 0 && has_discs(r) && t0 + fade >= built {
+                    disc_columns(r,self.dims,self.wrap_z,|c,_| { pl.changed_columns.insert(c); });
+                }
+            }
         }
+        if !pl.canopy_stale && pl.changed_columns.is_empty() {
+            return Ok(CanopyOut { rebuilt: std::mem::take(&mut pl.copy_canopy), ..pl.canopy_out() });
+        }
+        pl.copy_canopy = false;
+        if pl.canopy_stale { pl.changed_columns.extend(pl.layers.keys().copied()); }
+        pl.canopy_stale = false;
+        pl.canopy_clock = clock;
+        let cols = self.dims.0 * self.dims.2;
+        let (bw,bh,_) = self.brick_grid;
+        let slots = self.slots;
+        let mut jobs = Vec::new();
+        let mut layers = Vec::new();
+        for col in std::mem::take(&mut pl.changed_columns) {
+            let begin = layers.len() as u32;
+            if let Some(refs) = pl.layers.get(&col) { layers.extend(refs.iter().copied()); }
+            jobs.push([col,begin,layers.len() as u32,0]);
+            self.byte_pages.insert((col%self.dims.0)/8 + bw*bh*((col/self.dims.0)/8));
+        }
+        self.update.dirty_columns.extend(jobs.iter().map(|job| {
+            (job[0] % self.dims.0) / 8 + bw * ((job[0] / self.dims.0) / 8)
+        }));
+        self.update.dirty_columns.sort_unstable();
+        self.update.dirty_columns.dedup();
+        if jobs.is_empty() { return Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() }); }
+        if layers.is_empty() { layers.push(0); }
         let mut staging = Staging::default();
         let params = CanopyParams {
             width: self.dims.0,
@@ -484,69 +522,16 @@ impl LifeFeed {
             _pad: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
-        let scan = ScanParams {
-            n: cols,
-            blocks: cols.div_ceil(SCAN_BLOCK),
-            _pad: [0; 2],
-        };
-        staging.put(bytemuck::bytes_of(&scan), &pl.canopy_scan.params);
         staging.record(gpu, encoder)?;
-        encoder.clear_buffer(&pl.col_counts, 0, None);
-        let p = &pl.pipes;
-        let dirty = dirty.unwrap_or(&pl.no_dirty);
-        let discs = [
-            (0, &pl.canopy_params),
-            (1, &self.instances),
-            (2, &pl.col_counts),
-            (3, &pl.entries),
-        ];
-        let count = bind(gpu, &p.canopy_count, "canopy count", &discs);
-        let write = bind(gpu, &p.canopy_write, "canopy write", &discs);
-        let scans = [&self.pipelines.scan_blocks, &self.pipelines.scan_sums, &self.pipelines.scan_add]
-            .map(|pipe| {
-                bind(
-                    gpu,
-                    pipe,
-                    "canopy scan",
-                    &[(0, &pl.canopy_scan.params), (1, &pl.col_counts), (2, &pl.canopy_scan.sums)],
-                )
-            });
-        let resolve = bind(
-            gpu,
-            &p.canopy_resolve,
-            "canopy resolve",
-            &[
-                (0, &pl.canopy_params),
-                (2, &pl.col_counts),
-                (3, &pl.entries),
-                (4, &pl.canopy),
-                (5, dirty),
-            ],
-        );
-        let mut cp = pass(encoder, "canopy build");
-        if slots > 0 {
-            cp.set_pipeline(&p.canopy_count);
-            cp.set_bind_group(0, &count, &[]);
-            per_item(&mut cp, slots);
-        }
-        let blocks = cols.div_ceil(SCAN_BLOCK);
-        cp.set_pipeline(&self.pipelines.scan_blocks);
-        cp.set_bind_group(0, &scans[0], &[]);
-        cp.dispatch_workgroups(blocks.max(1), 1, 1);
-        cp.set_pipeline(&self.pipelines.scan_sums);
-        cp.set_bind_group(0, &scans[1], &[]);
-        cp.dispatch_workgroups(1, 1, 1);
-        cp.set_pipeline(&self.pipelines.scan_add);
-        cp.set_bind_group(0, &scans[2], &[]);
-        cp.dispatch_workgroups(blocks.max(1), 1, 1);
-        if slots > 0 {
-            cp.set_pipeline(&p.canopy_write);
-            cp.set_bind_group(0, &write, &[]);
-            per_item(&mut cp, slots);
-        }
-        cp.set_pipeline(&p.canopy_resolve);
-        cp.set_bind_group(0, &resolve, &[]);
-        per_item(&mut cp, cols);
+        let layer_buf = filled(gpu,"canopy disc layers",bytemuck::cast_slice(&layers),wgpu::BufferUsages::STORAGE)?;
+        let columns = filled(gpu,"canopy changed columns",bytemuck::cast_slice(&jobs),wgpu::BufferUsages::STORAGE)?;
+        let pipe = &pl.pipes.canopy_resolve;
+        let group = bind(gpu,pipe,"local canopy",&[(0,&pl.canopy_params),(1,&self.instances),
+            (4,&pl.canopy),(5,dirty.unwrap_or(&pl.no_dirty)),(27,&columns),(28,&layer_buf)]);
+        let mut cp = pass(encoder,"canopy changed columns");
+        cp.set_pipeline(pipe);
+        cp.set_bind_group(0,&group,&[]);
+        per_item(&mut cp,jobs.len() as u32);
         drop(cp);
         Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() })
     }
@@ -557,12 +542,29 @@ impl LifeFeed {
     /// crown cell's edges over the claimed world (`life_expand.wgsl`'s `crown_edges`), the
     /// terrain lane's solid voxels holding no neighbour.
     pub fn record_plant_bytes(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) -> Result<()> {
-        if !self.planes.bytes_stale || self.slots == 0 {
+        if (!self.planes.bytes_stale && self.byte_pages.is_empty()) || self.slots == 0 {
             return Ok(());
+        }
+        let (bw,bh,_) = self.brick_grid;
+        let mut dirty = std::mem::take(&mut self.byte_pages);
+        if self.planes.bytes_stale {
+            dirty.extend(self.ranges.pages.keys().copied());
         }
         self.planes.bytes_stale = false;
         let cols = u64::from(self.dims.0 * self.dims.2);
-        let n = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
+        let columns: std::collections::BTreeSet<_> = dirty.iter().map(|&b| b % bw + bw * (b / (bw*bh))).collect();
+        let mut jobs = Vec::new();
+        let mut pages = Vec::new();
+        for &col in &columns {
+            for y in 0..bh {
+                let b = col % bw + bw*(y + bh*(col/bw));
+                if let Some(page) = self.ranges.pages.get(&b) {
+                    pages.push(b);
+                    for k in (0..page.range.capacity).step_by(64) { jobs.push([b,k]); }
+                }
+            }
+        }
+        if columns.is_empty() { return Ok(()); }
         let colour = self.colour_params(0.0, 0.0, &[]);
         let pl = &self.planes;
         let mut staging = Staging::default();
@@ -589,7 +591,26 @@ impl LifeFeed {
         };
         staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
         staging.record(gpu, encoder)?;
-        encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
+        let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
+        // Each affected column may receive crowns from every vertical page.
+        // Clear only its eight-cell row segments, including partial edge bricks.
+        if columns.len() == (bw * self.brick_grid.2) as usize {
+            encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
+        } else {
+            for &col in &columns {
+                let x = (col % bw) * 8;
+                let z = (col / bw) * 8;
+                for dz in z..(z + 8).min(self.dims.2) {
+                    let at = 8 * cols + u64::from(x + self.dims.0 * dz);
+                    encoder.clear_buffer(&pl.canopy, 4 * at, Some(u64::from((self.dims.0 - x).min(8)) * 4));
+                }
+            }
+        }
+        if jobs.is_empty() {
+            if let Some(m) = meter { m.finish(gpu, encoder, 0); }
+            return Ok(());
+        }
+        let job_buf = filled(gpu,"plant byte jobs",bytemuck::cast_slice(&jobs),wgpu::BufferUsages::STORAGE)?;
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
         let crowns = bind(
@@ -601,7 +622,8 @@ impl LifeFeed {
                 (4, &pl.canopy),
                 (6, &self.bin_cells),
                 (7, &self.cells),
-                (8, &self.offsets),
+                (25, &job_buf),
+                (26, &self.bins),
                 (9, &pl.crown_mask),
                 (10, lane),
             ],
@@ -616,7 +638,8 @@ impl LifeFeed {
                 (4, &pl.canopy),
                 (6, &self.bin_cells),
                 (7, &self.cells),
-                (8, &self.offsets),
+                (25, &job_buf),
+                (26, &self.bins),
             ],
         );
         let emissive = bind(
@@ -632,17 +655,22 @@ impl LifeFeed {
                 (6, &self.colours.rows_buf),
                 (8, &self.offsets),
                 (9, &self.bin_cells),
+                (25, &job_buf),
+                (26, &self.bins),
             ],
         );
         // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
         // emissive bit write the same bin words.
-        self.record_crown_edges(gpu, encoder);
+        self.crown_pages(gpu, encoder, &pages)?;
         let mut cp = pass(encoder, "plant bytes");
         for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
             cp.set_pipeline(pipe);
             cp.set_bind_group(0, group, &[]);
-            per_item(&mut cp, n);
+            let (x,y) = grid(jobs.len() as u32,1);
+            cp.dispatch_workgroups(x,y,1);
         }
+        drop(cp);
+        if let Some(m) = meter { m.finish(gpu,encoder,pages.len()); }
         Ok(())
     }
 
@@ -652,6 +680,13 @@ impl LifeFeed {
     /// [`LifeFeed::record_plant_bytes`] (after an expansion or a terrain lane change); public
     /// for the timing bench.
     pub fn record_crown_edges(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        let pages: Vec<_> = self.ranges.pages.keys().copied().collect();
+        self.crown_pages(gpu,encoder,&pages).expect("crown page list");
+    }
+
+    fn crown_pages(&self,gpu: &Gpu,encoder: &mut wgpu::CommandEncoder,pages: &[u32]) -> Result<()> {
+        if pages.is_empty() { return Ok(()); }
+        let list = filled(gpu,"crown page list",bytemuck::cast_slice(pages),wgpu::BufferUsages::STORAGE)?;
         let pl = &self.planes;
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let lp = &self.pipelines;
@@ -665,6 +700,7 @@ impl LifeFeed {
                 (6, &self.cell_keys),
                 (7, &self.bins),
                 (8, &self.bin_cells),
+                (9, &list),
                 (20, &self.cell_edges),
                 (21, &pl.crown_mask),
                 (22, lane),
@@ -675,22 +711,22 @@ impl LifeFeed {
             &lp.crown_glyphs,
             "life crown glyphs",
             &[
-                (0, &self.params),
                 (5, &self.cells),
                 (7, &self.bins),
                 (8, &self.bin_cells),
+                (9, &list),
                 (20, &self.cell_edges),
             ],
         );
-        let n = self.bound.min(self.cell_cap).min(u64::from(u32::MAX)) as u32;
         let mut cp = pass(encoder, "crown edges");
-        let (bx, by) = grid(self.bricks(), 1);
+        let (bx, by) = grid(pages.len() as u32, 1);
         cp.set_pipeline(&lp.crown_edges);
         cp.set_bind_group(0, &crown_edges, &[]);
         cp.dispatch_workgroups(bx, by, 1);
         cp.set_pipeline(&lp.crown_glyphs);
         cp.set_bind_group(0, &crown_glyphs, &[]);
-        per_item(&mut cp, n);
+        cp.dispatch_workgroups(bx,by,1);
+        Ok(())
     }
 
     /// `life_colour.wgsl`'s parameters at clock `now`.
@@ -864,9 +900,21 @@ impl LifeFeed {
         encoder: &mut wgpu::CommandEncoder,
         clock: f32,
     ) -> Result<EmitOut> {
-        let mut jobs: Vec<u32> = self.changing.keys().copied().collect();
+        let mut jobs: Vec<u32> = self.changing.keys().copied().filter(|&slot| {
+            self.moving_captures.contains(&slot) || super::ranges::moving(&self.models, &self.record(slot))
+        }).collect();
         jobs.sort_unstable();
         let changing: u64 = jobs.iter().map(|&s| self.cells_of(&self.record(s))).sum();
+        // Claim losers can be settled slots beside a changing winner. Examine the
+        // residents of those pages rather than the world's entire cell capacity.
+        let mut touched = std::collections::BTreeSet::new();
+        for &s in &jobs { self.ranges.touch(s,&mut touched); }
+        let mut edge_chunks = Vec::new();
+        for b in touched {
+            if let Some(page) = self.ranges.pages.get(&b) {
+                for k in (0..page.range.capacity).step_by(64) { edge_chunks.push([b,k,0,0]); }
+            }
+        }
         let pl = &mut self.planes;
         let bound = 3 * changing + pl.extras.len() as u64;
         if bound == 0 {
@@ -911,24 +959,26 @@ impl LifeFeed {
             "emit plants",
             &[
                 (0, &self.params),
-                (1, &self.instances),
-                (3, &self.lib),
+                (5, &self.cells),
                 (4, &self.offsets),
                 (12, &pl.emit_params),
                 (13, &job_buf),
                 (15, &pl.table),
                 (16, &pl.side),
-                (19, &self.colours.rows_buf),
+                (23, &self.original),
             ],
         );
+        let edge_jobs = list("changing plant edge pages",bytemuck::cast_slice(&edge_chunks))?;
         let edges = bind(
             gpu,
             &p.emit_edges,
             "emit edges",
             &[
                 (0, &self.params),
-                (4, &self.offsets),
+                (24, &edge_jobs),
                 (5, &self.cells),
+                (7, &self.bins),
+                (8, &self.bin_cells),
                 (12, &pl.emit_params),
                 (15, &pl.table),
                 (16, &pl.side),
@@ -968,7 +1018,10 @@ impl LifeFeed {
                 // RF-OUTLINE: the edges facing changing crown cells, from any stand.
                 cp.set_pipeline(&p.emit_edges);
                 cp.set_bind_group(0, &edges, &[]);
-                per_item(&mut cp, self.cell_cap.min(u64::from(u32::MAX)) as u32);
+                if !edge_chunks.is_empty() {
+                    let (x,y) = grid(edge_chunks.len() as u32,1);
+                    cp.dispatch_workgroups(x,y,1);
+                }
             }
             cp.set_pipeline(&p.emit_finish);
             cp.set_bind_group(0, &finish, &[]);

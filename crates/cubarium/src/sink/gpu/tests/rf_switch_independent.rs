@@ -5,7 +5,6 @@
 use super::super::*;
 use crate::voxel::stand::{Part, Stands};
 use cubarium_gpu::plants::{cell_scale, unpack_cell};
-use cubarium_gpu::wgpu_backend::life_feed::read_words;
 use cubarium_voxel::{Command, Config, Material, World, config::Topology};
 use cubarium_voxel_flora::{
     Command as PlantCommand, Deposit, DepositKind, Flora, FloraConfig, Site, Species,
@@ -364,16 +363,7 @@ impl Driver {
         let sink = &guard.as_ref().unwrap().sink;
         let feed = sink.feed_world.as_ref().unwrap();
         let draw = feed.life_draw().expect("life draw buffers");
-        let offsets = read_words(
-            &sink.gpu,
-            &draw.out.offsets,
-            u64::from(draw.out.slots + 1) * 4,
-        )
-        .unwrap();
-        let count = *offsets.last().unwrap();
-        let cells = read_words(&sink.gpu, &draw.out.cells, u64::from(count) * 16).unwrap();
-        cells
-            .chunks_exact(4)
+        draw.out.read(&sink.gpu).unwrap().cells.into_iter()
             .map(|w| {
                 let (xyz, slot, _, dying, time) = unpack_cell([w[0], w[1], w[2], w[3]]);
                 (
@@ -1062,10 +1052,10 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
     let sink = &guard.as_ref().unwrap().sink;
     let feed = sink.feed_world.as_ref().unwrap();
     let draw = feed.life_draw().expect("life draw buffers");
-    let offsets = read_words(&sink.gpu, &draw.out.offsets, u64::from(draw.out.slots + 1) * 4).unwrap();
-    let count = *offsets.last().unwrap();
-    let cells = read_words(&sink.gpu, &draw.out.cells, u64::from(count) * 16).unwrap();
-    let keys = read_words(&sink.gpu, &draw.out.keys, u64::from(count) * 4).unwrap();
+    let read = draw.out.read(&sink.gpu).unwrap();
+    let count = read.cells.len() as u32;
+    let cells: &[u32] = bytemuck::cast_slice(&read.cells);
+    let keys = &read.keys;
     let view = live.world.view();
     let mut shown: BTreeMap<(u32, u32, u32), Vec<(u64, u32)>> = BTreeMap::new();
     for (i, w) in cells.chunks_exact(4).enumerate() {
@@ -1112,11 +1102,7 @@ fn w5_check(d: &Driver, live: &Live, step: u32) {
     let mut edge_checks = Vec::new();
     let mut absent_at = BTreeSet::new();
     let bin_glyph: BTreeMap<u32, u32> = {
-        let b = &draw.out.bins;
-        let offs = read_words(&sink.gpu, &b.offsets, u64::from(b.bricks + 1) * 4).unwrap();
-        let total = offs[b.bricks as usize];
-        let bins = read_words(&sink.gpu, &b.cells, u64::from(total) * 16).unwrap();
-        bins.chunks_exact(4).map(|e| (e[2], (e[1] >> 3) & 3)).collect()
+        read.bin_cells.iter().map(|e| (e[2], (e[1] >> 3) & 3)).collect()
     };
     for (p, v) in &shown {
         let (stand, i) = v[0];
@@ -1315,10 +1301,7 @@ fn rf_w5_plants_in_list_and_past_the_cap_by_view() {
         let sink = &guard.as_ref().unwrap().sink;
         let feed = sink.feed_world.as_ref().unwrap();
         let draw = feed.life_draw().expect("life draw buffers");
-        let offsets = read_words(&sink.gpu, &draw.out.offsets, u64::from(draw.out.slots + 1) * 4).unwrap();
-        let count = *offsets.last().unwrap();
-        let cells = read_words(&sink.gpu, &draw.out.cells, u64::from(count) * 16).unwrap();
-        for w in cells.chunks_exact(4) {
+        for w in draw.out.read(&sink.gpu).unwrap().cells {
             let (xyz, slot, ..) = unpack_cell([w[0], w[1], w[2], w[3]]);
             if let Some(stand) = feed.stand_of_slot(slot) {
                 claims.entry((xyz[0], xyz[1], xyz[2])).or_default().push((stand, slot, (w[3] >> 24) & 7));
