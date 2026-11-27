@@ -1147,19 +1147,27 @@ impl FinePass {
         let sun = window.map(|win| {
             casts.truncate(MAX_ENTRIES.saturating_sub(entries.len()));
             casts.sort_by_key(|c| c.0);
-            let first = entries.len() as u32;
             let mut sun_draws: Vec<Draw> = Vec::new();
-            for (i, ((m, level), e, c, r)) in casts.iter().enumerate() {
-                let (sx, sz) = win.shift(*c, *r, w, d, p.wrap_z);
-                let mut e = *e;
-                e.cast[0] = sx;
-                e.cast[1] = sz;
-                entries.push(e);
+            let mut laps: Vec<(f32, f32)> = Vec::new();
+            // A footprint past the window's end (a whole-ring window) is drawn again a lap
+            // back, so the read, which wraps into the first lap, finds all of it.
+            'casts: for ((m, level), e, c, r) in casts.iter() {
+                laps.clear();
+                win.laps(*c, *r, w, d, p.wrap_z, &mut laps);
                 let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
-                let at = first + i as u32;
-                match sun_draws.last_mut() {
-                    Some(dr) if dr.first_face == first_face && dr.first + dr.count == at => dr.count += 1,
-                    _ => sun_draws.push(Draw { b: false, first_face, faces, skin, first: at, count: 1 }),
+                for &(sx, sz) in &laps {
+                    if entries.len() >= MAX_ENTRIES {
+                        break 'casts;
+                    }
+                    let mut e = *e;
+                    e.cast[0] = sx;
+                    e.cast[1] = sz;
+                    let at = entries.len() as u32;
+                    entries.push(e);
+                    match sun_draws.last_mut() {
+                        Some(dr) if dr.first_face == first_face && dr.first + dr.count == at => dr.count += 1,
+                        _ => sun_draws.push(Draw { b: false, first_face, faces, skin, first: at, count: 1 }),
+                    }
                 }
             }
             let map = super::fine_sun::MAP as f32;

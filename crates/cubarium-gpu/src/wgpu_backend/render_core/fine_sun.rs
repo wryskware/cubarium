@@ -132,6 +132,41 @@ impl SunWindow {
         };
         (sx, sz)
     }
+
+    /// Every shift (whole laps) the caster is drawn at so its whole footprint is read:
+    /// [`SunWindow::shift`] first, then, where the footprint runs past the window's end
+    /// (`x0` plus the ring; on a torus `z0` plus its depth, the read wrapping each into its
+    /// first lap), the same a lap back, and so on while it still reaches the window's start.
+    /// Only a window that is the whole ring (footprints leaving no gap) has such a footprint;
+    /// a narrower one holds each footprint inside it, one shift. Pushed onto `out`.
+    pub fn laps(&self, centre: [f32; 3], r: f32, w: u32, d: u32, wrap_z: bool, out: &mut Vec<(f32, f32)>) {
+        let (wf, df) = (w as f32, d as f32);
+        let (sx, sz) = self.shift(centre, r, w, d, wrap_z);
+        // Lap shifts on one axis: the footprint `start .. start + len` once it is shifted by
+        // `s`, then by a lap less while its end still lies past the window's start.
+        let axis = |start: f32, len: f32, s: f32, from: f32, period: f32| {
+            let mut v = vec![s];
+            let mut n = 1.0;
+            while start + s - n * period + len > from && n < 64.0 {
+                v.push(s - n * period);
+                n += 1.0;
+            }
+            v
+        };
+        let ex = r * (1.0 + self.a.abs());
+        let xs = axis(centre[0] - centre[1] * self.a - ex, 2.0 * ex, sx, self.x0, wf);
+        let zs = if wrap_z {
+            let ez = r * (1.0 + self.b.abs());
+            axis(centre[2] - centre[1] * self.b - ez, 2.0 * ez, sz, self.z0, df)
+        } else {
+            vec![sz]
+        };
+        for &x in &xs {
+            for &z in &zs {
+                out.push((x, z));
+            }
+        }
+    }
 }
 
 /// The shortest span round a ring of `period` holding every `(start, length)`: its first
@@ -311,5 +346,33 @@ mod tests {
         let win = SunWindow::over(&casters, [0.0, 1.0, 0.0], 400, 50, false).unwrap();
         assert_eq!(win.x0, 0.0);
         assert_eq!(win.kx, 4.0, "the finest power of two whose window holds the ring: {win:?}");
+    }
+
+    #[test]
+    fn on_a_whole_torus_window_every_footprint_point_is_drawn_in_the_first_lap() {
+        // Casters every 10 both ways round a 40 x 40 torus, footprints 12 wide: no gap either
+        // way, so the window is the whole torus. Every point of each footprint, wrapped into
+        // the window's first lap as the read wraps it, lies in one of the caster's drawn laps.
+        let casters: Vec<_> = (0..4).flat_map(|i| (0..4).map(move |j| ([i as f32 * 10.0 + 3.0, 0.0, j as f32 * 10.0 + 7.0], 6.0))).collect();
+        let win = SunWindow::over(&casters, [0.0, 1.0, 0.0], 40, 40, true).unwrap();
+        assert_eq!((win.x0, win.z0), (0.0, 0.0), "{win:?}");
+        let mut crossed = 0;
+        for &(c, r) in &casters {
+            let mut laps = Vec::new();
+            win.laps(c, r, 40, 40, true, &mut laps);
+            crossed += usize::from(laps.len() > 1);
+            for t in 0..=24 {
+                for u in 0..=24 {
+                    let (px, pz) = (c[0] - r + t as f32 * 0.5, c[2] - r + u as f32 * 0.5);
+                    let (rx, rz) = ((px - win.x0).rem_euclid(40.0) + win.x0, (pz - win.z0).rem_euclid(40.0) + win.z0);
+                    let held = laps.iter().any(|&(sx, sz)| {
+                        let (lo_x, lo_z) = (c[0] - r + sx, c[2] - r + sz);
+                        rx >= lo_x - 1e-3 && rx <= lo_x + 2.0 * r + 1e-3 && rz >= lo_z - 1e-3 && rz <= lo_z + 2.0 * r + 1e-3
+                    });
+                    assert!(held, "caster {c:?}: footprint point ({px}, {pz}) read at ({rx}, {rz}) is in none of {laps:?}");
+                }
+            }
+        }
+        assert!(crossed > 0, "fixture: some footprint crosses the window's end");
     }
 }
