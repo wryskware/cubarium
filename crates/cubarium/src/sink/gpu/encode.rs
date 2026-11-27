@@ -562,7 +562,8 @@ pub struct Encoded {
 /// STEP3-ENCODE: the bits of a [`SlotChange`].
 pub mod change {
     /// The cells it draws may differ: a new record (a new slot, a stand drawn again), its
-    /// shape, anchor or turn, or a fill or the fruit crossing a cell's threshold.
+    /// shape, anchor or turn, or a fill or accent that keeps a different set of its cells
+    /// (a crossing that moves no kept cell is [`APPEARANCE`] alone).
     pub const GEOMETRY: u8 = 1;
     /// Its colour state or accent fill moved (the cells did not).
     pub const APPEARANCE: u8 = 2;
