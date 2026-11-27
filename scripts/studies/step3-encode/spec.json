@@ -1,0 +1,13 @@
+{
+  "kind": "command",
+  "name": "step3-encode-world5-probe",
+  "threads": 10,
+  "l3": true,
+  "mem_gb": 16,
+  "local_only": true,
+  "timeout_h": 0.5,
+  "cwd": ".",
+  "prebuild": ["cargo", "build", "--release", "-p", "cubarium", "--example", "render_feed_encode"],
+  "argv": ["scripts/studies/step3-encode/run.sh", "{out}"],
+  "done_marker": "DONE"
+}
