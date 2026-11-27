@@ -92,6 +92,9 @@ class Renderer extends RefCounted:
 	func set_plan_highlight(cells: Array[Vector3i]) -> void:
 		highlight = cells.duplicate()
 
+	func detach() -> void:
+		pass
+
 
 ## The world view with the renderer's pick replaced: `hit` is the newest frame's pick, with
 ## the picture pixel it was sampled at (`at`), as the real `free_pick` reports it.
@@ -133,7 +136,8 @@ func run() -> void:
 	var passed := 0
 	var failed := 0
 	for test: Callable in [test_cancel_and_priority_act_on_the_selected_piece,
-			test_placement_waits_for_the_pick_at_its_own_pixel, test_no_cell_poll_while_open,
+			test_placement_waits_for_the_pick_at_its_own_pixel, test_viewport_click_waits_for_its_pixel,
+			test_no_cell_poll_while_open,
 			test_long_order_lists_keep_actions_on_screen, test_blueprint_dots_go_with_the_placement,
 			test_contents_rebuild_only_on_change, test_hidden_hud_keys_stay_out,
 			test_wall_axis_across_the_seam, test_log_follows_past_forty]:
@@ -349,6 +353,41 @@ func test_placement_waits_for_the_pick_at_its_own_pixel(f: Fixture) -> void:
 	f.pick(other, Vector3i(5, 2, 5))
 	frames(f, 3)
 	check(ops(f, "blueprint").is_empty(), "a world change drops the waiting click: %s" % [f.session.edits])
+
+
+## The review's proposed test 2, through the viewport: the events reach the world view as the
+## app's input does, and the view hands them to the HUD and the plan view.
+func test_viewport_click_waits_for_its_pixel(f: Fixture) -> void:
+	f.view.set_process(false)
+	f.canvas.add_child(f.view)
+	f.canvas.move_child(f.view, 0)
+	f.view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	f.view.tool = f.hud
+	f.hud.set_plan_open(true, "build")
+	f.plan.rows.store.button_pressed = true
+	await process_frame
+	# A point over the world, clear of the plan view's frames.
+	var at := Vector2(1000, 600)
+	f.pick(at - Vector2(220, 0), Vector3i(3, 2, 3))
+	var move := InputEventMouseMotion.new()
+	move.position = at
+	move.global_position = at
+	f.viewport.push_input(move)
+	for down in [true, false]:
+		var b := InputEventMouseButton.new()
+		b.position = at
+		b.global_position = at
+		b.button_index = MOUSE_BUTTON_LEFT
+		b.pressed = down
+		f.viewport.push_input(b)
+	frames(f)
+	check(ops(f, "blueprint").is_empty(), "through the viewport, no placement from the stale pick: %s" % [f.session.edits])
+	f.pick(at, Vector3i(12, 2, 9))
+	frames(f, 3)
+	var placed := ops(f, "blueprint")
+	check(placed.size() == 1 and placed[0].get("at") == [12, 2, 9],
+		"through the viewport, one placement at the clicked pixel's cell: %s" % [placed])
+	f.canvas.remove_child(f.view)
 
 
 # --- finding 3 ---------------------------------------------------------------------------------
