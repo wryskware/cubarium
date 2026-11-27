@@ -71,12 +71,12 @@ fn mwField(x: i32, y: i32, z: i32, v: vec4<u32>) -> bool {
 // Cells at or over the slicer's cut hold none.
 fn mwBoxRows(x: i32, y: i32, z: i32, look: u32) -> i32 {
     if (y < 0 || y >= TOP || offZ(z)) { return 0; }
-    let v = at(x, y, z);
+    let v = terrainAt(x, y, z);
     if (solidV(v)) { return 0; }
     if (look == SL_SMOOTH && mwField(x, y, z, v)) { return S; }
     if (v.g == 0u) { return 0; }
     if ((look == SL_NO_EDGES || look == SL_SHEET) && fallingAt(x, y, z)
-        && (rcWetOpen(at(x, y + 1, z)) || freeQ(x, y - 1, z) == 0)) {
+        && (rcWetOpen(terrainAt(x, y + 1, z)) || freeQ(x, y - 1, z) == 0)) {
         return S;
     }
     return fillPxQ(i32(v.g));

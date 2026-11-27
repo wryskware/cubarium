@@ -93,13 +93,14 @@ impl PlantOccupancy {
             let mut present = false;
             for dz in 2*z..(2*z+2).min(bd) {
                 for dy in 2*y..(2*y+2).min(bh) {
-                    present |= (2*x..(2*x+2).min(bw)).any(|dx| self.pages.contains_key(&(dx + bw*(dy + bh*dz))));
+                    present |= (2*x..(2*x+2).min(bw)).any(|dx| feed.ranges.pages.contains_key(&(dx + bw*(dy + bh*dz))));
                 }
             }
             jobs.push([bricks + x + cw * (y + ch*z), u32::from(present), 1, 0]);
         }
         let limit = gpu.device.limits().max_texture_dimension_2d;
-        let width = limit.min(4096);
+        // Power-of-two rows let shader lookups use a shift and mask.
+        let width = 1 << limit.min(4096).ilog2();
         let rows = (data + 512 * self.slots.top).div_ceil(width);
         if self.atlas.width() != width || rows > self.atlas.height() {
             anyhow::ensure!(rows <= limit, "plant light atlas needs {rows} rows, limit {limit}");

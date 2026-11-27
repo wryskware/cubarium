@@ -268,7 +268,7 @@ fn terrainAt(x: i32, y: i32, z: i32) -> vec4<u32> {
 
 fn lightWord(i: u32) -> u32 {
     let w = textureDimensions(plantLight).x;
-    return textureLoad(plantLight, vec2(i % w, i / w), 0).r;
+    return textureLoad(plantLight, vec2(i & (w - 1u), i >> firstTrailingBit(w)), 0).r;
 }
 
 fn lightPage(c: vec3<u32>) -> u32 {
@@ -583,10 +583,11 @@ fn roofShade(gap: i32) -> f32 {
 // CPU built or walked here; the two give the same number.
 fn roofGap(x: i32, y: i32, z: i32) -> i32 {
     if (u.geom.w != 0) { return i32(textureLoad(roofTex, vec3(wrapX(x), y, wrapZ(z)), 0).r); }
+    var gap = 0;
     for (var yy = y + 1; yy < H; yy++) {
-        if (solidV(at(x, yy, z))) { return yy - y; }
+        if (solidV(terrainAt(x, yy, z))) { gap = yy - y; break; }
     }
-    return 0;
+    return gap;
 }
 
 fn styleAt(style: i32, part: i32) -> vec3<f32> { return textureLoad(styleTex, vec2(part, style), 0).rgb; }

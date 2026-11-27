@@ -451,12 +451,12 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
         if (SKIP) {
             let b1 = rcB1(c);
             if (any(b1 != known)) {
-                if (((textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true)) & mask) == 0u) {
+                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u && (rcPlantBits(c, true) & mask) == 0u) {
                     cur = rcSkip(p, L, rcp, st, c, 16);
                     tMax = rcBounds(p, L, rcp, st, cur.c);
                     continue;
                 }
-                if (((textureLoad(brick1, b1, 0).r | rcPlantBits(c, false)) & mask) == 0u) {
+                if ((textureLoad(brick1, b1, 0).r & mask) == 0u && (rcPlantBits(c, false) & mask) == 0u) {
                     cur = rcSkip(p, L, rcp, st, c, 4);
                     tMax = rcBounds(p, L, rcp, st, cur.c);
                     continue;
@@ -627,7 +627,7 @@ fn rcSkyRay(p: vec3<f32>, d: vec3<f32>) -> i32 {
         let c = vec3<i32>(floor(q));
         var B = 0;
         if (SKIP) {
-            if (((textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true)) & BIT_SOLID) == 0u) { B = 16; }
+            if ((textureLoad(brick2, rcB2(c), 0).r & BIT_SOLID) == 0u) { B = 16; }
             else if ((textureLoad(brick1, rcB1(c), 0).r & BIT_SOLID) == 0u) { B = 4; }
         }
         if (B > 0) {

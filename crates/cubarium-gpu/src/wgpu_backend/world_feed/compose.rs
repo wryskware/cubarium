@@ -3,7 +3,8 @@
 //!
 //! [`WorldFeed::record_compose`] takes at most `budget` dirty bricks, the bricks a lane record
 //! touched first (the scatter's second dirty set), clears their dirty bits, and writes their
-//! texels into the volume from the terrain lane, the mark lane and the [`LifeBins`]:
+//! their terrain and mark texels into the volume. The hosted feed passes no bins or canopy.
+//! Stamped-volume tools can additionally supply [`LifeBins`] and a canopy plane:
 //! - **solid** (`Material` code not 0): the terrain texel, `VoxelTexel::pack_built`'s bytes
 //!   from the material table, the water byte and (porous materials only) the pore byte;
 //! - **air**: of the mark lane's word (priority 0 with *over plants*, else 3) and the bins'

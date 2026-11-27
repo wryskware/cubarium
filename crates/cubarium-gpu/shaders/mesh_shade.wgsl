@@ -61,15 +61,15 @@ fn msDecode(v: vec4<u32>) -> MsHit {
     let fv = (f32(v.z >> 8u) + 0.5) / 256.0;
     // A sample a rounding error past its quad's edge can name the open cell beside it: step
     // back onto the terrain. (The raster has done so for a stamped cell's.)
-    if (h.kind == KIND_TERRAIN && !solidV(at(h.c.x, h.c.y, h.c.z))) {
+    if (h.kind == KIND_TERRAIN && !solidV(terrainAt(h.c.x, h.c.y, h.c.z))) {
         var e = vec3(0);
         e[ua] = 1;
         var f = vec3(0);
         f[va] = 1;
-        if (fu < 0.05 && solidV(at(h.c.x - e.x, h.c.y - e.y, h.c.z - e.z))) { h.c -= e; }
-        else if (fu > 0.95 && solidV(at(h.c.x + e.x, h.c.y + e.y, h.c.z + e.z))) { h.c += e; }
-        else if (fv < 0.05 && solidV(at(h.c.x - f.x, h.c.y - f.y, h.c.z - f.z))) { h.c -= f; }
-        else if (fv > 0.95 && solidV(at(h.c.x + f.x, h.c.y + f.y, h.c.z + f.z))) { h.c += f; }
+        if (fu < 0.05 && solidV(terrainAt(h.c.x - e.x, h.c.y - e.y, h.c.z - e.z))) { h.c -= e; }
+        else if (fu > 0.95 && solidV(terrainAt(h.c.x + e.x, h.c.y + e.y, h.c.z + e.z))) { h.c += e; }
+        else if (fv < 0.05 && solidV(terrainAt(h.c.x - f.x, h.c.y - f.y, h.c.z - f.z))) { h.c -= f; }
+        else if (fv > 0.95 && solidV(terrainAt(h.c.x + f.x, h.c.y + f.y, h.c.z + f.z))) { h.c += f; }
     }
     var p = vec3<f32>(h.c);
     p[ua] += fu;

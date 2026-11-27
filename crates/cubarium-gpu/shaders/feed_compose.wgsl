@@ -1,7 +1,7 @@
 // RF-WORLD: the compose and the rolling scrub (render-feed plan §4.2, §4.3, §4.5, §5.3).
 // `world_feed/compose.rs` is the host.
 //
-// The volume's texels are built from the terrain lane, the mark lane and the life bins,
+// Hosted volume texels use the terrain and mark lanes. Stamped tools also supply life bins,
 // brick by brick (8³ cells, `brick_of` order). One workgroup of 256 takes one brick, each
 // invocation two cells (`c` and `c + 256`, cell order `lx + 8·ly + 64·lz`).
 //

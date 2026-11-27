@@ -81,12 +81,12 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
         if (c.y < 0) { through = 0.0; break; }
         let b1 = rcB1(c);
         if (any(b1 != known)) {
-            if (((textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true)) & BIT_SUN) == 0u) {
+            if ((textureLoad(brick2, rcB2(c), 0).r & BIT_SUN) == 0u && (rcPlantBits(c, true) & BIT_SUN) == 0u) {
                 cur = rcSkip(p, L, rcp, st, c, 16);
                 tMax = rcBounds(p, L, rcp, st, cur.c);
                 continue;
             }
-            if (((textureLoad(brick1, b1, 0).r | rcPlantBits(c, false)) & BIT_SUN) == 0u) {
+            if ((textureLoad(brick1, b1, 0).r & BIT_SUN) == 0u && (rcPlantBits(c, false) & BIT_SUN) == 0u) {
                 cur = rcSkip(p, L, rcp, st, c, 4);
                 tMax = rcBounds(p, L, rcp, st, cur.c);
                 continue;
