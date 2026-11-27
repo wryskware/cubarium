@@ -78,7 +78,7 @@ fn sparse_stand_update_matches_a_fresh_install() {
     f.upsert(&[a]);
     record(&mut f);
     assert_eq!(f.last_plant_update().geometry_slots,1);
-    assert!(!f.last_plant_update().claim_pages.contains(&36));
+    assert_eq!(f.last_plant_update().claim_pages, [0, 7, 224, 231]);
     compare(&f,&[a,b,far]);
     a.look = 0x0101;
     f.upsert(&[a]);

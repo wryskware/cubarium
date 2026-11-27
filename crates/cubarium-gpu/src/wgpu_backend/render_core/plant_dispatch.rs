@@ -34,25 +34,40 @@ impl LifeFeed {
         let mut slots: BTreeSet<_> = before.keys().copied().collect();
         if self.stale { slots.extend(0..self.slots); }
         for slot in slots {
-            let r = self.record(slot);
+            let mut r = self.record(slot);
+            r.slot = slot;
+            if !r.alive() && !before.contains_key(&slot) { continue; }
             self.picks.set(slot,r.alive().then(|| r.stand_id()));
             let old = before.get(&slot).copied().unwrap_or(r);
             let captured = self.captures.contains_key(&slot);
-            if self.stale || ranges::geometry(&self.models, &old, &r, captured) ||
+            if self.stale || ranges::geometry(&self.models, &old, &r, self.orphans.get(&slot).copied().unwrap_or(0) != 0) ||
                 (fresh.contains(&slot) && self.orphans.get(&slot).copied().unwrap_or(0) > 0) {
                 let bound = self.cells_of(&r) as u32 + self.orphans.get(&slot).copied().unwrap_or(0);
                 self.ranges.update(&self.models, old, r, self.dims, self.wrap_z,
                     fresh.contains(&slot), captured, bound, &mut pages);
+                self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
                 work.geometry.push([slot,self.ranges.range(slot).start,0,0]);
             } else if (old.look,old.accent,old.prev_accent,old.bits >> SPECIES_SHIFT,settled(&old))
                 != (r.look,r.accent,r.prev_accent,r.bits >> SPECIES_SHIFT,settled(&r))
                 || fresh.contains(&slot) || from_changed.contains(&slot) {
+                self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
                 work.appearance.push([slot,self.ranges.range(slot).start,0,0]);
-                self.mark_boxes(&r);
+                self.ranges.touch(slot, &mut edges);
             }
             if old.site != r.site || (old.bits ^ r.bits) >> ORDER_SHIFT != 0 {
                 self.ranges.touch(slot,&mut pages);
             }
+        }
+        if u64::from(self.ranges.cells.top) > MAX_DRAWN_CELLS && self.bound <= MAX_DRAWN_CELLS {
+            self.ranges.compact();
+            let cleared = work.geometry.iter().filter(|job| !self.record(job[0]).alive()).copied();
+            let mut jobs: Vec<_> = cleared.collect();
+            for r in self.records.iter().filter(|r| r.alive()) {
+                jobs.push([r.slot, self.ranges.range(r.slot).start, 0, 0]);
+                self.ranges.touch(r.slot, &mut pages);
+            }
+            work.geometry = jobs;
+            work.appearance.clear();
         }
         self.ranges.reserve_pages(&pages);
         for &b in &pages {
@@ -63,11 +78,8 @@ impl LifeFeed {
                     work.members.push([b,slot,self.ranges.range(slot).start,0]);
                 }
             }
-            // The outlines look one cell in either x direction, including the ring seam.
-            let w = self.brick_grid.0;
-            let x = b % w;
-            edges.extend([b,b-x+(x+w-1)%w,b-x+(x+1)%w]);
         }
+        edges.extend(&pages);
         edges.extend(self.dirty_bricks.iter().copied());
         self.dirty_bricks.extend(edges.iter().copied());
         self.byte_pages.extend(edges.iter().copied());

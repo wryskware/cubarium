@@ -252,16 +252,35 @@ struct Probe {
     first: u32,
     n: u32,
     now: f32,
-    _pad: u32,
+    total: u32,
 }
 @group(0) @binding(7) var<uniform> probe: Probe;
 @group(0) @binding(8) var<storage, read_write> shown: array<vec4<f32>>;
+
+// Resolve a compact diagnostic ordinal through the same tip directory as the draw.
+fn probeAddress(ordinal: u32) -> u32 {
+    let cap = lifeDraw.slot_cap;
+    var slot = 0u;
+    var left = ordinal;
+    for (var bit = cap; bit > 0u; bit >>= 1u) {
+        let next = slot + bit;
+        if (next <= cap) {
+            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            if (count <= left) {
+                slot = next;
+                left -= count;
+            }
+        }
+    }
+    return bitcast<u32>(tips[4u * cap + slot]) + left;
+}
 
 @compute @workgroup_size(64)
 fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let k = gid.x + gid.y * groups.x * 64u;
     if (k >= probe.n) { return; }
-    let i = probe.first + k;
+    let ordinal = probe.first + k;
+    let i = probeAddress(ordinal);
     // The visibility pass's sample of cell i (texel bits 0: face 0's corner texel), read back
     // as the shade reads it.
     let s = plantIdPack(i + 1u, 0u, 1234.5);
@@ -283,7 +302,7 @@ fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     var col = row.crown;
     if (part == 1u) { col = row.wood; }
     if (part == 3u) { col = row.heart; }
-    shown[2u * k] = vec4(col.rgb, bitcast<f32>(j));
+    shown[2u * k] = vec4(col.rgb, bitcast<f32>(select(0xFFFFFFFFu, ordinal, i == j)));
     shown[2u * k + 1u] = vec4(row.emit.rgb, 0.0);
 }
 "#;

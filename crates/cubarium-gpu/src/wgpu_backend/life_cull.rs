@@ -17,8 +17,8 @@
 //! laps together see more cells than the room has (`cull_write` reads the scan's total)
 //! writes no list: each lap's head is [`ALL_CELLS`] and its draw covers every cell, which
 //! `lifeCellOf` reads as no cull. The plant pass's clip and size test then drop what the
-//! cull would have, so the picture is the same; only a plant the fine pass draws instead
-//! (`hidden`) is drawn by both there, as with no cull at all.
+//! cull would have, so the picture is the same. The vertex pass reads the hidden slots
+//! from the suffix of the list when a lap overflows.
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
@@ -86,6 +86,7 @@ pub struct LifeCull {
     sums: wgpu::Buffer,
     list: wgpu::Buffer,
     list_cap: u64,
+    list_hidden_cap: u64,
     args: wgpu::Buffer,
     /// RF-SWITCH 4a: the slots the fine pass draws instead, and the room for them.
     hidden: wgpu::Buffer,
@@ -125,8 +126,9 @@ impl LifeCull {
             counts: storage(gpu, "life cull counts", 16, wgpu::BufferUsages::empty()),
             counts_cap: 0,
             sums: storage(gpu, "life cull sums", 16, wgpu::BufferUsages::empty()),
-            list: storage(gpu, "life cull list", (CULL_LAPS as u64 + 1) * 4, wgpu::BufferUsages::empty()),
+            list: storage(gpu, "life cull list", (CULL_LAPS as u64 + 2) * 4, wgpu::BufferUsages::empty()),
             list_cap: 1,
+            list_hidden_cap: 0,
             args: storage(gpu, "life cull draws", CULL_LAPS as u64 * 16, wgpu::BufferUsages::INDIRECT),
             hidden: storage(gpu, "life cull hidden slots", 16, wgpu::BufferUsages::empty()),
             hidden_cap: 4,
@@ -177,9 +179,10 @@ impl LifeCull {
         }
         // RF-VRAM: room for every cell once, whatever the laps (the module header).
         let want = list_room(cap);
-        if want > self.list_cap {
-            self.list_cap = want;
-            self.list = storage(gpu, "life cull list", (CULL_LAPS as u64 + self.list_cap) * 4, wgpu::BufferUsages::empty());
+        if want > self.list_cap || hidden.len() as u64 > self.list_hidden_cap {
+            self.list_cap = self.list_cap.max(want);
+            self.list_hidden_cap = self.list_hidden_cap.max((hidden.len() as u64).next_power_of_two());
+            self.list = storage(gpu, "life cull list", (CULL_LAPS as u64 + self.list_cap + self.list_hidden_cap + 1) * 4, wgpu::BufferUsages::empty());
         }
         let mut lap_rows = [[0.0f32; 4]; CULL_LAPS];
         for (row, l) in lap_rows.iter_mut().zip(laps) {
@@ -208,7 +211,12 @@ impl LifeCull {
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&params), &self.params);
         staging.put(bytemuck::bytes_of(&scan), &self.scan_params);
+        // On overflow the vertex pass walks the live directory and consults this
+        // sorted suffix before drawing a slot which the fine pass already owns.
+        let hidden_end = self.list.size() - 4;
+        staging.put_at(bytemuck::bytes_of(&params.hidden_n), &self.list, hidden_end);
         if !hidden.is_empty() {
+            staging.put_at(bytemuck::cast_slice(hidden), &self.list, hidden_end - hidden.len() as u64 * 4);
             staging.put(bytemuck::cast_slice(hidden), &self.hidden);
         }
         staging.record(gpu, encoder)?;

@@ -269,15 +269,6 @@ pub struct KeyLayout {
     pub lip_material: u8,
 }
 
-/// A shape's box about its anchor, unturned: the widest `|dx|` or `|dz|`, and the lowest and
-/// highest `dy`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Extent {
-    reach: i32,
-    y0: i32,
-    y1: i32,
-}
-
 /// **The shape library** (§5.2): per shape its cells, its top (the full state's highest
 /// `dy`, which every state of it bands by) and, for a dressed fruit, the fruit's own ramp.
 /// Each cell carries the tag and material of its four unturned neighbours (±x, ±z), so the
@@ -287,7 +278,6 @@ pub struct ShapeLib {
     pub keys: KeyLayout,
     heads: Vec<[u32; 4]>,
     cells: Vec<[u32; 4]>,
-    extents: Vec<Extent>,
 }
 
 impl ShapeLib {
@@ -296,7 +286,6 @@ impl ShapeLib {
             keys,
             heads: Vec::new(),
             cells: Vec::new(),
-            extents: Vec::new(),
         }
     }
 
@@ -323,11 +312,6 @@ impl ShapeLib {
         fruit: Option<(i32, i32)>,
     ) -> Result<u32> {
         let mut at: HashMap<[i32; 3], usize> = HashMap::with_capacity(cells.len());
-        let mut extent = Extent {
-            reach: 0,
-            y0: i32::MAX,
-            y1: i32::MIN,
-        };
         for (i, c) in cells.iter().enumerate() {
             let [dx, dy, dz] = c.offset;
             if !(-511..=511).contains(&dx)
@@ -340,12 +324,6 @@ impl ShapeLib {
                 );
             }
             at.insert(c.offset, i);
-            extent.reach = extent.reach.max(dx.abs()).max(dz.abs());
-            extent.y0 = extent.y0.min(dy);
-            extent.y1 = extent.y1.max(dy);
-        }
-        if cells.is_empty() {
-            extent = Extent::default();
         }
         let first = self.cells.len() as u32;
         const SIDES: [[i32; 3]; 4] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
@@ -375,7 +353,6 @@ impl ShapeLib {
         });
         self.heads
             .push([first, cells.len() as u32, top as u32, ramp]);
-        self.extents.push(extent);
         Ok(self.heads.len() as u32 - 1)
     }
 
@@ -523,6 +500,7 @@ fn settle(r: &GpuInstance) -> GpuInstance {
 /// from what is on screen, as a fill reversal does, not stand at once.
 fn returns(old: &GpuInstance, new: &GpuInstance, window: f32) -> bool {
     old.alive()
+        && new.id == old.id
         && old.bits & BIT_LEAVING != 0
         && new.alive()
         && new.bits & (BIT_LEAVING | BIT_SETTLED) == 0
@@ -675,7 +653,6 @@ pub struct LifeFeed {
     bend: f32,
     timing: LifeTiming,
     shape_cells: Vec<u32>,
-    extents: Vec<Extent>,
     lib: wgpu::Buffer,
     shapes: u32,
     /// Each slot's last record (not alive: empty).
@@ -915,7 +892,6 @@ impl LifeFeed {
             bend: 1.0,
             timing: LifeTiming::default(),
             shape_cells: lib.heads.iter().map(|h| h[1]).collect(),
-            extents: lib.extents.clone(),
             lib: lib_buffer,
             shapes: lib.heads.len() as u32,
             records: Vec::new(),
@@ -1015,8 +991,7 @@ impl LifeFeed {
 
     /// **The shape library grown** (RF-SWITCH: the encoder makes dressed and under shapes on
     /// first use, and sends them on): `lib` holds every shape this feed had, in the same ids,
-    /// and the new ones after them. It goes up whole; the next expansion re-expands every
-    /// instance against it.
+    /// and the new ones after them. Existing model indices keep their geometry.
     pub fn set_shapes(&mut self, gpu: &Gpu, lib: &ShapeLib) -> Result<()> {
         if lib.heads.len() as u32 == self.shapes {
             return Ok(());
@@ -1031,7 +1006,6 @@ impl LifeFeed {
         self.lib = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE)?;
         self.models = lib.clone();
         self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
-        self.extents = lib.extents.clone();
         self.shapes = lib.heads.len() as u32;
         self.groups = None;
         self.dirty_group = None;
@@ -1157,6 +1131,7 @@ impl LifeFeed {
     /// (black) until it has one.
     pub fn colour_rows(&mut self, rows: &[(u32, VoxelStyle)]) {
         let c = &mut self.colours;
+        let mut pages = BTreeSet::new();
         for &(key, row) in rows {
             let k = key as usize;
             if c.row_of.len() <= k {
@@ -1180,8 +1155,11 @@ impl LifeFeed {
                 }
             };
             widen(&mut c.rows_dirty, r);
-            self.planes.bytes_stale |= bin_appearance(old) != bin_appearance(row);
+            if bin_appearance(old) != bin_appearance(row) {
+                self.ranges.touch_row(key, &mut pages);
+            }
         }
+        self.dirty_bricks.extend(pages);
     }
 
     /// The row key `key` draws (row 0 when it has none).
@@ -1227,67 +1205,6 @@ impl LifeFeed {
         }
         self.records[i] = r;
         self.slots = self.slots.max(r.slot + 1);
-    }
-
-    /// The bricks of both a record's states' boxes, into the dirty list.
-    fn mark_boxes(&mut self, r: &GpuInstance) {
-        if !r.alive() {
-            return;
-        }
-        if r.bits & BIT_LEAVING == 0 {
-            self.box_bricks(r.shape, r.anchor);
-        }
-        if r.prev_shape != r.shape || r.bits & BIT_LEAVING != 0 {
-            self.box_bricks(r.prev_shape, r.anchor);
-        }
-    }
-
-    /// The bricks of a shape's box about `anchor`, into the dirty list.
-    fn box_bricks(&mut self, shape: u32, anchor: u32) {
-        let Some(&e) = self.extents.get(shape as usize) else {
-            return;
-        };
-        let (w, h, d) = self.dims;
-        let (ax, ay, az) = (
-            i64::from(anchor & 4095),
-            i64::from((anchor >> 12) & 1023),
-            i64::from(anchor >> 22),
-        );
-        let r = i64::from(e.reach);
-        let ys = (ay + i64::from(e.y0)).max(0)..=(ay + i64::from(e.y1)).min(i64::from(h) - 1);
-        if ys.is_empty() {
-            return;
-        }
-        // RF-OUTLINE: a column more each way along x, whose crown edges toward the box
-        // (`crown_edges`) change with it.
-        let mut bxs: Vec<u32> = (ax - r - 1..=ax + r + 1)
-            .map(|x| x.rem_euclid(i64::from(w)) as u32 / BRICK)
-            .collect();
-        bxs.sort_unstable();
-        bxs.dedup();
-        let mut bzs: Vec<u32> = (az - r..=az + r)
-            .filter_map(|z| {
-                if (0..i64::from(d)).contains(&z) {
-                    Some(z as u32)
-                } else if self.wrap_z {
-                    Some(z.rem_euclid(i64::from(d)) as u32)
-                } else {
-                    None
-                }
-            })
-            .map(|z| z / BRICK)
-            .collect();
-        bzs.sort_unstable();
-        bzs.dedup();
-        let (by0, by1) = (*ys.start() as u32 / BRICK, *ys.end() as u32 / BRICK);
-        let (bw, bh, _) = self.brick_grid;
-        for &bz in &bzs {
-            for by in by0..=by1 {
-                for &bx in &bxs {
-                    self.dirty_bricks.push(bx + bw * (by + bh * bz));
-                }
-            }
-        }
     }
 
     /// Grow the buffers to what the pending changes need; rebuilds the bind groups when any
@@ -1619,12 +1536,12 @@ impl LifeFeed {
             let new = self.record(slot);
             let had = self.captures.get(&slot).copied();
             let live = new.alive() && !settled(&new);
-            let same_change = old.alive() && new.t0 == old.t0 && same_previous(&new, &old);
+            let same_change = old.alive() && old.id == new.id && new.t0 == old.t0 && same_previous(&new, &old);
             if live && same_change && had.is_some() {
                 continue;
             }
             // A return ([`BIT_RETURN`]) runs from its leave, as a retarget.
-            let running = old.alive()
+            let running = old.alive() && old.id == new.id
                 && (old.bits & BIT_LEAVING == 0 || new.bits & BIT_RETURN != 0)
                 && !settled(&old)
                 && fade > 0.0
@@ -1633,7 +1550,10 @@ impl LifeFeed {
             // Orphans (`life_expand.wgsl`): at most the old change's leaving cells and the
             // orphans it carried itself; a header row, then two rows each.
             let orphans = if old.alive() && old.bits & BIT_LEAVING == 0 && !settled(&old) {
-                shape_cells(old.prev_shape) + self.orphans.get(&slot).copied().unwrap_or(0)
+                let changes_cells = old.shape != old.prev_shape ||
+                    !self.models.same_fill(old.shape, old.stand_id(), &old.fill, &old.prev_fill);
+                let leaving = if changes_cells { shape_cells(old.prev_shape) } else { 0 };
+                leaving + self.orphans.get(&slot).copied().unwrap_or(0)
             } else {
                 0
             };

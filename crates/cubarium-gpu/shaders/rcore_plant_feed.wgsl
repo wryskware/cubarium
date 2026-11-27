@@ -57,7 +57,18 @@ fn liveCell(ordinal: u32, cap: u32) -> u32 {
 fn lifeCellOf(i: u32) -> u32 {
     if (pc.k.x < 0) { return liveCell(i, lifeDraw.slot_cap); }
     let head = lifeCull[u32(pc.k.x)];
-    if (head == 0xFFFFFFFFu) { return liveCell(i, lifeDraw.slot_cap); }
+    if (head == 0xFFFFFFFFu) {
+        let cell = liveCell(i, lifeDraw.slot_cap);
+        let slot = cells[cell].y & 0x7FFFFu;
+        let end = arrayLength(&lifeCull) - 1u;
+        var lo = end - lifeCull[end];
+        var hi = end;
+        while (lo < hi) {
+            let mid = lo + (hi - lo) / 2u;
+            if (lifeCull[mid] < slot) { lo = mid + 1u; } else { hi = mid; }
+        }
+        return select(cell, arrayLength(&cells), lo < end && lifeCull[lo] == slot);
+    }
     return lifeCull[head + i];
 }
 

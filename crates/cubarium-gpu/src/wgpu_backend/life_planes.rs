@@ -469,6 +469,11 @@ impl LifeFeed {
             jobs.push([col,begin,layers.len() as u32,0]);
             self.byte_pages.insert((col%self.dims.0)/8 + bw*bh*((col/self.dims.0)/8));
         }
+        self.update.dirty_columns.extend(jobs.iter().map(|job| {
+            (job[0] % self.dims.0) / 8 + bw * ((job[0] / self.dims.0) / 8)
+        }));
+        self.update.dirty_columns.sort_unstable();
+        self.update.dirty_columns.dedup();
         if jobs.is_empty() { return Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() }); }
         if layers.is_empty() { layers.push(0); }
         let mut staging = Staging::default();
@@ -556,6 +561,7 @@ impl LifeFeed {
         };
         staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
         staging.record(gpu, encoder)?;
+        let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
         // Each affected column may receive crowns from every vertical page.
         // Clear only its eight-cell row segments, including partial edge bricks.
         for &col in &columns {
@@ -566,8 +572,10 @@ impl LifeFeed {
                 encoder.clear_buffer(&pl.canopy,4*at,Some(u64::from((self.dims.0-x).min(8))*4));
             }
         }
-        if jobs.is_empty() { return Ok(()); }
-        let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
+        if jobs.is_empty() {
+            if let Some(m) = meter { m.finish(gpu, encoder, 0); }
+            return Ok(());
+        }
         let job_buf = filled(gpu,"plant byte jobs",bytemuck::cast_slice(&jobs),wgpu::BufferUsages::STORAGE)?;
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
