@@ -44,6 +44,9 @@ pub struct PlanTuning {
     pub background: Option<[f32; 3]>,
     /// Spacing of the solid treatment's height contours, in voxels.
     pub contour_interval: Option<f32>,
+    /// Solid treatment: how much of the volumetric treatment's shading (the glow through
+    /// each cell, the surface lift and, in proportion, its bloom) it takes, 0 to 1.
+    pub volumetric_shading: Option<f32>,
 }
 
 impl PlanConfig {
@@ -65,6 +68,10 @@ impl PlanConfig {
             water_colour: overrides.water_colour.unwrap_or(base.water_colour),
             background: overrides.background.unwrap_or(base.background),
             contour_interval: overrides.contour_interval.unwrap_or(base.contour_interval),
+            volumetric_shading: overrides.volumetric_shading.unwrap_or(base.volumetric_shading),
+            // A share of the volumetric treatment as configured, not only its preset.
+            volumetric_fill: self.volumetric.fill_opacity.unwrap_or(PlanTreatment::Volumetric.style().fill_opacity),
+            volumetric_bloom: self.volumetric.bloom_strength.unwrap_or(PlanTreatment::Volumetric.style().bloom_strength),
         }
     }
 
@@ -83,7 +90,8 @@ impl PlanConfig {
                 ensure!(rgb.iter().all(|c| c.is_finite() && *c >= 0.0),
                     "[plan] {treatment:?} {name} channels must be finite and non-negative");
             }
-            for (name, value) in [("scanline_strength", s.scanline_strength), ("fill_opacity", s.fill_opacity)] {
+            for (name, value) in [("scanline_strength", s.scanline_strength), ("fill_opacity", s.fill_opacity),
+                                  ("volumetric_shading", s.volumetric_shading)] {
                 ensure!((0.0..=1.0).contains(&value), "[plan] {treatment:?} {name} must be in [0, 1]");
             }
         }
@@ -106,5 +114,18 @@ mod tests {
         assert_eq!(treatment, PlanTreatment::Volumetric);
         assert_eq!(cfg.plan.style(treatment), PlanStyle { line_width: 3.75, ..treatment.style() });
         assert_eq!(cfg.plan.style(PlanTreatment::Minimal), PlanTreatment::Minimal.style());
+    }
+
+    #[test]
+    fn solid_volumetric_shading_defaults_to_none_and_borrows_the_configured_volumetric_amounts() {
+        assert_eq!(PlanConfig::default().style(PlanTreatment::Solid).volumetric_shading, 0.0);
+        let cfg: crate::voxel::VoxelConfig = toml::from_str(
+            "[plan.solid]\nvolumetric_shading = 0.5\n[plan.volumetric]\nfill_opacity = 0.4\nbloom_strength = 1.5",
+        ).unwrap();
+        cfg.plan.validate().unwrap();
+        let solid = cfg.plan.style(PlanTreatment::Solid);
+        assert_eq!((solid.volumetric_shading, solid.volumetric_fill, solid.volumetric_bloom), (0.5, 0.4, 1.5));
+        assert!(toml::from_str::<crate::voxel::VoxelConfig>("[plan.solid]\nvolumetric_shading = 1.5").is_err(),
+            "a share above 1 was accepted");
     }
 }
