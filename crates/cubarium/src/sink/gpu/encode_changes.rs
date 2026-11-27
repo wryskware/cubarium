@@ -460,6 +460,10 @@ impl Encoder {
             self.states.remove(&l.rec.stand_id());
             self.slots.free(slot);
             out.removes.push(slot);
+            // What the receiver holds there (`Encoded::freed`), for a merge that sees the slot
+            // taken again.
+            let held = self.bounds_of(&l.rec);
+            out.freed.push((slot, held));
         }
     }
 

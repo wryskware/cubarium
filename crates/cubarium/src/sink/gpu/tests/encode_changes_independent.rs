@@ -1017,4 +1017,5 @@ fn the_sparse_encoder_holds_the_full_walk_and_keeps_its_promises_over_random_his
     assert!(met.removes > 0 && met.new_slots > 0 && met.leaving > 0, "fixture: stands came and went ({met:?})");
     assert!(met.vines_local > 0, "fixture: vine tiles moved locally ({met:?})");
     assert!(met.epoch > 0, "fixture: a rebase met a fading record ({met:?})");
+    assert_eq!(met.over_flags, 0, "GEOMETRY only where a kept cell, the anchor, turn or shape moved ({met:?})");
 }

@@ -539,9 +539,14 @@ pub struct Encoded {
     pub mark_laps: [f64; MARK_LAPS],
     /// STEP3-ENCODE: **what moved in each upserted slot** (one entry a slot, by slot
     /// ascending; [`change`]'s bits and the record's boxes before and after), for a receiver
-    /// that rebuilds only what moved. The removals are the tombstones. Empty with
-    /// `instances_whole` (everything is new).
+    /// that rebuilds only what moved. The removals are the tombstones ([`Encoded::freed`]
+    /// boxes them). Always empty with `instances_whole`: the receiver drops everything it
+    /// held and rebuilds from the upserts whole, so a per-slot list would tell it nothing.
     pub changes: Vec<SlotChange>,
+    /// STEP3-ENCODE: **what each removed slot held**: one `(slot, box)` a removal, by slot
+    /// ascending, the box holding every cell the receiver held in that slot before this
+    /// packet (`None`: no cells). Empty with `instances_whole`.
+    pub freed: Vec<(u32, Option<CellBounds>)>,
     /// STEP3-ENCODE: the flora fills these instances are encoded from (`None`: encoded from
     /// a live view, or merged with such a packet).
     pub flora: Option<FloraTag>,
@@ -607,22 +612,58 @@ pub struct FloraTag {
     pub end: FloraStamp,
 }
 
-/// `a`'s changes then `b`'s, by slot: the bits together, the box before from `a`, after from
-/// `b`; a slot `b` removes drops out.
-fn merge_changes(a: Vec<SlotChange>, b: Vec<SlotChange>, removed: &[u32]) -> Vec<SlotChange> {
-    let mut m: std::collections::BTreeMap<u32, SlotChange> = a.into_iter().map(|c| (c.slot, c)).collect();
-    for c in b {
+fn union_box(a: Option<CellBounds>, b: Option<CellBounds>) -> Option<CellBounds> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(&b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// **`a`'s changes then `b`'s** (`b` encoded after `a`, neither applied), with each one's
+/// removed slots' boxes ([`Encoded::freed`]). Per slot afterwards, `was` holds every cell the
+/// receiver held before `a`, `now` every cell it holds after `b`, and the bits are both
+/// packets' together:
+/// - a slot both changed: the box before from `a` (from `b` when `a` carried none and the
+///   receiver held the slot: `a`'s change moved no cell), after from `b` (from `a` when `b`'s
+///   moved no cell);
+/// - a slot `a` removed and `b` took again: the receiver never saw the removal and still holds
+///   what `a` freed, so the change boxes that as its `was`, is GEOMETRY, and is not NEW (the
+///   receiver holds the slot; its record is replaced, as any upsert);
+/// - a slot `b` removes drops out of the changes; its freed box also holds `a`'s box before.
+fn merge_changes(
+    a: Vec<SlotChange>,
+    a_freed: Vec<(u32, Option<CellBounds>)>,
+    b: Vec<SlotChange>,
+    b_freed: Vec<(u32, Option<CellBounds>)>,
+) -> (Vec<SlotChange>, Vec<(u32, Option<CellBounds>)>) {
+    use std::collections::BTreeMap;
+    let mut m: BTreeMap<u32, SlotChange> = a.into_iter().map(|c| (c.slot, c)).collect();
+    let mut freed: BTreeMap<u32, Option<CellBounds>> = a_freed.into_iter().collect();
+    for mut c in b {
+        if let Some(held) = freed.remove(&c.slot) {
+            debug_assert!(!m.contains_key(&c.slot), "a removed slot carries no change");
+            c.bits = (c.bits & !change::NEW) | change::GEOMETRY;
+            c.was = union_box(held, c.was);
+            m.insert(c.slot, c);
+            continue;
+        }
         m.entry(c.slot)
             .and_modify(|o| {
                 o.bits |= c.bits;
-                o.now = c.now;
+                if c.now.is_some() {
+                    o.now = c.now;
+                }
+                if o.was.is_none() && o.bits & change::NEW == 0 {
+                    o.was = c.was;
+                }
             })
             .or_insert(c);
     }
-    for s in removed {
-        m.remove(s);
+    for (s, held) in b_freed {
+        let before = m.remove(&s).and_then(|o| o.was);
+        freed.insert(s, union_box(held, before));
     }
-    m.into_values().collect()
+    (m.into_values().collect(), freed.into_iter().collect())
 }
 
 impl Encoded {
@@ -707,9 +748,16 @@ impl Encoded {
             m.removes = newer.removes;
             m.slots = newer.slots;
             m.changes = newer.changes;
+            m.freed = newer.freed;
             m.instances_whole = true;
         } else {
-            m.changes = merge_changes(std::mem::take(&mut m.changes), newer.changes, &newer.removes);
+            if m.instances_whole {
+                // An older whole list under newer records stays whole: no changes, nothing freed.
+                m.changes.clear();
+                m.freed.clear();
+            } else {
+                (m.changes, m.freed) = merge_changes(std::mem::take(&mut m.changes), std::mem::take(&mut m.freed), newer.changes, newer.freed);
+            }
             let mut ops: std::collections::BTreeMap<u32, Option<Instance>> = std::collections::BTreeMap::new();
             ops.extend(m.upserts.drain(..).map(|r| (r.slot, Some(r))));
             ops.extend(m.removes.drain(..).map(|s| (s, None)));
@@ -774,6 +822,7 @@ impl Encoded {
             self.removes.clear();
             self.slots = slots;
             self.changes.clear();
+            self.freed.clear();
             self.instances_whole = true;
             n += 1;
         }
@@ -1173,6 +1222,9 @@ impl Encoder {
         out.whole = true;
         out.marks.whole = true;
         out.instances_whole = true;
+        // The receiver rebuilds whole ([`Encoded::changes`]).
+        out.changes.clear();
+        out.freed.clear();
         out
     }
 
@@ -1805,10 +1857,10 @@ impl Encoder {
                     Some(l) if l.rec.leaving() => change::GEOMETRY,
                     Some(l) => {
                         let (k, nk) = (l.key, key_of(want));
-                        let crossed = (want.thinned && !l.bands.iter().zip(&want.fills).all(|(b, &f)| b.holds(effective(f))))
-                            || (want.fruit && !l.fruit_band.holds(effective(want.ripe)));
                         let mut b = 0;
-                        if (k.0, k.1, k.2, k.4) != (nk.0, nk.1, nk.2, nk.4) || crossed {
+                        // The kept cells, anchor or turn moved; a fill or accent crossing no
+                        // cell's threshold moves none (APPEARANCE below, for the accent).
+                        if (k.0, k.1, k.2) != (nk.0, nk.1, nk.2) || kept_moved(&self.shapes, &l.rec, &rec, want.fruit) {
                             b |= change::GEOMETRY;
                         }
                         if k.3 != nk.3 || l.rec.accent != rec.accent {
@@ -2177,6 +2229,35 @@ enum Judged {
     /// A new record, in `slot` (`None`: a new stand, a slot to take), keeping its cells
     /// within these bands.
     Changed { slot: Option<u32>, bands: [Band; LAYERS], fruit_band: Band },
+}
+
+/// Whether `a` and `b`, of one shape, keep different cells of it (the GPU's keep rule,
+/// life_feed.rs: a foliage or drape cell while its layer's fill is full or past the cell's
+/// threshold; a warm accent while the accent is full, a fruit's past its fruit threshold).
+fn kept_moved(shapes: &ShapeLib, a: &Instance, b: &Instance, fruit: bool) -> bool {
+    if a.fill == b.fill && a.accent == b.accent {
+        return false;
+    }
+    let keep = |t: f64, f: u32| f >= FULL || ((t * f64::from(FULL)) as u32) < f;
+    let id = b.stand_id();
+    shapes.shapes[b.shape as usize].cells.iter().any(|c| match Tag::from_byte(c.tag) {
+        Some(Tag::Foliage(l) | Tag::Drape(l)) => {
+            let i = usize::from(l);
+            i < LAYERS && a.fill[i] != b.fill[i] && {
+                let t = model::keep_threshold(id, c.offset, l);
+                keep(t, a.fill[i]) != keep(t, b.fill[i])
+            }
+        }
+        Some(Tag::Accent) if c.material == model::WARM && a.accent != b.accent => {
+            if fruit {
+                let t = model::keep_threshold(id, c.offset, model::FRUIT_LAYER);
+                keep(t, a.accent) != keep(t, b.accent)
+            } else {
+                (a.accent == FULL) != (b.accent == FULL)
+            }
+        }
+        _ => false,
+    })
 }
 
 /// What a visible part was compared on ([`Live::key`]).

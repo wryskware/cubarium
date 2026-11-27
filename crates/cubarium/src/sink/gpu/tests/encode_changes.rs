@@ -125,12 +125,13 @@ fn busy(slices: u32) -> (World, Flora) {
     for (x, z) in [(1i64, 4u32), (5, 4), (9, 1), (10, 4), (13, 8), (2, 9)] {
         flora.apply(&world, Command::Seed { x, z, species: Species::Glowcap, wood: cap });
     }
+    // On the wall's camera side (`-z` faces, rooted at `z = 5`): the faces the tile layer draws.
     for (root_x, faces) in [(16u32, [16u32, 17]), (20, [20, 19])] {
-        let first = Face::new(root_x, 3, 6, FaceDir::PosZ);
-        let seed = VineSeed { root: Site { x: root_x, y: 2, z: 7 }, first, reserve: 20.0, lineage: None };
+        let first = Face::new(root_x, 3, 6, FaceDir::NegZ);
+        let seed = VineSeed { root: Site { x: root_x, y: 2, z: 5 }, first, reserve: 20.0, lineage: None };
         let id = flora.seed_vine(&world, seed).expect("a founder vine roots at the wall's foot");
-        assert!(flora.cover_face(&world, id, Face::new(faces[1], 3, 6, FaceDir::PosZ), 1.0));
-        assert!(flora.cover_face(&world, id, Face::new(faces[0], 4, 6, FaceDir::PosZ), 1.0));
+        assert!(flora.cover_face(&world, id, Face::new(faces[1], 3, 6, FaceDir::NegZ), 1.0));
+        assert!(flora.cover_face(&world, id, Face::new(faces[0], 4, 6, FaceDir::NegZ), 1.0));
     }
     (world, flora)
 }
@@ -264,6 +265,9 @@ fn the_sparse_walk_sends_what_the_full_walk_sends_through_spread_steps() {
         }
         let (view, f, _) = snap.scene_views();
         assert_eq!(a.vine_mismatches(&view, f), 0, "{what}: the vine tiles are the cover's whole redraw");
+        if k == 0 {
+            assert!(a.vine_cells.len() >= 6, "fixture: the vines' faces draw tiles ({})", a.vine_cells.len());
+        }
         assert!(a.vine_cells == b.vine_cells, "{what}: the vine tiles agree");
         for t in a.vine_cells.keys().chain(b.vine_cells.keys()) {
             assert_eq!((a.vine_fades.drawn(*t), a.vine_fades.old(*t, now)), (b.vine_fades.drawn(*t), b.vine_fades.old(*t, now)), "{what}: the vine swap at {t}");
