@@ -115,4 +115,17 @@ mod tests {
         assert_eq!(cfg.plan.style(treatment), PlanStyle { line_width: 3.75, ..treatment.style() });
         assert_eq!(cfg.plan.style(PlanTreatment::Minimal), PlanTreatment::Minimal.style());
     }
+
+    #[test]
+    fn solid_volumetric_shading_defaults_to_none_and_borrows_the_configured_volumetric_amounts() {
+        assert_eq!(PlanConfig::default().style(PlanTreatment::Solid).volumetric_shading, 0.0);
+        let cfg: crate::voxel::VoxelConfig = toml::from_str(
+            "[plan.solid]\nvolumetric_shading = 0.5\n[plan.volumetric]\nfill_opacity = 0.4\nbloom_strength = 1.5",
+        ).unwrap();
+        cfg.plan.validate().unwrap();
+        let solid = cfg.plan.style(PlanTreatment::Solid);
+        assert_eq!((solid.volumetric_shading, solid.volumetric_fill, solid.volumetric_bloom), (0.5, 0.4, 1.5));
+        assert!(toml::from_str::<crate::voxel::VoxelConfig>("[plan.solid]\nvolumetric_shading = 1.5").is_err(),
+            "a share above 1 was accepted");
+    }
 }
