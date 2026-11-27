@@ -558,36 +558,109 @@ pub(crate) fn init_default_dir() {
 
 /// The envelope rejects accidental corruption and foreign-adapter files before
 /// their contents reach the driver. The payload is only PipelineCache::get_data.
-const MAGIC: &[u8; 8] = b"CUBPC001";
-fn envelope(key: &str, blob: &[u8]) -> Vec<u8> {
+/// PIPE-CACHE (2026-11-27): version 2 adds a flags word ([`FRESH`]); a version 1 file is
+/// refused like any other foreign file (one cold start).
+const MAGIC: &[u8; 8] = b"CUBPC002";
+/// The envelope's fixed part: magic, key length, blob length, the blob's SHA-256, flags.
+const ENVELOPE: usize = 56;
+/// Flag: the blob holds only the pipelines of the start that saved it (it imported no seed,
+/// or the driver refused the one it was given), so [`seed`] never drops it for its size.
+const FRESH: u32 = 1;
+fn envelope(key: &str, blob: &[u8], fresh: bool) -> Vec<u8> {
     use sha2::{Digest, Sha256};
-    let mut out = Vec::with_capacity(52 + key.len() + blob.len());
+    let mut out = Vec::with_capacity(ENVELOPE + key.len() + blob.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&(key.len() as u32).to_le_bytes());
     out.extend_from_slice(&(blob.len() as u64).to_le_bytes());
     out.extend_from_slice(&Sha256::digest(blob));
+    out.extend_from_slice(&(if fresh { FRESH } else { 0 }).to_le_bytes());
     out.extend_from_slice(key.as_bytes());
     out.extend_from_slice(blob);
     out
 }
-fn payload<'a>(key: &str, bytes: &'a [u8]) -> Option<&'a [u8]> {
+/// An intact envelope's blob and whether it is [`FRESH`].
+#[derive(Debug, PartialEq, Eq)]
+struct Sealed<'a> {
+    blob: &'a [u8],
+    fresh: bool,
+}
+fn payload<'a>(key: &str, bytes: &'a [u8]) -> Option<Sealed<'a>> {
     use sha2::{Digest, Sha256};
     if bytes.get(..8)? != MAGIC {
         return None;
     }
     let key_len = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?) as usize;
     let length = usize::try_from(u64::from_le_bytes(bytes.get(12..20)?.try_into().ok()?)).ok()?;
-    let start = 52usize.checked_add(key_len)?;
-    if bytes.get(52..start)? != key.as_bytes() || start.checked_add(length)? != bytes.len() {
+    let flags = u32::from_le_bytes(bytes.get(52..56)?.try_into().ok()?);
+    let start = ENVELOPE.checked_add(key_len)?;
+    if bytes.get(ENVELOPE..start)? != key.as_bytes() || start.checked_add(length)? != bytes.len() {
         return None;
     }
     let blob = bytes.get(start..)?;
-    (bytes.get(20..52)? == Sha256::digest(blob).as_slice()).then_some(blob)
+    (bytes.get(20..52)? == Sha256::digest(blob).as_slice()).then_some(Sealed {
+        blob,
+        fresh: flags & FRESH != 0,
+    })
+}
+
+/// PIPE-CACHE: **the most bytes a start imports from a file that gathered its pipelines over
+/// several starts.** Nothing is ever taken out of a driver's cache, so every build whose
+/// shaders changed adds its pipelines and the file only grows (410 MB, 1,900 pipelines, on
+/// 2026-11-27, where one hosted World 5 start at 4K builds 213 pipelines, 33 MB). The driver
+/// holds the whole seed in host memory for the device's life, and every save hashes and
+/// writes all of it. A start whose file is larger imports nothing: it compiles cold once and
+/// its saves write only its own pipelines ([`FRESH`]), which later starts build on again.
+/// 256 MiB leaves room for about seven such builds; a [`FRESH`] file is imported whatever
+/// its size, so a start whose own pipelines are larger is still warm the next time.
+const MAX_SEED_BYTES: usize = 256 << 20;
+
+/// What a start imports from its file: the blob of an intact envelope for `name`, unless it
+/// is over `max` bytes and gathered over several starts (not [`FRESH`]).
+fn seed<'a>(name: &str, bytes: &'a [u8], max: usize) -> Option<&'a [u8]> {
+    let sealed = payload(name, bytes)?;
+    (sealed.fresh || sealed.blob.len() <= max).then_some(sealed.blob)
+}
+
+/// Bytes of wgpu's own header at the front of `get_data` (wgpu-core's `PipelineCacheHeader`;
+/// it begins `WGPUPLCH`). The driver's data follows it.
+const WGPU_HEADER: usize = 64;
+
+/// The driver's `pipelineCacheUUID`, read from the Vulkan pipeline cache header
+/// (`VkPipelineCacheHeaderVersionOne`: size, version, vendor, device, UUID) that follows
+/// wgpu's header in a `get_data` blob; None for anything else.
+fn driver_uuid(blob: &[u8]) -> Option<[u8; 16]> {
+    if blob.get(..8)? != b"WGPUPLCH" {
+        return None;
+    }
+    let vk = blob.get(WGPU_HEADER..)?;
+    let size = u32::from_le_bytes(vk.get(0..4)?.try_into().ok()?);
+    let version = u32::from_le_bytes(vk.get(4..8)?.try_into().ok()?);
+    if size < 32 || version != 1 {
+        return None;
+    }
+    vk.get(16..32)?.try_into().ok()
+}
+
+/// The disk cache's file name and envelope key: [`disk_key`] and the driver's
+/// `pipelineCacheUUID` (PIPE-CACHE). wgpu's own check covers only the driver's version, but
+/// NVIDIA's driver (615.71.09) reports a different UUID to a process that reaches an X
+/// display (DISPLAY set and served) than to one that does not (labd's jobs, a headless
+/// shell), and refuses a whole cache written under the other. Sharing one file, each kind
+/// started cold on the other's file, and its smaller save never replaced it.
+pub(crate) fn file_name(key: &str, uuid: Option<[u8; 16]>) -> String {
+    match uuid {
+        Some(uuid) => {
+            let hex: String = uuid.iter().map(|b| format!("{b:02x}")).collect();
+            format!("{key}-{hex}")
+        }
+        None => key.to_owned(),
+    }
 }
 
 /// The disk cache's file name and envelope key: wgpu's adapter key, extended with the
 /// shader inlining setting when it is on (SHADER-INLINE), so pipelines built from inlined
-/// modules never share a file with ones built from the WGSL as written.
+/// modules never share a file with ones built from the WGSL as written. [`file_name`] adds
+/// the driver's cache UUID.
 pub(crate) fn disk_key(info: &wgpu::AdapterInfo) -> Option<String> {
     Some(wgpu::util::pipeline_cache_key(info)? + &crate::wgpu_backend::shader::inline_cache_suffix())
 }
@@ -595,8 +668,14 @@ pub(crate) fn disk_key(info: &wgpu::AdapterInfo) -> Option<String> {
 pub(crate) struct Disk {
     pub cache: wgpu::PipelineCache,
     path: Option<PathBuf>,
-    key: String,
-    seed_bytes: AtomicUsize,
+    /// The file name, also the envelope's key ([`file_name`]).
+    pub(crate) name: String,
+    /// Bytes the driver's cache held once the seed was imported, or at the last save that
+    /// wrote: a save writes only when `get_data` is longer.
+    held: AtomicUsize,
+    /// The driver's cache held nothing but its header after import (no seed, or the driver
+    /// refused it): saves are [`FRESH`].
+    fresh: bool,
     save_turn: Mutex<()>,
     pub loaded: bool,
     /// Pipelines created with [`Self::cache`] in their descriptor.
@@ -617,57 +696,110 @@ impl Disk {
         if let Some(directory) = &directory {
             remove_stale_temps(directory, std::time::SystemTime::now());
         }
-        let path = directory.map(|d| d.join(&key));
+        // An empty cache first, for the driver's UUID in its header (and the empty length).
+        let empty = import_cache(
+            device,
+            &wgpu::PipelineCacheDescriptor {
+                label: Some("Cubarium disk cache"),
+                data: None,
+                fallback: true,
+            },
+        );
+        let empty_blob = empty.get_data();
+        let empty_bytes = empty_blob.as_ref().map_or(0, Vec::len);
+        let name = file_name(&key, empty_blob.as_deref().and_then(driver_uuid));
+        let path = directory.map(|d| d.join(&name));
         let bytes = path.as_ref().and_then(|p| std::fs::read(p).ok());
-        let data = bytes.as_deref().and_then(|b| payload(&key, b));
-        let descriptor = wgpu::PipelineCacheDescriptor {
-            label: Some("Cubarium disk cache"),
-            data,
-            fallback: true,
+        let data = bytes.as_deref().and_then(|b| seed(&name, b, MAX_SEED_BYTES));
+        if let (Some(bytes), None) = (&bytes, data) {
+            if payload(&name, bytes).is_some() {
+                eprintln!(
+                    "cubarium: pipeline cache {name} holds {} MB gathered over several starts, over {} MB: \
+                     this start compiles its pipelines and saves only them",
+                    bytes.len() >> 20,
+                    MAX_SEED_BYTES >> 20
+                );
+            }
+        }
+        let (cache, held) = match data {
+            None => (empty, empty_bytes),
+            Some(data) => {
+                drop(empty);
+                let cache = import_cache(
+                    device,
+                    &wgpu::PipelineCacheDescriptor {
+                        label: Some("Cubarium disk cache"),
+                        data: Some(data),
+                        fallback: true,
+                    },
+                );
+                // What the driver took, not what it was given: it may refuse a seed whole.
+                let held = cache.get_data().map_or(0, |d| d.len());
+                if held <= empty_bytes {
+                    eprintln!(
+                        "cubarium: the driver refused pipeline cache {name} ({} bytes): this start compiles its pipelines and saves only them",
+                        data.len()
+                    );
+                }
+                (cache, held)
+            }
         };
-        let cache = import_cache(device, &descriptor);
         Some(Self {
             cache,
             path,
-            key,
-            seed_bytes: AtomicUsize::new(data.map_or(0, <[u8]>::len)),
+            name,
+            held: AtomicUsize::new(held),
+            fresh: held <= empty_bytes,
             save_turn: Mutex::new(()),
             loaded: data.is_some(),
             uses: AtomicUsize::new(0),
             claim: Default::default(),
         })
     }
-    /// Bytes seeded at open, or written by the last save that grew the cache.
+    /// Bytes the driver's cache held after import, or at the last save that wrote.
     pub fn bytes(&self) -> usize {
-        self.seed_bytes.load(Ordering::Relaxed)
+        self.held.load(Ordering::Relaxed)
     }
     pub fn save(&self) -> Result<Saved> {
         let _turn = self.save_turn.lock().unwrap_or_else(|e| e.into_inner());
         self.claim.take(self.uses.load(Ordering::Acquire));
-        let Some(data) = self.cache.get_data() else {
-            return Ok(Saved::default());
-        };
-        let previous = self.seed_bytes.load(Ordering::Relaxed);
-        if data.len() <= previous {
-            return Ok(Saved {
-                grew: false,
-                bytes: data.len(),
-                written: false,
-            });
-        }
-        let written = if let Some(path) = &self.path {
-            atomic_write(path, &envelope(&self.key, &data))?;
-            true
-        } else {
-            false
-        };
-        self.seed_bytes.store(data.len(), Ordering::Relaxed);
-        Ok(Saved {
-            grew: data.len() > previous,
-            bytes: data.len(),
-            written,
+        save_grown(&self.held, self.cache.get_data(), |data| match &self.path {
+            Some(path) => {
+                atomic_write(path, &envelope(&self.name, data, self.fresh))?;
+                Ok(true)
+            }
+            None => Ok(false),
         })
     }
+}
+
+/// PIPE-CACHE: **a save's rule, apart from the driver**: `data` (the driver's `get_data`) is
+/// handed to `write` only when it is longer than `held`, the bytes the driver's cache held
+/// after import or at the last write, never than the file it was seeded from (a seed the
+/// driver refused would otherwise outweigh every save after it). `write` returns whether a
+/// file was written; `held` then becomes the blob's length.
+fn save_grown(
+    held: &AtomicUsize,
+    data: Option<Vec<u8>>,
+    write: impl FnOnce(&[u8]) -> Result<bool>,
+) -> Result<Saved> {
+    let Some(data) = data else {
+        return Ok(Saved::default());
+    };
+    if data.len() <= held.load(Ordering::Relaxed) {
+        return Ok(Saved {
+            grew: false,
+            bytes: data.len(),
+            written: false,
+        });
+    }
+    let written = write(&data)?;
+    held.store(data.len(), Ordering::Relaxed);
+    Ok(Saved {
+        grew: true,
+        bytes: data.len(),
+        written,
+    })
 }
 
 #[allow(unsafe_code)]
@@ -676,7 +808,8 @@ fn import_cache(
     descriptor: &wgpu::PipelineCacheDescriptor<'_>,
 ) -> wgpu::PipelineCache {
     // SAFETY: only intact, checksummed get_data blobs bearing this adapter's
-    // pipeline_cache_key are imported from the app-owned cache directory.
+    // pipeline_cache_key are imported from the app-owned cache directory (or no data: the
+    // empty cache Disk::open reads the driver's UUID from, PIPE-CACHE).
     // wgpu validates its driver/version header; fallback rejects obsolete data.
     // Wrysk approved this one call on 2026-10-12.
     unsafe { device.create_pipeline_cache(descriptor) }
@@ -815,7 +948,7 @@ mod tests {
             saved.written && saved.bytes > 0,
             "acceptance requires a disk-cache adapter"
         );
-        let key = disk_key(&gpu.adapter.get_info()).unwrap();
+        let key = gpu.disk_cache.as_ref().unwrap().name.clone();
         let path = directory.path.join(&key);
         drop(gpu);
         let valid = std::fs::read(&path).unwrap();
@@ -840,7 +973,8 @@ mod tests {
         drop(gpu);
         let foreign = envelope(
             "wgpu_pipeline_cache_vulkan_other_adapter",
-            payload(&key, &valid).unwrap(),
+            payload(&key, &valid).unwrap().blob,
+            false,
         );
         let mut seed = 0x1234_abcd_u32;
         let random: Vec<u8> = (0..valid.len())
@@ -854,9 +988,9 @@ mod tests {
         // Keep our envelope valid while corrupting wgpu's native header. This
         // reaches create_pipeline_cache(data=Some(..), fallback=true), rather
         // than stopping at the app's key or SHA checks.
-        let mut damaged_payload = payload(&key, &valid).unwrap().to_vec();
+        let mut damaged_payload = payload(&key, &valid).unwrap().blob.to_vec();
         damaged_payload[0] ^= 0xff;
-        let damaged = envelope(&key, &damaged_payload);
+        let damaged = envelope(&key, &damaged_payload, false);
         assert!(payload(&key, &damaged).is_some());
         std::fs::write(&path, &damaged).unwrap();
         let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
@@ -916,7 +1050,7 @@ mod tests {
         let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
         let expected = render(&gpu);
         assert!(save(&gpu).unwrap().written);
-        let key = disk_key(&gpu.adapter.get_info()).unwrap();
+        let key = gpu.disk_cache.as_ref().unwrap().name.clone();
         let path = directory.path.join(&key);
         drop(gpu);
         let previous = std::fs::read(&path).unwrap();
@@ -1002,6 +1136,128 @@ mod tests {
         join_all(&list);
         assert_eq!(ran.load(Ordering::SeqCst), 3);
         assert!(list.lock().unwrap().is_empty());
+    }
+
+    /// PIPE-CACHE: **a seed the driver refuses does not keep the start's pipelines off
+    /// disk.** The file's driver UUID is changed (as one written by a process on the other
+    /// side of NVIDIA's display split would carry), so the driver refuses the whole seed;
+    /// the same pipelines then make a blob exactly the seed's length, which the old rule
+    /// (longer than the seed) never wrote. The save must write it, flagged [`FRESH`], and the
+    /// next start must import it.
+    #[test]
+    fn a_seed_the_driver_refuses_is_replaced_by_the_starts_own_pipelines() {
+        let directory = CacheDir::new();
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        let expected = render(&gpu);
+        assert!(save(&gpu).unwrap().written, "acceptance requires a disk-cache adapter");
+        let name = gpu.disk_cache.as_ref().unwrap().name.clone();
+        let path = directory.path.join(&name);
+        drop(gpu);
+        let valid = std::fs::read(&path).unwrap();
+        let mut foreign = payload(&name, &valid).unwrap().blob.to_vec();
+        assert!(driver_uuid(&foreign).is_some(), "a Vulkan header follows wgpu's");
+        foreign[WGPU_HEADER + 31] ^= 0x5a;
+        std::fs::write(&path, envelope(&name, &foreign, false)).unwrap();
+
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(gpu.disk_cache_stats().unwrap().0, "the seed reached the driver");
+        assert_eq!(render(&gpu), expected);
+        let saved = save(&gpu).unwrap();
+        assert!(saved.written, "the start's own pipelines are saved: {saved:?}");
+        assert_eq!(saved.bytes, foreign.len(), "the same pipelines, the same length");
+        drop(gpu);
+        let rewritten = std::fs::read(&path).unwrap();
+        let sealed = payload(&name, &rewritten).unwrap();
+        assert!(sealed.fresh);
+        assert_eq!(driver_uuid(sealed.blob), driver_uuid(&valid[ENVELOPE + name.len()..]));
+
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert_eq!(gpu.disk_cache_bytes(), Some(sealed.blob.len()), "the driver took it");
+        assert_eq!(render(&gpu), expected);
+        assert!(!save(&gpu).unwrap().written, "warm and unchanged: not rewritten");
+    }
+
+    /// PIPE-CACHE: the save rule with explicit blobs (no driver). Writes only a blob longer
+    /// than what the cache held, measures later saves from what it wrote, passes the blob
+    /// itself to the writer, and reports an unwritten save when there is no file.
+    #[test]
+    fn a_save_writes_only_a_blob_longer_than_the_cache_held() {
+        let held = AtomicUsize::new(100);
+        let mut wrote = Vec::new();
+        let saved = save_grown(&held, Some(vec![7; 100]), |_| panic!("not longer")).unwrap();
+        assert!(!saved.grew && !saved.written && saved.bytes == 100);
+        let saved = save_grown(&held, Some(vec![1; 60]), |_| panic!("shorter")).unwrap();
+        assert!(!saved.grew && !saved.written && saved.bytes == 60);
+        let saved = save_grown(&held, Some(vec![2; 101]), |d| {
+            wrote.push(d.to_vec());
+            Ok(true)
+        })
+        .unwrap();
+        assert!(saved.grew && saved.written && saved.bytes == 101);
+        assert_eq!(wrote, vec![vec![2; 101]]);
+        assert_eq!(held.load(Ordering::Relaxed), 101);
+        let saved = save_grown(&held, Some(vec![3; 101]), |_| panic!("written already")).unwrap();
+        assert!(!saved.written);
+        // No path: grown but unwritten, and measured from there.
+        let saved = save_grown(&held, Some(vec![4; 150]), |_| Ok(false)).unwrap();
+        assert!(saved.grew && !saved.written);
+        assert_eq!(held.load(Ordering::Relaxed), 150);
+        // A failed write leaves the mark where it was, so the next save tries again.
+        assert!(save_grown(&held, Some(vec![5; 200]), |_| anyhow::bail!("disk full")).is_err());
+        assert_eq!(held.load(Ordering::Relaxed), 150);
+        let saved = save_grown(&held, None, |_| panic!("no data")).unwrap();
+        assert!(!saved.grew && !saved.written && saved.bytes == 0);
+    }
+
+    /// PIPE-CACHE: what a start imports. An intact envelope for its own name only; one over
+    /// the bound is dropped when it gathered over several starts and kept when [`FRESH`].
+    #[test]
+    fn a_seed_over_the_bound_is_dropped_unless_one_start_saved_it() {
+        let name = "wgpu_pipeline_cache_vulkan_test-00ff";
+        let blob = vec![9u8; 1000];
+        let sealed = envelope(name, &blob, false);
+        assert_eq!(seed(name, &sealed, 1000), Some(&blob[..]), "at the bound: imported");
+        assert_eq!(seed(name, &sealed, 999), None, "over it, gathered: dropped");
+        let fresh = envelope(name, &blob, true);
+        assert_eq!(seed(name, &fresh, 999), Some(&blob[..]), "over it, one start's: kept");
+        assert_eq!(seed(name, &fresh, 1000), Some(&blob[..]));
+        assert_eq!(payload(name, &fresh).unwrap().fresh, true);
+        assert_eq!(payload(name, &sealed).unwrap().fresh, false);
+        assert_eq!(seed("wgpu_pipeline_cache_vulkan_test-00fe", &sealed, 1 << 20), None, "another name");
+        let mut flipped = sealed.clone();
+        *flipped.last_mut().unwrap() ^= 1;
+        assert_eq!(seed(name, &flipped, 1 << 20), None, "checksum");
+        let mut old = sealed.clone();
+        old[..8].copy_from_slice(b"CUBPC001");
+        assert_eq!(seed(name, &old, 1 << 20), None, "the old envelope");
+    }
+
+    /// PIPE-CACHE: the file name carries the driver's UUID from the Vulkan header after
+    /// wgpu's, and anything else leaves the name as the key.
+    #[test]
+    fn the_file_name_carries_the_drivers_cache_uuid() {
+        let mut blob = b"WGPUPLCH".to_vec();
+        blob.resize(WGPU_HEADER, 0);
+        blob.extend_from_slice(&32u32.to_le_bytes());
+        blob.extend_from_slice(&1u32.to_le_bytes());
+        blob.extend_from_slice(&0x10deu32.to_le_bytes());
+        blob.extend_from_slice(&0x2b85u32.to_le_bytes());
+        let uuid: [u8; 16] = std::array::from_fn(|i| (i as u8) * 17);
+        blob.extend_from_slice(&uuid);
+        blob.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(driver_uuid(&blob), Some(uuid));
+        assert_eq!(
+            file_name("k", driver_uuid(&blob)),
+            "k-00112233445566778899aabbccddeeff"
+        );
+        assert_eq!(file_name("k", None), "k");
+        assert_eq!(driver_uuid(&blob[..WGPU_HEADER + 31]), None, "short");
+        let mut other = blob.clone();
+        other[0] = b'X';
+        assert_eq!(driver_uuid(&other), None, "not wgpu's");
+        let mut version = blob.clone();
+        version[WGPU_HEADER + 4] = 2;
+        assert_eq!(driver_uuid(&version), None, "an unknown header version");
     }
 
     #[test]
