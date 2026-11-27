@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """STEP3-MEASURE: the real app's four World 5 windows at 4K on the RTX 5090, for the app before
 render step 3 (main 5204b0cf7) and after it (main e8c59e2d0), with the same driver, test script,
-save, size, config and settings; then the headless hosted VRAM fixture for both.
+save, size, config and settings; then the headless hosted VRAM fixture for both. STEP3_BASE and
+STEP3_TIP name other revisions (APP-STALL-2: `app-stall-2-world5.json`).
 
     python3 scripts/render-bench/step3-measure-world5.py build|ready|run OUT [--short]
 
@@ -25,7 +26,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-ARMS = {"base": "5204b0cf7", "tip": "e8c59e2d0"}
+# APP-STALL-2: STEP3_BASE and STEP3_TIP name the two revisions (the step 3 pair by default).
+ARMS = {"base": os.environ.get("STEP3_BASE", "5204b0cf7"), "tip": os.environ.get("STEP3_TIP", "e8c59e2d0")}
 SAVE = Path("/home/wrysk/wryskware/cubarium/runs/saves/world5-67153")
 # The app's presentation config (game/world/world_view.gd DEFAULT_CONFIG); hosted_vram's own
 # default is terrarium-wide, so it is named.
@@ -70,6 +72,10 @@ def hook(tree):
     for name, old, new in HOOKS:
         path = tree / name
         source = path.read_text()
+        # APP-STALL-2: a revision that already prints the event (app-stall's `free_frame`) is
+        # left as it is, so no event prints twice.
+        if source.count(new) == 1:
+            continue
         if source.count(old) != 1:
             raise RuntimeError(f"measurement hook anchor occurs {source.count(old)} times in {path}")
         path.write_text(source.replace(old, new))

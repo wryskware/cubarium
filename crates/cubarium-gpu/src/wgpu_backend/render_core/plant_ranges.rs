@@ -79,6 +79,11 @@ impl ShapeLib {
         dims: (u32, u32, u32), wrap: bool, pages: &mut Footprint, halo: &mut BTreeSet<u32>) {
         let (w, h, d) = dims;
         let (bw, bh, _) = crate::voxel::brick_dims(w, h, d);
+        // APP-STALL-2: a model's cells run through few bricks. A run of cells in one brick is
+        // counted in one entry update, and a cell whose neighbours all lie in its own brick
+        // adds that brick to the halo once per run (the sets come out the same).
+        let mut run: Option<(u32, u32)> = None;
+        let mut last_halo = None;
         for c in self.model(id) {
             let [dx, dy, dz] = unpack(c[0]);
             let tag = c[1] & 255;
@@ -101,7 +106,22 @@ impl ShapeLib {
             let x = ((r.anchor & 4095) as i32 + x).rem_euclid(w as i32);
             let z = z.rem_euclid(d as i32);
             let brick = crate::voxel::brick_of(w, h, x as u32, y as u32, z as u32);
-            *pages.entry(brick).or_default() += 1;
+            match &mut run {
+                Some((b, n)) if *b == brick => *n += 1,
+                _ => {
+                    if let Some((b, n)) = run.replace((brick, 1)) { *pages.entry(b).or_default() += n; }
+                }
+            }
+            let inside = |v: i32, size: u32| v as u32 % BRICK != 0 && v as u32 % BRICK != BRICK - 1 && (v + 1) < size as i32;
+            if inside(x, w) && inside(y, h) && inside(z, d) {
+                let own = x as u32 / BRICK + bw * (y as u32 / BRICK + bh * (z as u32 / BRICK));
+                if last_halo != Some(own) {
+                    halo.insert(own);
+                    last_halo = Some(own);
+                }
+                continue;
+            }
+            last_halo = None;
             // Deduplicate each axis before crossing them. Even a partial last brick
             // wraps at the edge of the world, rather than at the edge of its padding.
             let axis = |v: i32, size: u32, wraps: bool| {
@@ -128,6 +148,7 @@ impl ShapeLib {
                 }
             }
         }
+        if let Some((b, n)) = run { *pages.entry(b).or_default() += n; }
     }
 
     /// Possible table references for this shape/appearance, including previous
@@ -471,5 +492,95 @@ mod cow_tests {
         let mut both = halo(&back, 1);
         both.extend(halo(&back, 2));
         assert_eq!(touched, both, "the receiver reaches every user of the rows it took");
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    //! APP-STALL-2: the footprint's run counting and its interior-cell halo shortcut give the
+    //! same pages and halo as the cell-by-cell walk they replaced (reproduced here), on
+    //! random shapes placed anywhere, the world's edges, a partial last brick and both
+    //! turns of wrap included.
+    use super::*;
+
+    /// The walk before APP-STALL-2: every cell's brick and its 27 neighbours' bricks.
+    fn walk(lib: &ShapeLib, r: &GpuInstance, id: u32, fill: &[u32; 4], dims: (u32, u32, u32), wrap: bool)
+        -> (Footprint, BTreeSet<u32>) {
+        let (w, h, d) = dims;
+        let (bw, bh, _) = crate::voxel::brick_dims(w, h, d);
+        let (mut pages, mut halo) = (Footprint::new(), BTreeSet::new());
+        for c in lib.model(id) {
+            let [dx, dy, dz] = unpack(c[0]);
+            let tag = c[1] & 255;
+            let layer = (tag & 15) as usize;
+            if matches!(tag >> 4, 1 | 2) && layer < 4 && fill[layer] < FULL
+                && threshold(r.stand_id(), [dx, dy, dz], layer) >= fill[layer] {
+                continue;
+            }
+            let (x, z) = match r.bits & 3 { 0 => (dx, dz), 1 => (dz, -dx), 2 => (-dx, -dz), _ => (-dz, dx) };
+            let y = ((r.anchor >> 12) & 1023) as i32 + dy;
+            let z = (r.anchor >> 22) as i32 + z;
+            if !(0..h as i32).contains(&y) || (!wrap && !(0..d as i32).contains(&z)) { continue; }
+            let x = ((r.anchor & 4095) as i32 + x).rem_euclid(w as i32);
+            let z = z.rem_euclid(d as i32);
+            *pages.entry(crate::voxel::brick_of(w, h, x as u32, y as u32, z as u32)).or_default() += 1;
+            for nz in z - 1..=z + 1 {
+                for ny in y - 1..=y + 1 {
+                    for nx in x - 1..=x + 1 {
+                        let nx = nx.rem_euclid(w as i32) as u32;
+                        let ny = ny.clamp(0, h as i32 - 1) as u32;
+                        let nz = if wrap { nz.rem_euclid(d as i32) } else { nz.clamp(0, d as i32 - 1) } as u32;
+                        halo.insert(nx / BRICK + bw * (ny / BRICK + bh * (nz / BRICK)));
+                    }
+                }
+            }
+        }
+        (pages, halo)
+    }
+
+    #[test]
+    fn the_counted_footprint_and_halo_match_the_cell_by_cell_walk() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % u64::from(n)) as u32
+        };
+        let keys = KeyLayout { materials: 4, bands: 2, wilt_levels: 1, warm: 0, lip_material: 0 };
+        for (dims, wrap) in [((64, 32, 64), false), ((60, 30, 52), true), ((60, 30, 52), false), ((19, 13, 11), true)] {
+            for _ in 0..40 {
+                let mut lib = ShapeLib::new(keys);
+                let mut cells = Vec::new();
+                let mut seen = BTreeSet::new();
+                // A walk of cells (runs through bricks, as plants do) with some jumps.
+                let (mut px, mut py, mut pz) = (0i32, 0i32, 0i32);
+                for _ in 0..(20 + next(200)) {
+                    if next(8) == 0 {
+                        (px, py, pz) = (next(30) as i32 - 15, next(20) as i32, next(30) as i32 - 15);
+                    } else {
+                        px += next(3) as i32 - 1;
+                        py += next(3) as i32 - 1;
+                        pz += next(3) as i32 - 1;
+                    }
+                    if seen.insert([px, py, pz]) {
+                        let tag = [0x00u8, 0x10, 0x21, 0x32][next(4) as usize];
+                        cells.push(ShapeCell { offset: [px, py, pz], tag, material: 1, rank: 0 });
+                    }
+                }
+                let id = lib.push(&cells, 20, None).unwrap();
+                let r = GpuInstance {
+                    slot: 1,
+                    bits: BIT_ALIVE | next(4),
+                    anchor: pack_anchor(next(dims.0), next(dims.1), next(dims.2)),
+                    id: [next(1 << 30), 7],
+                    ..Default::default()
+                };
+                let fill = [FULL, next(FULL), FULL, next(FULL)];
+                let (mut pages, mut halo) = (Footprint::new(), BTreeSet::new());
+                lib.add_footprint(&r, id, &fill, dims, wrap, &mut pages, &mut halo);
+                let (want_pages, want_halo) = walk(&lib, &r, id, &fill, dims, wrap);
+                assert_eq!(pages, want_pages, "pages for {dims:?} wrap {wrap}");
+                assert_eq!(halo, want_halo, "halo for {dims:?} wrap {wrap}");
+            }
+        }
     }
 }

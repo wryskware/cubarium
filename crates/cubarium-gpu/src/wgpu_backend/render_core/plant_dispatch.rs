@@ -45,30 +45,21 @@ impl LifeFeed {
             let mut r = self.record(slot);
             r.slot = slot;
             if !r.alive() && !before.contains_key(&slot) { continue; }
-            let _d = plant_meter::part("plan_picks_moved");
             self.picks.set(slot,r.alive().then(|| r.stand_id()));
             let old = before.get(&slot).copied().unwrap_or(r);
             self.planes.record_moved(&old, &r, self.wrap_z);
-            drop(_d);
-            let _d = plant_meter::part("plan_geometry_test");
             let captured = self.captures.contains_key(&slot);
             let forced = self.force_geometry.remove(&slot);
-            let geometry = forced || self.stale || ranges::geometry(&self.models, &old, &r, self.moving_captures.contains(&slot));
-            drop(_d);
-            if geometry {
+            if forced || self.stale || ranges::geometry(&self.models, &old, &r, self.moving_captures.contains(&slot)) {
                 let bound = self.cells_of(&r) as u32 + self.orphans.get(&slot).copied().unwrap_or(0);
-                let _p = plant_meter::part("plan_ranges");
                 self.emit_touch(slot);
                 self.ranges.update(&self.models, old, r, self.dims, self.wrap_z,
                     fresh.contains(&slot), captured, bound, &mut pages);
-                drop(_p);
-                let _p = plant_meter::part("plan_rows");
                 self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
                 work.geometry.push([slot,self.ranges.range(slot).start,0,0]);
             } else if (old.look,old.accent,old.prev_accent,(old.bits >> SPECIES_SHIFT) & 255,settled(&old))
                 != (r.look,r.accent,r.prev_accent,(r.bits >> SPECIES_SHIFT) & 255,settled(&r))
                 || fresh.contains(&slot) || from_changed.contains(&slot) {
-                let _p = plant_meter::part("plan_rows");
                 self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
                 work.appearance.push([slot,self.ranges.range(slot).start,0,0]);
                 self.ranges.touch(slot, &mut edges);
