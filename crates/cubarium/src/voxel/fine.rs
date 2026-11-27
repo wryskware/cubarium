@@ -60,7 +60,29 @@ impl Reader<'_> {
     }
 }
 
-/// `scripts/blender/bake_fine_models.py`'s file.
+impl FvxCell {
+    /// Its fine voxel index in the model's frame.
+    pub fn p(&self) -> [i32; 3] {
+        self.p
+    }
+    /// Its entry in the file's material names.
+    pub fn material(&self) -> u8 {
+        self.material
+    }
+}
+
+impl Fvx {
+    /// Fine voxels a world voxel along an edge.
+    pub fn per_world(&self) -> u16 {
+        self.per_world
+    }
+    /// The material names its cells index.
+    pub fn materials(&self) -> &[String] {
+        &self.materials
+    }
+}
+
+/// `scripts/blender/bake_fine_models.py`'s file (and `art/buildings/finelib.py`'s).
 pub fn read_fvx(path: &Path) -> Result<Fvx> {
     let b = std::fs::read(path).with_context(|| path.display().to_string())?;
     let mut r = Reader { b: &b, at: 0 };

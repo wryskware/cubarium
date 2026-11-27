@@ -53,6 +53,7 @@ pub mod idle;
 pub mod colours;
 pub mod figure;
 pub mod fine;
+pub mod buildings;
 pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail};
 pub mod fruit;
 pub mod effects;
@@ -555,6 +556,15 @@ impl WaterConfig {
 /// models_dir = "art/gen/runs/fine-voxel-2026-10-23/models"
 /// rig_dir = "art/gen/runs/frondgrazer-rig-2026-10-24/rig"  # the frondgrazer's rig ("": static)
 /// animal_draw = "skin"  # skin (bending voxels) or live (the posed mesh voxelised each frame)
+/// [render.buildings]  # MODELS-WORLD: the colony's buildings as fine models (`buildings`)
+/// enabled = true
+/// models_dir = "art/gen/runs/building-models/models"  # scripts/make-building-models.sh
+/// store = "store-tech-a"   # each subject's candidate (info.json's names); working defaults
+/// workbench = "bench-tech-a"
+/// rack = "rack-tech-a"
+/// latrine = "latrine-tech-a"
+/// beacon = "beacon-a"
+/// ease_s = 0.6             # a building eases in over this when it first appears
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -566,11 +576,13 @@ pub struct RenderConfig {
     pub walk_skip: bool,
     /// Fine models in the free camera; disabled by default.
     pub fine: FineConfig,
+    /// MODELS-WORLD: the colony's buildings as fine models, and each one's candidate.
+    pub buildings: buildings::BuildingsConfig,
 }
 
 impl Default for RenderConfig {
     fn default() -> RenderConfig {
-        RenderConfig { walk_skip: true, fine: FineConfig::default() }
+        RenderConfig { walk_skip: true, fine: FineConfig::default(), buildings: buildings::BuildingsConfig::default() }
     }
 }
 

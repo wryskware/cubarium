@@ -826,6 +826,50 @@ impl WorldRenderer {
         self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.fine_animal_draw().name()))
     }
 
+    /// MODELS-WORLD: subject `subject` ("store", "workbench", "rack", "latrine", "beacon") draws
+    /// candidate `name` (one of `building_candidates(subject)`) from the next frame on, each of
+    /// its buildings in view cross-fading; the dev menu's row. "" when taken, else why not (an
+    /// unknown subject, or no renderer yet).
+    #[func]
+    fn set_building_model(&self, subject: GString, name: GString) -> GString {
+        let Some(h) = &self.hosted else { return GString::from("the renderer has not started") };
+        match h.set_building_model(&subject.to_string(), &name.to_string()) {
+            Ok(()) => GString::new(),
+            Err(e) => GString::from(e.as_str()),
+        }
+    }
+
+    /// MODELS-WORLD: the candidate subject `subject` draws ("" before the renderer starts, or
+    /// for an unknown subject).
+    #[func]
+    fn building_model(&self, subject: GString) -> GString {
+        self.hosted.as_ref().map_or_else(GString::new, |h| GString::from(h.building_model(&subject.to_string()).as_str()))
+    }
+
+    /// MODELS-WORLD: subject `subject`'s candidates in order (empty before the renderer starts,
+    /// for an unknown subject, or with no model files).
+    #[func]
+    fn building_candidates(&self, subject: GString) -> PackedStringArray {
+        let mut out = PackedStringArray::new();
+        if let Some(h) = &self.hosted {
+            for n in h.building_candidates(&subject.to_string()) {
+                out.push(n.as_str());
+            }
+        }
+        out
+    }
+
+    /// MODELS-WORLD: draw the colony's buildings as models (true) or keep today's picture.
+    #[func]
+    fn set_buildings_enabled(&self, on: bool) {
+        if let Some(h) = &self.hosted { h.set_buildings_enabled(on); }
+    }
+
+    #[func]
+    fn buildings_enabled(&self) -> bool {
+        self.hosted.as_ref().is_some_and(|h| h.buildings_config().enabled)
+    }
+
     /// The animals' live settings: `models` (false: stamped animals, which they do not
     /// apply to), `movement` and `subpixel` asked for, `drawn_movement` and `drawn_subpixel`
     /// those the newest frame was drawn with (absent before one), and `env_movement`,

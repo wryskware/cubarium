@@ -225,6 +225,8 @@ var frame_base_s := 1
 var scope_enabled := true
 ## The particle level asked for (`set_particle_level`); "" for the config's.
 var particles := ""
+## MODELS-WORLD: the building candidates asked for (`set_building_model`), subject -> name.
+var building_models := {}
 var fine_override: Variant = null
 ## The fine detail asked for (`set_fine_detail`); "" for the config's.
 var fine_detail_override := ""
@@ -857,6 +859,32 @@ func plan_solid_shading() -> float:
 	return share if share >= 0.0 else plan_solid_share
 
 
+## MODELS-WORLD: subject `subject`'s ("store", "workbench", "rack", "latrine", "beacon")
+## building model is candidate `model` from now on, for this session (not saved: the lasting
+## choice is `[render.buildings]`); kept and applied when the renderer starts. "" when taken,
+## else why not; an extension without it ignores it.
+func set_building_model(subject: String, model: String) -> String:
+	building_models[subject] = model
+	if renderer != null and renderer.has_method("set_building_model"):
+		return renderer.set_building_model(subject, model)
+	return ""
+
+
+## The candidate `subject` draws ("" before the renderer starts unless one was asked for, or
+## with an extension without it).
+func building_model(subject: String) -> String:
+	if renderer != null and renderer.has_method("building_model"):
+		return renderer.building_model(subject)
+	return String(building_models.get(subject, ""))
+
+
+## Subject `subject`'s candidates in order (empty before the renderer starts or without it).
+func building_candidates(subject: String) -> PackedStringArray:
+	if renderer != null and renderer.has_method("building_candidates"):
+		return renderer.building_candidates(subject)
+	return PackedStringArray()
+
+
 func _apply_plan() -> void:
 	if not renderer.has_method("set_plan_mode"):
 		return
@@ -866,6 +894,9 @@ func _apply_plan() -> void:
 		renderer.set_plan_treatment(plan_treatment)
 	renderer.set_plan_highlight(plan_highlight)
 	renderer.set_plan_mode(plan_mode)
+	if renderer.has_method("set_building_model"):
+		for subject in building_models:
+			renderer.set_building_model(subject, building_models[subject])
 
 
 func set_animal_motion(movement: String, subpixel: bool, startup := false) -> void:

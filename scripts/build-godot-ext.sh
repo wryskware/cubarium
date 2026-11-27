@@ -31,6 +31,9 @@ mv -f "game/bin/.$lib.new" "game/bin/$lib"
 grep -qx 'res://cubarium.gdextension' game/.godot/extension_list.cfg 2>/dev/null \
     || echo 'res://cubarium.gdextension' >> game/.godot/extension_list.cfg
 echo "built game/bin/$lib ($profile)"
+# MODELS-WORLD: the colony's building models where the app reads them, when missing or stale.
+scripts/make-building-models.sh \
+    || echo "warning: the building models were not made (scripts/make-building-models.sh); buildings keep today's picture" >&2
 # Import once, headless (no window), so Godot's global class cache knows `class_name` types
 # such as WorldView on a project the editor has never opened.
 godot_bin="${GODOT_BIN:-$(command -v godot || command -v godot4 || true)}"
