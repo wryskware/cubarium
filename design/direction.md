@@ -475,6 +475,15 @@ ambient piece stays a mode.
   3d/voxel models of the things we are buidling to put into the world as well." The things the colony builds
   should stand in the world as 3D/voxel models, not show only as text glyph marks. Which things get a model,
   how the models are made and each model's look are open (the looks are Wrysk's).
+- **Building models: many candidates good, fidelity and materials** (2026-11-26, leanings, on round 1's voxel
+  candidates in `art/gen/runs/build-models-2026-11-26/`): "gonna be a while to decide on the models. a lot of them
+  are good. also we could do higher fidelity and LoD, the way we started for the frondgrazers." And: "I also think
+  that we might use various models depending on material it was built with. like initial colony storage will be the
+  tech storage containers, but when they build their own its from wood or stone, until maybe later in the tech tree
+  when they can make the fancier ones again. similar with other objects, and there will definitely be like a tech
+  progression wood/stone -> metals -> plastics / computers.. (something like that; dont take this verbatim yet)".
+  So: no model is picked; one building may have several models by what it is made of and by tech (the ship's own
+  containers first, then wood or stone, fancier ones later); the progression itself is a sketch, not a design.
 - **Prelanding** (2026-10-26, exploration): the AI and drones scope the planet before landing; Wrysk
   worries it is a short loop. `design/handoffs/prelanding-gameplay-2026-10-26.md`.
 - **Walls** (2026-10-22): "i think all options are valid building materials ... stone is the most
