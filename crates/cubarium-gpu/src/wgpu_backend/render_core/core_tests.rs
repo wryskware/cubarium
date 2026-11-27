@@ -1633,8 +1633,8 @@ fn solid_plan_takes_a_share_of_the_volumetric_shading() {
     let view = CoreCamera::orthographic([20.5, 6.5, 12.5], 0.0, 30.0, 20.0).view(PIC);
     let normal = CoreLook { primary: super::MESH_4X, ..Default::default() };
     let plan = |treatment: PlanTreatment, style| CoreLook { plan: PlanLook { amount: 1.0, treatment, style }, ..normal };
-    let solid = PlanTreatment::Solid.style();
-    assert_eq!(solid.volumetric_shading, 0.0, "the solid preset takes no volumetric shading");
+    // The share is set here, whatever the preset's tuned value is.
+    let solid = super::plan::PlanStyle { volumetric_shading: 0.0, ..PlanTreatment::Solid.style() };
     let plain = rig.shot(&mut core, &view, plan(PlanTreatment::Solid, solid)).rgba;
     let unshared = rig.shot(&mut core, &view, plan(PlanTreatment::Solid,
         super::plan::PlanStyle { volumetric_fill: 1.0, volumetric_bloom: 4.0, ..solid })).rgba;

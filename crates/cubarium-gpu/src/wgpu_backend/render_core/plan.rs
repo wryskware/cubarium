@@ -61,7 +61,9 @@ impl PlanTreatment {
                 line_width: 1.5, glow_strength: 1.15, bloom_strength: 0.32,
                 scanline_strength: 0.04, fill_opacity: 0.058,
                 terrain_blue: [0.026, 0.47, 0.92], terrain_violet: [0.34, 0.072, 0.77],
-                contour_interval: 3.0, ..palette
+                // Wrysk, 2026-11-26: "i like 50%" (a working value; to be tuned in game,
+                // "somewhere between 25 and 50 might be a better final value").
+                contour_interval: 3.0, volumetric_shading: 0.5, ..palette
             },
         }
     }
