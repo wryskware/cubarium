@@ -96,12 +96,11 @@ struct Instance {
 @group(0) @binding(2) var<storage, read> upserts: array<Instance>;
 // Shape headers (first cell, count, top, fruit ramp), then shape cells.
 @group(0) @binding(3) var<storage, read> lib: array<vec4<u32>>;
-// Per slot: its kept cells, then (scanned) its first cell; [slots] is the total.
+// Physical slot bases, total at [slots], capture offsets, live counts, then Fenwick sums.
 @group(0) @binding(4) var<storage, read_write> offsets: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> outCells: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read_write> outKeys: array<u32>;
-// Per brick: its life cells, then (scanned) its first bin cell; [bricks] is the total; then
-// `bricks` cursors the write pass fills its bins with.
+// Each brick's retained start and live end. Gather advances the end as it bins claimants.
 @group(0) @binding(7) var<storage, read_write> bins: array<atomic<u32>>;
 @group(0) @binding(8) var<storage, read_write> binCells: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> brickList: array<u32>;
@@ -622,9 +621,8 @@ fn put(s: u32, at: u32, d: Drawn, cur: u32, prev: u32) {
     original[at] = vec4(outCells[at].yz, cur, prev);
 }
 
-// **One instance's cells** (`emit` false: count them, and each brick's; true: write them
-// from `offsets[s]`). Its current state's kept cells, each arriving when the previous state
-// does not hold it, then the previous state's kept cells the current does not hold, leaving.
+// Expand one changed slot at its retained base. Its current kept cells come first,
+// followed by the previous state's kept cells that are leaving.
 // A settled instance (both states the same, or `SETTLED_BIT`, a clock jump) draws its
 // current cells as they stand; a leaving one (`LEAVING`) draws its previous cells leaving.
 fn walk(s: u32, base: u32) -> u32 {
@@ -1461,62 +1459,21 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
     if (j >= ep.jobs) {
         return;
     }
-    let inst = instances[emitJobs[j]];
-    let leavingAll = (inst.bits & LEAVING) != 0u;
-    if ((inst.bits & ALIVE) == 0u || (!leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst)))) {
-        return;
-    }
-    let species = (inst.bits >> 8u) & 0xFFu;
-    let quarter = inst.bits & 3u;
-    let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
-    let cur = sideOf(inst, false);
-    let prv = sideOf(inst, true);
-    let same = cur.shape == prv.shape;
-    // The walk's times: from the sizes a retarget captured, if any.
-    let fromRow = atomicLoad(&offsets[p.slot_cap + 1u + emitJobs[j]]);
-    if (!leavingAll) {
-        for (var k = li; k < cur.head.y; k += WG) {
-            let c = lib[p.shapes + cur.head.x + k];
-            let off = offsetOf(c);
-            let cell = place(inst.anchor, quarter, off);
-            let tag = c.y & 0xFFu;
-            if (cell.x == OUTSIDE || !kept(cur.fill, idmix, tag, off)) {
-                continue;
-            }
-            var s = -1.0;
-            if (fromRow != 0u) {
-                s = capturedSize(fromRow, prv.head.y, k);
-            }
-            let time = arriveAt(inst, heldBy(prv, same, k, idmix, tag, off) >= 0, s, c.y >> 16u, cell);
-            if (time != SETTLED_TIME) {
-                lightCell(cell, false, time);
-            }
+    let slot = emitJobs[j];
+    let base = atomicLoad(&offsets[slot]);
+    let count = atomicLoad(&offsets[2u * p.slot_cap + 1u + slot]);
+    for (var k = li; k < count; k += WG) {
+        let i = base + k;
+        let source = original[i];
+        // The table tracks the current and previous model's eased cells. Captured
+        // orphans retain their separate draw motion, as in the original walk.
+        let orphan = source.z == CLAIM_NONE && (source.w & FROM_BIT) != 0u;
+        let time = bitcast<f32>(source.y);
+        if (!orphan && time != SETTLED_TIME) {
+            let word = outCells[i].x;
+            let cell = vec3(word & 4095u, (word >> 12u) & 1023u, word >> 22u);
+            lightCell(cell, (source.x & 0x80000u) != 0u, time);
         }
-    }
-    for (var k = li; k < prv.head.y; k += WG) {
-        let c = lib[p.shapes + prv.head.x + k];
-        let off = offsetOf(c);
-        let cell = place(inst.anchor, quarter, off);
-        let tag = c.y & 0xFFu;
-        if (cell.x == OUTSIDE || !kept(prv.fill, idmix, tag, off)) {
-            continue;
-        }
-        if (!leavingAll) {
-            var stays = false;
-            if (same) {
-                stays = kept(cur.fill, idmix, tag, off);
-            } else {
-                stays = holds(cur, idmix, off) >= 0;
-            }
-            if (stays) {
-                continue;
-            }
-        }
-        var s = -1.0;
-        if (fromRow != 0u) {
-            s = capturedPrevSize(fromRow, k);
-        }
-        lightCell(cell, true, leaveAt(inst, s, c.y >> 16u, cell));
     }
 }
 

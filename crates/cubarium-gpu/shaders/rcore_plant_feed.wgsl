@@ -2,8 +2,8 @@
 // `rcore_plant.wgsl` with `life_rows.wgsl` before it (`render_core::life::plant_source_for`).
 // The cells are the GPU expansion's (`life_feed::LifeOut::cells`, `plants::pack_cell` words
 // whose face word carries the cell's part and glyph in bits 24–29); `tips` is
-// `life_feed::LifeDraw::slots`, four planes of `slot_cap` per slot: its tip, its `t0`, its
-// candle curve's gain and its captured fade starts' first row plus one.
+// `life_feed::LifeDraw::slots`, six planes of `slot_cap` per slot: its tip, its `t0`, its
+// candle curve's gain, its captured fade starts' first row plus one, its range base and its count-tree entry.
 //
 // A cell draws its part and glyph from the expansion, its plant byte from the volume (the
 // compose wrote it from the canopy), and its colours from the colour table: the row of its

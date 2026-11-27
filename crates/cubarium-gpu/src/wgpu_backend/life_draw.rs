@@ -83,10 +83,10 @@ pub(crate) struct DrawParams {
 
 /// **What the plant pass draws under `FEED_LIFE`**, from one [`LifeFeed::record_draw`]:
 /// - `out`: the expansion ([`LifeOut`]: cells, keys, previous keys, the colour table);
-/// - `slots`: four planes of `out.slot_cap` f32s: each slot's tip (voxels, signed, as
+/// - `slots`: six planes of `out.slot_cap` words, starting with each slot's tip (voxels, signed, as
 ///   `plants::tips_into`'s), its `t0`, its candle curve's gain and its captured fade starts'
-///   first row plus one (bits). The tips plane comes first: a pass that reads tips by plant
-///   (the fine models) binds this buffer as them, the slot standing for the plant;
+///   first row plus one (bits), then its range base and count-tree entry. Fine models
+///   bind the first plane directly for their plant tips;
 /// - `params`: the plant pass's `LifeDrawParams` uniform;
 /// - `args`: the indirect draw (36 vertices, one instance a cell, every cell the expansion
 ///   wrote);

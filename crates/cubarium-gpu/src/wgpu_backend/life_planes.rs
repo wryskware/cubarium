@@ -3,7 +3,7 @@
 //! GPU from the instance table and the last expansion.
 //!
 //! - [`LifeFeed::record_canopy`] (`canopy_build.wgsl`): the canopy shade plane, the CPU
-//!   plane's bytes, rebuilt whole when any live instance's discs or site moved; a column
+//!   plane's bytes in the columns touched by changed discs or sites; a column
 //!   whose bytes moved marks its bricks dirty.
 //! - [`LifeFeed::record_plant_bytes`]: every binned life cell's plant byte `b` (its canopy
 //!   without its own stand's layers, a crown cell's pass chance) and its emissive glyph bit
@@ -457,7 +457,7 @@ impl LifeFeed {
         pl.extras_vines = pl.extras.iter().any(|e| e[3] & 0xFF_0000 != 0);
     }
 
-    /// **The canopy plane** (`canopy_build.wgsl`) at frame-clock `clock`, rebuilt whole when
+    /// **The canopy plane** (`canopy_build.wgsl`) at frame-clock `clock`, updated where
     /// a live instance's discs or site moved since the last build, or while a leaving
     /// instance's shade eases out (its discs weighted by what is left of its leave, so the
     /// shade under a dying tree fades over `LifeTiming::fade_s` and is gone at its end);
@@ -900,7 +900,9 @@ impl LifeFeed {
         encoder: &mut wgpu::CommandEncoder,
         clock: f32,
     ) -> Result<EmitOut> {
-        let mut jobs: Vec<u32> = self.changing.keys().copied().collect();
+        let mut jobs: Vec<u32> = self.changing.keys().copied().filter(|&slot| {
+            self.moving_captures.contains(&slot) || super::ranges::moving(&self.models, &self.record(slot))
+        }).collect();
         jobs.sort_unstable();
         let changing: u64 = jobs.iter().map(|&s| self.cells_of(&self.record(s))).sum();
         // Claim losers can be settled slots beside a changing winner. Examine the
@@ -957,14 +959,13 @@ impl LifeFeed {
             "emit plants",
             &[
                 (0, &self.params),
-                (1, &self.instances),
-                (3, &self.lib),
+                (5, &self.cells),
                 (4, &self.offsets),
                 (12, &pl.emit_params),
                 (13, &job_buf),
                 (15, &pl.table),
                 (16, &pl.side),
-                (19, &self.colours.rows_buf),
+                (23, &self.original),
             ],
         );
         let edge_jobs = list("changing plant edge pages",bytemuck::cast_slice(&edge_chunks))?;
