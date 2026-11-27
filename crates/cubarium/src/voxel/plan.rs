@@ -117,8 +117,9 @@ mod tests {
     }
 
     #[test]
-    fn solid_volumetric_shading_defaults_to_none_and_borrows_the_configured_volumetric_amounts() {
-        assert_eq!(PlanConfig::default().style(PlanTreatment::Solid).volumetric_shading, 0.0);
+    fn solid_volumetric_shading_follows_the_config_and_borrows_the_configured_volumetric_amounts() {
+        assert_eq!(PlanConfig::default().style(PlanTreatment::Solid).volumetric_shading,
+            PlanTreatment::Solid.style().volumetric_shading, "with nothing configured the preset's share is used");
         let cfg: crate::voxel::VoxelConfig = toml::from_str(
             "[plan.solid]\nvolumetric_shading = 0.5\n[plan.volumetric]\nfill_opacity = 0.4\nbloom_strength = 1.5",
         ).unwrap();

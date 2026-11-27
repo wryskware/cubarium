@@ -143,7 +143,8 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     camera (W, D) and the field guide (G).
   - The picture behind the frames is the render core's plan mode. Wrysk, 2026-11-26, on its three treatments
     (captures in `art/gen/runs/cyber-render-2026-11-26/`, not in git): "i like C with but with a bit more of the
-    shading from B" = the dark solid forms, with some of the volumetric treatment's shading; how much is open.
+    shading from B" = the dark solid forms, with some of the volumetric treatment's shading: 50 % as a working
+    value ("i like 50%"), to be tuned once seen in game ("somewhere between 25 and 50 might be a better final value").
     Record: `design/art-direction/cyber-model.md`.
 - **Bracket frames sit on an 82 % dark backing.** Wrysk, 2026-11-23, on round 5's three backing values (A 66 % as
   the mockup had it, B 82 %, C 94 % near solid): "B".
