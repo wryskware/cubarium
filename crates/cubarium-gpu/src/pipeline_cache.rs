@@ -1330,4 +1330,364 @@ mod tests {
         assert_eq!(compiles_for(None, 16), 1);
         assert_eq!(mem_total_bytes("MemFree: 3 kB\n"), None);
     }
+
+    // PIPE-CACHE-TESTS: independent tests of the PIPE-CACHE rules (the brief's numbered
+    // requirements are cited as R1..R6).
+
+    /// The version 1 envelope as the previous build wrote it (magic `CUBPC001`, key length,
+    /// blob length, SHA-256, key, blob: no flags word), written out here so the test does
+    /// not depend on the current encoder.
+    fn v1_envelope(key: &str, blob: &[u8]) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let mut out = b"CUBPC001".to_vec();
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(blob.len() as u64).to_le_bytes());
+        out.extend_from_slice(&Sha256::digest(blob));
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(blob);
+        out
+    }
+    fn files_in(directory: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+    fn tag(name: &str) -> String {
+        name.rsplit('-').next().unwrap().to_owned()
+    }
+
+    /// R6: **an envelope that is cut short anywhere, has bytes after its blob, or has any
+    /// byte changed outside the flags word is refused**, so it never reaches the driver.
+    /// Exhaustive over a small envelope. Rejects a length check that accepts a short or long
+    /// file (`<=` for `!=`), a header read that panics on a file cut inside the new 56-byte
+    /// part, and a key, length or checksum field that is not checked.
+    #[test]
+    fn every_truncation_extension_and_byte_change_outside_the_flags_is_refused() {
+        let name = "wgpu_pipeline_cache_vulkan_test-0123456789abcdef0123456789abcdef";
+        let blob: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(37)).collect();
+        for fresh in [false, true] {
+            let sealed = envelope(name, &blob, fresh);
+            assert_eq!(payload(name, &sealed), Some(Sealed { blob: &blob, fresh }));
+            for cut in 0..sealed.len() {
+                assert_eq!(payload(name, &sealed[..cut]), None, "cut to {cut} bytes");
+            }
+            let mut longer = sealed.clone();
+            longer.push(0);
+            assert_eq!(payload(name, &longer), None, "a byte after the blob");
+            // The flags word sits after magic (8), key length (4), blob length (8) and the
+            // SHA-256 (32): bytes 52..56. Every other byte is covered.
+            for at in (0..sealed.len()).filter(|at| !(52..56).contains(at)) {
+                let mut changed = sealed.clone();
+                changed[at] ^= 0x01;
+                assert_eq!(payload(name, &changed), None, "byte {at} changed");
+                assert_eq!(seed(name, &changed, usize::MAX), None, "byte {at} changed: not seeded");
+            }
+        }
+        // The envelope key carries the UUID (R1): a file sealed for the bare adapter key,
+        // or for another UUID, is not this name's.
+        let bare = "wgpu_pipeline_cache_vulkan_test";
+        assert_eq!(seed(name, &envelope(bare, &blob, true), usize::MAX), None);
+        let other = "wgpu_pipeline_cache_vulkan_test-0123456789abcdef0123456789abcdee";
+        assert_eq!(seed(name, &envelope(other, &blob, true), usize::MAX), None);
+        // R4: the previous build's format is refused even under the current name.
+        assert_eq!(seed(name, &v1_envelope(name, &blob), usize::MAX), None);
+    }
+
+    /// R1 + R4: **files under another driver UUID's name and under the old, UUID-less name
+    /// (in the old format) are neither imported nor overwritten**, and this start's save goes
+    /// to a file of its own whose envelope is keyed by the UUID-bearing name. Real device.
+    /// Rejects a name without the UUID (it is the old name: the save would overwrite that
+    /// file), a fallback that reads the old file or another UUID's, and a save that removes
+    /// or rewrites files it does not own.
+    #[test]
+    fn files_of_another_uuid_or_the_old_name_are_neither_imported_nor_overwritten() {
+        let directory = CacheDir::new();
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        let expected = render(&gpu);
+        assert!(save(&gpu).unwrap().written, "acceptance requires a disk-cache adapter");
+        let name = gpu.disk_cache.as_ref().unwrap().name.clone();
+        let key = disk_key(&gpu.adapter.get_info()).unwrap();
+        drop(gpu);
+        let suffix = name.strip_prefix(&format!("{key}-")).expect("the name extends the adapter key");
+        assert!(
+            suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()),
+            "the name ends in the driver's 16-byte UUID as hex: {name}"
+        );
+        let path = directory.path.join(&name);
+        let blob = payload(&name, &std::fs::read(&path).unwrap()).unwrap().blob.to_vec();
+        std::fs::remove_file(&path).unwrap();
+
+        // The other side of the display split: the same pipelines under another UUID, in a
+        // file sealed for its own name.
+        let mut theirs = blob.clone();
+        theirs[WGPU_HEADER + 16] ^= 0xff;
+        let their_uuid = driver_uuid(&theirs).unwrap();
+        let their_name = file_name(&key, Some(their_uuid));
+        assert_ne!(their_name, name);
+        let their_bytes = envelope(&their_name, &theirs, true);
+        std::fs::write(directory.path.join(&their_name), &their_bytes).unwrap();
+        // The previous build's file: the bare key, the old envelope, this driver's own blob.
+        let old_bytes = v1_envelope(&key, &blob);
+        std::fs::write(directory.path.join(&key), &old_bytes).unwrap();
+
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(!gpu.disk_cache_stats().unwrap().0, "neither the old file nor theirs was imported");
+        assert_eq!(render(&gpu), expected);
+        let saved = save(&gpu).unwrap();
+        assert!(saved.written, "this start's pipelines are saved: {saved:?}");
+        drop(gpu);
+        assert_eq!(std::fs::read(directory.path.join(&their_name)).unwrap(), their_bytes, "theirs untouched");
+        assert_eq!(std::fs::read(directory.path.join(&key)).unwrap(), old_bytes, "the old file untouched");
+        let mine = std::fs::read(&path).unwrap();
+        let sealed = payload(&name, &mine).expect("sealed for the UUID-bearing name");
+        assert!(sealed.fresh, "nothing was imported: the save is this start's alone");
+        assert_eq!(payload(&key, &mine), None, "not sealed for the bare key");
+        let mut want = vec![key.clone(), name.clone(), their_name.clone()];
+        want.sort();
+        assert_eq!(files_in(&directory.path), want, "no other file appeared or went");
+    }
+
+    /// R1 at the process level: **a process that reaches the X display and one that does
+    /// not (NVIDIA reports different cache UUIDs to the two) keep side-by-side files**: the
+    /// second neither imports nor overwrites the first's. Two short child runs of this test
+    /// binary into one scratch directory, `DISPLAY` removed for the first. Skipped (with a
+    /// line on stderr) where this process has no `DISPLAY` to give.
+    #[test]
+    fn a_display_process_and_a_headless_one_keep_side_by_side_files() {
+        let Some(display) = std::env::var_os("DISPLAY") else {
+            eprintln!("skipped: no DISPLAY in this process, so the display side cannot be run");
+            return;
+        };
+        let directory = CacheDir::new();
+        let exe = std::env::current_exe().unwrap();
+        // This module is built into the library's tests and, through `shader_inline`, the
+        // integration tests: the child's path is this module's, less the crate's name.
+        let here = module_path!().split_once("::").unwrap().1;
+        let child = format!("{here}::display_split_child");
+        let run = |display: Option<&std::ffi::OsStr>| -> (String, bool, bool) {
+            let mut command = std::process::Command::new("timeout");
+            command
+                .arg("60")
+                .arg(&exe)
+                .args(["--exact", &child, "--ignored", "--nocapture", "--test-threads", "1"])
+                .env("CUBARIUM_PIPE_CACHE_TEST_DIR", &directory.path);
+            match display {
+                Some(d) => command.env("DISPLAY", d),
+                None => command.env_remove("DISPLAY"),
+            };
+            let out = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "child failed: {}\n{stdout}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+            // libtest prints "test <name> ... " before the test's own output on that line.
+            let line = stdout
+                .lines()
+                .find_map(|l| l.split_once("CHILD ").map(|(_, rest)| rest))
+                .unwrap_or_else(|| panic!("the child reports:\n{stdout}"));
+            let mut words = line.split(' ');
+            let (name, loaded, written) = (words.next().unwrap(), words.next().unwrap(), words.next().unwrap());
+            (name.to_owned(), loaded == "loaded=true", written == "written=true")
+        };
+        let (headless, loaded, written) = run(None);
+        assert!(!loaded && written, "headless side: cold, then saved");
+        let headless_bytes = std::fs::read(directory.path.join(&headless)).unwrap();
+        let (shown, loaded, written) = run(Some(&display));
+        assert_ne!(shown, headless, "the two sides' files have different names (the driver's UUIDs differ)");
+        assert_eq!(
+            shown.rsplit_once('-').unwrap().0,
+            headless.rsplit_once('-').unwrap().0,
+            "the same adapter key; only the UUID differs ({} against {})",
+            tag(&shown),
+            tag(&headless)
+        );
+        assert!(!loaded, "the display side did not import the headless side's file");
+        assert!(written, "the display side saved its own pipelines");
+        assert_eq!(std::fs::read(directory.path.join(&headless)).unwrap(), headless_bytes, "headless file untouched");
+        let mut want = vec![headless, shown];
+        want.sort();
+        assert_eq!(files_in(&directory.path), want);
+    }
+
+    /// The child run of [`a_display_process_and_a_headless_one_keep_side_by_side_files`]:
+    /// open, draw, save, report. Does nothing unless that test runs it.
+    #[test]
+    #[ignore = "child of a_display_process_and_a_headless_one_keep_side_by_side_files"]
+    fn display_split_child() {
+        let Some(directory) = std::env::var_os("CUBARIUM_PIPE_CACHE_TEST_DIR") else {
+            return;
+        };
+        let gpu = Gpu::open_with_cache_dir(Some(directory.into())).unwrap();
+        let name = gpu.disk_cache.as_ref().expect("a disk-cache adapter").name.clone();
+        let loaded = gpu.disk_cache_stats().unwrap().0;
+        render(&gpu);
+        let saved = save(&gpu).unwrap();
+        println!("CHILD {name} loaded={loaded} written={}", saved.written);
+    }
+
+    /// R2 + R3: **a start seeded from an accepted file that builds a pipeline the file
+    /// lacked saves it, and that save is not marked fresh; the next start is seeded with all
+    /// of it.** Real device. Rejects a save rule measured from anything but what the driver
+    /// held after import (nothing would be written, or the seed would be dropped), and a
+    /// flag set on every save (a gathered file would then never be bounded).
+    #[test]
+    fn a_seeded_start_that_grows_saves_a_file_not_marked_fresh() {
+        // The second pipeline must be one the driver stores apart from the first (NVIDIA
+        // stores the present pass to an Rgba8, Bgra8 or Rgba16Float target as one entry, so
+        // this one has shaders of its own): checked on a device without a file, whose saves
+        // measure but never write.
+        fn other(gpu: &Gpu) {
+            let shader = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("cache test other"),
+                source: wgpu::ShaderSource::Wgsl(
+                    "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                         return vec4<f32>(f32(i & 1u) * 2.0 - 1.0, f32(i >> 1u) * 2.0 - 1.0, 0.25, 1.0);
+                     }
+                     @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+                         return vec4<f32>(fract(p.x * 0.37), fract(p.y * 0.61), 0.5, 1.0);
+                     }"
+                    .into(),
+                ),
+            });
+            let misses = gpu.pipeline_cache_stats().misses;
+            gpu.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cache test other"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+            .unwrap();
+            assert_eq!(gpu.pipeline_cache_stats().misses, misses + 1, "the other pipeline was built");
+        }
+        {
+            let gpu = Gpu::open_with_cache_dir(None).unwrap();
+            render(&gpu);
+            let one = save(&gpu).unwrap();
+            other(&gpu);
+            let two = save(&gpu).unwrap();
+            assert!(two.grew && two.bytes > one.bytes, "precondition: the driver stores the second pipeline: {one:?} {two:?}");
+        }
+        let directory = CacheDir::new();
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        render(&gpu);
+        let first = save(&gpu).unwrap();
+        assert!(first.written, "acceptance requires a disk-cache adapter");
+        let name = gpu.disk_cache.as_ref().unwrap().name.clone();
+        let path = directory.path.join(&name);
+        drop(gpu);
+        assert!(payload(&name, &std::fs::read(&path).unwrap()).unwrap().fresh, "a cold start's save is fresh");
+
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(gpu.disk_cache_stats().unwrap().0, "seeded");
+        let seeded = gpu.disk_cache_bytes().unwrap();
+        assert!(seeded >= first.bytes, "the driver took the seed: {seeded} of {}", first.bytes);
+        render(&gpu);
+        other(&gpu);
+        let grown = save(&gpu).unwrap();
+        assert!(grown.grew && grown.written, "the new pipeline is saved: {grown:?}");
+        assert!(grown.bytes > seeded);
+        drop(gpu);
+        let sealed_bytes = std::fs::read(&path).unwrap();
+        let sealed = payload(&name, &sealed_bytes).unwrap();
+        assert_eq!(sealed.blob.len(), grown.bytes);
+        assert!(!sealed.fresh, "a save after a seeded start holds more than its own start's pipelines");
+
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(gpu.disk_cache_stats().unwrap().0);
+        assert_eq!(gpu.disk_cache_bytes(), Some(grown.bytes), "the next start took all of it");
+    }
+
+    /// R3: **a file over the size bound that gathered over several starts is not imported;
+    /// that start saves only its own pipelines, marked fresh, in its place; a fresh file over
+    /// the bound is imported.** The bound is read from [`MAX_SEED_BYTES`], never written
+    /// here. The oversized blobs are zeros, which wgpu's own header check refuses, so none of
+    /// it reaches the driver. Rejects an import of the gathered file, a save that keeps it
+    /// (the old longer-than-the-file rule), a save that keeps its size, a missing fresh flag
+    /// (the next start would start cold again), and a fresh file dropped for its size.
+    #[test]
+    fn a_gathered_file_over_the_bound_is_replaced_by_the_starts_own_fresh_save() {
+        let directory = CacheDir::new();
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        let expected = render(&gpu);
+        let own = save(&gpu).unwrap();
+        assert!(own.written, "acceptance requires a disk-cache adapter");
+        let name = gpu.disk_cache.as_ref().unwrap().name.clone();
+        let path = directory.path.join(&name);
+        drop(gpu);
+        assert!(own.bytes < MAX_SEED_BYTES, "one start's pipelines fit under the bound");
+
+        let write_oversized = |fresh: bool| {
+            let blob = vec![0u8; MAX_SEED_BYTES + 1];
+            let bytes = envelope(&name, &blob, fresh);
+            drop(blob);
+            std::fs::write(&path, bytes).unwrap();
+        };
+        write_oversized(false);
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(!gpu.disk_cache_stats().unwrap().0, "a gathered file over the bound is not imported");
+        assert_eq!(render(&gpu), expected);
+        let saved = save(&gpu).unwrap();
+        assert!(saved.written, "the start's own pipelines replace it: {saved:?}");
+        drop(gpu);
+        let replaced = std::fs::read(&path).unwrap();
+        let sealed = payload(&name, &replaced).unwrap();
+        assert!(sealed.fresh, "marked fresh");
+        assert_eq!(sealed.blob.len(), own.bytes, "only this start's pipelines (the same as a cold start's)");
+
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(gpu.disk_cache_stats().unwrap().0, "the fresh replacement is imported");
+        drop(gpu);
+
+        write_oversized(true);
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(gpu.disk_cache_stats().unwrap().0, "a fresh file is imported whatever its size");
+        assert_eq!(render(&gpu), expected);
+    }
+
+    /// R5 + R6 through a real device's save: **a write that fails is not recorded as saved,
+    /// leaves no temp file and no file behind, and the next save writes the same pipelines.**
+    /// The file's place is taken by a directory, so the rename fails. Rejects a save that
+    /// marks the data held before (or despite) a failed write, which would leave the start's
+    /// pipelines off disk for the rest of its life.
+    #[test]
+    fn a_failed_write_is_not_recorded_and_the_next_save_writes() {
+        let directory = CacheDir::new();
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        let expected = render(&gpu);
+        let name = gpu.disk_cache.as_ref().expect("a disk-cache adapter").name.clone();
+        let path = directory.path.join(&name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("occupant"), b"x").unwrap();
+        let failed = save(&gpu);
+        assert!(!matches!(failed, Ok(Saved { written: true, .. })), "a failed write is not reported written: {failed:?}");
+        assert_eq!(files_in(&directory.path), vec![name.clone()], "no temp file left");
+        std::fs::remove_dir_all(&path).unwrap();
+        let retried = save(&gpu).unwrap();
+        assert!(retried.written && retried.grew, "the next save tries again: {retried:?}");
+        let held = gpu.disk_cache_bytes().unwrap();
+        drop(gpu);
+        let sealed_bytes = std::fs::read(&path).unwrap();
+        let sealed = payload(&name, &sealed_bytes).unwrap();
+        assert_eq!(sealed.blob.len(), retried.bytes);
+        assert_eq!(held, retried.bytes);
+        let gpu = Gpu::open_with_cache_dir(Some(directory.path.clone())).unwrap();
+        assert!(gpu.disk_cache_stats().unwrap().0);
+        assert_eq!(render(&gpu), expected);
+    }
 }
