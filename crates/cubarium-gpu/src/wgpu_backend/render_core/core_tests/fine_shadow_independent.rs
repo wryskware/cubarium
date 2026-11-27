@@ -880,3 +880,109 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
         rig.no_errors();
     }
 }
+
+/// STEP3-LIGHT-TESTS: **the fine sun map stands in for the replaced stand only, and the
+/// fine scene keeps its light through a plant update.** Two published trunks, one (slot 4)
+/// replaced by a short fine model that casts in the fine sun map, one (slot 9) drawn as
+/// voxels; a fine building and a fine animal stand away from both shadows. With the fine
+/// sun map on, the replaced trunk's voxel shadow is gone (its receiver reads as the bare
+/// floor: one caster, never two) while the other trunk's stays; then the voxel trunk moves
+/// along z (draw, light pages and slot tips republished together): its old receiver lightens, its
+/// new one darkens, the replaced receiver stays lit, and the building and the animal read
+/// the same as before the update. Rejects a sun map that suppresses every plant's voxel
+/// shadow, one keyed by the wrong id, a stale page after the move, and a plant update that
+/// disturbs the fine scene's lists or its sun map.
+#[test]
+fn only_the_replaced_stand_loses_its_voxel_shadow_and_the_fine_scene_survives_a_plant_update() {
+    use crate::wgpu_backend::life_feed::{KeyLayout, LifeFeed, LifeWind, PlantOccupancy, ShapeCell, ShapeLib};
+    use crate::wgpu_backend::world_feed::WorldFeed;
+    let sun = [0.95, 0.3, 0.0213];
+    let motion = crate::plants::PlantMotion { feed_life: true, ..Default::default() };
+    let Some(mut rig) = rig_with_params(VoxelParams { plants: Some(motion), ..params() }) else { return };
+    let dims = (W, H, D);
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let stem: Vec<_> = (0..6).map(|y| ShapeCell { offset: [0, y, 0], tag: 0, material: 1, rank: 0 }).collect();
+    let tree = lib.push(&stem, 6, None).unwrap();
+    let mut feed = LifeFeed::new(&rig.gpu, dims, false, &lib).unwrap();
+    let mut atlas = PlantOccupancy::new(&rig.gpu, dims);
+    let world = WorldFeed::new(&rig.gpu, dims, false, &[]).unwrap();
+    let raw = Scene::empty().floor();
+    rig.load(&raw);
+    let l = set_sun(&mut rig, sun);
+    let mut core = rig.core();
+    core.set_fine(&rig.gpu, &rig.r, Some(FineScene {
+        models: vec![block("short replacement", 1, 1, 1, GREY), block("building", 2, 3, 1, GREY), block("animal", 1, 1, 1, GREY)],
+        ..Default::default()
+    })).unwrap();
+    core.set_fine_shadow_plants(true);
+    let wind = LifeWind { breeze: Default::default(), seconds: 0., rain: [0.; 3] };
+    // Publish the plants' light pages and the draw (its slot tips) of the same revision.
+    let publish = |rig: &mut Rig, core: &mut RenderCore, feed: &mut LifeFeed, atlas: &mut PlantOccupancy| {
+        let mut e = rig.gpu.encoder("fine scene plant update");
+        feed.record_expand(&rig.gpu, &mut e, None).unwrap();
+        feed.record_plant_bytes(&rig.gpu, &mut e).unwrap();
+        atlas.record(&rig.gpu, &mut e, feed, world.marks()).unwrap();
+        let draw = feed.record_draw(&rig.gpu, &mut e, 0., &wind, &[1.; 20]).unwrap();
+        rig.gpu.queue.submit([e.finish()]);
+        rig.r.set_plant_light(&rig.gpu, atlas.texture());
+        core.set_life_draw(Some(draw));
+    };
+    let (replaced, voxel_z) = ((30u32, 6u32), 16u32);
+    let fine = || vec![
+        FineInstance { key: 4, model: 0, place: FinePlace::Plant {
+            root: [replaced.0 as f32, G, replaced.1 as f32], quarter: 0, plant: Some(4), exponent: 1., top: 1.,
+        } },
+        building(1, 1, [12., G, 1.]),
+        FineInstance { key: 7, model: 2, place: FinePlace::Posed {
+            pos: [24., G, 21.], heading: std::f32::consts::FRAC_PI_2, first: 0, count: 0,
+        } },
+    ];
+    // Where a trunk point 4 voxels over the floor puts its shade; the short model (one
+    // voxel tall) shades only the first 3.2 voxels of that path.
+    let receiver = |x: u32, z: u32| shade_of(l, x as f32 + 0.5, z as f32 + 0.5, 4.0);
+    let view = CoreCamera::orthographic([20., G, 11.], 0., PITCH_MAX, 24.).view(PIC);
+    let building_top = [13., G + 3., 2.];
+    let animal_top = [24.5, G + 1., 21.5];
+    for (name, look) in primaries() {
+        feed.remove(&[4, 9]);
+        publish(&mut rig, &mut core, &mut feed, &mut atlas);
+        core.set_fine_instances(fine(), look_now(), Some(0));
+        let bare = shoot(&rig, &mut core, &raw, &view, look);
+        let floor = |shot: &Shot, x: u32, z: u32, what: &str| {
+            let [fx, fz] = receiver(x, z);
+            mean_lum(shot, &floor_patch(&view, shot, fx, fz, what))
+        };
+        let lit = [floor(&bare, replaced.0, replaced.1, "replaced receiver"), floor(&bare, 30, voxel_z, "voxel receiver"),
+            floor(&bare, 30, voxel_z + 3, "moved receiver")];
+        feed.upsert(&[super::life_feed::instance(4, tree, (replaced.0, 2, replaced.1)),
+            super::life_feed::instance(9, tree, (30, 2, voxel_z))]);
+        publish(&mut rig, &mut core, &mut feed, &mut atlas);
+        core.set_fine_instances(fine(), look_now(), Some(0));
+        let before = shoot(&rig, &mut core, &raw, &view, look);
+        assert!(core.fine_stats().unwrap().casters >= 1, "{name}: the replacement casts in the fine sun map");
+        let a = floor(&before, replaced.0, replaced.1, "replaced receiver");
+        let b = floor(&before, 30, voxel_z, "voxel receiver");
+        assert!((a - lit[0]).abs() <= 3., "{name}: the replaced trunk still casts its voxel shadow: {a} vs bare {}", lit[0]);
+        assert!(b < lit[1] - 5., "{name}: the voxel trunk lost its shadow: {b} vs bare {}", lit[1]);
+        let pb = pix(&view, building_top).expect("building on the picture");
+        let pa = pix(&view, animal_top).expect("animal on the picture");
+        assert!((lum(&before, pb) - lum(&bare, pb)).abs() <= 3 && (lum(&before, pa) - lum(&bare, pa)).abs() <= 3,
+            "{name}: publishing plants away from the fine models changed their light");
+        // The voxel trunk moves 3 along z, off its old shadow's path.
+        feed.upsert(&[super::life_feed::instance(9, tree, (30, 2, voxel_z + 3))]);
+        publish(&mut rig, &mut core, &mut feed, &mut atlas);
+        core.set_fine_instances(fine(), look_now(), Some(0));
+        let after = shoot(&rig, &mut core, &raw, &view, look);
+        let old = floor(&after, 30, voxel_z, "old voxel receiver");
+        let new = floor(&after, 30, voxel_z + 3, "moved receiver");
+        let a2 = floor(&after, replaced.0, replaced.1, "replaced receiver");
+        assert!((old - lit[1]).abs() <= 3., "{name}: a stale shadow stays where the trunk stood: {old} vs bare {}", lit[1]);
+        assert!(new < lit[2] - 5., "{name}: the moved trunk casts nothing: {new} vs bare {}", lit[2]);
+        assert!((a2 - lit[0]).abs() <= 3., "{name}: the plant update brought back the replaced trunk's voxel shadow: {a2}");
+        assert!((lum(&after, pb) - lum(&before, pb)).abs() <= 3 && (lum(&after, pa) - lum(&before, pa)).abs() <= 3,
+            "{name}: the building or the animal changed under a plant update: building {} -> {}, animal {} -> {}",
+            lum(&before, pb), lum(&after, pb), lum(&before, pa), lum(&after, pa));
+        assert!(core.fine_stats().unwrap().instances >= 2, "{name}: the fine models left the picture");
+    }
+    rig.no_errors();
+}
