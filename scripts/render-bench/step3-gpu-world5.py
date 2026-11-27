@@ -6,14 +6,28 @@ import subprocess
 import sys
 from pathlib import Path
 
-out = Path(sys.argv[2])
+root = Path(__file__).resolve().parents[2]
+primary = Path(subprocess.check_output(
+    ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, text=True).strip()).parent
+binary = root / "target/release/examples/hosted_vram"
+out = Path(sys.argv[2]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 if sys.argv[1] == "build":
-    subprocess.run(["cargo", "build", "-p", "cubarium", "--release", "--features", "rtx", "--example", "hosted_vram"], check=True)
+    (out / "source-commit").write_text(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True))
+    subprocess.run(["cargo", "build", "-p", "cubarium", "--release", "--features", "rtx", "--example", "hosted_vram"], cwd=root, check=True)
     sys.exit(0)
 if sys.argv[1] == "ready":
-    assert Path("target/release/examples/hosted_vram").is_file()
+    assert binary.is_file()
     sys.exit(0)
+
+# The primary checkout holds the ignored fine and building models. Keep the
+# executable and authored inputs on this branch and the job's writes in its output.
+fixture = out / "fixture"
+fixture.mkdir(exist_ok=True)
+for name, source in (("art", primary / "art"), ("assets", root / "assets"), ("config", root / "config")):
+    link = fixture / name
+    if not link.exists():
+        link.symlink_to(source, target_is_directory=True)
 
 for mode in ("cull", "overflow"):
     env = dict(os.environ, CUBARIUM_PLANT_TIMES="1", MESA_VK_DEVICE_SELECT="10de:2b85!")
@@ -22,16 +36,17 @@ for mode in ("cull", "overflow"):
     log = out / (mode + ".log")
     memory = out / (mode + "-memory.json")
     with log.open("w") as stream:
-        subprocess.run(["scripts/run-study.py", "--slot", "0", "--", "target/release/examples/hosted_vram",
+        subprocess.run([str(root / "scripts/run-study.py"), "--slot", "0", "--", str(binary),
                         "--save", "/home/wrysk/wryskware/cubarium/runs/saves/world5-67153",
                         "--width", "3840", "--height", "2160", "--fine", "--settle", "20", "--run", "30",
-                        "--out", str(memory)], env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
+                        "--out", str(memory)], cwd=fixture, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
     measured = json.loads(memory.read_text())
     if "5090" not in measured["device"]:
         raise RuntimeError(measured["device"])
     phase = "install"
     frames = {}
     samples = []
+    storage = {}
     for line in log.read_text().splitlines():
         if line.startswith("hosted_vram:") and "settle frames" in line:
             phase = "downpour"
@@ -40,6 +55,10 @@ for mode in ("cull", "overflow"):
         elif line.startswith("PLANT_FRAME "):
             _, frame, interval = line.split()
             frames[int(frame)] = {"phase": phase, "interval_ms": float(interval), "gpu_ms": {}}
+        elif line.startswith("PLANT_STORAGE "):
+            _, frame, upload, resident = line.split()
+            prior, _ = storage.get(int(frame), (0, 0))
+            storage[int(frame)] = (int(upload) + prior, int(resident))
         elif line.startswith("PLANT_GPU "):
             _, stage, ms, items, frame = line.split()
             samples.append((int(frame), stage, float(ms), int(items)))
@@ -65,6 +84,9 @@ for mode in ("cull", "overflow"):
         metrics["expand_including_fork"] = distribution([
             f["gpu_ms"].get("expand", 0) + f["gpu_ms"].get("fork", 0) for f in phase_frames
             if "expand" in f["gpu_ms"] or "fork" in f["gpu_ms"]])
+        storage_samples = [storage[i] for i, f in frames.items() if f["phase"] == phase and i in storage]
+        metrics["expand_upload_bytes"] = sum(upload for upload, _ in storage_samples)
+        metrics["peak_resident_geometry_and_bins_bytes"] = max((n for _, n in storage_samples), default=0)
         result[phase] = metrics
     for stage in ("expand", "bytes", "cull"):
         if not result["downpour"][stage]["count"]:

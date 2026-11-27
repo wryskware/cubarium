@@ -20,6 +20,13 @@ pub(super) struct Work {
     finish: bool,
 }
 
+impl Work {
+    pub(super) fn upload_bytes(&self) -> usize {
+        16 * (self.geometry.len() + self.appearance.len() + self.pages.len() + self.members.len())
+            + 4 * self.pages.len()
+    }
+}
+
 impl LifeFeed {
     pub fn last_plant_update(&self) -> &PlantUpdate {
         &self.update

@@ -50,13 +50,17 @@ fn sparse_stand_update_matches_a_fresh_install() {
     let mut extra = shape(4);
     extra.push(ShapeCell { offset: [2, 4, 0], tag: 0x10, material: 2, rank: 0 });
     let one_more = lib.push(&extra, 4, None).unwrap();
+    let stem_cells = [ShapeCell { offset: [0, 0, 0], tag: 0, material: 1, rank: 0 }];
+    let stem = lib.push(&stem_cells, 1, None).unwrap();
+    let sprouted = lib.push(&[stem_cells[0], ShapeCell { offset: [1, 0, 0], ..stem_cells[0] }], 1, None).unwrap();
     let make = || LifeFeed::new(gpu,(64,32,64),true,&lib).unwrap();
-    let record = |feed: &mut LifeFeed| {
+    let record_into = |feed: &mut LifeFeed, dirty: Option<&wgpu::Buffer>| {
         let mut e = gpu.encoder("local plant edit");
-        feed.record_expand(gpu,&mut e,None).unwrap();
+        feed.record_expand(gpu,&mut e,dirty).unwrap();
         feed.record_plant_bytes(gpu,&mut e).unwrap();
         gpu.queue.submit([e.finish()]);
     };
+    let record = |feed: &mut LifeFeed| record_into(feed, None);
     let mut a = instance(3,short,(0,0,0));
     let mut b = instance(4,tall,(0,0,0));
     b.site = 1;
@@ -127,22 +131,42 @@ fn sparse_stand_update_matches_a_fresh_install() {
     coloured.look = 0x0202;
     a.shape = tall;
     a.prev_shape = tall;
+    let dirty = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("published plant pages"), size: 32, mapped_at_creation: false,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+    });
     f.set_revision_budget(1);
     f.upsert(&[a, coloured, moved]);
-    record(&mut f);
+    record_into(&mut f, Some(&dirty));
     assert_eq!(f.out().revision, published);
     assert_eq!(f.read(gpu).unwrap(), before);
     f.remove(&[8]); // belongs to the revision after the frozen one
-    record(&mut f);
+    record_into(&mut f, Some(&dirty));
     assert_eq!(f.out().revision, published);
     assert_eq!(f.read(gpu).unwrap(), before);
-    record(&mut f);
+    record_into(&mut f, Some(&dirty));
+    assert!(crate::wgpu_backend::life_feed::read_words(gpu, &dirty, 32).unwrap().iter().any(|&w| w != 0));
     assert_eq!(f.out().revision, published + 1);
     assert_eq!(f.last_plant_update().geometry_slots, 2);
     assert_eq!(f.last_plant_update().appearance_slots, 1);
     compare(&f, &[a, coloured, moved]);
     record(&mut f);
     compare(&f, &[a, coloured]);
+    // Both models live entirely in brick 0. Only the new cell at x=7 reaches
+    // brick 1 with its outline halo. A third stand shares the crowded source page.
+    let mut crowd = make();
+    let mut changed = instance(1, stem, (6, 3, 3));
+    let neighbour = instance(2, stem, (8, 3, 3));
+    let rival = GpuInstance { site: 1, ..instance(3, stem, (6, 3, 3)) };
+    crowd.upsert(&[changed, neighbour, rival]);
+    record(&mut crowd);
+    changed.shape = sprouted;
+    changed.prev_shape = sprouted;
+    crowd.upsert(&[changed]);
+    record(&mut crowd);
+    assert_eq!(crowd.last_plant_update().geometry_slots, 1);
+    assert_eq!(crowd.last_plant_update().claim_pages, [0, 1]);
+    compare(&crowd, &[changed, neighbour, rival]);
     rig.no_errors();
 }
 
@@ -162,6 +186,7 @@ fn the_plant_pass_draws_the_expansion_and_its_pixels_name_their_slots() {
     assert!(core.feeds_life(), "the core's plant pass is built with FEED_LIFE");
     let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
     let tree = lib.push(&shape(3), 3, None).unwrap();
+    let sapling = lib.push(&shape(1), 1, None).unwrap();
     let stands = [(2u32, (12u32, 2u32, 10u32)), (7, (26, 2, 13))];
     let mut feed = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
     feed.set_timing(LifeTiming::default());
@@ -229,6 +254,24 @@ fn the_plant_pass_draws_the_expansion_and_its_pixels_name_their_slots() {
         assert_eq!(picks.stand(slot), Some(prior.stand_id()));
         assert_eq!(feed.out().picks.stand(slot), Some(42));
     }).unwrap(), 1);
+    // Render the incremental shrink beside a full installation of the same records.
+    let changed = GpuInstance { shape: sapling, prev_shape: sapling, ..feed.record(2) };
+    feed.upsert(&[changed]);
+    let mut cold = LifeFeed::new(&rig.gpu, (W, H, D), false, &lib).unwrap();
+    cold.upsert(&[changed, feed.record(7)]);
+    cold.colour_rows(&keys.iter().map(|&k| (k, green)).collect::<Vec<_>>());
+    let mut pictures = Vec::new();
+    for source in [&mut feed, &mut cold] {
+        let mut encoder = rig.gpu.encoder("incremental and full plant pictures");
+        source.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+        source.record_plant_bytes(&rig.gpu, &mut encoder).unwrap();
+        let draw = source.record_draw(&rig.gpu, &mut encoder, 0.0, &wind, &[1.0; 20]).unwrap();
+        rig.gpu.queue.submit([encoder.finish()]);
+        core.set_life_draw(Some(draw));
+        pictures.push(rig.shot(&mut core, &view, look));
+    }
+    assert!(pictures[0].surface == pictures[1].surface);
+    assert!(pictures[0].rgba.iter().zip(&pictures[1].rgba).all(|(a, b)| a.abs_diff(*b) <= 1));
     rig.no_errors();
 }
 

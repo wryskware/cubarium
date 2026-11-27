@@ -19,6 +19,14 @@ pub(super) fn frame(previous: &mut Option<Instant>) {
     }
 }
 
+pub(super) fn storage(frame_upload: usize, resident: &[&wgpu::Buffer]) {
+    if enabled() {
+        let bytes: u64 = resident.iter().map(|b| b.size()).sum();
+        let frame = FRAME.load(Ordering::Relaxed);
+        eprintln!("PLANT_STORAGE {frame} {frame_upload} {bytes}");
+    }
+}
+
 pub(super) struct Sample {
     queries: wgpu::QuerySet,
     label: &'static str,

@@ -1522,6 +1522,10 @@ impl LifeFeed {
             _pad: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &self.params);
+        let uploaded = staging.bytes.len() + work.upload_bytes()
+            + captures.len() * (16 + std::mem::size_of::<GpuInstance>());
+        plant_meter::storage(uploaded, &[&self.instances, &self.offsets, &self.cells,
+            &self.original, &self.cell_keys, &self.prev_keys, &self.cell_edges, &self.bins, &self.bin_cells]);
         staging.record(gpu, encoder)?;
         if !captures.is_empty() {
             let job_words: Vec<[u32; 4]> = captures.iter().map(|c| c.0).collect();
