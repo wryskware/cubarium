@@ -5,6 +5,7 @@
 //! cargo run --release -p cubarium --example render_feed_encode -- --save DIR \
 //!     [--config config/desktop/terrarium.toml] [--set 'k = v']... [--dry 60] [--rain 60] \
 //!     [--threads 10] [--csv OUT.csv] [--keep-rain] [--serial] [--vine-tiles] [--whole-steps] [--check-flora] [--phases]
+//!     [--full-walk] [--check-encode]
 //! ```
 //!
 //! Loads an app save as `render_delta_count` does (the app's sim settings), ends its rain
@@ -26,6 +27,14 @@
 //! description alone is the new one (stands but their drink receipt, ground but its
 //! fragmentation clock); the mismatches are counted on stdout. `--phases` writes the
 //! encoder's pack-timer laps and counts to stderr, a line a tick.
+//!
+//! STEP3-ENCODE: per tick also whether the instances took the sparse walk, the stands it
+//! visited (listed, dependants, fades due), the slots it sent and the vine voxels it judged
+//! again when the tiles moved locally. `--full-walk` turns the sparse walk off (the encoder as
+//! before). `--check-flora` also counts, per tick, the vine tiles that differ from the cover's
+//! whole redraw and whether the fine list is a scan's. `--check-encode` runs a second encoder
+//! walking every stand beside the first, on the same records, and counts the ticks whose
+//! packets differ.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -106,7 +115,7 @@ impl Held {
 }
 
 /// One tick's numbers, in [`COLUMNS`] order after the tick and phase.
-const COLUMNS: [&str; 27] = [
+const COLUMNS: [&str; 33] = [
     "sim_ms",
     "post_ms",
     "feed_ms",
@@ -136,6 +145,13 @@ const COLUMNS: [&str; 27] = [
     "stand_compares",
     "flora_changes_ms",
     "flora_stands",
+    // STEP3-ENCODE.
+    "sparse",
+    "visited",
+    "dependants",
+    "due",
+    "slot_changes",
+    "vine_voxels",
 ];
 
 fn sizes(p: &Encoded) -> [f64; 9] {
@@ -169,7 +185,7 @@ fn main() -> Result<()> {
     let (mut dry, mut rain, mut threads) = (60usize, 60usize, 10usize);
     let mut csv_path = PathBuf::from("render_feed_encode.csv");
     let (mut keep_rain, mut serial, mut check_flora, mut phases) = (false, false, false, false);
-    let (mut vine_tiles, mut whole_steps) = (false, false);
+    let (mut vine_tiles, mut whole_steps, mut full_walk, mut check_encode) = (false, false, false, false);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().context("missing value");
@@ -187,6 +203,8 @@ fn main() -> Result<()> {
             "--whole-steps" => whole_steps = true,
             "--check-flora" => check_flora = true,
             "--phases" => phases = true,
+            "--full-walk" => full_walk = true,
+            "--check-encode" => check_encode = true,
             _ => bail!("unknown argument {k}"),
         }
     }
@@ -232,6 +250,20 @@ fn main() -> Result<()> {
     if !serial {
         enc.set_pool(Some(pool.clone()));
     }
+    enc.set_sparse(!full_walk);
+    // `--check-encode`: the same encoder walking every stand, on the same records.
+    let mut twin = match check_encode {
+        true => {
+            let mut t = Encoder::new(&cfg, cubarium::voxel::load_models(&cfg).context("the baked models")?)?;
+            t.set_vine_tiles(vine_tiles);
+            if !serial {
+                t.set_pool(Some(pool.clone()));
+            }
+            t.set_sparse(false);
+            Some(t)
+        }
+        false => None,
+    };
     let mut feed = FieldFeed::new(pool);
     let mut copier = SnapshotCopier::new(0);
     let mut snap = PackSnapshot::default();
@@ -250,7 +282,16 @@ fn main() -> Result<()> {
         let post_ms = at.elapsed().as_secs_f64() * 1e3;
         let feed_ms = part(&snap, "feed fields");
         let at = Instant::now();
-        let p = enc.whole_snapshot(&mut snap, clock(wv.tick()));
+        let p = match twin.as_mut() {
+            Some(t) => {
+                let (m, f) = snap.take_feed();
+                let p = enc.whole(&wv.view(), sim.flora().view(), sim.fauna().view(), f.clone(), clock(wv.tick()));
+                t.whole(&wv.view(), sim.flora().view(), sim.fauna().view(), f, clock(wv.tick()));
+                drop(m);
+                p
+            }
+            None => enc.whole_snapshot(&mut snap, clock(wv.tick())),
+        };
         let encode_ms = at.elapsed().as_secs_f64() * 1e3;
         let z = sizes(&p);
         println!(
@@ -261,12 +302,13 @@ fn main() -> Result<()> {
 
     let mut csv = std::io::BufWriter::new(std::fs::File::create(&csv_path)?);
     writeln!(csv, "tick,phase,{}", COLUMNS.join(","))?;
-    let mut rows: Vec<(&'static str, [f64; 27])> = Vec::new();
+    let mut rows: Vec<(&'static str, [f64; 33])> = Vec::new();
     let mut reader = FloraReader::default();
     reader.read(&snap.flora_changes().context("the install's description")?);
     let mut was = check_flora.then(|| Held::of(&snap));
     // Descriptions followed and whole, and the stands and ground entries a follow got wrong.
     let (mut followed, mut whole, mut wrong_stands, mut wrong_ground) = (0usize, 0usize, 0usize, 0usize);
+    let (mut wrong_vines, mut wrong_fine, mut wrong_packets) = (0usize, 0usize, 0usize);
     let mut why: std::collections::BTreeMap<String, usize> = Default::default();
     let total = dry + 1 + rain;
     for t in 1..=total {
@@ -305,9 +347,43 @@ fn main() -> Result<()> {
         }
         pack_timer::start();
         let at = Instant::now();
-        let p = enc.encode_snapshot(&mut snap, clock(tick));
-        let encode_ms = at.elapsed().as_secs_f64() * 1e3;
-        let laps = pack_timer::phases();
+        let (p, encode_ms, laps) = match twin.as_mut() {
+            Some(t) => {
+                let (m, f) = snap.take_feed();
+                let at = Instant::now();
+                let p = enc.encode_parts(&snap, m.clone(), f.clone(), clock(tick));
+                let ms = at.elapsed().as_secs_f64() * 1e3;
+                let laps = pack_timer::phases();
+                let q = t.encode_parts(&snap, m, f, clock(tick));
+                if let Err(e) = same_packets(&p, &q) {
+                    wrong_packets += 1;
+                    eprintln!("tick {tick}: the sparse packet differs from the full walk's: {e}");
+                }
+                (p, ms, laps)
+            }
+            None => {
+                let p = enc.encode_snapshot(&mut snap, clock(tick));
+                let ms = at.elapsed().as_secs_f64() * 1e3;
+                (p, ms, pack_timer::phases())
+            }
+        };
+        if check_flora {
+            let (v, f, _) = snap.scene_views();
+            let n = enc.vine_mismatches(&v, f);
+            if vine_tiles && n > 0 {
+                wrong_vines += n;
+                eprintln!("tick {tick}: {n} vine tiles differ from the whole redraw");
+            }
+            let mut scan: Vec<u64> = Vec::new();
+            scan.extend(f.stands.iter().filter(|s| {
+                s.species == cubarium_voxel_flora::Species::Bloomcrown
+                    && cubarium::voxel::fruit::FruitDraw::of(s, f.config.species(s.species))
+                        == cubarium::voxel::fruit::FruitDraw::new(cubarium_voxel_flora::CropStage::Ripe, 1.0, 1.0)
+            }).map(|s| s.id));
+            if enc.fine_bloomcrowns() != &scan[..] {
+                wrong_fine += 1;
+            }
+        }
         let compares = laps.iter().filter(|p| p.0 == "#stand compares").map(|p| p.1).sum::<f64>();
         if phases {
             let laps: Vec<String> = laps.iter().map(|(n, v)| format!("{n} {v:.2}")).collect();
@@ -351,6 +427,12 @@ fn main() -> Result<()> {
             compares,
             part(&snap, "flora changes"),
             flora_stands,
+            f64::from(u8::from(p.sparse)),
+            (p.visits.listed + p.visits.dependants + p.visits.due) as f64,
+            p.visits.dependants as f64,
+            p.visits.due as f64,
+            p.changes.len() as f64,
+            p.vine_voxels.map_or(-1.0, |n| n as f64),
         ];
         writeln!(csv, "{tick},{phase},{}", row.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(","))?;
         eprintln!(
@@ -362,12 +444,15 @@ fn main() -> Result<()> {
     csv.flush()?;
     println!("flora descriptions: followed {followed}, whole {whole} {why:?}");
     if check_flora {
-        println!("flora check: stands wrong {wrong_stands}, ground entries wrong {wrong_ground}");
+        println!("flora check: stands wrong {wrong_stands}, ground entries wrong {wrong_ground}; vine tiles wrong {wrong_vines}, fine lists wrong {wrong_fine}");
+    }
+    if check_encode {
+        println!("encode check: packets differing from the full walk {wrong_packets} of {total}");
     }
 
     println!("phase,stat,{}", COLUMNS.join(","));
     for phase in ["dry", "shower", "rain", "plant"] {
-        let of: Vec<&[f64; 27]> = rows.iter().filter(|r| r.0 == phase).map(|r| &r.1).collect();
+        let of: Vec<&[f64; 33]> = rows.iter().filter(|r| r.0 == phase).map(|r| &r.1).collect();
         if of.is_empty() {
             println!("{phase},none");
             continue;
@@ -386,4 +471,21 @@ fn main() -> Result<()> {
         println!("{phase},n,{}", of.len());
     }
     Ok(())
+}
+
+/// `--check-encode`: whether two packets carry the same records.
+fn same_packets(a: &Encoded, b: &Encoded) -> std::result::Result<(), String> {
+    let bytes = |e: &Encoded| bytemuck::cast_slice::<_, u8>(&e.upserts).to_vec();
+    let checks = [
+        ("upserts", bytes(a) == bytes(b)),
+        ("removes", a.removes == b.removes),
+        ("slots", a.slots == b.slots),
+        ("shapes", a.shapes_from == b.shapes_from && a.shapes == b.shapes),
+        ("rows", a.rows == b.rows),
+        ("marks", a.marks.cells == b.marks.cells && a.marks.words == b.marks.words && a.marks.whole == b.marks.whole),
+        ("styles", a.styles == b.styles),
+        ("changes", a.changes == b.changes),
+    ];
+    let bad: Vec<&str> = checks.iter().filter(|c| !c.1).map(|c| c.0).collect();
+    if bad.is_empty() { Ok(()) } else { Err(format!("{bad:?} (upserts {} and {}, marks {} and {})", a.upserts.len(), b.upserts.len(), a.marks.cells.len(), b.marks.cells.len())) }
 }
