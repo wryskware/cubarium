@@ -12,7 +12,10 @@ extends Control
 ##
 ## Where each part comes from:
 ## - the species, their order, colours, names and kickers: game/data/field_guide.md (the field
-##   guide's notes; its swatches are design/art-direction/species-colours-2026-09-24.md's);
+##   guide's notes; its swatches are design/art-direction/species-colours-2026-09-24.md's); a
+##   kind the census reports that the guide has no entry for gets a row after the guide's in
+##   its group, under its census name in plain words with the theme's quiet colour, its role
+##   as its kicker (colonists excepted: they have their own tab);
 ## - counts now, adults and juveniles: `query("populations")`, as the field guide counts them;
 ## - the charts and the change: `query("counts")` (every species' count every five game minutes
 ##   over ten game days, kept by the session since the world was opened; empty bars before);
@@ -55,7 +58,10 @@ var _rows := {}  # species id -> row
 var _populations := {}
 var _guide := {}  # species id -> the guide query's entry
 var _index := {}  # species id -> index in a count sample
+var _species: Array = []  # the newest counts reply's species, in sample order
 var _samples: Array = []
+var _extra: Array = []  # notes made for census kinds the field guide has no entry for
+var _group := ButtonGroup.new()
 var _today := {}
 var _day_length := 86400.0
 var _generation := -1
@@ -95,30 +101,72 @@ func _session():
 # --- The list -----------------------------------------------------------------------------
 
 func _build_rows() -> void:
-	var group := ButtonGroup.new()
 	for box in [_animal_rows, _plant_rows]:
 		for c in box.get_children():
 			box.remove_child(c)
 			c.queue_free()
 	_rows.clear()
-	var counts := [0, 0]
+	_extra.clear()
 	for n in notes:
-		var r = ROW.instantiate()
-		r.name = String(n.get("id", "")).replace("-", "_")
-		r.title = n["name"]
-		r.swatch = n["colour"]
-		r.species = n.get("id", "")
-		r.button_group = group
-		r.pressed.connect(select.bind(r.species))
-		(_animal_rows if n["animal"] else _plant_rows).add_child(r)
-		_rows[r.species] = r
-		counts[0 if n["animal"] else 1] += 1
-	_list.get_node("AnimalsHeader/Row/Count").text = str(counts[0])
-	_list.get_node("PlantsHeader/Row/Count").text = str(counts[1])
+		_add_row(n)
+	_count_groups()
+
+
+func _add_row(n: Dictionary) -> void:
+	var r = ROW.instantiate()
+	r.name = String(n.get("id", "")).replace("-", "_")
+	r.title = n["name"]
+	r.swatch = n["colour"]
+	r.species = n.get("id", "")
+	r.button_group = _group
+	r.pressed.connect(select.bind(r.species))
+	(_animal_rows if n["animal"] else _plant_rows).add_child(r)
+	_rows[r.species] = r
+
+
+func _count_groups() -> void:
+	_list.get_node("AnimalsHeader/Row/Count").text = str(_animal_rows.get_child_count())
+	_list.get_node("PlantsHeader/Row/Count").text = str(_plant_rows.get_child_count())
+
+
+## A row for every kind the census reports that has none yet (colonists excepted), from what
+## the census says of it: its name in plain words, its role, the theme's quiet colour.
+func _add_census_rows() -> void:
+	var added := false
+	for group in [["animals", true], ["plants", false]]:
+		for e in _populations.get(group[0], []):
+			if not (e is Dictionary):
+				continue
+			var id := str(e.get("species", ""))
+			if id == "" or id == "colonist" or _rows.has(id):
+				continue
+			var n := {"id": id, "name": plain_name(str(e.get("label", id))), "animal": group[1],
+				"kind": "Animal" if group[1] else "Plant", "kicker": str(e.get("role", "")).replace("_", " "),
+				"colour": _quiet_colour(), "census_only": true}
+			_extra.append(n)
+			_add_row(n)
+			added = true
+	if added:
+		_count_groups()
+
+
+## A census name in plain words: "tree_guard" reads "Tree guard".
+static func plain_name(id: String) -> String:
+	var words := id.replace("_", " ").replace("-", " ").strip_edges()
+	return words.substr(0, 1).to_upper() + words.substr(1) if words != "" else id
+
+
+func _quiet_colour() -> Color:
+	if has_theme_color(&"quiet", &"NeonMark"):
+		return get_theme_color(&"quiet", &"NeonMark")
+	return FieldGuide.LABEL_COLOUR
 
 
 func _note(id: String) -> Dictionary:
 	for n in notes:
+		if n.get("id", "") == id:
+			return n
+	for n in _extra:
 		if n.get("id", "") == id:
 			return n
 	return {}
@@ -182,7 +230,13 @@ func _refresh() -> void:
 		_load_guide(s)
 	var pops = s.query("populations", null)
 	_populations = pops if pops is Dictionary else {}
-	take_counts(s.query("counts", {"since": int(_samples[-1]["tick"])} if not _samples.is_empty() else null))
+	_add_census_rows()
+	var c = s.query("counts", {"since": int(_samples[-1]["tick"])} if not _samples.is_empty() else null)
+	if c is Dictionary and not _samples.is_empty() and c.get("species", []) != _species:
+		# A kind joined the series: the samples held are in the old order, so read them again.
+		_samples = []
+		c = s.query("counts", null)
+	take_counts(c)
 	_show_rows()
 	_show_detail()
 
@@ -201,6 +255,7 @@ func take_counts(c) -> void:
 		return
 	_day_length = float(c.get("day_length_s", 86400.0))
 	var species: Array = c.get("species", [])
+	_species = species
 	_index.clear()
 	for i in species.size():
 		_index[str(species[i])] = i
@@ -268,8 +323,11 @@ func bar_values(id: String, n: int) -> PackedFloat32Array:
 		var age := now - float(smp.get("sim_s", 0.0))
 		if age < 0.0 or age >= window:
 			continue
+		var v = _count_in(smp, i)
+		if v == null:
+			continue
 		# samples come oldest first: the newest in a slice wins
-		out[n - 1 - int(floorf(age / step))] = float(smp["counts"][i])
+		out[n - 1 - int(floorf(age / step))] = float(v)
 	var seen := false
 	for b in n:
 		if out[b] >= 0.0:
@@ -288,14 +346,20 @@ func change(id: String):
 	var window := _day_length * float(SPANS[span])
 	var now := float(_samples[-1].get("sim_s", 0.0))
 	for smp in _samples:
-		if now - float(smp.get("sim_s", 0.0)) <= window:
-			return int(live(id)["count"]) - int(smp["counts"][i])
+		var v = _count_in(smp, i)
+		if v != null and now - float(smp.get("sim_s", 0.0)) <= window:
+			return int(live(id)["count"]) - int(v)
 	return null
 
 
+## Sample `smp`'s count at index `i`; null where the census didn't report the kind then.
+static func _count_in(smp: Dictionary, i: int):
+	var counts: Array = smp.get("counts", [])
+	return counts[i] if i < counts.size() else null
+
+
 func _show_rows() -> void:
-	for n in notes:
-		var id: String = n.get("id", "")
+	for id in _rows:
 		var r = _rows.get(id)
 		if r == null:
 			continue
@@ -326,7 +390,8 @@ func _show_detail() -> void:
 	var n := _note(selected)
 	if n.is_empty() or shell == null:
 		return
-	_detail.get_node("Head/Who/Kicker").text = "%s · %s" % [n.get("kind", ""), n.get("kicker", "")]
+	var kicker := str(n.get("kicker", ""))
+	_detail.get_node("Head/Who/Kicker").text = "%s · %s" % [n.get("kind", ""), kicker] if kicker != "" else str(n.get("kind", ""))
 	_detail.get_node("Head/Who/Name").title = n["name"]
 	var l := live(selected)
 	_detail.get_node("Head/Live/Count").text = str(l["count"])
@@ -414,7 +479,7 @@ func eaten_by(id: String) -> String:
 		for k in _guide.get(id, {}).get("eaten_by", []):
 			eaters[str(k)] = true
 	var names := PackedStringArray()
-	for m in notes:
+	for m in notes + _extra:
 		if eaters.has(m.get("id", "")):
 			names.append(m["name"] + "s")
 	return ", ".join(names)

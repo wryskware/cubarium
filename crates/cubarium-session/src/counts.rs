@@ -6,8 +6,15 @@
 //!   (five game minutes), the newest [`SPAN_DAYS`] game days kept (2880 samples of about 25
 //!   counts: a few hundred kB). A count is what the field guide shows: an animal lineage's
 //!   adults, juveniles, pups and riders; a plant species' stands; the latticevine's vines.
-//!   Species are in the populations' own order (every lineage in `Founder::ALL`, every flora
-//!   species, then the latticevine), so a sample never changes shape.
+//!   Species are in the populations' own order (every lineage the census reports, every flora
+//!   species, then the latticevine). A species the census starts reporting joins the list with
+//!   no count (`null`) in every older sample, and every other species keeps its samples; one
+//!   it stops reporting stays, with no count from then on.
+//! - **Every step gets one sample**: a sample belongs to the five-minute step its time falls
+//!   in, counted from simulated second 0; the first publication in a step is sampled and any
+//!   later one in the same step is not. When publications are further apart than a step,
+//!   each step between them gets the count as last published, so the series never skips one
+//!   whatever the tick rate or the speed.
 //! - **Today** (the game day of the newest publication): births (`born` events, live births
 //!   and hatchings, never introductions), deaths by cause (`died` events, never `removed` or
 //!   `dispersed`), kills by prey species and meals by food class, each by the species of the
@@ -34,12 +41,13 @@ pub const STEP_FRACTION: f64 = 1.0 / 288.0;
 pub const LATTICEVINE: &str = crate::guide::LATTICEVINE;
 
 /// One sample: the tick and simulated seconds it was taken at, and every species' count in
-/// [`CountSeries::species`] order.
+/// [`CountSeries::species`] order (`None` for a species the census didn't report then). A step
+/// filled in between two publications carries the later one's tick and its own step's start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CountSample {
     pub tick: u64,
     pub sim_s: f64,
-    pub counts: Vec<u32>,
+    pub counts: Vec<Option<u32>>,
 }
 
 /// Today's tallies, by species (`Founder::name`).
@@ -69,6 +77,8 @@ struct ClockMark {
 pub struct CountSeries {
     species: Vec<String>,
     samples: VecDeque<CountSample>,
+    /// The newest counts offered, sampled or not: what a skipped step is filled with.
+    last_seen: Option<Vec<Option<u32>>>,
     clock: Option<ClockMark>,
     today: Today,
 }
@@ -109,12 +119,34 @@ impl CountSeries {
     pub fn publish(&mut self, clock: &WorldClock, pops: &Populations) {
         self.set_clock(clock.tick, clock.sim_elapsed_s, clock.day, clock.day_phase, clock.day_length_s);
         let (species, counts) = counts_of(pops);
-        if species != self.species {
-            // Another world's shape (or the first): start again.
-            self.species = species;
-            self.samples.clear();
+        let counts = self.arrange(species, counts);
+        self.take(clock.tick, clock.sim_elapsed_s, clock.day_length_s, counts);
+    }
+
+    /// `counts` (of `species`) in the series' order, the series' species first extended by any
+    /// it hasn't seen: then the list is the census's order with the ones it no longer reports
+    /// after, and every sample held is moved to it, a newcomer's count `None` in each.
+    fn arrange(&mut self, species: Vec<String>, counts: Vec<u32>) -> Vec<Option<u32>> {
+        if species == self.species {
+            return counts.into_iter().map(Some).collect();
         }
-        self.offer(clock.tick, clock.sim_elapsed_s, clock.day_length_s, counts);
+        if species.iter().any(|s| !self.species.contains(s)) {
+            let mut merged = species.clone();
+            merged.extend(self.species.iter().filter(|s| !species.contains(s)).cloned());
+            let from: Vec<Option<usize>> =
+                merged.iter().map(|m| self.species.iter().position(|s| s == m)).collect();
+            let move_to = |old: &Vec<Option<u32>>| -> Vec<Option<u32>> {
+                from.iter().map(|i| i.and_then(|i| old.get(i).copied().flatten())).collect()
+            };
+            for smp in &mut self.samples {
+                smp.counts = move_to(&smp.counts);
+            }
+            if let Some(seen) = &mut self.last_seen {
+                *seen = move_to(seen);
+            }
+            self.species = merged;
+        }
+        self.species.iter().map(|m| species.iter().position(|s| s == m).map(|i| counts[i])).collect()
     }
 
     /// The clock now: a later day starts today's tallies again.
@@ -125,16 +157,32 @@ impl CountSeries {
         }
     }
 
-    /// Add a sample of `counts` taken at `sim_s` if one is due: the first, one a step or more
-    /// after the newest, or one from before the newest (a world loaded or replaced: the
-    /// series starts again). Returns whether it was taken.
+    /// Add a sample of `counts` (every species counted) taken at `sim_s` if one is due: the
+    /// first, the first in a later step than the newest's (each step between them filled with
+    /// the counts last offered), or one from before the newest (a world loaded or replaced:
+    /// the series starts again). Returns whether it was taken.
     pub fn offer(&mut self, tick: u64, sim_s: f64, day_length_s: f64, counts: Vec<u32>) -> bool {
+        self.take(tick, sim_s, day_length_s, counts.into_iter().map(Some).collect())
+    }
+
+    fn take(&mut self, tick: u64, sim_s: f64, day_length_s: f64, counts: Vec<Option<u32>>) -> bool {
         let step = Self::step_s(day_length_s);
+        let step_of = |s: f64| (s / step + 1e-9).floor() as i64;
+        let now = step_of(sim_s);
+        let seen = self.last_seen.replace(counts.clone());
         if let Some(last) = self.samples.back() {
+            let newest = step_of(last.sim_s);
             if sim_s < last.sim_s {
                 self.samples.clear();
-            } else if sim_s - last.sim_s < step - 1e-9 {
+            } else if now <= newest {
                 return false;
+            } else {
+                let known = seen.unwrap_or_else(|| last.counts.clone());
+                // Only the steps the series can hold: a jump longer than ten days fills ten.
+                let first = (newest + 1).max(now - Self::capacity() as i64 + 1);
+                for k in first..now {
+                    self.samples.push_back(CountSample { tick, sim_s: k as f64 * step, counts: known.clone() });
+                }
             }
         }
         self.samples.push_back(CountSample { tick, sim_s, counts });
@@ -265,7 +313,7 @@ mod tests {
         assert!(s.offer(0, 0.0, day, vec![1]));
         assert!(!s.offer(1, 299.0, day, vec![2]), "under a step after the newest");
         assert!(s.offer(2, 300.0, day, vec![3]));
-        assert_eq!(s.since(None).map(|x| x.counts[0]).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(s.since(None).map(|x| x.counts[0]).collect::<Vec<_>>(), vec![Some(1), Some(3)]);
         assert_eq!(s.since(Some(0)).count(), 1, "since a tick: only the later samples");
         // Eleven days of steps: ten days' worth stay, the oldest gone.
         for i in 2..(11 * 288) {
@@ -273,7 +321,7 @@ mod tests {
         }
         assert_eq!(s.len(), 2880);
         let first = s.since(None).next().unwrap();
-        assert_eq!(first.counts[0], 11 * 288 - 2880, "the newest ten days are kept");
+        assert_eq!(first.counts[0], Some(11 * 288 - 2880), "the newest ten days are kept");
         // A shorter day steps by its own five game minutes.
         assert!((CountSeries::step_s(1200.0) - 1200.0 / 288.0).abs() < 1e-9);
         // Back in time (a load): the series starts again.
