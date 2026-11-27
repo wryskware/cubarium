@@ -88,6 +88,14 @@ fn buffer(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
 }
 
 impl LifeBins {
+    /// The resident feed supplies independent begin/end pairs for each brick.
+    /// CPU-built bins and raw compact tool inputs keep the original prefix layout.
+    pub(super) fn compose_source(source: &str) -> String {
+        let source = source.replace("let o0 = bin_offsets[brick];", "let o0 = bin_offsets[binDirectoryIndex(brick)];")
+            .replace("let o1 = bin_offsets[brick + 1u];", "let o1 = bin_offsets[binDirectoryIndex(brick) + 1u];");
+        format!("{source}\n{}", include_str!("../render_core/plant_bin_directory.wgsl"))
+    }
+
     /// No life cells in a `dims` world.
     pub fn empty(gpu: &Gpu, dims: (u32, u32, u32)) -> LifeBins {
         Self::build(gpu, dims, &[]).expect("no cells always bin")

@@ -86,6 +86,7 @@ fn sparse_stand_update_matches_a_fresh_install() {
     assert_eq!(f.last_plant_update().geometry_slots,0);
     assert_eq!(f.last_plant_update().appearance_slots,1);
     compare(&f,&[a,b,far]);
+    let picking = f.out().picks;
     f.remove(&[4]);
     record(&mut f);
     compare(&f,&[a,far]);
@@ -97,6 +98,11 @@ fn sparse_stand_update_matches_a_fresh_install() {
     record(&mut f);
     assert_eq!(f.last_plant_update().geometry_slots,0);
     assert!(f.last_plant_update().claim_pages.is_empty());
+    let replacement = GpuInstance { id: split_id(17), ..b };
+    f.upsert(&[replacement]);
+    record(&mut f);
+    assert_eq!(picking.stand(4),Some(b.stand_id()));
+    assert_eq!(f.out().picks.stand(4),Some(17));
     rig.no_errors();
 }
 

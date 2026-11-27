@@ -30,10 +30,12 @@ impl LifeFeed {
         let mut pages = BTreeSet::new();
         let mut edges = BTreeSet::new();
         let fresh: BTreeSet<_> = captures.iter().map(|c| c.0[0]).collect();
+        let from_changed: BTreeSet<_> = self.from_dirty.iter().map(|&(s,_)| s).collect();
         let mut slots: BTreeSet<_> = before.keys().copied().collect();
         if self.stale { slots.extend(0..self.slots); }
         for slot in slots {
             let r = self.record(slot);
+            self.picks.set(slot,r.alive().then(|| r.stand_id()));
             let old = before.get(&slot).copied().unwrap_or(r);
             let captured = self.captures.contains_key(&slot);
             if self.stale || ranges::geometry(&self.models, &old, &r, captured) ||
@@ -44,7 +46,7 @@ impl LifeFeed {
                 work.geometry.push([slot,self.ranges.range(slot).start,0,0]);
             } else if (old.look,old.accent,old.prev_accent,old.bits >> SPECIES_SHIFT,settled(&old))
                 != (r.look,r.accent,r.prev_accent,r.bits >> SPECIES_SHIFT,settled(&r))
-                || fresh.contains(&slot) || self.from_dirty.iter().any(|v| v.0 == slot) {
+                || fresh.contains(&slot) || from_changed.contains(&slot) {
                 work.appearance.push([slot,self.ranges.range(slot).start,0,0]);
                 self.mark_boxes(&r);
             }

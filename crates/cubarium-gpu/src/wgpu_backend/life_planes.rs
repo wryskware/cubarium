@@ -567,6 +567,7 @@ impl LifeFeed {
             }
         }
         if jobs.is_empty() { return Ok(()); }
+        let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
         let job_buf = filled(gpu,"plant byte jobs",bytemuck::cast_slice(&jobs),wgpu::BufferUsages::STORAGE)?;
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
@@ -626,6 +627,8 @@ impl LifeFeed {
             let (x,y) = grid(jobs.len() as u32,1);
             cp.dispatch_workgroups(x,y,1);
         }
+        drop(cp);
+        if let Some(m) = meter { m.finish(gpu,encoder,pages.len()); }
         Ok(())
     }
 

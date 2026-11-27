@@ -90,6 +90,7 @@ pub struct LifeCull {
     /// RF-SWITCH 4a: the slots the fine pass draws instead, and the room for them.
     hidden: wgpu::Buffer,
     hidden_cap: u64,
+    force_overflow: bool,
 }
 
 impl LifeCull {
@@ -129,6 +130,7 @@ impl LifeCull {
             args: storage(gpu, "life cull draws", CULL_LAPS as u64 * 16, wgpu::BufferUsages::INDIRECT),
             hidden: storage(gpu, "life cull hidden slots", 16, wgpu::BufferUsages::empty()),
             hidden_cap: 4,
+            force_overflow: std::env::var_os("CUBARIUM_PLANT_BENCH_OVERFLOW").is_some(),
         }
     }
 
@@ -163,6 +165,7 @@ impl LifeCull {
         if laps.is_empty() || laps.len() > CULL_LAPS || !reach.is_finite() {
             return Ok(None);
         }
+        let meter = super::plant_meter::Sample::begin(gpu,encoder,"cull");
         let out = &draw.out;
         let cap = (out.cells.size() / 16).min(u64::from(u32::MAX)) as u32;
         let blocks = cap.div_ceil(BLOCK).max(1);
@@ -194,7 +197,7 @@ impl LifeCull {
             clock: draw.clock,
             grow: draw.grow_s,
             hidden_n: hidden.len() as u32,
-            list_cap: self.list_cap.min(u64::from(u32::MAX)) as u32,
+            list_cap: if self.force_overflow { 0 } else { self.list_cap.min(u64::from(u32::MAX)) as u32 },
             _pad: [0; 2],
         };
         if hidden.len() as u64 > self.hidden_cap {
@@ -241,6 +244,7 @@ impl LifeCull {
         pass.set_bind_group(0, &write, &[]);
         pass.dispatch_workgroups(blocks, 1, 1);
         drop(pass);
+        if let Some(m) = meter { m.finish(gpu,encoder,laps.len()); }
         Ok(Some(Culled { list: self.list.clone(), args: self.args.clone(), laps: laps.len() }))
     }
 }

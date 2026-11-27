@@ -171,3 +171,42 @@ pub(super) fn geometry(lib: &ShapeLib, a: &GpuInstance, b: &GpuInstance, capture
         || !lib.same_fill(r.shape,r.stand_id(),&r.fill,&r.prev_fill));
     moving(a) != moving(b) || ((moving(a) || captured) && (a.t0 != b.t0 || settled(a) != settled(b)))
 }
+
+/// Retain this value with a submitted pick until its readback retires. Empty slots
+/// have their own validity bit because stand id zero is a valid identity.
+#[derive(Clone, Debug, Default)]
+pub struct PlantPickMap {
+    pages: std::sync::Arc<Vec<std::sync::Arc<PickPage>>>,
+}
+
+#[derive(Debug, Clone)]
+struct PickPage {
+    ids: [u64;256],
+    live: [u64;4],
+}
+
+impl PlantPickMap {
+    pub fn stand(&self, slot: u32) -> Option<u64> {
+        let i = slot as usize % 256;
+        let p = self.pages.get(slot as usize / 256)?;
+        (p.live[i/64] & (1 << (i%64)) != 0).then_some(p.ids[i])
+    }
+
+    pub(super) fn set(&mut self, slot: u32, id: Option<u64>) {
+        if self.stand(slot) == id { return; }
+        let pages = std::sync::Arc::make_mut(&mut self.pages);
+        let page = slot as usize / 256;
+        if page >= pages.len() {
+            pages.resize(page+1, std::sync::Arc::new(PickPage { ids: [0;256], live: [0;4] }));
+        }
+        let p = std::sync::Arc::make_mut(&mut pages[page]);
+        let i = slot as usize % 256;
+        let bit = 1 << (i%64);
+        if let Some(id) = id {
+            p.ids[i] = id;
+            p.live[i/64] |= bit;
+        } else {
+            p.live[i/64] &= !bit;
+        }
+    }
+}

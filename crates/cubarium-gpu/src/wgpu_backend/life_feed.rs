@@ -22,9 +22,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod ranges;
 #[path = "render_core/plant_shader.rs"]
 mod plant_shader;
+#[path = "render_core/plant_meter.rs"]
+mod plant_meter;
 #[path = "render_core/plant_dispatch.rs"]
 mod dispatch;
 pub use dispatch::PlantUpdate;
+pub use ranges::PlantPickMap;
 
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -540,8 +543,8 @@ fn return_from(old: &GpuInstance, new: &GpuInstance) -> GpuInstance {
     }
 }
 
-/// **The life bins** (§5.3): `offsets` holds `bricks + 1` words (brick `b`'s cells are
-/// `cells[offsets[b] .. offsets[b + 1]]`; then `bricks` words of the write pass's scratch);
+/// The resident directory has two words per brick (inclusive begin, exclusive end)
+/// and a final format tag. Empty pages have equal begin and end;
 /// `cells` are `vec4<u32>`:
 /// - `w0` = cell within the brick (`x & 7 | (y & 7) << 3 | (z & 7) << 6`) | priority << 9 |
 ///   slot (20 bits) << 12;
@@ -551,9 +554,9 @@ fn return_from(old: &GpuInstance, new: &GpuInstance) -> GpuInstance {
 /// - priority 1 for a plant cell, 2 for a leaving one (the compose takes it only in dry air
 ///   with no vine, §5.3);
 /// - `w2` = the cell's index in [`LifeOut::cells`] and its keys;
-/// - `w3` = 0.
+/// - `w3` = stamp order at the site and layer.
 ///
-/// Within a brick the order is not fixed: the compose picks the lowest `(priority, slot)`.
+/// Bit 6 of w1 names the winning cell. Claim ties follow stamp order.
 #[derive(Clone, Debug)]
 pub struct LifeBins {
     pub offsets: wgpu::Buffer,
@@ -570,12 +573,15 @@ pub struct LifeBins {
 /// its colour fades from (its own when it does not fade), both parallel to `cells`; a
 /// previous key with [`FROM_BIT`] is instead the index of the cell's captured fade start in
 /// its slot's region of `rows` (a retarget mid-fade, `life_rows.wgsl`).
-/// `offsets[s]` is slot `s`'s first cell and `offsets[slots]` the total; from
+/// `offsets[s]` is slot `s`'s physical base and `offsets[slots]` the live total; from
 /// `offsets[slot_cap + 1]` on, each slot's captured region's first row plus one (0: none).
+/// Slot counts start at `2*slot_cap+1`, followed by the Fenwick sums.
 /// `row_of` maps a key to its row of the colour table ([`LifeFeed::colour_rows`]; 0: none
 /// yet), which starts at row `row_base` of `rows` (the captured starts come first).
 #[derive(Clone, Debug)]
 pub struct LifeOut {
+    pub revision: u64,
+    pub picks: PlantPickMap,
     pub cells: wgpu::Buffer,
     pub keys: wgpu::Buffer,
     pub prev_keys: wgpu::Buffer,
@@ -586,6 +592,45 @@ pub struct LifeOut {
     pub row_of: wgpu::Buffer,
     pub rows: wgpu::Buffer,
     pub row_base: u32,
+}
+
+impl LifeOut {
+    /// Compact diagnostic readback in slot order and brick order, with bin handles
+    /// translated to that same compact cell list. The renderer binds the native pages.
+    pub fn read(&self, gpu: &Gpu) -> Result<LifeRead> {
+        let directory = read_words(gpu, &self.offsets, self.offsets.size())?;
+        let cap = self.slot_cap as usize;
+        let physical = (self.cells.size() / 16) as usize;
+        let words = read_words(gpu,&self.cells,physical as u64 * 16)?;
+        let keys = read_words(gpu,&self.keys,physical as u64 * 4)?;
+        let prev = read_words(gpu,&self.prev_keys,physical as u64 * 4)?;
+        let mut remap = vec![0;physical];
+        let mut out = LifeRead::default();
+        for slot in 0..self.slots as usize {
+            let first = directory[slot] as usize;
+            let n = directory[2*cap+1+slot] as usize;
+            out.offsets.push(out.cells.len() as u32);
+            for i in first..first+n {
+                remap[i] = out.cells.len() as u32;
+                out.cells.push(words[4*i..4*i+4].try_into().unwrap());
+                out.keys.push(keys[i]);
+                out.prev_keys.push(prev[i]);
+            }
+        }
+        out.offsets.push(out.cells.len() as u32);
+        let pages = read_words(gpu,&self.bins.offsets,u64::from(self.bins.bricks) * 8)?;
+        let bins = read_words(gpu,&self.bins.cells,u64::from(pages.iter().copied().max().unwrap_or(0)) * 16)?;
+        for page in pages.chunks_exact(2) {
+            out.bin_offsets.push(out.bin_cells.len() as u32);
+            for i in page[0] as usize..page[1] as usize {
+                let mut e: [u32;4] = bins[4*i..4*i+4].try_into().unwrap();
+                e[2] = remap[e[2] as usize];
+                out.bin_cells.push(e);
+            }
+        }
+        out.bin_offsets.push(out.bin_cells.len() as u32);
+        Ok(out)
+    }
 }
 
 /// [`LifeOut`] read back (tests and diagnostics).
@@ -664,6 +709,8 @@ pub struct LifeFeed {
     models: ShapeLib,
     original: wgpu::Buffer,
     update: PlantUpdate,
+    revision: u64,
+    picks: PlantPickMap,
     byte_pages: BTreeSet<u32>,
     pipelines: Pipelines,
     groups: Option<Groups>,
@@ -901,6 +948,8 @@ impl LifeFeed {
             models: lib.clone(),
             original: storage(gpu, "plant original motion and model indices", 16, wgpu::BufferUsages::empty()),
             update: Default::default(),
+            revision: 0,
+            picks: Default::default(),
             byte_pages: Default::default(),
             pipelines,
             groups: None,
@@ -1044,6 +1093,7 @@ impl LifeFeed {
     /// Clear these slots at once: they draw nothing until written again.
     pub fn remove(&mut self, slots: &[u32]) {
         for &slot in slots {
+            if !self.record(slot).alive() { continue; }
             let r = GpuInstance {
                 slot,
                 ..GpuInstance::default()
@@ -1113,6 +1163,9 @@ impl LifeFeed {
                 c.row_of.resize(k + 1, 0);
                 widen(&mut c.row_of_dirty, k);
             }
+            let old = c.rows[c.row_of[k] as usize];
+            let bin_appearance = |r: VoxelStyle| (r.wood[3].round().clamp(0.0,4.0) as u32,
+                r.emit[..3].iter().any(|&channel| channel > 0.0));
             let r = match c.row_of[k] {
                 0 => {
                     c.rows.push(row);
@@ -1127,7 +1180,7 @@ impl LifeFeed {
                 }
             };
             widen(&mut c.rows_dirty, r);
-            self.planes.bytes_stale = true;
+            self.planes.bytes_stale |= bin_appearance(old) != bin_appearance(row);
         }
     }
 
@@ -1415,7 +1468,7 @@ impl LifeFeed {
     /// **The expansion**, into `encoder`: this frame's changed records into their slots, the
     /// bricks of every changed instance's old and new box into `dirty` (RF-WORLD's dirty
     /// bits, one per brick in u32 words; `None`: not marked), and, when anything changed,
-    /// every live instance re-expanded into [`LifeOut`]. Once per submit (the module note).
+    /// update the affected ranges and resolve their local claims into [`LifeOut`].
     pub fn record_expand(
         &mut self,
         gpu: &Gpu,
@@ -1432,6 +1485,7 @@ impl LifeFeed {
             self.dirty_bricks.clear();
             return Ok(self.out());
         }
+        let meter = plant_meter::Sample::begin(gpu,encoder,"expand");
         let old = self.before.clone();
         let captures = self.plan_captures();
         let work = self.plan_update(old, &captures);
@@ -1439,6 +1493,9 @@ impl LifeFeed {
 
         self.ensure(gpu, encoder);
         let mut staging = Staging::default();
+        if self.revision == 0 {
+            staging.put_at(bytemuck::bytes_of(&0x50414745u32), &self.bins, u64::from(self.bricks())*8);
+        }
         self.flush_colours(&mut staging);
         let ups = self.flush_pending(&mut staging);
         let listed = self.flush_bricks(gpu, dirty, &mut staging);
@@ -1536,7 +1593,9 @@ impl LifeFeed {
             pass.dispatch_workgroups(x, y, 1);
         }
         self.dispatch_update(gpu, encoder, work)?;
+        if let Some(m) = meter { m.finish(gpu,encoder,self.update.geometry_slots as usize); }
         self.stale = false;
+        self.revision += 1;
         Ok(self.out())
     }
 
@@ -1671,6 +1730,8 @@ impl LifeFeed {
     /// The buffers of the last expansion.
     pub fn out(&self) -> LifeOut {
         LifeOut {
+            revision: self.revision,
+            picks: self.picks.clone(),
             cells: self.cells.clone(),
             keys: self.cell_keys.clone(),
             prev_keys: self.prev_keys.clone(),
@@ -1696,38 +1757,7 @@ impl LifeFeed {
 
     /// The last expansion read back (tests and diagnostics; waits for the device).
     pub fn read(&self, gpu: &Gpu) -> Result<LifeRead> {
-        let directory = read_words(gpu, &self.offsets, self.offsets.size())?;
-        let cap = self.slot_cap as usize;
-        let physical = self.ranges.cells.top as usize;
-        let words = read_words(gpu,&self.cells,physical as u64 * 16)?;
-        let keys = read_words(gpu,&self.cell_keys,physical as u64 * 4)?;
-        let prev = read_words(gpu,&self.prev_keys,physical as u64 * 4)?;
-        let mut remap = vec![0;physical];
-        let mut out = LifeRead::default();
-        for slot in 0..self.slots as usize {
-            let first = directory[slot] as usize;
-            let n = directory[2*cap+1+slot] as usize;
-            out.offsets.push(out.cells.len() as u32);
-            for i in first..first+n {
-                remap[i] = out.cells.len() as u32;
-                out.cells.push(words[4*i..4*i+4].try_into().unwrap());
-                out.keys.push(keys[i]);
-                out.prev_keys.push(prev[i]);
-            }
-        }
-        out.offsets.push(out.cells.len() as u32);
-        let pages = read_words(gpu,&self.bins,u64::from(self.bricks()) * 8)?;
-        let bins = read_words(gpu,&self.bin_cells,u64::from(self.ranges.bins.top) * 16)?;
-        for page in pages.chunks_exact(2) {
-            out.bin_offsets.push(out.bin_cells.len() as u32);
-            for i in page[0] as usize..page[1] as usize {
-                let mut e: [u32;4] = bins[4*i..4*i+4].try_into().unwrap();
-                e[2] = remap[e[2] as usize];
-                out.bin_cells.push(e);
-            }
-        }
-        out.bin_offsets.push(out.bin_cells.len() as u32);
-        Ok(out)
+        self.out().read(gpu)
     }
 }
 

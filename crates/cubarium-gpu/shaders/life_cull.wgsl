@@ -138,25 +138,27 @@ fn inclusive(li: u32, v: u32) -> u32 {
 
 // Fenwick select over live counts. The indirect instance ordinal skips all range slack.
 fn liveCell(ordinal: u32, cap: u32) -> u32 {
+    if (arrayLength(&offsets) <= 4u*cap || offsets[4u*cap] != offsets[cp.slots]) { return ordinal; }
     var slot = 0u;
     var left = ordinal;
     for (var bit = cap; bit > 0u; bit >>= 1u) {
         let next = slot + bit;
         if (next <= cap) {
-            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            let count = offsets[3u * cap + next];
             if (count <= left) {
                 slot = next;
                 left -= count;
             }
         }
     }
-    return bitcast<u32>(tips[4u * cap + slot]) + left;
+    return offsets[slot] + left;
 }
 
-fn cellOf(b: u32, li: u32, c: ptr<function, vec4<u32>>) -> bool {
+fn cellOf(b: u32, li: u32, c: ptr<function, vec4<u32>>, address: ptr<function,u32>) -> bool {
     let i = b * 256u + li;
     if (i >= offsets[cp.slots]) { return false; }
-    *c = cells[liveCell(i, cp.slotCap)];
+    *address = liveCell(i, cp.slotCap);
+    *c = cells[*address];
     return true;
 }
 
@@ -166,7 +168,8 @@ fn cull_count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
     if (li < CULL_LAPS) { atomicStore(&sums[li], 0u); }
     workgroupBarrier();
     var c: vec4<u32>;
-    let live = cellOf(b, li, &c);
+    var address = 0u;
+    let live = cellOf(b, li, &c, &address);
     for (var j = 0u; j < cp.nLaps; j++) {
         if (live && seen(c, j)) { atomicAdd(&sums[j], 1u); }
     }
@@ -181,11 +184,12 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
     // j + 1's begin. RF-VRAM: past the list's room, no list: every lap draws every cell.
     let fits = counts[cp.nLaps * cp.blocks] <= cp.listCap;
     var c: vec4<u32>;
-    let live = cellOf(b, li, &c);
+    var address = 0u;
+    let live = cellOf(b, li, &c, &address);
     for (var j = 0u; j < cp.nLaps; j++) {
         let v = u32(live && seen(c, j));
         let at = inclusive(li, v) - v;
-        if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = liveCell(b * 256u + li, cp.slotCap); }
+        if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = address; }
     }
     if (b == 0u && li < cp.nLaps) {
         let first = counts[li * cp.blocks];
