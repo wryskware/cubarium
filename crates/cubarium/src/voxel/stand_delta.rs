@@ -295,6 +295,7 @@ fn note_stands(inc: &mut Inc, flora: FloraView<'_>, lib: Option<&ModelLibrary>, 
     inc.same.clear();
     inc.same.reserve(n);
     let have = inc.prev.len().min(n);
+    crate::sink::gpu::pack_timer::count!("#stand compares", have);
     for (p, s) in inc.prev[..have].iter_mut().zip(&flora.stands[..have]) {
         let eq = p == s;
         if !eq {
@@ -305,6 +306,21 @@ fn note_stands(inc: &mut Inc, flora: FloraView<'_>, lib: Option<&ModelLibrary>, 
     inc.prev.truncate(n);
     inc.prev.extend_from_slice(&flora.stands[have..]);
     inc.same.resize(n, false);
+}
+
+/// **STEP3-FLORA: the marks-only rebuild compares no stand.** It stamps no stand
+/// ([`Stands::set_marks_only`]), so nothing reads [`Inc::same`] or what [`note_stands`] keeps:
+/// they are let go, and a rebuild that draws stands again starts their comparison afresh
+/// (every stand read, as after a reset), so no stale `same` can keep a stand.
+fn forget_stands(inc: &mut Inc) {
+    // Let go of the copies too (a whole stand list's worth), not only their contents.
+    inc.prev = Vec::new();
+    inc.same = Vec::new();
+    inc.fast_slot = Vec::new();
+    inc.same_ok = false;
+    inc.config = None;
+    inc.turn = None;
+    crate::sink::gpu::pack_timer::count!("#stand compares", 0);
 }
 
 /// **What a terrain edit can move of the stands** (DIG-512). A claimant reads the terrain
@@ -449,7 +465,11 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
         inc.vine_key = None;
     }
     let turn = s.turn;
-    note_stands(&mut inc, flora, lib, turn);
+    if s.marks_only {
+        forget_stands(&mut inc);
+    } else {
+        note_stands(&mut inc, flora, lib, turn);
+    }
     s.inc = Some(inc);
     lap!("stand same");
 
