@@ -1187,3 +1187,6 @@ fn churn_reclaims_pages_and_ranges() {
     let s = frame(&gpu, &mut inc, clock, None, None);
     assert_same(&s, &cold(&gpu, &lib, &world.salts, &[one], clock, Some(lanes.pick(world.slab))), "one stand after the churn");
 }
+
+#[path = "app_stall_independent.rs"]
+mod app_stall_independent;
