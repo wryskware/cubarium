@@ -159,15 +159,17 @@ fn rcHidden(c: vec3<i32>) -> bool {
     let hi = vec3(bitcast<i32>(rcExtra[8]), bitcast<i32>(rcExtra[9]), bitcast<i32>(rcExtra[10]));
     if (x < lo.x || x > hi.x || c.y < lo.y || c.y > hi.y || z < lo.z || z > hi.z) { return false; }
     let key = u32((z * H + c.y) * W + x);
+    // CORE-3070: no return from inside the loop (a found key breaks; the one return follows).
     var a = 0u;
     var b = n;
+    var found = false;
     for (var i = 0; i < 16 && a < b; i++) {
         let m = (a + b) / 2u;
         let v = rcExtra[64u + m];
-        if (v == key) { return true; }
+        if (v == key) { found = true; break; }
         if (v < key) { a = m + 1u; } else { b = m; }
     }
-    return false;
+    return found;
 }
 
 // The shift (world voxels) a fine face asks its own model's shade from, past the point its

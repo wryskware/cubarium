@@ -67,11 +67,21 @@ const TARGETS: &[(&str, &str)] = &[
 
 /// WATER-RQ: helpers only the rewrite has, added verbatim to the tip arm when its assembled
 /// module calls them, with the struct each returns where that struct is new.
+/// MODELS-SHADOW (2026-11-27): rcFirst and rcSun (rcore and mesh_rtx) ask rcHidden and
+/// rcFineSun, which read the `rcExtra` storage buffer (common.wgsl's fixture, as the textures
+/// are) and the private RC_FINE_SHIFT (`TIP_GLOBALS`).
 const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("rcLights", shader!("rcore"), Some("RcLights")),
     ("mwMirrorShaded", shader!("rcore_water_pass"), None),
     ("mwFaceShade", shader!("rcore_water_pass"), None),
+    ("rcHidden", shader!("rcore"), None),
+    ("rcFineSun", shader!("rcore"), None),
+    ("rxF", shader!("rcore"), None),
+    ("rxHeight", shader!("rcore"), None),
 ];
+/// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
+/// tip arm when its assembled module names them.
+const TIP_GLOBALS: &[(&str, &str)] = &[("RC_FINE_SHIFT", shader!("rcore"))];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).
 const TIP_TYPES: &[(&str, &str)] = &[("MwMirror", shader!("rcore_water_pass"))];
@@ -257,6 +267,15 @@ fn source(group: &Group, main: bool) -> String {
             }
         }
     }
+    for (name, text) in TIP_GLOBALS {
+        let decl = format!("var<private> {name}:");
+        if !main && s.contains(name) && !s.contains(&decl) {
+            let start = text.find(&decl).unwrap_or_else(|| panic!("global {name}"));
+            let end = start + text[start..].find('\n').expect("declaration end");
+            s.push_str(&text[start..end]);
+            s.push('\n');
+        }
+    }
     // Read substitution only. These statements are the sole difference from the
     // source functions; neither arm's predicates, arithmetic, or exits are edited.
     for (from, to) in [
@@ -344,10 +363,65 @@ fn core_3070_fixture_validation_and_single_exit() {
                 .count();
             assert_eq!(returns, 1, "{name}: struct callee must have one return");
         }
+        // CORE-3070 round 6 (a4b1ae17): no function the core's entries reach returns from
+        // inside a loop.
+        assert_eq!(returns_in_loop(f), 0, "{name}: returns from inside a loop");
     }
     println!(
-        "PASS core-3070: 19 functions + 3 water-rq helpers, 16 validated WGSL modules; struct callees have one return"
+        "PASS core-3070: {} functions + {} rewrite helpers, {} validated WGSL modules; struct callees have one return; none returns inside a loop",
+        TARGETS.len(),
+        TIP_HELPERS.len(),
+        2 * GROUPS.len()
     );
+}
+
+/// The `return`s inside a `for`, `while` or `loop` body of WGSL function `f` (comments
+/// ignored; a loop's body is the block opened after its keyword).
+fn returns_in_loop(f: &str) -> usize {
+    let code: String = f
+        .lines()
+        .map(|line| line.split("//").next().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut stack: Vec<bool> = Vec::new();
+    let mut pending = false;
+    let mut count = 0;
+    let mut word = String::new();
+    for ch in code.chars().chain([' ']) {
+        if ch.is_alphanumeric() || ch == '_' {
+            word.push(ch);
+            continue;
+        }
+        match word.as_str() {
+            "for" | "while" | "loop" => pending = true,
+            "return" if stack.iter().any(|&l| l) => count += 1,
+            _ => {}
+        }
+        word.clear();
+        match ch {
+            '{' => {
+                stack.push(pending);
+                pending = false;
+            }
+            '}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+#[test]
+fn core_3070_loop_return_scan() {
+    // Hand-built: the scan finds a return in a loop body, nested or not, and ignores returns
+    // before or after the loop and in comments.
+    let none = "fn a() -> bool {\n if (x) { return false; }\n for (var i = 0; i < 4; i++) {\n  // return\n  if (y) { found = true; break; }\n }\n return found;\n}";
+    let one = "fn b() -> bool {\n for (var i = 0; i < 4; i++) {\n  if (y) { if (z) { return true; } }\n }\n return false;\n}";
+    let two = "fn c() -> f32 {\n loop { if (p) { return 1.0; } continuing { i++; } }\n while (q) { return 2.0; }\n return 0.0;\n}";
+    assert_eq!(returns_in_loop(none), 0);
+    assert_eq!(returns_in_loop(one), 1);
+    assert_eq!(returns_in_loop(two), 2);
 }
 
 fn dispatch(device: &wgpu::Device, queue: &wgpu::Queue, group: &Group, main: bool) -> Vec<u32> {
