@@ -1044,8 +1044,10 @@ impl LifeFeed {
         for r in records {
             let old = self.record(r.slot);
             let r = if returns(&old, r, window) { return_from(&old, r) } else { *r };
-            self.set_slot(r);
-            self.pending.push(r);
+            if r != old {
+                self.set_slot(r);
+                self.pending.push(r);
+            }
         }
     }
 
@@ -1128,14 +1130,15 @@ impl LifeFeed {
                     widen(&mut c.row_of_dirty, k);
                     c.rows.len() - 1
                 }
+                r if c.rows[r as usize] == row => continue,
                 r => {
                     c.rows[r as usize] = row;
                     r as usize
                 }
             };
             widen(&mut c.rows_dirty, r);
+            self.planes.bytes_stale = true;
         }
-        self.planes.bytes_stale = true;
     }
 
     /// The row key `key` draws (row 0 when it has none).
@@ -1166,12 +1169,21 @@ impl LifeFeed {
             self.records.resize(i + 1, GpuInstance::default());
         }
         let old = self.records[i];
+        if old == r {
+            return;
+        }
         self.before.entry(r.slot).or_insert(old);
         self.planes.record_moved(&old, &r);
         self.bound -= self.cells_of(&old);
-        self.mark_boxes(&old);
+
         self.bound += self.cells_of(&r);
-        self.mark_boxes(&r);
+        // Wind and candle gains are sampled from the slot planes on the frame clock.
+        let geometry = GpuInstance { wind: old.wind, emit: old.emit, discs: old.discs, ..r } != old;
+        if geometry {
+            self.mark_boxes(&old);
+            self.mark_boxes(&r);
+            self.stale = true;
+        }
         if r.alive() && !settled(&r) {
             self.changing.insert(r.slot, r.t0);
         } else {
@@ -1179,7 +1191,6 @@ impl LifeFeed {
         }
         self.records[i] = r;
         self.slots = self.slots.max(r.slot + 1);
-        self.stale = true;
     }
 
     /// The bricks of both a record's states' boxes, into the dirty list.
