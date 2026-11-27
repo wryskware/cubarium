@@ -52,6 +52,8 @@ impl LifeFeed {
             let forced = self.force_geometry.remove(&slot);
             if forced || self.stale || ranges::geometry(&self.models, &old, &r, self.moving_captures.contains(&slot)) {
                 let bound = self.cells_of(&r) as u32 + self.orphans.get(&slot).copied().unwrap_or(0);
+                let _p = plant_meter::part("plan_ranges");
+                self.emit_touch(slot);
                 self.ranges.update(&self.models, old, r, self.dims, self.wrap_z,
                     fresh.contains(&slot), captured, bound, &mut pages);
                 self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
@@ -78,6 +80,7 @@ impl LifeFeed {
             work.geometry = jobs;
             work.appearance.clear();
         }
+        let _p = plant_meter::part("plan_pages");
         self.ranges.reserve_pages(&pages);
         for &b in &pages {
             let base = self.ranges.pages.get(&b).map_or(0, |p| p.range.start);

@@ -805,8 +805,12 @@ impl FeedWorld {
         gpu.queue.submit([encoder.finish()]);
         if metered {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            // APP-STALL-2: the plant work's named CPU parts within the laps.
+            let parts: serde_json::Map<String, serde_json::Value> = LifeFeed::take_cpu_parts().into_iter()
+                .map(|(k, ms)| (k.to_string(), serde_json::json!(ms))).collect();
             eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_cpu","wall_s":wall_s,"wait_ms":waited_ms,"laps":laps,
-                "recorded_ms":recorded_ms,"ms":began.elapsed().as_secs_f64() * 1e3}));
+                "recorded_ms":recorded_ms,"ms":began.elapsed().as_secs_f64() * 1e3,"parts":parts,
+                "changing":self.life.changing(),"staging":self.life.staging_revision()}));
         }
         self.ring = Some(ring);
         recorded?;

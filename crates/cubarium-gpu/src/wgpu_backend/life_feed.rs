@@ -33,6 +33,8 @@ pub use plant_occupancy::PlantOccupancy;
 mod dispatch;
 #[path = "render_core/plant_revision.rs"]
 mod revision;
+#[path = "render_core/plant_emit_index.rs"]
+mod emit_index;
 pub use dispatch::PlantUpdate;
 pub use ranges::PlantPickMap;
 
@@ -729,6 +731,8 @@ pub struct LifeFeed {
     stale: bool,
     /// What the plant pass draws (`life_draw.rs`), made on first use.
     draw: Option<draw::DrawState>,
+    /// APP-STALL-2: the emitter table's lists, kept as stands change (`plant_emit_index.rs`).
+    emit: emit_index::EmitIndex,
 }
 
 /// First-fit allocator of row spans (the captured fade starts).
@@ -975,6 +979,7 @@ impl LifeFeed {
             planes: planes::Planes::new(gpu, dims),
             stale: true,
             draw: None,
+            emit: emit_index::EmitIndex::new(),
         })
     }
 
@@ -1052,6 +1057,7 @@ impl LifeFeed {
         }
         self.groups = None;
         self.dirty_group = None;
+        self.emit_recount();
         Ok(())
     }
 
@@ -1166,6 +1172,7 @@ impl LifeFeed {
     /// then gives it to another stand, once its own clock, which never runs ahead of the
     /// frame clock, has passed the same window ([`LifeTiming::window`] of the same config).
     pub fn expire(&mut self, now: f32) {
+        let _p = plant_meter::part("expire");
         if self.stage.is_some() || !self.queued.is_empty() {
             self.queued.push(revision::Input::Expire(now));
             return;
@@ -1191,6 +1198,12 @@ impl LifeFeed {
     /// Slots changing (not settled), leaving ones included.
     pub fn changing(&self) -> usize {
         self.changing.len()
+    }
+
+    /// APP-STALL-2: the presenter's CPU ms per named part of the plant work since the last
+    /// take (empty unless CUBARIUM_FRAME_LOG is set), for the `feed_cpu` meter event.
+    pub fn take_cpu_parts() -> Vec<(&'static str, f64)> {
+        plant_meter::take_parts()
     }
 
     /// **Colour rows** (§2.5, §5.2): each `(ModelKey index, row)`, filled the first time an
@@ -1264,6 +1277,7 @@ impl LifeFeed {
         if old == r {
             return;
         }
+        self.emit_touch(r.slot);
         for id in [old.shape, old.prev_shape] {
             if id >= self.shapes && let Some(users) = self.unknown_shapes.get_mut(&id) {
                 users.remove(&r.slot);
@@ -1484,9 +1498,14 @@ impl LifeFeed {
             return Ok(self.out());
         }
         let meter = plant_meter::Sample::begin(gpu,encoder,"expand");
+        let _p = plant_meter::part("batch_captures");
         let old = self.before.clone();
         let captures = self.plan_captures();
+        drop(_p);
+        let _p = plant_meter::part("batch_plan");
         let work = self.plan_update(old, &captures);
+        drop(_p);
+        let _p = plant_meter::part("batch_record");
         anyhow::ensure!(u64::from(self.ranges.cells.top) <= MAX_DRAWN_CELLS, "plant ranges exceed the visibility index");
 
         self.ensure(gpu, encoder);
@@ -1645,6 +1664,7 @@ impl LifeFeed {
             };
             let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16) + 1 + 2 * orphans;
             let want = live && running && !same_change && new.prev_shape == old.shape && shape_cells(old.shape) > 0;
+            self.emit_touch(slot);
             let prior_motion = self.moving_captures.remove(&slot);
             if prior_motion || (want && ranges::moving(&self.models, &old)) {
                 self.force_geometry.insert(slot);

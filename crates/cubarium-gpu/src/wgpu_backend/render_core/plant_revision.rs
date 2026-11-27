@@ -61,6 +61,7 @@ impl LifeFeed {
 
     fn freeze(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder) -> Stage {
         let meter = plant_meter::Sample::begin(gpu, enc, "fork");
+        let _p = plant_meter::part("freeze_revert");
         let mut records = Vec::with_capacity(self.before.len());
         for (slot, mut old) in std::mem::take(&mut self.before) {
             records.push(self.record(slot));
@@ -80,7 +81,11 @@ impl LifeFeed {
         self.ranges.hand_rows_to(&mut rows);
         // Most buffers are read-only here or frame-local. Duplicate just the state
         // written by expansion, captures, claims and the back revision's plant bytes.
+        drop(_p);
+        let _p = plant_meter::part("freeze_clone");
         let mut back = self.clone();
+        drop(_p);
+        let _p = plant_meter::part("freeze_buffers");
         rows.hand_rows_to(&mut back.ranges);
         for (buf, label) in [
             (&mut back.instances, "plant staging slots"),
@@ -115,12 +120,18 @@ impl LifeFeed {
         dirty: Option<&wgpu::Buffer>) -> Result<LifeOut> {
         plant_meter::frame(&mut self.last_frame);
         if self.stage.is_none() {
-            self.replay(gpu)?;
+            {
+                let _p = plant_meter::part("replay");
+                self.replay(gpu)?;
+            }
             if self.stale || self.published_slots == 0 || self.before.len() <= self.revision_budget {
+                let _p = plant_meter::part("expand_direct");
                 return self.expand_batch(gpu, enc, dirty);
             }
+            let _p = plant_meter::part("freeze");
             self.stage = Some(Box::new(self.freeze(gpu, enc)));
         }
+        let _p = plant_meter::part("stage_frame");
         let stage = self.stage.as_mut().expect("frozen revision");
         let end = stage.next.saturating_add(self.revision_budget).min(stage.records.len());
         for &r in &stage.records[stage.next..end] {
@@ -128,10 +139,15 @@ impl LifeFeed {
             stage.back.pending.push(r);
         }
         let back = &mut stage.back;
-        back.expand_batch(gpu, enc, None)?;
+        {
+            let _p = plant_meter::part("stage_batch");
+            back.expand_batch(gpu, enc, None)?;
+        }
         let clock = self.planes.clock();
+        let _q = plant_meter::part("stage_canopy_bytes");
         back.record_canopy(gpu, enc, clock, None)?;
         back.record_plant_bytes(gpu, enc)?;
+        drop(_q);
         let update = &back.update;
         stage.geometry += update.geometry_slots;
         stage.appearance += update.appearance_slots;
@@ -184,7 +200,32 @@ impl LifeFeed {
         back.revision = self.revision + 1;
         back.last_frame = self.last_frame;
         back.queued = std::mem::take(&mut self.queued);
-        *self = stage.back;
+        let _p = plant_meter::part("publish_swap");
+        let front = std::mem::replace(self, stage.back);
+        drop_off_frame(front);
         Ok(self.out())
+    }
+}
+
+/// APP-STALL-2: **a replaced front is freed on its own thread**, not on the presenter's frame
+/// (5-8 ms on World 5: 150k stands' entries and records). It holds nothing the new front
+/// reads: its CPU state is its own or shared behind `Arc`s (dropping it only lowers their
+/// counts), and its GPU buffers are wgpu handles, which any thread may release. The queue
+/// holds two; a front that finds it full (or no thread) is dropped here, as before, so the
+/// presenter never waits on the freeing thread and memory cannot pile up behind it.
+fn drop_off_frame(front: LifeFeed) {
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    static QUEUE: std::sync::OnceLock<Option<SyncSender<Box<LifeFeed>>>> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = sync_channel::<Box<LifeFeed>>(2);
+        std::thread::Builder::new()
+            .name("plant front drop".into())
+            .spawn(move || for front in rx { drop(front) })
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = queue {
+        // Full or gone: dropped here when the error drops.
+        let _ = tx.try_send(Box::new(front));
     }
 }

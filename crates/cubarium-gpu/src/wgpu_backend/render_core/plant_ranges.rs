@@ -63,6 +63,9 @@ pub(super) struct PlantRanges {
     pub cells: Spans,
     pub bins: Spans,
     users_of_row: HashMap<u32, BTreeSet<u32>>,
+    /// APP-STALL-2: counts the [`Self::reserve_pages`] that changed a page's reservation or
+    /// removed a page (the emitter table's edge list is made again after one).
+    page_epoch: u64,
 }
 
 impl ShapeLib {
@@ -249,9 +252,15 @@ impl PlantRanges {
         if let Some(stand) = self.stands.get(&slot) { pages.extend(&stand.halo); }
     }
 
-    /// [`Self::touch`] into a list (unsorted, with repeats).
-    pub fn halo_into(&self, slot: u32, pages: &mut Vec<u32>) {
-        if let Some(stand) = self.stands.get(&slot) { pages.extend(&stand.halo); }
+    /// Each brick of slot `slot`'s halo (none when it has no stand).
+    pub fn each_halo(&self, slot: u32, mut f: impl FnMut(u32)) {
+        if let Some(stand) = self.stands.get(&slot) {
+            for &b in &stand.halo { f(b); }
+        }
+    }
+
+    pub fn page_epoch(&self) -> u64 {
+        self.page_epoch
     }
 
     pub fn range(&self, s: u32) -> Range {
@@ -319,9 +328,11 @@ impl PlantRanges {
             if p.range.capacity != p.bound {
                 let p = Arc::make_mut(p);
                 p.range.reserve(&mut self.bins, p.bound);
+                self.page_epoch += 1;
             }
             if p.stands.is_empty() {
                 self.pages.remove(b);
+                self.page_epoch += 1;
             }
         }
     }

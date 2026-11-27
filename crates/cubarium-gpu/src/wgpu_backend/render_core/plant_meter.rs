@@ -65,3 +65,42 @@ impl Sample {
         });
     }
 }
+
+/// APP-STALL-2: the presenter's CPU time per named part of the plant work, summed over a GPU
+/// world frame and taken by its `feed_cpu` meter event ([`LifeFeed::take_cpu_parts`]). Only
+/// under CUBARIUM_FRAME_LOG; otherwise a part costs one cached flag read.
+pub(crate) fn parts_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
+}
+
+thread_local! {
+    static PARTS: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A timed part: its time is added to `name`'s sum when it drops.
+pub(crate) struct Part(Option<(&'static str, Instant)>);
+
+pub(crate) fn part(name: &'static str) -> Part {
+    Part(parts_on().then(|| (name, Instant::now())))
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if let Some((name, at)) = self.0.take() {
+            let ms = at.elapsed().as_secs_f64() * 1e3;
+            PARTS.with(|p| {
+                let mut p = p.borrow_mut();
+                match p.iter_mut().find(|e| e.0 == name) {
+                    Some(e) => e.1 += ms,
+                    None => p.push((name, ms)),
+                }
+            });
+        }
+    }
+}
+
+/// The parts summed since the last take, on this thread.
+pub(crate) fn take_parts() -> Vec<(&'static str, f64)> {
+    PARTS.with(|p| std::mem::take(&mut *p.borrow_mut()))
+}

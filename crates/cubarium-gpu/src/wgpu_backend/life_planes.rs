@@ -917,25 +917,13 @@ impl LifeFeed {
         encoder: &mut wgpu::CommandEncoder,
         clock: f32,
     ) -> Result<EmitOut> {
-        let mut jobs: Vec<u32> = self.changing.keys().copied().filter(|&slot| {
-            self.moving_captures.contains(&slot) || super::ranges::moving(&self.models, &self.record(slot))
-        }).collect();
-        jobs.sort_unstable();
-        let changing: u64 = jobs.iter().map(|&s| self.cells_of(&self.record(s))).sum();
-        // Claim losers can be settled slots beside a changing winner. Examine the
-        // residents of those pages rather than the world's entire cell capacity.
-        // APP-STALL: gathered, sorted and deduplicated once (the halos overlap heavily; a set
-        // insert per halo brick of every changing stand cost milliseconds a frame).
-        let mut touched = Vec::new();
-        for &s in &jobs { self.ranges.halo_into(s, &mut touched); }
-        touched.sort_unstable();
-        touched.dedup();
-        let mut edge_chunks = Vec::new();
-        for b in touched {
-            if let Some(page) = self.ranges.pages.get(&b) {
-                for k in (0..page.range.capacity).step_by(64) { edge_chunks.push([b,k,0,0]); }
-            }
-        }
+        // APP-STALL-2: the jobs, their cells and the edge pages are kept as stands change
+        // (`plant_emit_index.rs`), not gathered from every changing stand each frame.
+        let _p = super::plant_meter::part("emit_lists");
+        let lists = self.emit_lists(gpu)?;
+        drop(_p);
+        let _p = super::plant_meter::part("emit_record");
+        let changing = lists.cells;
         let pl = &mut self.planes;
         let bound = 3 * changing + pl.extras.len() as u64;
         if bound == 0 {
@@ -955,7 +943,7 @@ impl LifeFeed {
             clock,
             grow: self.timing.grow_s.max(0.0),
             cap,
-            jobs: jobs.len() as u32,
+            jobs: lists.jobs as u32,
             extras: pl.extras.len() as u32,
             _pad: [0; 3],
         };
@@ -969,7 +957,8 @@ impl LifeFeed {
                 filled(gpu, label, bytes, wgpu::BufferUsages::STORAGE)
             }
         };
-        let job_buf = list("emit jobs", bytemuck::cast_slice(&jobs))?;
+        let empty = || storage(gpu, "emit no jobs", 16, wgpu::BufferUsages::empty());
+        let job_buf = lists.job_buf.clone().unwrap_or_else(empty);
         let extras = list("emit extras", bytemuck::cast_slice(&pl.extras))?;
         encoder.clear_buffer(&pl.table, 0, Some(bytes));
         encoder.clear_buffer(&pl.side, 0, Some(bytes));
@@ -989,7 +978,7 @@ impl LifeFeed {
                 (23, &self.original),
             ],
         );
-        let edge_jobs = list("changing plant edge pages",bytemuck::cast_slice(&edge_chunks))?;
+        let edge_jobs = lists.edge_buf.clone().unwrap_or_else(empty);
         let edges = bind(
             gpu,
             &p.emit_edges,
@@ -1031,16 +1020,16 @@ impl LifeFeed {
                 cp.set_bind_group(0, &host, &[]);
                 per_item(&mut cp, pl.extras.len() as u32);
             }
-            if !jobs.is_empty() {
+            if lists.jobs > 0 {
                 cp.set_pipeline(&p.emit_plants);
                 cp.set_bind_group(0, &plants, &[]);
-                let (x, y) = grid(jobs.len() as u32, 1);
+                let (x, y) = grid(lists.jobs as u32, 1);
                 cp.dispatch_workgroups(x, y, 1);
                 // RF-OUTLINE: the edges facing changing crown cells, from any stand.
                 cp.set_pipeline(&p.emit_edges);
                 cp.set_bind_group(0, &edges, &[]);
-                if !edge_chunks.is_empty() {
-                    let (x,y) = grid(edge_chunks.len() as u32,1);
+                if lists.edges > 0 {
+                    let (x,y) = grid(lists.edges as u32,1);
                     cp.dispatch_workgroups(x,y,1);
                 }
             }
@@ -1052,7 +1041,7 @@ impl LifeFeed {
         if pl.extras_vines {
             view |= EMIT_VINES;
         }
-        if !jobs.is_empty() {
+        if lists.jobs > 0 {
             view |= EMIT_PLANTS;
         }
         Ok(EmitOut {
