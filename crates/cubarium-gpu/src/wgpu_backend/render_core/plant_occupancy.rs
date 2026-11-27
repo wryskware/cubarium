@@ -60,6 +60,13 @@ impl PlantOccupancy {
         }
     }
 
+    /// Keep this frame's dirty pages for a later [`Self::record`]: a frame that cannot
+    /// publish yet (a load's lanes still going up) would otherwise lose them to the next
+    /// expansion, which starts a new update.
+    pub fn carry(&mut self, feed: &LifeFeed) {
+        self.changed.extend(&feed.last_plant_update().dirty_pages);
+    }
+
     /// Publish after canopy/plant bytes. Geometry, appearances, and terrain
     /// changes affecting crown counts all reach the same page set here.
     pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, feed: &LifeFeed,

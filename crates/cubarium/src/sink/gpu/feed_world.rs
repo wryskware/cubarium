@@ -667,6 +667,10 @@ impl FeedWorld {
             }
             mark(&mut encoder);
             if !lanes_up {
+                // The light pages publish against the whole mark lane, so only once the load
+                // is up; until then this frame's dirty pages wait (a revision or a fade's end
+                // landing mid-load would otherwise never reach its pages).
+                self.occupancy.carry(&self.life);
                 return Ok(());
             }
             // Publish the front revision’s canopy and cell bytes before its light pages.
