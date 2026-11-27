@@ -2269,6 +2269,9 @@ impl Shared {
                 st.plan_revision = revision;
             }
         }
+        // MODELS-SHADOW: building models that finished loading since the last frame move the
+        // revision in the key, so a still camera over a paused world draws them once.
+        st.sink.poll_buildings();
         let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw, st.sink.buildings_revision()), figure_controls);
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.

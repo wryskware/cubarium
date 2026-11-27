@@ -1433,6 +1433,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // RF-SWITCH 4a: under the render feed the core never meshes the packer's texels.
         let cells: &[cubarium_gpu::voxel::VoxelTexel] = if feeds { &[] } else { &self.packer.delta.master };
         let remesh = super::super::mesh_frame_inputs(core, &self.gpu, &self.renderer, cells, look);
+        // MODELS-WORLD/MODELS-SHADOW: the cells the drawn building models stand in for leave
+        // the meshes, the ray primary's walk and the sun, on the app's path as on the sink's.
+        let remesh = remesh.and_then(|r| core.set_hidden_cells(&self.gpu, &self.buildings.hidden).map(|()| r));
         let recorded = remesh.and_then(|r| {
             out.remesh = r;
             core.record_timed(&self.gpu, &mut encoder, &self.renderer, view, look, size)

@@ -34,6 +34,7 @@ pub mod camera;
 pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
+pub mod fine_sun;
 pub mod life;
 mod layer_b;
 pub mod particles;
@@ -667,6 +668,8 @@ pub struct RenderCore {
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
     sky_cut: skycut::SkyCut,
+    /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
+    fine_sun: fine_sun::FineSun,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -1139,6 +1142,7 @@ impl Shared {
             entry(1, uint3d(), CS),
             entry(2, uint3d(), CS),
             skycut::layout_entry(CS),
+            fine_sun::layout_entry(CS),
         ]);
         let primary_layout = layout(gpu, "core primary outputs", &[
             entry(0, storage(F::Rgba16Float, V::D2), CS),
@@ -1292,12 +1296,13 @@ pub fn core_spirv(spec_bits: [bool; super::shader::SPEC_IDS], wrap_z: bool) -> R
 impl RenderCore {
     /// The camera group (`rcore.wgsl`'s group 1): the camera block, the bricks, the sky cut's
     /// cells.
-    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: (&wgpu::TextureView, &wgpu::TextureView), cells: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: (&wgpu::TextureView, &wgpu::TextureView), cells: &wgpu::Buffer, extra: &wgpu::Buffer) -> wgpu::BindGroup {
         group(gpu, "core camera", layout, &[
             (0, cam.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(bricks.0)),
             (2, wgpu::BindingResource::TextureView(bricks.1)),
             (skycut::BINDING, cells.as_entire_binding()),
+            (fine_sun::BINDING, extra.as_entire_binding()),
         ])
     }
 
@@ -1307,7 +1312,7 @@ impl RenderCore {
     fn follow_sky_cut(&mut self, gpu: &Gpu) {
         let (cells, generation) = self.sky_cut.cells();
         if generation != self.sky_cut_gen {
-            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells);
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells, &self.fine_sun.buffer);
             self.sky_cut_gen = generation;
         }
         self.life.follow_sky_cut(gpu, &cells, generation);
@@ -1398,14 +1403,15 @@ impl RenderCore {
         )]);
         let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, p.wrap_z, (&l1.view, &l2.view))?;
         let (cells, sky_cut_gen) = sky_cut.cells();
-        let cam_group = Self::cam_group_of(gpu, &cam_layout, &cam_buffer, (&l1.view, &l2.view), &cells);
+        let fine_sun = fine_sun::FineSun::new(gpu, [p.width, p.height, p.depth]);
+        let cam_group = Self::cam_group_of(gpu, &cam_layout, &cam_buffer, (&l1.view, &l2.view), &cells, &fine_sun.buffer);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
             size: 16,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut)?;
+        let life = life::Life::new(gpu, renderer, &pipes.life, &cam_buffer, (&l1.view, &l2.view), &sky_cut, &fine_sun.buffer)?;
         let particles = particles::CoreParticles::new(gpu, &pipes.particles, &cam_buffer, p.wrap_z);
         let water_layer = super::mesh_core::water::WaterLayer::new(gpu, &mesh_pipes, [p.width, p.height, p.depth]);
         gpu.check_alive()?;
@@ -1470,6 +1476,7 @@ impl RenderCore {
             split_extra: true,
             split_plants: true,
             sky_cut,
+            fine_sun,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -1669,6 +1676,7 @@ impl RenderCore {
         ensure!(self.mesh.is_none(), "the core has meshes: stage whole meshes instead");
         let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
         self.mesh = Some(super::mesh_core::MeshCore::with_whole(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), whole)?);
+        if let Some(m) = &mut self.mesh { m.set_extra(gpu, &self.fine_sun.buffer); }
         if self.counting {
             self.mesh.as_mut().unwrap().set_counting(gpu, true);
         }
@@ -1685,6 +1693,7 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_pipelines(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone())?);
+            if let Some(m) = &mut self.mesh { m.set_extra(gpu, &self.fine_sun.buffer); }
             // FAR-512-TESTS: a mesh core made after counting was switched on counts too.
             if self.counting {
                 self.mesh.as_mut().unwrap().set_counting(gpu, true);
@@ -1722,6 +1731,8 @@ impl RenderCore {
     /// the meshes exist, and meshes made afresh start with none: call it each frame, after the
     /// meshes are synced and before the frame is drawn.
     pub fn set_hidden_cells(&mut self, gpu: &Gpu, cells: &[[u32; 3]]) -> Result<()> {
+        // MODELS-SHADOW: the ray primary's walk and the sun march leave them out too.
+        self.fine_sun.set_hidden(cells);
         if let Some(mesh) = &mut self.mesh {
             mesh.set_hidden(gpu, cells)?;
         }
@@ -1750,6 +1761,7 @@ impl RenderCore {
         if self.mesh.is_none() {
             let bricks = (&self.bricks.l1.view, &self.bricks.l2.view);
             self.mesh = Some(super::mesh_core::MeshCore::with_cells(gpu, renderer, bricks, &self.sky_cut, self.mesh_pipes.clone(), Some(cells))?);
+            if let Some(m) = &mut self.mesh { m.set_extra(gpu, &self.fine_sun.buffer); }
             // FAR-512-TESTS: a mesh core made after counting was switched on counts too.
             if self.counting {
                 self.mesh.as_mut().unwrap().set_counting(gpu, true);
@@ -2147,6 +2159,25 @@ impl RenderCore {
     /// The fine pass's models (`None`: no fine pass).
     pub fn fine_models(&self) -> Option<&[crate::fine::Model]> {
         self.fine.as_ref().map(|f| f.models())
+    }
+
+    /// MODELS-SHADOW: whether fine plants cast into the fine sun map too (off by default: the
+    /// plant's cells in the volume cast its shadow, as before).
+    pub fn set_fine_shadow_plants(&mut self, on: bool) {
+        if let Some(f) = &mut self.fine {
+            f.set_shadow_plants(on);
+        }
+    }
+
+    /// MODELS-SHADOW: the device bytes of the fine sun map and its buffer.
+    pub fn fine_sun_bytes(&self) -> u64 {
+        self.fine_sun.bytes()
+    }
+
+    /// MODELS-SHADOW: the cells the ray primary and the sun take as open (texture-order
+    /// indices, `(z * height + y) * width + x`, ascending).
+    pub fn hidden_cells(&self) -> &[u32] {
+        self.fine_sun.hidden()
     }
 
     /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen.
@@ -2629,6 +2660,33 @@ impl RenderCore {
             }
         };
         stamp(encoder, 0);
+        // MODELS-SHADOW: the fine pass's frame first, so its models' sun map is drawn before
+        // anything is shaded with the sun ([`fine_sun`]).
+        let mut window = None;
+        if look.life && let Some(f) = &mut self.fine {
+            let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
+            let frame = f.prepare(gpu, renderer, view, size, life_tips)?;
+            window = frame.sun_window();
+            if window.is_some() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("core fine sun"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.fine_sun.view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                frame.draw_sun(&mut pass);
+            }
+            if window.is_some() {
+                self.fine_sun.record_copy(encoder);
+            }
+            self.life.fine = Some(frame);
+        }
+        self.fine_sun.write(gpu, window);
+        let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
             // MESH-PRIMARY: the meshes rastered into the core's own targets.
@@ -2730,10 +2788,6 @@ impl RenderCore {
             };
             #[cfg(not(feature = "rtx"))]
             let hw = None;
-            if let Some(f) = &mut self.fine {
-                let life_tips = self.life.life_draw.as_ref().filter(|_| self.life.feeds_life()).map(|ld| &ld.slots);
-                self.life.fine = Some(f.prepare(gpu, renderer, view, size, life_tips)?);
-            }
             self.life.record(gpu, encoder, renderer, world, view, size, core, hw, |e, i| stamp(e, [4, 5, 14, 20, 21, 22][i as usize]));
         } else {
             stamp(encoder, 20);

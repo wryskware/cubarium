@@ -169,6 +169,9 @@ fn mrCandidateT(t: f32) -> f32 { return t; }
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     if (figureShades(p)) { return 0.0; }
+    // MODELS-SHADOW: the fine models' share (`rcFineSun`), times what the terrain lets by.
+    let fine = rcFineSun(p);
+    if (fine <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let tCap = f32(SUN_MARCH) / (abs(L.x) + abs(L.y) + abs(L.z));
     // The march stops where the ray leaves the shown volume: above the slicer's cut, or out
@@ -177,14 +180,14 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (L.y > 1e-6) { tEnd = min(tEnd, (f32(TOP) - p.y) / L.y - 1e-4); }
     if (MR_SUN != 1u) {
         if (mrBlocked(p, L, 1e-3, tEnd)) { return 0.0; }
-        if (MR_SUN == 2u) { return 1.0; }
-        return mrPlantSun(p, cell, L, tCap);
+        if (MR_SUN == 2u) { return fine; }
+        return fine * mrPlantSun(p, cell, L, tCap);
     }
     // The open cell the ray leaves from may lie in a run of stop cells (a trunk's foot on its
     // ground): that run is walked from here, as no entry face of it lies ahead.
-    var through = 1.0;
+    var through = fine;
     if (cell.y >= 0 && cell.y < TOP && rcInZ(cell.z) && mrStopClass(at(cell.x, cell.y, cell.z))) {
-        through = mrRun(p, L, cell, 0.0, tCap);
+        through *= mrRun(p, L, cell, 0.0, tCap);
         if (through <= 0.0) { return 0.0; }
     }
     if (tEnd <= 1e-3) { return through; }

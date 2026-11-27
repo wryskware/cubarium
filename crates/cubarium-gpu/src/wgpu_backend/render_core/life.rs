@@ -245,6 +245,7 @@ pub(super) fn cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
         uniform_entry(3),
         super::skycut::layout_entry(STAGES),
         crate::wgpu_backend::work_count::layout_entry(5, wgpu::ShaderStages::FRAGMENT.union(wgpu::ShaderStages::COMPUTE)),
+        super::fine_sun::layout_entry(STAGES),
     ])
 }
 
@@ -677,6 +678,8 @@ pub(super) struct Life {
     /// visibility pass's counting build (made when counting first starts), and what the last
     /// frame drew.
     counts: crate::wgpu_backend::work_count::WorkCounter,
+    /// MODELS-SHADOW: the core's fine sun buffer the camera group binds.
+    extra: wgpu::Buffer,
     vis_count: Option<wgpu::RenderPipeline>,
     pub(super) last_draws: LifeDraws,
     /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0`.
@@ -1019,6 +1022,7 @@ impl Life {
         life_buffer: &wgpu::Buffer,
         cells: &wgpu::Buffer,
         counts: &crate::wgpu_backend::work_count::WorkCounter,
+        extra: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         group(gpu, "core life camera", layout, &[
             (0, core_cam.as_entire_binding()),
@@ -1027,6 +1031,7 @@ impl Life {
             (3, life_buffer.as_entire_binding()),
             (super::skycut::BINDING, cells.as_entire_binding()),
             (5, counts.binding()),
+            (super::fine_sun::BINDING, extra.as_entire_binding()),
         ])
     }
 
@@ -1034,7 +1039,7 @@ impl Life {
     /// when it holds an older one (the first cut makes them, [`super::skycut::SkyCut::cells`]).
     pub(super) fn follow_sky_cut(&mut self, gpu: &Gpu, cells: &wgpu::Buffer, generation: u64) {
         if generation != self.sky_cut_gen {
-            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts);
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.core_cam, &self.bricks, &self.life_buffer, cells, &self.counts, &self.extra);
             self.sky_cut_gen = generation;
         }
     }
@@ -1048,6 +1053,7 @@ impl Life {
         core_cam: &wgpu::Buffer,
         bricks: (&wgpu::TextureView, &wgpu::TextureView),
         sky_cut: &super::skycut::SkyCut,
+        extra: &wgpu::Buffer,
     ) -> Result<Self> {
         let p = renderer.params();
         let (_, figure_pass, plant_pass) = renderer.life_inputs();
@@ -1065,7 +1071,7 @@ impl Life {
         });
         let (cells, sky_cut_gen) = sky_cut.cells();
         let bricks = (bricks.0.clone(), bricks.1.clone());
-        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, core_cam, &bricks, &life_buffer, &cells, &counts);
+        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, core_cam, &bricks, &life_buffer, &cells, &counts, extra);
         let sizes = [
             figures::MAX_TILES * 144,
             figures::MAX_FIGS * 48,
@@ -1117,6 +1123,7 @@ impl Life {
             targets: None,
             plant_lod: 0.0,
             counts,
+            extra: extra.clone(),
             vis_count: None,
             last_draws: LifeDraws::default(),
             hw_images: None,

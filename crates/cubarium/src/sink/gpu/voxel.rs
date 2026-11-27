@@ -927,6 +927,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         }
     }
 
+    /// MODELS-SHADOW: take the building candidates if their loader has finished since (a
+    /// cheap look, no wait): the revision moves when they come in, so a still camera over a
+    /// paused world draws them once. Nothing while none are loading.
+    pub fn poll_buildings(&mut self) {
+        if self.buildings.config.enabled {
+            self.buildings.poll();
+        }
+    }
+
     /// MODELS-WORLD: moves whenever what the buildings draw may change.
     pub fn buildings_revision(&self) -> u64 {
         self.buildings.revision

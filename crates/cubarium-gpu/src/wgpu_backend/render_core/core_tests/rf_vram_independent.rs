@@ -226,6 +226,7 @@ fn rf_vram_first_cut_matches_direct_fan_on_ray_mesh_and_plants() {
             &reference.cam_buffer,
             reference.bricks(),
             &cells,
+            &reference.fine_sun.buffer,
         );
         reference.sky_cut_gen = generation;
         reference.life.follow_sky_cut(&rig.gpu, &cells, generation);

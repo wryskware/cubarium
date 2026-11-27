@@ -679,6 +679,9 @@ pub struct MeshCore {
     /// (made again when the first cut makes the cells, [`SkyCut::cells`]).
     cam_bricks: (wgpu::TextureView, wgpu::TextureView),
     sky_cut_gen: u64,
+    /// MODELS-SHADOW: the fine sun buffer `cam_group` binds (the core's, [`Self::set_extra`];
+    /// an empty one of its own until then).
+    extra: wgpu::Buffer,
     /// SKY-CUT: the slicer's sky fan, kept current here when drawn on its own (the core
     /// keeps it current when this draws into the core's targets).
     sky_cut: SkyCut,
@@ -1163,6 +1166,7 @@ fn core_cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
         entry(1, d3, cs),
         entry(2, d3, cs),
         super::render_core::skycut::layout_entry(cs),
+        super::render_core::fine_sun::layout_entry(cs),
     ])
 }
 
@@ -1723,13 +1727,23 @@ impl MeshCore {
     }
 
     /// The shade's camera group: the camera block, the bricks, the sky cut's cells.
-    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: &(wgpu::TextureView, wgpu::TextureView), cells: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: &(wgpu::TextureView, wgpu::TextureView), cells: &wgpu::Buffer, extra: &wgpu::Buffer) -> wgpu::BindGroup {
         group(gpu, "mesh shade camera", layout, &[
             (0, cam.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&bricks.0)),
             (2, wgpu::BindingResource::TextureView(&bricks.1)),
             (super::render_core::skycut::BINDING, cells.as_entire_binding()),
+            (super::render_core::fine_sun::BINDING, extra.as_entire_binding()),
         ])
+    }
+
+    /// MODELS-SHADOW: the render core's fine sun buffer (its models' sun map and the hidden
+    /// cells, `render_core::fine_sun`) in place of this core's own empty one.
+    pub(crate) fn set_extra(&mut self, gpu: &Gpu, extra: &wgpu::Buffer) {
+        self.extra = extra.clone();
+        let (cells, generation) = self.sky_cut.cells();
+        self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells, &self.extra);
+        self.sky_cut_gen = generation;
     }
 
     /// A mesh core of `solid`'s classes, its pool not laid out yet.
@@ -1754,7 +1768,8 @@ impl MeshCore {
         });
         let bricks = (bricks.0.clone(), bricks.1.clone());
         let (cells, sky_cut_gen) = sky_cut.cells();
-        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells);
+        let extra = super::render_core::fine_sun::placeholder(gpu);
+        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells, &extra);
 
         let resolve_layout = layout(gpu, "mesh resolve", &[entry(
             0,
@@ -1842,6 +1857,7 @@ impl MeshCore {
             cam_group,
             cam_bricks: bricks,
             sky_cut_gen,
+            extra,
             sky_cut: sky_cut.clone(),
             resolve,
             resolve_layout,
@@ -3145,7 +3161,7 @@ impl MeshCore {
         let top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
         let (cells, generation) = self.sky_cut.cells();
         if generation != self.sky_cut_gen {
-            self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells);
+            self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells, &self.extra);
             self.sky_cut_gen = generation;
         }
         let shown;
