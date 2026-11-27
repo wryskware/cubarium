@@ -594,6 +594,10 @@ impl FeedWorld {
     /// render core, when there is one. `now`: the frame clock, seconds.
     pub(super) fn frame(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer, mut core: Option<&mut RenderCore>, carried: bool, now: f64) -> Result<FeedFrame> {
         let mut out = FeedFrame::default();
+        // APP-STALL: this frame's CPU time, metered (`feed_cpu`) under CUBARIUM_FRAME_LOG.
+        let metered = cpu_meter_on();
+        let began = std::time::Instant::now();
+        let mut waited_ms = 0.0;
         if carried {
             for v in self.pending.iter_mut() {
                 v.carried = true;
@@ -610,6 +614,7 @@ impl FeedWorld {
             // Every slot's frame still running (the GPU frames behind): this frame's work may
             // be a flip and must not be skipped, so wait for them (bounded).
             let waited = gpu.wait_off_frame(None, std::time::Duration::from_secs(5));
+            waited_ms = began.elapsed().as_secs_f64() * 1e3;
             ring.reclaim_completed();
             if let Err(e) = waited {
                 self.ring = Some(ring);
@@ -629,7 +634,12 @@ impl FeedWorld {
         self.timed = true;
         let stamps = self.timing.begin(gpu, FEED_STAMPS);
         let mut k = 0u32;
+        // The CPU clock at each GPU stamp (ms from `began`): the stages between them.
+        let mut laps: Vec<f64> = Vec::new();
         let mut mark = |encoder: &mut wgpu::CommandEncoder| {
+            if metered && k < FEED_STAMPS {
+                laps.push(began.elapsed().as_secs_f64() * 1e3);
+            }
             if let Some(f) = &stamps
                 && k < FEED_STAMPS
             {
@@ -791,7 +801,13 @@ impl FeedWorld {
         up.finish(&mut encoder);
         // Submitted whatever happened: what was recorded has advanced (the scatter's batches,
         // the sky's cursor) and must run.
+        let recorded_ms = began.elapsed().as_secs_f64() * 1e3;
         gpu.queue.submit([encoder.finish()]);
+        if metered {
+            let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+            eprintln!("RENDER_METER {}", serde_json::json!({"event":"feed_cpu","wall_s":wall_s,"wait_ms":waited_ms,"laps":laps,
+                "recorded_ms":recorded_ms,"ms":began.elapsed().as_secs_f64() * 1e3}));
+        }
         self.ring = Some(ring);
         recorded?;
         self.applied += out.applied as u64;
@@ -870,6 +886,15 @@ fn copy_plane(encoder: &mut wgpu::CommandEncoder, src: &wgpu::Buffer, dst: &wgpu
             copy(encoder, offset, wgpu::Origin3d { x: 0, y, z }, wgpu::Extent3d { width: w, height: 1, depth_or_array_layers: 1 });
         }
     }
+}
+
+/// APP-STALL: the GPU world's frames print their CPU time (`feed_cpu` RENDER_METER events:
+/// the whole, the wait for a ring slot, and the clock at each GPU stamp, whose stages are the
+/// apply, the plant expansion, the canopy, the compose, the resolve and roof, the sky, the glow,
+/// the emitter table and the plant draw) only under CUBARIUM_FRAME_LOG, as the presenter's do.
+fn cpu_meter_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("CUBARIUM_FRAME_LOG").is_some())
 }
 
 #[cfg(test)]
