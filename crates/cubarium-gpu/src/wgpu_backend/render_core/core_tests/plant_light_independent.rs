@@ -872,6 +872,14 @@ fn a_one_brick_terrain_budget_never_shows_a_wrong_light_frame() {
         // T comes back over its freed trunk cell and S's crown cell, both dug back to air.
         twin.life.upsert(&[record(&shapes, t, tall, true)]);
         step(&mut twin, &[((51, 6, 19), 0), ((56, 10, 24), 0), ((44, 2, 20), 0)], "T returns over freed cells");
+        // STEP3-LIGHT-TESTS-4: the light goes off and on again while terrain is still owed,
+        // on frames with no plant or terrain edit: unlit, the canopy mark reads its own shade
+        // byte, lit again T's canopy (both checked against that frame's stamp).
+        assert!(!twin.owed.is_empty(), "fixture: the terrain caught up before the light toggled");
+        let unlit = twin.frame_budget(&gpu, &BTreeMap::new(), false, budget);
+        let relit = twin.frame_budget(&gpu, &BTreeMap::new(), true, budget);
+        assert_ne!(unlit.stamp[mark_cell as usize], relit.stamp[mark_cell as usize],
+            "fixture: the mark's stamped shade does not follow the light");
         while !twin.owed.is_empty() {
             step(&mut twin, &[], "the second edit composes");
             frames += 1;

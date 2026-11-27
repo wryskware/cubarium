@@ -588,8 +588,9 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 /// (no brick dirtied or composed, the hosted volume byte-identical, no mesh edit, no upload
 /// bytes) and the stand's cells leave the texture. A new renderer takes the world (a zoom)
 /// while a plant revision (a birth and the other stand's removal) is published during its
-/// load. Then a whole reload of the scripted world after some digs, without the hand-made
-/// stands: none of them stays. Rejects a fade's end that waits for a terrain edit, a
+/// load. Then a whole reload of the scripted world after some digs, holding two of the
+/// hand-made stands (also born in a revision in flight as it starts) but not the third: the
+/// third leaves, the two stay. Rejects a fade's end that waits for a terrain edit, a
 /// resolve that loses a revision published during a rebind's load, and a reload that keeps
 /// the plants of the world before or misses its own.
 #[test]
@@ -721,15 +722,48 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
     assert!(plants[0] == 0 && plants[1] == 0 && plants[2] > 0, "after the zoom, stamped stand cells {plants:?}");
 
     // A whole reload of the scripted world after some births, water and digs (all at z <= 7
-    // or z = 23, clear of the hand-made stands' boxes), without the hand-made stands.
+    // or z = 23, clear of the hand-made stands' boxes). STEP3-LIGHT-TESTS-4: A and B are
+    // born again in a revision still in flight (a one-slot revision budget) when the reload
+    // starts, and the reload's own lists hold them too; its lanes go up in small slices, so
+    // the revision publishes on frames that record no light pages. C, the world before's,
+    // is not in the reload. Rejects a reload that keeps C or misses its own A and B. (The
+    // reload's own instances dirty A's and B's pages again once its lanes are up, so a lost
+    // carry of the mid-load pages is caught by
+    // `a_plant_revision_published_during_a_load_still_shades_once_it_ends`, not here; a
+    // zoom sends no lanes, so its load never defers pages.)
+    use super::TEST_LOAD_SLICE;
+    use std::sync::atomic::Ordering;
     for step in 0..8 {
         script(&mut r, step);
     }
-    sink.stage_lists(Box::new(r.whole()));
+    sink.feed_world.as_mut().unwrap().life.set_revision_budget(1);
+    sink.stage_lists(Box::new(Encoded {
+        tick: 4, shapes_from: held,
+        upserts: vec![stand(a.0, a.1, a.2), stand(b.0, b.1, b.2)], slots: vec![(a.0, a.1.into()), (b.0, b.1.into())], ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    assert!(feed(&sink).life().staging_revision(), "fixture: the rebirth revision is in flight");
+    let mut w = r.whole();
+    assert!(shape < w.shapes.len() as u32, "fixture: the reload's library holds the stands' shape");
+    w.upserts.extend([stand(a.0, a.1, a.2), stand(b.0, b.1, b.2)]);
+    w.upserts.sort_by_key(|u| u.slot);
+    w.slots.extend([(a.0, a.1.into()), (b.0, b.1.into())]);
+    TEST_LOAD_SLICE.store(1024, Ordering::Relaxed);
+    sink.stage_lists(Box::new(w));
     sink.feed_frame(false).unwrap();
+    assert!(sink.feed_withholds(), "fixture: the reload is still going after its first frame");
+    assert!(!feed(&sink).life().staging_revision(), "fixture: the rebirth revision published during the reload");
+    sink.feed_world.as_mut().unwrap().life.set_revision_budget(2048);
+    let mut frames = 0;
+    while sink.feed_withholds() {
+        sink.feed_frame(false).unwrap();
+        frames += 1;
+        assert!(frames < 512, "the reload does not end");
+    }
+    TEST_LOAD_SLICE.store(0, Ordering::Relaxed);
     settle(&mut sink, "the reload");
     let (bad, first, plants) = resolved_against_stamp(&sink, &materials, &boxes);
     assert_eq!(bad, 0, "after the reload: {bad} resolved cells unlike the stamp; {first:?}");
-    assert_eq!(plants, vec![0, 0, 0], "after the reload, the world before's stands still stamp cells");
+    assert!(plants[0] > 0 && plants[1] > 0 && plants[2] == 0, "after the reload, stamped stand cells {plants:?} (A, B its own; C the world before's)");
     assert_lanes(&sink, r.image(), "after the reload");
 }
