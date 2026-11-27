@@ -394,6 +394,7 @@ func _toggle_dev_menu() -> void:
 		_picks.drop()
 	else:
 		_sync_dev_shading()
+		_sync_dev_models()
 		_sync_hud_frames()
 
 
@@ -791,6 +792,7 @@ func _build_dev_menu() -> void:
 	_dev_world_only = [dev_list.get_node("Box_dig"), dev_list.get_node("Box_dump"),
 		dev_list.get_node("Box_blueprint"), spawn, dev_instant]
 	dev_list.add_child(_build_dev_shading())
+	dev_list.add_child(_build_dev_models())
 
 
 ## SHADE-LIVE: "Plan shading", the share in use, and the kit's dot slider under them; it drives
@@ -825,6 +827,52 @@ func _build_dev_shading() -> Control:
 	row.add_child(dev_shading)
 	_sync_dev_shading()
 	return row
+
+
+## MODELS-WORLD: "Building models", then one chip a subject showing its candidate; a click
+## steps it to the subject's next candidate (round to the first) for this session.
+const DEV_MODEL_SUBJECTS := ["store", "workbench", "rack", "latrine", "beacon"]
+var dev_models := {}  # subject -> its chip
+
+
+func _build_dev_models() -> Control:
+	var col := VBoxContainer.new()
+	col.name = "BuildingModels"
+	col.add_theme_constant_override("separation", 2)
+	col.add_child(Kit.label(Words.HUD["dev_models"], &"SmallText"))
+	for subject in DEV_MODEL_SUBJECTS:
+		var b := Kit.button(&"Chip", "–")
+		b.name = "Model_" + subject
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = Words.HUD["dev_model_hint"]
+		b.pressed.connect(step_dev_model.bind(subject))
+		col.add_child(b)
+		dev_models[subject] = b
+	_sync_dev_models()
+	return col
+
+
+## Each chip's text: the subject and the candidate it draws ("–" with no renderer yet).
+func _sync_dev_models() -> void:
+	for subject in dev_models:
+		var model := ""
+		if view != null and view.has_method("building_model"):
+			model = String(view.building_model(subject))
+		var title: String = Words.HUD["dev_model_" + subject]
+		Kit.button_text(dev_models[subject]).text = Words.HUD["dev_model"].format({"subject": title, "name": model}) \
+			if model != "" else Words.HUD["dev_model_none"].format({"subject": title})
+
+
+## Step `subject` to its next candidate (the first after the last, or when its own is unknown).
+func step_dev_model(subject: String) -> void:
+	if view == null or not view.has_method("building_candidates"):
+		return
+	var names: PackedStringArray = view.building_candidates(subject)
+	if names.is_empty():
+		return
+	var i := names.find(String(view.building_model(subject)))
+	view.set_building_model(subject, names[(i + 1) % names.size()])
+	_sync_dev_models()
 
 
 ## The slider and the shown share from the view's renderer; greyed with "–" when it has none

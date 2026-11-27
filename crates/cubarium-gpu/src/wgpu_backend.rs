@@ -388,7 +388,9 @@ impl Gpu {
             // WATER-FAR: the water shade's storage buffers (its copies of the core's images on
             // a device short of sampled images, its counters, the mesh's floors) past the
             // portable eight, where the adapter has them.
-            max_storage_buffers_per_shader_stage: 12.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
+            // MODELS-SHADOW: one more, the core's fine sun buffer in every pass that shades
+            // with the sun (`render_core/fine_sun.rs`; the plant shade then holds 13).
+            max_storage_buffers_per_shader_stage: 13.min(adapter.limits().max_storage_buffers_per_shader_stage).max(8),
             max_immediate_size: if required_features.contains(wgpu::Features::IMMEDIATES) {
                 64
             } else {

@@ -1,0 +1,20 @@
+# MODELS-SHADOW: the render core's whole GPU test suite on the branch (the fine sun buffer joins
+# every pass that shades with the sun, so every core pipeline must still build and draw; the
+# worker ran the fine, life feed, RF-VRAM and first quarter of the core tests, about 60 of 371).
+# About 10 min on the 5090 (the core tests took 265 s for half of them).
+#   scripts/lab/lab submit config/lab/specs/models-shadow-gpu-suite.toml
+# Read: the task's stdout.log, nextest's summary line and every FAIL.
+name = "models-shadow-gpu-suite"
+kind = "command"
+argv = [
+  "cargo", "nextest", "run", "-p", "cubarium-gpu", "--lib", "--no-fail-fast",
+  "-E", "test(core_tests) | test(mesh_core) | test(render_core) | test(fine)",
+]
+cwd = "/home/wrysk/wryskware/cubarium-models-shadow"
+local_only = true
+gpu = true
+threads = 8
+mem_gb = 16
+est_h = 0.3
+timeout_h = 1.0
+quick = true

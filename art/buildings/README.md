@@ -81,3 +81,18 @@ art/buildings/run_r2.sh panels close lod camps film   # writes to art/gen/runs/b
 
 To edit one model, change its function in `designs_r2.py` (or a colour in `finelib.PALETTE`) and
 rerun the line above; `python3 art/buildings/build_r2.py OUT NAME` rebuilds one file alone.
+
+## Round 2 in the world (MODELS-WORLD, 2026-11-27)
+
+The app draws built stores, workbenches, hunter's racks, latrines and delivered beacons as these
+fine models, in the render core's fine pass (no pick: the defaults are working values).
+
+- **Make the files:** `scripts/make-building-models.sh` (about 5 s; `--force` remakes them). It runs
+  `build_r2.py` into `art/gen/runs/building-models/models/` (generated, never committed) when a file
+  is missing or a source is newer. `scripts/build-godot-ext.sh` and `scripts/run-game.sh` run it.
+- **Pick a candidate:** `[render.buildings]` in `config/desktop/terrarium.toml` (`store`,
+  `workbench`, `rack`, `latrine`, `beacon`; `models_dir`; `ease_s`, the appear and switch fade), or
+  live in the dev menu (backquote): "Building models", one row per subject, click to step.
+- A missing file is logged once and leaves that building on today's picture. The rack's and the
+  latrine's timber cells stay in the world (and its shadow) but are left out of the meshes.
+- Pictures: `art/gen/runs/models-world-2026-11-27/` (sheets per make, `switch-zoom.mp4`, cost).

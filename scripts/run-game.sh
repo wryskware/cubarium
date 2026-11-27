@@ -37,6 +37,9 @@ cpus=${CUBARIUM_CPUS-$cpus}
 # __GL_SHADER_DISK_CACHE_PATH is kept.
 export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/cubarium/nvidia}"
 mkdir -p -- "$__GL_SHADER_DISK_CACHE_PATH"
+# MODELS-WORLD: the colony's building models, made when missing or older than their sources.
+"$repo_dir/scripts/make-building-models.sh" \
+    || echo "warning: the building models were not made; buildings keep today's picture" >&2
 cmd=("$godot_bin" "${args[@]}" "$@")
 [ -n "$cpus" ] && cmd=(taskset -c "$cpus" "${cmd[@]}")
 exec "${cmd[@]}"

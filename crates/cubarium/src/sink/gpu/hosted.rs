@@ -101,6 +101,11 @@ mod hosted_frame_tests;
 #[path = "plan_independent_tests.rs"]
 mod plan_independent_tests;
 
+/// MODELS-WORLD: the buildings as fine models through the presenter (GPU).
+#[cfg(test)]
+#[path = "models_world_tests.rs"]
+mod models_world_tests;
+
 // RF-SWITCH: the hosted pack's lists, adopted, build the live world.
 #[cfg(test)]
 #[path = "tests/hosted_feed.rs"]
@@ -1072,6 +1077,9 @@ struct Controls {
     fine_detail: Option<crate::voxel::FineDetail>,
     /// How rigged fine animals draw, as a viewer picked ([`Hosted::set_fine_animal_draw`]).
     fine_draw: Option<crate::voxel::FineAnimalDraw>,
+    /// MODELS-WORLD: the buildings' settings as the dev menu left them
+    /// ([`Hosted::set_building_model`]); `None`: the config's.
+    buildings: Option<crate::voxel::buildings::BuildingsConfig>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1150,8 +1158,10 @@ struct SinkState {
     /// version last uploaded for it, and the cursor last handled (`Some(pointer)`: its pick
     /// taken, or "no pick" published for a pointer cleared or off the picture; `None`: not
     /// yet handled).
-    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw), (Option<u64>, Option<FigureMotion>))>,
+    free_drawn: Option<(CoreCamera, (u32, u32), CoreLook, u64, u64, (bool, crate::voxel::FineDetail, crate::voxel::FineAnimalDraw, u64), (Option<u64>, Option<FigureMotion>))>,
     plan_revision: u64,
+    /// MODELS-WORLD: the standing buildings' revision last handed to the sink.
+    standing_seen: u64,
     free_uploaded: Option<u64>,
     free_picked: Option<Option<(u32, u32, f32)>>,
     /// The free camera's frames in flight (APP-FRAME).
@@ -1363,6 +1373,7 @@ impl Shared {
             drawn_version: None,
             free_drawn: None,
             plan_revision: 0,
+            standing_seen: 0,
             free_uploaded: None,
             free_picked: None,
             free_flight: FreeFlight::default(),
@@ -1710,6 +1721,9 @@ impl Shared {
         }
         if let Some(draw) = self.controls.lock().ok().and_then(|c| c.fine_draw) {
             sink.set_fine_animal_draw(draw);
+        }
+        if let Some(b) = self.controls.lock().ok().and_then(|c| c.buildings.clone()) {
+            sink.set_buildings_config(b);
         }
         if let Some(level) = self.controls.lock().ok().and_then(|c| c.particles) {
             sink.set_particles(level.config(&self.cfg.particles));
@@ -2241,6 +2255,11 @@ impl Shared {
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
+        // MODELS-WORLD: the standing buildings, in any mode (a paused world's new one too).
+        if let Some((revision, marks)) = self.plan_cells.lock().ok().and_then(|p| p.standing_changed(st.generation, st.standing_seen)) {
+            st.sink.set_standing(crate::voxel::buildings::standing(&marks));
+            st.standing_seen = revision;
+        }
         if fs.look.plan.amount > 0.0 {
             let changed = self.plan_cells.lock().ok().and_then(|p| p.changed(st.generation, st.plan_revision));
             if let Some((revision, marks, highlight)) = changed {
@@ -2250,7 +2269,10 @@ impl Shared {
                 st.plan_revision = revision;
             }
         }
-        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw), figure_controls);
+        // MODELS-SHADOW: building models that finished loading since the last frame move the
+        // revision in the key, so a still camera over a paused world draws them once.
+        st.sink.poll_buildings();
+        let key = (cam, size, fs.look, version, st.sink.renderer.particle_revision(), (st.sink.fine_config.enabled, st.sink.fine_config.detail, st.sink.fine_config.animal_draw, st.sink.buildings_revision()), figure_controls);
         let probe = fs.pointer.map(|(x, y, radius)| free_cam::ProbeAt { at: (x, y), radius, cam, size });
         // A level fading, or a rigged fine animal walking, grazing or changing clip.
         let fine_fading = st.sink.fine_animating();
@@ -2605,6 +2627,7 @@ impl Hosted {
         if !cfg.render.fine.rig_dir.as_os_str().is_empty() {
             cfg.render.fine.rig_dir = rooted(&cfg.render.fine.rig_dir);
         }
+        cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
         let shared = Arc::new(Shared {
             warm_progress: Progress::default(),
@@ -2615,7 +2638,7 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
-            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None }),
+            controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
             stats: Mutex::new(HostedStats::default()),
@@ -3198,6 +3221,50 @@ impl Hosted {
     pub fn fine_animal_draw(&self) -> crate::voxel::FineAnimalDraw {
         self.shared.controls.lock().ok().and_then(|c| c.fine_draw)
             .unwrap_or(self.shared.cfg.render.fine.animal_draw)
+    }
+
+    /// MODELS-WORLD: the buildings' settings in force (the dev menu's, else the config's).
+    pub fn buildings_config(&self) -> crate::voxel::buildings::BuildingsConfig {
+        self.shared.controls.lock().ok().and_then(|c| c.buildings.clone())
+            .unwrap_or_else(|| self.shared.cfg.render.buildings.clone())
+    }
+
+    /// **MODELS-WORLD: the dev menu's candidate switch**: subject `subject` ("store",
+    /// "workbench", "rack", "latrine", "beacon") draws candidate `name` (one of
+    /// [`Self::building_candidates`]) from the next frame on, in this and later worlds; every
+    /// building of it in view cross-fades. Refused (a message) for an unknown subject; a name
+    /// with no model is taken, said loudly in the log, and its buildings keep today's picture.
+    pub fn set_building_model(&self, subject: &str, name: &str) -> Result<(), String> {
+        let s = crate::voxel::buildings::Subject::from_name(subject)
+            .ok_or_else(|| format!("no building subject \"{subject}\" (store, workbench, rack, latrine, beacon)"))?;
+        let mut cfg = self.buildings_config();
+        cfg.set_candidate(s, name);
+        if let Ok(mut c) = self.shared.controls.lock() { c.buildings = Some(cfg); }
+        Ok(())
+    }
+
+    /// MODELS-WORLD: the candidate subject `subject` draws ("" for an unknown subject).
+    pub fn building_model(&self, subject: &str) -> String {
+        crate::voxel::buildings::Subject::from_name(subject)
+            .map(|s| self.buildings_config().candidate(s).to_string())
+            .unwrap_or_default()
+    }
+
+    /// MODELS-WORLD: subject `subject`'s candidates, in the models folder's order (empty for an
+    /// unknown subject or a folder that is not there).
+    pub fn building_candidates(&self, subject: &str) -> Vec<String> {
+        let Some(s) = crate::voxel::buildings::Subject::from_name(subject) else { return Vec::new() };
+        match crate::voxel::buildings::candidates(&self.buildings_config().models_dir) {
+            Ok(lists) => lists.into_iter().find(|(k, _)| *k == s).map(|(_, l)| l).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// MODELS-WORLD: draw the buildings as models (true) or keep today's picture (false).
+    pub fn set_buildings_enabled(&self, on: bool) {
+        let mut cfg = self.buildings_config();
+        cfg.enabled = on;
+        if let Ok(mut c) = self.shared.controls.lock() { c.buildings = Some(cfg); }
     }
 
     /// The highlighted world cells in the colony plan. An empty set clears the highlight.

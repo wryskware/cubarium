@@ -73,6 +73,14 @@ struct CoreCam {
 // SKY-CUT: the slicer's sky fan per cell (`rcore_skycut.wgsl`, `render_core/skycut.rs`).
 // A storage buffer, not an image: the passes are at the device's 21 sampled images a stage.
 @group(1) @binding(9) var<storage, read> skyCut: array<f32>;
+// MODELS-SHADOW (`render_core/fine_sun.rs`): one buffer of words. A header: 0 the fine sun
+// map on (bit 0); 1, 2 its texels across and down; 3 the word its heights start at (two
+// unorm16 a word, a texel's height over `rcExtra[20]`); 4 the hidden cells; 5..7 and 8..10
+// their box's low and high corners; 12.. (f32) the sun's x and z over its y, the window's
+// first x and z on the y = 0 plane, its texels a voxel along x and z, the shadow's strength,
+// the height a model must pass a point by, the heights' scale, the lift a fine face asks its
+// own model's shade from. From word 64, the hidden cells (texture-order indices, ascending).
+@group(1) @binding(10) var<storage, read> rcExtra: array<u32>;
 
 @group(2) @binding(0) var outColour: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var outDepth: texture_storage_2d<r32float, write>;
@@ -135,6 +143,74 @@ fn rcLapsOf(slot: i32) -> vec2<i32> {
     return vec2(slot % 64 - 32, slot / 64 - 32);
 }
 fn rcShown(c: vec3<i32>) -> bool { return c.y >= 0 && c.y < TOP && rcInZ(c.z); }
+
+// --- MODELS-SHADOW: hidden cells and the fine models' sun map (`rcExtra`) -----------------
+
+fn rxF(i: u32) -> f32 { return bitcast<f32>(rcExtra[i]); }
+
+// Whether cell `c` (any lap) is one a drawn building model stands in for: the walk and the
+// sun march take it as open (the meshes leave it out, `mesher::Solid::set_hidden`).
+fn rcHidden(c: vec3<i32>) -> bool {
+    let n = rcExtra[4];
+    if (n == 0u) { return false; }
+    let x = wrapX(c.x);
+    let z = wrapZ(c.z);
+    let lo = vec3(bitcast<i32>(rcExtra[5]), bitcast<i32>(rcExtra[6]), bitcast<i32>(rcExtra[7]));
+    let hi = vec3(bitcast<i32>(rcExtra[8]), bitcast<i32>(rcExtra[9]), bitcast<i32>(rcExtra[10]));
+    if (x < lo.x || x > hi.x || c.y < lo.y || c.y > hi.y || z < lo.z || z > hi.z) { return false; }
+    let key = u32((z * H + c.y) * W + x);
+    var a = 0u;
+    var b = n;
+    for (var i = 0; i < 16 && a < b; i++) {
+        let m = (a + b) / 2u;
+        let v = rcExtra[64u + m];
+        if (v == key) { return true; }
+        if (v < key) { a = m + 1u; } else { b = m; }
+    }
+    return false;
+}
+
+// The shift (world voxels) a fine face asks its own model's shade from, past the point its
+// terrain sun is asked at (`rcore_fine.wgsl` `fineLit`); zero elsewhere.
+var<private> RC_FINE_SHIFT: vec3<f32>;
+
+// A texel's height in the fine sun map, voxels.
+fn rxHeight(t: vec2<i32>, mw: i32) -> f32 {
+    let i = u32(t.y * mw + t.x);
+    let w = rcExtra[rcExtra[3] + i / 2u];
+    let v = select(w & 0xFFFFu, w >> 16u, (i & 1u) == 1u);
+    return f32(v) / 65535.0 * rxF(20);
+}
+
+// How much of the sun the fine models leave world point `p`: 1 lit, 0 in a model's shadow
+// (between, at a shadow's edge or while a model fades: the share of the four nearest map
+// texels whose ray holds a voxel higher than `p`, weighted by nearness).
+fn rcFineSun(p0: vec3<f32>) -> f32 {
+    if ((rcExtra[0] & 1u) == 0u) { return 1.0; }
+    let p = p0 + RC_FINE_SHIFT;
+    let x0 = rxF(14);
+    let z0 = rxF(15);
+    var fx = p.x - p.y * rxF(12) - x0;
+    fx -= f32(W) * floor(fx / f32(W));
+    var fz = p.z - p.y * rxF(13) - z0;
+    if (WRAP_Z) { fz -= f32(D) * floor(fz / f32(D)); }
+    let mw = i32(rcExtra[1]);
+    let mh = i32(rcExtra[2]);
+    let t = vec2(fx * rxF(16), fz * rxF(17)) - 0.5;
+    if (t.x < -1.0 || t.y < -1.0 || t.x >= f32(mw) || t.y >= f32(mh)) { return 1.0; }
+    let i0 = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let top = p.y + rxF(19);
+    var shade = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let d = vec2(k & 1, k >> 1);
+        let q = i0 + d;
+        if (q.x < 0 || q.y < 0 || q.x >= mw || q.y >= mh) { continue; }
+        let wt = select(1.0 - f.x, f.x, d.x == 1) * select(1.0 - f.y, f.y, d.y == 1);
+        if (rxHeight(q, mw) > top) { shade += wt; }
+    }
+    return 1.0 - shade * rxF(18);
+}
 fn rcSolid(c: vec3<i32>) -> bool { return rcShown(c) && solidV(at(c.x, c.y, c.z)); }
 fn rcCell(c: vec3<i32>) -> vec4<u32> {
     if (!rcShown(c)) { return vec4(0u); }
@@ -278,7 +354,9 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v) || (STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
+        // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
+        let solid = solidV(v);
+        if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
             h.c = c;
             h.axis = cur.axis;
             h.t = cur.t;
@@ -306,6 +384,9 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     if (!SHADOWS) { return 1.0; }
     if (figureShades(p)) { return 0.0; }
+    // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
+    var through = rcFineSun(p);
+    if (through <= 0.0) { return 0.0; }
     let L = u.sunK.xyz;
     let st = vec3<i32>(sign(L));
     let rcp = rcRcp(L);
@@ -316,7 +397,6 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     cur.t = 0.0;
     var tMax = rcBounds(p, L, rcp, st, cell);
     var known = vec3(-1);
-    var through = 1.0;
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
@@ -339,12 +419,16 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             }
         }
         let v = at(c.x, c.y, c.z);
-        if (solidV(v)) { through = 0.0; break; }
-        let part = partOf(v);
-        if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
-        if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-            through *= 1.0 - plantSize(c.x, c.y, c.z);
-            if (through <= 0.0) { through = 0.0; break; }
+        if (solidV(v)) {
+            // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
+            if (!rcHidden(c)) { through = 0.0; break; }
+        } else {
+            let part = partOf(v);
+            if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
+            if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
+                through *= 1.0 - plantSize(c.x, c.y, c.z);
+                if (through <= 0.0) { through = 0.0; break; }
+            }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;

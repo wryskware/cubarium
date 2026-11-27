@@ -567,3 +567,19 @@ wound_heal_per_s = 4.6296296296296294e-5 # CARE-COSTS: a half wound closes in 1.
 
 [fauna.frondgrazer]
 # GUT-MASS (shipped 2026-10-10): the placeholder species follows the frondgrazer's mass in the code default (MASS-DEFAULT: FaunaConfig::default).
+# MODELS-WORLD (2026-11-27): the colony's buildings drawn in the world as fine voxel models
+# (art/buildings/, round 2), one candidate a subject; the dev menu (backquote) steps through
+# them live. None is picked: these are working defaults, the ship tech make of each, as Wrysk
+# said the colony starts with what the ship brought ("initial colony storage will be the tech
+# storage containers, but when they build their own its from wood or stone"). The files are
+# generated, not committed: scripts/make-building-models.sh (the extension build and
+# scripts/run-game.sh run it when they are missing or stale).
+[render.buildings]
+enabled = true
+models_dir = "art/gen/runs/building-models/models"
+store = "store-tech-a"      # store-tech-a, store-wood-a, store-stone-a
+workbench = "bench-tech-a"  # bench-tech-a, bench-wood-a, bench-stone-a
+rack = "rack-tech-a"        # rack-tech-a, rack-wood-a, rack-stone-a, rack-wood-b
+latrine = "latrine-tech-a"  # latrine-tech-a, latrine-wood-a, latrine-stone-a, latrine-wood-b
+beacon = "beacon-a"         # beacon-a, beacon-b, beacon-c (all ship tech)
+ease_s = 0.6                # a building eases in over this when it appears (a look option)

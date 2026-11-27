@@ -311,6 +311,13 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_emission: bool,
     fine_voxel_m: f64,
     fine_started: Instant,
+    /// MODELS-SHADOW: whether the fine models cast into the core's sun map (a capture's A/B;
+    /// on by default).
+    fine_shadows: bool,
+    /// MODELS-WORLD: the buildings' settings, their candidates once loaded (on a thread of
+    /// their own, [`Buildings`]), the standing buildings the colony last published, the cells
+    /// the drawn models stand in for this frame, and a count that moves with any of them.
+    buildings: Buildings,
     /// The animal drawn highlighted, and how far toward white.
     figure_highlight: Option<(u64, f32)>,
     /// The last frame's figures, for picking.
@@ -490,6 +497,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_emission: cfg.light.emission,
             fine_voxel_m: cfg.sim.world.voxel_m,
             fine_started: Instant::now(),
+            fine_shadows: true,
+            buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
             figure_pick: Arc::new(FigurePick::default()),
             figure_tick: None,
@@ -892,7 +901,69 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now);
         core.set_presentation_seconds(Some(now.saturating_duration_since(self.opened).as_secs_f64()));
         mesh_frame_inputs(core, &self.gpu, &self.renderer, &self.packer.delta.master, look)?;
+        // MODELS-WORLD: the cells the drawn building models stand in for leave the meshes.
+        core.set_hidden_cells(&self.gpu, &self.buildings.hidden)?;
         core.render(&self.gpu, &self.renderer, view, look, size)
+    }
+
+    /// MODELS-WORLD: the buildings' settings in force.
+    pub fn buildings_config(&self) -> &crate::voxel::buildings::BuildingsConfig {
+        &self.buildings.config
+    }
+
+    /// MODELS-WORLD: the buildings' settings from the next frame on (a candidate switched
+    /// cross-fades; drawing them off leaves today's picture).
+    pub fn set_buildings_config(&mut self, config: crate::voxel::buildings::BuildingsConfig) {
+        if config != self.buildings.config {
+            if config.models_dir != self.buildings.config.models_dir {
+                self.buildings.reset();
+            }
+            self.buildings.config = config;
+            self.buildings.revision += 1;
+        }
+    }
+
+    /// MODELS-WORLD: the standing buildings and beacons to draw (the colony's newest marks).
+    pub fn set_standing(&mut self, list: Vec<crate::voxel::buildings::Standing>) {
+        if list != self.buildings.standing {
+            self.buildings.standing = list;
+            self.buildings.revision += 1;
+        }
+    }
+
+    /// MODELS-SHADOW: take the building candidates if their loader has finished since (a
+    /// cheap look, no wait): the revision moves when they come in, so a still camera over a
+    /// paused world draws them once. Nothing while none are loading.
+    pub fn poll_buildings(&mut self) {
+        if self.buildings.config.enabled {
+            self.buildings.poll();
+        }
+    }
+
+    /// MODELS-WORLD: moves whenever what the buildings draw may change.
+    pub fn buildings_revision(&self) -> u64 {
+        self.buildings.revision
+    }
+
+    /// MODELS-WORLD: the loaded candidates (`None` until they are), and why they could not
+    /// be, once tried.
+    pub fn buildings_library(&self) -> (Option<&crate::voxel::buildings::Library>, Option<&str>) {
+        (self.buildings.lib.as_deref(), self.buildings.unavailable.as_deref())
+    }
+
+    /// MODELS-WORLD: wait (at most `limit`) for the candidates to load (captures and tests;
+    /// the app never waits: the buildings appear when they are in).
+    pub fn wait_buildings(&mut self, limit: Duration) -> bool {
+        let t = Instant::now();
+        self.buildings.start(self.fine_voxel_m);
+        while t.elapsed() < limit {
+            self.buildings.poll();
+            if self.buildings.lib.is_some() || self.buildings.unavailable.is_some() {
+                return self.buildings.lib.is_some();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
     }
 
     /// The same fine trial setting for the desktop and the hosted Godot session.
@@ -928,9 +999,19 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Some((core, _)) = &mut self.core { core.set_fine_indexed(on); }
     }
 
+    /// MODELS-SHADOW, a capture's A/B: the fine models cast their shadow (the default) or not.
+    pub fn set_fine_shadows(&mut self, on: bool) {
+        self.fine_shadows = on;
+    }
+
     /// What the free camera's last frame drew of the fine trial (`None`: no fine pass).
     pub fn fine_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::FineStats> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
+    }
+
+    /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
+    pub fn fine_buffer_bytes(&self) -> Option<u64> {
+        self.core.as_ref().and_then(|(core, _)| core.fine_buffer_bytes())
     }
 
     /// The fine trial's settings in force.
@@ -941,7 +1022,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Whether the fine pass's last frame left something moving on a still camera: a level
     /// fading, or a rigged animal walking, grazing or changing clip.
     pub fn fine_animating(&self) -> bool {
-        self.fine_config.enabled
+        (self.fine_config.enabled || self.buildings.config.enabled)
             && (self.fine_poses.as_ref().is_some_and(|p| p.animating())
                 || self.core.as_ref().and_then(|(core, _)| core.fine_stats()).is_some_and(|s| s.fading > 0))
     }
@@ -958,15 +1039,23 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     fn prepare_fine(&mut self, size: (u32, u32), view: &cubarium_gpu::wgpu_backend::render_core::CoreView) -> Result<()> {
         use cubarium_gpu::wgpu_backend::render_core::FineScene;
         let Some((core, _)) = &mut self.core else { return Ok(()) };
-        if !self.fine_config.enabled {
-            if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
+        let animals_on = self.fine_config.enabled;
+        let buildings_on = self.buildings.config.enabled;
+        if !animals_on {
             if let Some(p) = &mut self.fine_poses { p.reset(); }
+        }
+        if !animals_on && !buildings_on {
+            if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
+            self.buildings.hidden.clear();
             return Ok(());
         }
-        if self.fine_models.is_none() {
-            if self.fine_unavailable.is_some() {
-                return Ok(());
-            }
+        // MODELS-WORLD: the buildings' candidates load on a thread of their own, once; until
+        // they are in (or if they cannot be) the buildings keep today's picture.
+        if buildings_on {
+            self.buildings.start(self.fine_voxel_m);
+            self.buildings.poll();
+        }
+        if animals_on && self.fine_models.is_none() && self.fine_unavailable.is_none() {
             let loaded = (|| -> Result<_> {
                 let models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?
                     .context("fine models")?;
@@ -980,7 +1069,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 Err(e) => {
                     eprintln!("cubarium: the fine models are unavailable, drawing without them: {e:#}");
                     self.fine_unavailable = Some(format!("{e:#}"));
-                    return Ok(());
+                    (Vec::new(), None)
                 }
             };
             // A rigged frondgrazer (FINE-SKIN-APP) in place of its static model.
@@ -991,25 +1080,47 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model: 0, rig: Arc::new(rig), unit_m: self.fine_voxel_m as f32 });
                 models[0] = model;
             }
-            self.fine_models = Some(models);
+            if !models.is_empty() {
+                self.fine_models = Some(models);
+            }
         }
+        // The scene's models: the animals' (models 0 and 1, when they loaded), then every
+        // building candidate. The buildings arriving later replace the pass's models in place.
+        let animal_models = self.fine_models.as_ref().map_or(0, Vec::len);
+        let building_models = self.buildings.lib.as_ref().map_or(0, |l| l.models.len());
         let Some((core, _)) = &mut self.core else { return Ok(()) };
+        let scene_models = || -> Vec<cubarium_gpu::fine::Model> {
+            let mut m = self.fine_models.clone().unwrap_or_default();
+            if let Some(lib) = &self.buildings.lib {
+                m.extend(lib.models.iter().cloned());
+            }
+            m
+        };
         if core.fine_stats().is_none() {
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
-                models: self.fine_models.as_ref().unwrap().clone(), live: self.fine_live.clone(), ..FineScene::default()
+                models: scene_models(), live: self.fine_live.clone(), ..FineScene::default()
             }))?;
             if let Some(p) = &mut self.fine_poses {
                 // A fresh pass: the next frame starts every body afresh, at rest.
                 p.reset();
             }
+        } else if core.fine_models().map_or(0, <[_]>::len) != animal_models + building_models {
+            core.set_fine_models(&self.gpu, scene_models())?;
+            // The animals' models came or went before the buildings': every index moved, so
+            // nothing fades from a model that is now another's.
+            if self.buildings.offset != animal_models {
+                core.forget_fine_levels();
+            }
         }
+        self.buildings.offset = animal_models;
+        core.set_fine_appear(self.buildings.config.ease_s);
         // LIVE-WARM: LIVE's pipelines compile in the background as soon as a rig is loaded and
         // the fine pass is on, whatever the style (no device memory to speak of). LIVE-WARM-2:
         // the arm's buffers (~122 MiB) and the rig's upload are made on a warm-up thread too,
         // once LIVE is first asked for, so a session that stays SKIN holds none of it. Until
         // the arm is handed, a switch to LIVE keeps drawing SKIN, then cross-fades (the first
         // switch stalled 0.74 s on the frame, then 20 ms with the pipelines ahead).
-        if core.fine_wants_live_arm() {
+        if animals_on && core.fine_wants_live_arm() {
             let pipes = warm::live_for(&self.gpu, &self.renderer);
             let asked = crate::voxel::fine::style(&self.fine_config) == cubarium_gpu::fine::FineStyle::Live;
             let mut arm = None;
@@ -1034,6 +1145,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let look = self.pose_look();
         let mut rows = Vec::new();
         let animals: Vec<(u64, Option<(u32, u32)>)> = match &mut self.fine_poses {
+            _ if !animals_on || self.fine_models.is_none() => Vec::new(),
             Some(driver) => {
                 let eating: rustc_hash::FxHashMap<u64, bool> = self.packer.fine_animals.iter().copied().collect();
                 let seen: Vec<_> = self.fine_seen.iter()
@@ -1074,12 +1186,22 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 })
                 .collect(),
         };
-        let instances = crate::voxel::fine::instances(&self.fine_config, &animals, &plants, self.fine_exponent);
+        let plants = if animals_on && self.fine_models.is_some() { plants } else { Vec::new() };
+        let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_exponent);
+        // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
+        self.buildings.hidden.clear();
+        if let Some(lib) = self.buildings.lib.clone() {
+            let (list, hidden) = crate::voxel::buildings::instances(&self.buildings.standing, &lib, &self.buildings.config, animal_models);
+            self.buildings.missing(&lib);
+            instances.extend(list);
+            self.buildings.hidden = hidden;
+        }
         let Some((core, _)) = &mut self.core else { return Ok(()) };
         core.set_fine_instances(instances, cubarium_gpu::fine::LodLook {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
         }, None);
         core.set_fine_poses(rows);
+        core.set_fine_shadows(self.fine_shadows);
         core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
         Ok(())
@@ -6433,5 +6555,94 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// and opaque driver allocations. This is explicitly a lower bound, not VRAM.
     pub fn device_storage_lower_bound(&self) -> u64 {
         self.renderer.device_storage_lower_bound()
+    }
+}
+
+/// MODELS-WORLD: the sink's building models (see [`VoxelGpuSink::set_standing`]).
+struct Buildings {
+    config: crate::voxel::buildings::BuildingsConfig,
+    lib: Option<Arc<crate::voxel::buildings::Library>>,
+    loading: Option<std::sync::mpsc::Receiver<Result<crate::voxel::buildings::Library>>>,
+    unavailable: Option<String>,
+    standing: Vec<crate::voxel::buildings::Standing>,
+    hidden: Vec<[u32; 3]>,
+    /// The candidates already said to be missing (each said once, loudly).
+    said: std::collections::HashSet<String>,
+    revision: u64,
+    /// The animals' models before the buildings' in the fine scene.
+    offset: usize,
+}
+
+impl Buildings {
+    fn new(config: crate::voxel::buildings::BuildingsConfig) -> Buildings {
+        Buildings { config, lib: None, loading: None, unavailable: None, standing: Vec::new(), hidden: Vec::new(), said: Default::default(), revision: 0, offset: 0 }
+    }
+
+    /// Load again from the start (another folder).
+    fn reset(&mut self) {
+        self.lib = None;
+        self.loading = None;
+        self.unavailable = None;
+        self.said.clear();
+    }
+
+    /// Start loading the candidates on a thread of their own, once.
+    fn start(&mut self, voxel_m: f64) {
+        if self.lib.is_some() || self.loading.is_some() || self.unavailable.is_some() {
+            return;
+        }
+        let dir = self.config.models_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("building models".into()).spawn(move || {
+            let t = Instant::now();
+            let lib = crate::voxel::buildings::load(&dir, voxel_m);
+            if let Ok(l) = &lib {
+                eprintln!("cubarium: {} building models from {} in {:.2} s", l.models.len(), dir.display(), t.elapsed().as_secs_f64());
+            }
+            let _ = tx.send(lib);
+        });
+        match spawned {
+            Ok(_) => self.loading = Some(rx),
+            Err(e) => self.unavailable = Some(format!("no thread to load the building models on: {e}")),
+        }
+    }
+
+    /// Take the candidates once they are in.
+    fn poll(&mut self) {
+        let Some(rx) = &self.loading else { return };
+        match rx.try_recv() {
+            Ok(Ok(lib)) => {
+                for (name, why) in &lib.failed {
+                    eprintln!("cubarium: building model {name} did not load (its buildings keep today's picture): {why}");
+                }
+                self.lib = Some(Arc::new(lib));
+                self.loading = None;
+                self.revision += 1;
+            }
+            Ok(Err(e)) => {
+                eprintln!("cubarium: the building models are unavailable (the buildings keep today's picture): {e:#}");
+                self.unavailable = Some(format!("{e:#}"));
+                self.loading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.unavailable = Some("the building models' loader stopped".into());
+                self.loading = None;
+            }
+        }
+    }
+
+    /// Say once, loudly, each configured candidate that cannot draw.
+    fn missing(&mut self, lib: &crate::voxel::buildings::Library) {
+        for subject in crate::voxel::buildings::Subject::ALL {
+            let name = self.config.candidate(subject);
+            if lib.index(subject, name).is_none() && self.said.insert(format!("{}={name}", subject.name())) {
+                eprintln!(
+                    "cubarium: no building model {name:?} for the {} (candidates: {}); its buildings keep today's picture",
+                    subject.name(),
+                    lib.names(subject).join(", ")
+                );
+            }
+        }
     }
 }

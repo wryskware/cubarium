@@ -679,6 +679,9 @@ pub struct MeshCore {
     /// (made again when the first cut makes the cells, [`SkyCut::cells`]).
     cam_bricks: (wgpu::TextureView, wgpu::TextureView),
     sky_cut_gen: u64,
+    /// MODELS-SHADOW: the fine sun buffer `cam_group` binds (the core's, [`Self::set_extra`];
+    /// an empty one of its own until then).
+    extra: wgpu::Buffer,
     /// SKY-CUT: the slicer's sky fan, kept current here when drawn on its own (the core
     /// keeps it current when this draws into the core's targets).
     sky_cut: SkyCut,
@@ -688,6 +691,9 @@ pub struct MeshCore {
     cap: Option<Cap>,
     /// RB-UNTANGLE-4: the next version's classes and meshes, staged ([`Pending`]).
     pending: Option<Pending>,
+    /// MODELS-WORLD: the chunks holding hidden cells were given meshes made without them
+    /// ([`MeshCore::set_hidden`] remeshes them).
+    hidden_owed: bool,
     /// RC-LOD: the far-zoom cap on the extra pass.
     shade_cap: ShadeCap,
     /// WATER-FAR-3 diagnostics: the floors buffer's room capped at these bytes (0: the
@@ -1160,6 +1166,7 @@ fn core_cam_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
         entry(1, d3, cs),
         entry(2, d3, cs),
         super::render_core::skycut::layout_entry(cs),
+        super::render_core::fine_sun::layout_entry(cs),
     ])
 }
 
@@ -1720,13 +1727,23 @@ impl MeshCore {
     }
 
     /// The shade's camera group: the camera block, the bricks, the sky cut's cells.
-    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: &(wgpu::TextureView, wgpu::TextureView), cells: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn cam_group_of(gpu: &Gpu, layout: &wgpu::BindGroupLayout, cam: &wgpu::Buffer, bricks: &(wgpu::TextureView, wgpu::TextureView), cells: &wgpu::Buffer, extra: &wgpu::Buffer) -> wgpu::BindGroup {
         group(gpu, "mesh shade camera", layout, &[
             (0, cam.as_entire_binding()),
             (1, wgpu::BindingResource::TextureView(&bricks.0)),
             (2, wgpu::BindingResource::TextureView(&bricks.1)),
             (super::render_core::skycut::BINDING, cells.as_entire_binding()),
+            (super::render_core::fine_sun::BINDING, extra.as_entire_binding()),
         ])
+    }
+
+    /// MODELS-SHADOW: the render core's fine sun buffer (its models' sun map and the hidden
+    /// cells, `render_core::fine_sun`) in place of this core's own empty one.
+    pub(crate) fn set_extra(&mut self, gpu: &Gpu, extra: &wgpu::Buffer) {
+        self.extra = extra.clone();
+        let (cells, generation) = self.sky_cut.cells();
+        self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells, &self.extra);
+        self.sky_cut_gen = generation;
     }
 
     /// A mesh core of `solid`'s classes, its pool not laid out yet.
@@ -1751,7 +1768,8 @@ impl MeshCore {
         });
         let bricks = (bricks.0.clone(), bricks.1.clone());
         let (cells, sky_cut_gen) = sky_cut.cells();
-        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells);
+        let extra = super::render_core::fine_sun::placeholder(gpu);
+        let cam_group = Self::cam_group_of(gpu, &pipes.cam_layout, &cam_buffer, &bricks, &cells, &extra);
 
         let resolve_layout = layout(gpu, "mesh resolve", &[entry(
             0,
@@ -1839,12 +1857,14 @@ impl MeshCore {
             cam_group,
             cam_bricks: bricks,
             sky_cut_gen,
+            extra,
             sky_cut: sky_cut.clone(),
             resolve,
             resolve_layout,
             targets: None,
             cap: None,
             pending: None,
+            hidden_owed: false,
             shade_cap: ShadeCap::OFF,
             floor_room_cap: 0,
             pool_room_cap: None,
@@ -1953,7 +1973,9 @@ impl MeshCore {
             let i = self.chunk_index(c);
             meshes[i] = m;
         }
+        let hidden = self.solid.hidden().clone();
         self.solid = whole.classes;
+        self.rehide(hidden);
         let chunks = meshes.len();
         self.repack_with(gpu, meshes)?;
         self.cap = None;
@@ -1968,6 +1990,7 @@ impl MeshCore {
         if meshes.is_empty() {
             return Ok(Some(Remesh::default()));
         }
+        self.hidden_owed |= !self.solid.hidden().is_empty();
         let (chunks, meshes): (Vec<usize>, Vec<ChunkMesh>) = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).unzip();
         // The room the chunks that outgrow their slots take, found as `write_meshes` finds it.
         let mut free = self.free.clone();
@@ -2198,7 +2221,9 @@ impl MeshCore {
         let t = Instant::now();
         let chunks = match p.whole {
             Some(w) => {
+                let hidden = self.solid.hidden().clone();
                 self.solid = w.classes;
+                self.rehide(hidden);
                 self.positions = w.positions;
                 self.faces = w.faces;
                 self.capacity = w.capacity;
@@ -2232,6 +2257,7 @@ impl MeshCore {
         for (b, classes) in &p.classes {
             self.solid.put_box(*b, classes);
         }
+        self.hidden_owed |= !self.solid.hidden().is_empty();
         self.cap = None;
         Some(Remesh { chunks, quads: p.quads, mesh_ms: 0.0, upload_ms: ms(t), moved: chunks })
     }
@@ -2322,6 +2348,43 @@ impl MeshCore {
         }
         gpu.queue.write_buffer(&self.positions, u64::from(base) * 12, bytemuck::cast_slice(&m.positions));
         gpu.queue.write_buffer(&self.faces, u64::from(base) * 4, bytemuck::cast_slice(&m.faces));
+    }
+
+    /// MODELS-WORLD: classes taken in from elsewhere keep the hidden cells, and the chunks
+    /// holding them are owed a remesh (the meshes that came with them were made without).
+    fn rehide(&mut self, hidden: std::sync::Arc<[u32]>) {
+        self.solid.set_hidden(hidden);
+        self.hidden_owed = !self.solid.hidden().is_empty();
+    }
+
+    /// **MODELS-WORLD: the cells `cells` (world cells, any order) drawn as open** from now on:
+    /// the cells a building model stands in for (a hunter's rack's or a latrine's timber).
+    /// The world's volume, its light and its bricks are not touched; only the meshes of the
+    /// chunks touching a cell that changes (or that are owed one) are made again, queued.
+    pub fn set_hidden(&mut self, gpu: &Gpu, cells: &[[u32; 3]]) -> Result<Remesh> {
+        let [w, h, d] = self.world;
+        let mut list: Vec<u32> = cells
+            .iter()
+            .filter(|c| c[0] < w && c[1] < h && c[2] < d)
+            .map(|c| (c[2] * h + c[1]) * w + c[0])
+            .collect();
+        list.sort_unstable();
+        list.dedup();
+        let same = *self.solid.hidden().as_ref() == *list.as_slice();
+        if same && !self.hidden_owed {
+            return Ok(Remesh::default());
+        }
+        let mut chunks: Vec<[u32; 3]> = if same { Vec::new() } else { self.solid.set_hidden(list.into()) };
+        if std::mem::take(&mut self.hidden_owed) {
+            chunks.extend(self.solid.hidden_chunks());
+        }
+        let mut idx: Vec<usize> = chunks.into_iter().map(|c| self.chunk_index(c)).collect();
+        idx.sort_unstable();
+        idx.dedup();
+        if idx.is_empty() {
+            return Ok(Remesh::default());
+        }
+        self.remesh_with(gpu, &idx, false)
     }
 
     /// Remesh `chunks` and upload them, waiting for the upload (a tool's timed path); a chunk
@@ -2510,6 +2573,7 @@ impl MeshCore {
             return Ok(Remesh { mesh_ms: class_ms, ..Remesh::default() });
         }
         let (chunks, meshes): (Vec<usize>, Vec<ChunkMesh>) = meshes.into_iter().map(|(c, m)| (self.chunk_index(c), m)).unzip();
+        self.hidden_owed |= !self.solid.hidden().is_empty();
         self.write_meshes(gpu, &chunks, meshes, class_ms, false)
     }
 
@@ -3097,7 +3161,7 @@ impl MeshCore {
         let top = self.sky_cut.ensure(gpu, encoder, world, asked, look.skip);
         let (cells, generation) = self.sky_cut.cells();
         if generation != self.sky_cut_gen {
-            self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells);
+            self.cam_group = Self::cam_group_of(gpu, &self.pipes.cam_layout, &self.cam_buffer, &self.cam_bricks, &cells, &self.extra);
             self.sky_cut_gen = generation;
         }
         let shown;

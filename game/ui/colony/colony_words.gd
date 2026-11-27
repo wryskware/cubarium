@@ -218,6 +218,16 @@ const HUD := {
 	"dev_shading_value": "{pct} %",
 	"dev_shading_none": "–",
 	"dev_shading_hint": "The solid plan view's share of the volumetric shading, for this session only; the lasting value is in the config ([plan.solid] volumetric_shading).",
+	# MODELS-WORLD: the building model switch, one row a subject.
+	"dev_models": "Building models",
+	"dev_model": "{subject}: {name}",
+	"dev_model_none": "{subject}: –",
+	"dev_model_hint": "Click for the next candidate model of this building (none is picked). For this session only; the lasting choice is in the config ([render.buildings]).",
+	"dev_model_store": "Store",
+	"dev_model_workbench": "Workbench",
+	"dev_model_rack": "Hunter's rack",
+	"dev_model_latrine": "Latrine",
+	"dev_model_beacon": "Beacon",
 }
 
 ## PLAN-VIEW: the plan view's words (round 5 option C's, design/ui/round5/index.html `cyC`).

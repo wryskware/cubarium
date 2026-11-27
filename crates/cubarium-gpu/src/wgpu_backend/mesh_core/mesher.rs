@@ -78,6 +78,9 @@ pub fn pack_cell(x: u32, y: u32, z: u32) -> u32 {
 pub struct Solid {
     dims: [u32; 3],
     cells: Vec<u8>,
+    /// MODELS-WORLD: cells (texture-order indices, sorted) read as open whatever their class,
+    /// so the meshes leave them out: the cells a drawn building model stands in for.
+    hidden: std::sync::Arc<[u32]>,
     /// The world wraps in z too (a torus): z round the world as x, no open front and back.
     wrap_z: bool,
 }
@@ -88,6 +91,7 @@ impl Solid {
         Self {
             dims,
             cells: vec![0; (dims[0] * dims[1] * dims[2]) as usize],
+            hidden: std::sync::Arc::from([]),
             wrap_z: false,
         }
     }
@@ -280,7 +284,43 @@ impl Solid {
         if y >= h || (!self.wrap_z && (z < 0 || z >= d)) {
             return 0;
         }
-        self.cells[self.index(x.rem_euclid(w) as u32, y as u32, z.rem_euclid(d) as u32)]
+        let i = self.index(x.rem_euclid(w) as u32, y as u32, z.rem_euclid(d) as u32);
+        if !self.hidden.is_empty() && self.hidden.binary_search(&(i as u32)).is_ok() {
+            return 0;
+        }
+        self.cells[i]
+    }
+
+    /// MODELS-WORLD: the cells read as open (texture-order indices, sorted).
+    pub fn hidden(&self) -> &std::sync::Arc<[u32]> {
+        &self.hidden
+    }
+
+    /// MODELS-WORLD: read `cells` (texture-order indices, sorted, once each) as open from now
+    /// on, and give the chunks whose meshes that can change: those touching a cell hidden
+    /// before or now, not both.
+    pub fn set_hidden(&mut self, cells: std::sync::Arc<[u32]>) -> Vec<[u32; 3]> {
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let [w, h, _] = dims;
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        let old = std::mem::replace(&mut self.hidden, cells);
+        for &i in old.iter().filter(|i| self.hidden.binary_search(i).is_err()).chain(self.hidden.iter().filter(|i| old.binary_search(i).is_err())) {
+            touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+        }
+        Self::hit_chunks(&hit, c)
+    }
+
+    /// The chunks touching any hidden cell.
+    pub fn hidden_chunks(&self) -> Vec<[u32; 3]> {
+        let c = self.chunk_dims();
+        let (dims, wrap_z) = (self.dims, self.wrap_z);
+        let [w, h, _] = dims;
+        let mut hit = vec![false; (c[0] * c[1] * c[2]) as usize];
+        for &i in self.hidden.iter() {
+            touching(dims, wrap_z, [i % w, (i / w) % h, i / (w * h)], |k| hit[((k[2] * c[1] + k[1]) * c[0] + k[0]) as usize] = true);
+        }
+        Self::hit_chunks(&hit, c)
     }
 
     /// Terrain at cell (x round the ring).
@@ -680,6 +720,37 @@ mod tests {
         let mut got = a.changed_chunks(&b);
         got.sort();
         assert_eq!(got, vec![[1, 0, 2], [2, 1, 0]]);
+    }
+
+    #[test]
+    fn a_hidden_cell_leaves_the_meshes_and_the_floor_under_it_shows() {
+        // A floor row and one cell standing on it, at a chunk's top border (y 15) so the cell
+        // above it is in the next chunk.
+        let mut s = Solid::new([16, 32, 16]);
+        for x in 0..16 {
+            for z in 0..16 {
+                s.set(x, 14, z, true);
+            }
+        }
+        s.set(4, 15, 4, true);
+        let before = mesh_chunk(&s, [0, 0, 0]);
+        let mut bare = s.clone();
+        bare.set(4, 15, 4, false);
+        let without = mesh_chunk(&bare, [0, 0, 0]);
+        let index = (4 * 32 + 15) * 16 + 4;
+        let mut chunks = s.set_hidden(std::sync::Arc::from([index]));
+        chunks.sort();
+        assert_eq!(chunks, vec![[0, 0, 0], [0, 1, 0]], "its own chunk and the one across its top");
+        assert_eq!(s.class(4, 15, 4), 0, "a hidden cell reads as open");
+        let after = mesh_chunk(&s, [0, 0, 0]);
+        for k in 0..6 {
+            assert_eq!(area(&after, k), area(&without, k), "side {k}: meshed as if the cell were open");
+        }
+        assert!(area(&before, 0) > area(&after, 0), "the hidden cell's own faces are gone");
+        // The same list again changes nothing; clearing it brings the cell back.
+        assert!(s.set_hidden(std::sync::Arc::from([index])).is_empty());
+        assert_eq!(s.set_hidden(std::sync::Arc::from([])).len(), 2);
+        assert_eq!(mesh_chunk(&s, [0, 0, 0]).quads(), before.quads());
     }
 
     #[test]

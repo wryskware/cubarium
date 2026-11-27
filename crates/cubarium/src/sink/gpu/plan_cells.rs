@@ -13,6 +13,8 @@ pub(super) struct PlanCells {
     revision: u64,
     marks: Arc<ColonyMarks>,
     highlight: Arc<[[u32; 3]]>,
+    /// MODELS-WORLD: moves when the standing buildings and beacons change (drawn in any mode).
+    standing: u64,
 }
 
 impl PlanCells {
@@ -25,6 +27,9 @@ impl PlanCells {
             if marks.plan_version == 0 || self.marks.plan_version != marks.plan_version {
                 self.revision = self.revision.wrapping_add(1);
             }
+            if self.marks.standing != marks.standing {
+                self.standing = self.standing.wrapping_add(1);
+            }
             self.marks = marks.clone();
         }
     }
@@ -36,6 +41,11 @@ impl PlanCells {
             self.highlight = cells.into();
             self.revision = self.revision.wrapping_add(1);
         }
+    }
+
+    /// MODELS-WORLD: the newest marks when their standing buildings changed since `seen`.
+    pub(super) fn standing_changed(&self, generation: u64, seen: u64) -> Option<(u64, Arc<ColonyMarks>)> {
+        (self.generation == generation && self.standing != seen).then(|| (self.standing, self.marks.clone()))
     }
 
     pub(super) fn changed(&self, generation: u64, seen: u64) -> Option<(u64, Arc<ColonyMarks>, Arc<[[u32; 3]]>)> {

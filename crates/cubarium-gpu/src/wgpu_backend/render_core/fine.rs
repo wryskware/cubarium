@@ -45,7 +45,7 @@ use super::super::voxel::VoxelRenderer;
 use super::CoreView;
 use super::camera::transform;
 use super::life;
-use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, StyleFade, ideal_level};
+use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, ModelSwap, StyleFade, appear, ideal_level};
 use crate::figures;
 use crate::frig::Rig;
 
@@ -74,6 +74,9 @@ pub enum FinePlace {
     Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
+    /// MODELS-WORLD: a building or beacon, placed as `Free`, that eases in over the pass's
+    /// appear time ([`FinePass::set_appear`]) when its key is first seen.
+    Building { pos: [f32; 3], heading: f32 },
     /// As `Free`, posed by its own skinning rows: `count` bones from row `first` of the pass's
     /// pose list ([`FinePass::set_poses`]), model frame (world voxels). A skinned model's
     /// voxels follow them; a model without skin moves each voxel by its face's bone, rigidly.
@@ -144,9 +147,12 @@ pub struct FineStats {
     /// Instances drawn LIVE (in some layer), and those mid-fade between styles (in `fading`).
     pub live: u32,
     pub style_fading: u32,
+    /// MODELS-SHADOW: instances casting into the sun map, and the faces it drew.
+    pub casters: u32,
+    pub cast_faces: u64,
 }
 
-const ENTRY_BYTES: u64 = 7 * 16;
+const ENTRY_BYTES: u64 = 8 * 16;
 /// Faces one indexed draw covers (the shared index buffer's quads); a longer level draws in
 /// chunks, each from its first vertex.
 const QUAD_CHUNK: u32 = 1 << 16;
@@ -165,6 +171,9 @@ struct EntryGpu {
     origin: [f32; 4],
     sway: [f32; 4],
     k: [i32; 4],
+    /// MODELS-SHADOW, an entry the sun map draws: whole laps along x and z into the map's
+    /// window, and the share of the dither it covers (`[from, to)`).
+    cast: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -218,6 +227,18 @@ pub(super) struct FineFrame {
     pub(super) hidden_plants: Vec<u32>,
     /// The LIVE instances' faces this frame, their figure records among `figs`.
     live: Option<super::fine_live::LiveFrame>,
+    /// MODELS-SHADOW: the sun map's window and draws this frame (`None`: nothing casts).
+    sun: Option<SunFrame>,
+}
+
+/// MODELS-SHADOW: one frame of the fine sun map ([`super::fine_sun`]).
+struct SunFrame {
+    pipeline: wgpu::RenderPipeline,
+    window: super::fine_sun::SunWindow,
+    draws: Vec<Draw>,
+    /// Instances casting, and the faces drawn.
+    casters: u32,
+    faces: u64,
 }
 
 impl FineFrame {
@@ -233,6 +254,35 @@ impl FineFrame {
     pub(super) fn spheres(&self, b: bool) -> &[([f32; 3], f32)] {
         if b { &self.b_spheres } else { &self.a_spheres }
     }
+    /// MODELS-SHADOW: the sun map's window this frame (`None`: no fine model casts).
+    pub(super) fn sun_window(&self) -> Option<super::fine_sun::SunWindow> {
+        self.sun.as_ref().map(|s| s.window)
+    }
+
+    /// MODELS-SHADOW: the casting entries into an open pass over the sun map.
+    pub(super) fn draw_sun(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(sun) = &self.sun else { return };
+        pass.set_pipeline(&sun.pipeline);
+        pass.set_bind_group(1, &self.group, &[]);
+        if let Some(q) = &self.quads {
+            pass.set_index_buffer(q.slice(..), wgpu::IndexFormat::Uint32);
+        }
+        for d in &sun.draws {
+            let push = FinePush { k: [d.first_face as i32, 0, d.skin, i32::from(self.quads.is_some())], origin: [0; 4] };
+            pass.set_immediates(0, bytemuck::bytes_of(&push));
+            if self.quads.is_some() {
+                let mut at = 0;
+                while at < d.faces {
+                    let n = (d.faces - at).min(QUAD_CHUNK);
+                    pass.draw_indexed(0..n * 6, (4 * at) as i32, d.first..d.first + d.count);
+                    at += n;
+                }
+            } else {
+                pass.draw(0..d.faces * 6, d.first..d.first + d.count);
+            }
+        }
+    }
+
     /// Whether frame figure `index` is drawn by a fine instance instead.
     pub(super) fn hides(&self, index: usize) -> bool {
         self.hidden.get(index).copied().unwrap_or(false)
@@ -290,6 +340,14 @@ impl FineFrame {
 
 pub(super) struct FinePass {
     pipeline: wgpu::RenderPipeline,
+    /// MODELS-SHADOW: the sun map's pipeline and its frame's uniform ([`super::fine_sun`]).
+    sun_pipeline: wgpu::RenderPipeline,
+    sun_uniform: wgpu::Buffer,
+    /// Whether fine plants cast into the sun map too (off: their cells in the volume cast,
+    /// as before).
+    shadow_plants: bool,
+    /// Whether the fine models cast at all (a capture's A/B).
+    shadows: bool,
     data_layout: wgpu::BindGroupLayout,
     faces: wgpu::Buffer,
     palette: wgpu::Buffer,
@@ -317,6 +375,62 @@ pub(super) struct FinePass {
     /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
     /// the first frame asking for LIVE builds it itself, as before).
     live_handed: bool,
+    /// MODELS-WORLD: each key's model over time (a switch of model cross-fades), when each key
+    /// was first seen (a building eases in from then), and how long that ease takes.
+    swaps: HashMap<u64, ModelSwap>,
+    appeared: HashMap<u64, f64>,
+    appear_s: f32,
+    /// The levels were forgotten: keys first seen on the next frame appear whole.
+    forgot: bool,
+}
+
+/// The device buffers of a list of models: faces, palette, skin, each model's table and the
+/// bytes they take.
+struct Uploaded {
+    faces: wgpu::Buffer,
+    palette: wgpu::Buffer,
+    skin: wgpu::Buffer,
+    models: Vec<ModelGpu>,
+    bytes: u64,
+}
+
+fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
+    let mut faces = Vec::new();
+    let mut skin: Vec<[u32; 4]> = Vec::new();
+    let mut palette: Vec<[f32; 8]> = Vec::new();
+    let mut models = Vec::new();
+    for m in scene_models {
+        let mut levels = Vec::new();
+        for l in &m.levels {
+            ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
+            let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
+            levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
+            faces.extend_from_slice(&l.faces);
+            skin.extend_from_slice(&l.skin);
+        }
+        models.push(ModelGpu { levels, palette: palette.len() as u32 });
+        palette.extend(m.palette.iter().map(|c| {
+            let e = c.emit.unwrap_or([0.0; 3]);
+            [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
+        }));
+    }
+    ensure!(palette.len() < (1 << 20), "too many fine palette entries");
+    let face_bytes = (faces.len() * 8) as u64;
+    let pal_bytes = (palette.len() * 32) as u64;
+    let faces_buf = storage(gpu, "core fine faces", face_bytes);
+    let palette_buf = storage(gpu, "core fine palette", pal_bytes);
+    let skin_bytes = (skin.len() * 16) as u64;
+    let skin_buf = storage(gpu, "core fine skin", skin_bytes);
+    if !skin.is_empty() {
+        gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
+    }
+    if !faces.is_empty() {
+        gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
+    }
+    if !palette.is_empty() {
+        gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
+    }
+    Ok(Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes })
 }
 
 /// SKIN voxel centres are affine blends of the uploaded bone transforms. The screen
@@ -366,6 +480,34 @@ pub fn px_per_voxel(view: &CoreView, size: (u32, u32), p: [f32; 3]) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
+/// MODELS-SHADOW: the sun map's pipeline: every casting face toward the sun, its height its
+/// depth, the highest kept ([`super::fine_sun::MAP_FORMAT`], greater wins), no colour.
+fn sun_pipeline(gpu: &Gpu, data_layout: &wgpu::BindGroupLayout, module: &wgpu::ShaderModule, constants: &[(&str, f64)]) -> wgpu::RenderPipeline {
+    let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("core fine sun"),
+        bind_group_layouts: &[None, Some(data_layout)],
+        immediate_size: 32,
+    });
+    let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+    crate::pipeline_cache::render_pipeline(&gpu.device, &wgpu::RenderPipelineDescriptor {
+        label: Some("core fine sun"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module, entry_point: Some("rcFineSunVert"), compilation_options: options(), buffers: &[] },
+        fragment: Some(wgpu::FragmentState { module, entry_point: Some("rcFineSunFrag"), compilation_options: options(), targets: &[] }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: super::fine_sun::MAP_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: gpu.disk_pipeline_cache(),
+    })
+}
+
 fn storage(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     gpu.buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -382,7 +524,14 @@ impl FinePass {
         use wgpu::TextureFormat as F;
         use wgpu::TextureSampleType as T;
         let spec = Specialization(super::CorePipelines::spec_of(&renderer.params()));
-        let data_layout = life::layout(gpu, "core fine data", &(0..6).map(life::storage_entry).collect::<Vec<_>>());
+        let mut data_entries: Vec<_> = (0..6).map(life::storage_entry).collect();
+        data_entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        });
+        let data_layout = life::layout(gpu, "core fine data", &data_entries);
         let cam_layout = life::cam_layout(gpu);
         let images_layout = life::layout(gpu, "core animal images", &[life::texture_entry(16, T::Float { filterable: false }, false)]);
         let pipeline = gpu.validated("core fine pipeline", || {
@@ -405,41 +554,23 @@ impl FinePass {
                 life::FIG_SAMPLES,
             ))
         })?;
-        let mut faces = Vec::new();
-        let mut skin: Vec<[u32; 4]> = Vec::new();
-        let mut palette: Vec<[f32; 8]> = Vec::new();
-        let mut models = Vec::new();
-        for m in &scene.models {
-            let mut levels = Vec::new();
-            for l in &m.levels {
-                ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
-                let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
-                levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
-                faces.extend_from_slice(&l.faces);
-                skin.extend_from_slice(&l.skin);
-            }
-            models.push(ModelGpu { levels, palette: palette.len() as u32 });
-            palette.extend(m.palette.iter().map(|c| {
-                let e = c.emit.unwrap_or([0.0; 3]);
-                [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
-            }));
-        }
-        ensure!(palette.len() < (1 << 20), "too many fine palette entries");
-        let face_bytes = (faces.len() * 8) as u64;
-        let pal_bytes = (palette.len() * 32) as u64;
-        let faces_buf = storage(gpu, "core fine faces", face_bytes);
-        let palette_buf = storage(gpu, "core fine palette", pal_bytes);
-        let skin_bytes = (skin.len() * 16) as u64;
-        let skin_buf = storage(gpu, "core fine skin", skin_bytes);
-        if !skin.is_empty() {
-            gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
-        }
-        if !faces.is_empty() {
-            gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
-        }
-        if !palette.is_empty() {
-            gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
-        }
+        let sun_pipeline = gpu.validated("core fine sun pipeline", || {
+            let source = fine_source()?;
+            let constants = life::module_constants(&source, spec, renderer.params().wrap_z)?;
+            let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("core fine sun"),
+                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+            });
+            Ok(sun_pipeline(gpu, &data_layout, &module, &constants))
+        })?;
+        let sun_uniform = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some("core fine sun frame"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes } = upload(gpu, &scene.models)?;
         let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
@@ -454,6 +585,10 @@ impl FinePass {
         gpu.check_alive()?;
         Ok(FinePass {
             pipeline,
+            sun_pipeline,
+            sun_uniform,
+            shadow_plants: false,
+            shadows: true,
             data_layout,
             faces: faces_buf,
             palette: palette_buf,
@@ -469,13 +604,52 @@ impl FinePass {
             book: LodBook::default(),
             now: 0.0,
             debug_levels: false,
-            stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
+            stats: FineStats { model_bytes, ..FineStats::default() },
             cpu: FineCpu::default(),
             live: None,
             style: FineStyle::Skin,
             styles: HashMap::new(),
             live_handed: false,
+            swaps: HashMap::new(),
+            appeared: HashMap::new(),
+            appear_s: 0.0,
+            forgot: false,
         })
+    }
+
+    /// **MODELS-WORLD: a new list of models** in place of the scene's, uploaded afresh, keeping
+    /// the pipeline, the instances and every key's level, style and model over time (instances
+    /// name models by index, so a list that keeps the old ones first keeps their pictures).
+    pub(super) fn set_models(&mut self, gpu: &Gpu, models: Vec<Model>) -> Result<()> {
+        let up = upload(gpu, &models)?;
+        self.faces = up.faces;
+        self.palette = up.palette;
+        self.skin = up.skin;
+        self.models = up.models;
+        self.stats.model_bytes = up.bytes;
+        self.scene.models = models;
+        Ok(())
+    }
+
+    /// The models drawn.
+    pub(super) fn models(&self) -> &[Model] {
+        &self.scene.models
+    }
+
+    /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen (0: at once).
+    pub(super) fn set_appear(&mut self, seconds: f32) {
+        self.appear_s = seconds;
+    }
+
+    /// MODELS-SHADOW: whether fine plants cast into the sun map too (off by default: their
+    /// cells in the volume cast, as before).
+    pub(super) fn set_shadow_plants(&mut self, on: bool) {
+        self.shadow_plants = on;
+    }
+
+    /// MODELS-SHADOW: whether the fine models cast at all (on by default).
+    pub(super) fn set_shadows(&mut self, on: bool) {
+        self.shadows = on;
     }
 
     /// Draw faces as indexed quads (the default) or six unindexed vertices each.
@@ -556,6 +730,9 @@ impl FinePass {
     pub(super) fn forget_levels(&mut self) {
         self.book.clear();
         self.styles.clear();
+        self.swaps.clear();
+        self.appeared.clear();
+        self.forgot = true;
     }
 
     /// Pick, cull and upload this frame's entries for `view`.
@@ -603,13 +780,47 @@ impl FinePass {
         let keys: std::collections::HashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
         self.styles.retain(|k, _| keys.contains(k));
         self.book.retain(|k| keys.contains(&k));
+        self.swaps.retain(|k, _| keys.contains(k));
+        self.appeared.retain(|k, _| keys.contains(k));
+        let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
+        // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
+        // takes whole laps off), with its model's centre and radius for the window.
+        let toward = renderer.look().sun;
+        let sun_up = self.shadows && toward[1] >= super::fine_sun::LOW_SUN;
+        let (sa, sb) = if sun_up { (toward[0] / toward[1], toward[2] / toward[1]) } else { (0.0, 0.0) };
+        let mut casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)> = Vec::new();
+        let mut casters = 0u32;
+        let pal_of: Vec<i32> = self.models.iter().map(|m| m.palette as i32).collect();
+        let entry_of = |lm: &Model, level: u8, at: [f32; 3], axes: [[f32; 3]; 3], sway: [f32; 4], bone_base: i32, local: i32, pal: i32, debug: i32, cast: [f32; 4]| {
+            let lv = &lm.levels[level as usize];
+            let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+            EntryGpu {
+                pos: v(at, lv.size),
+                ax: v(axes[0], 0.0),
+                ay: v(axes[1], 0.0),
+                az: v(axes[2], 0.0),
+                origin: v(lv.origin, lm.top),
+                sway,
+                k: [bone_base, local, pal, debug],
+                cast,
+            }
+        };
         for inst in &self.scene.instances {
-            let Some(model) = self.scene.models.get(inst.model) else { continue };
-            let gpu_model = &self.models[inst.model];
+            if self.scene.models.get(inst.model).is_none() {
+                continue;
+            }
+            // MODELS-WORLD: the model it shows over time (a switch of model cross-fades).
+            let mut swap = self.swaps.get(&inst.key).copied().unwrap_or_else(|| ModelSwap::new(inst.model));
+            if self.scene.models.get(swap.shown()).is_none() {
+                swap = ModelSwap::new(inst.model);
+            }
+            let shown = swap.shown();
+            let model = &self.scene.models[shown];
             let levels = model.levels.len().min(255) as u8;
             let mut posed: Option<(u32, u32)> = None;
+            let mut building = false;
             let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
                 FinePlace::Figure { id, pose } => {
                     posed = pose;
@@ -644,7 +855,8 @@ impl FinePass {
                     let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
                     (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
                 }
-                FinePlace::Free { pos, heading } => {
+                FinePlace::Free { pos, heading } | FinePlace::Building { pos, heading } => {
+                    building = matches!(inst.place, FinePlace::Building { .. });
                     let fwd = [heading.sin(), 0.0, heading.cos()];
                     let up = [0.0, 1.0, 0.0];
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
@@ -656,6 +868,14 @@ impl FinePass {
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
                 }
             };
+            // MODELS-WORLD: a building eases in from the frame its key is first seen.
+            let appear_w = if building {
+                let since = *self.appeared.entry(inst.key).or_insert(if forgot { f64::NEG_INFINITY } else { now });
+                appear(since, now, self.appear_s)
+            } else {
+                1.0
+            };
+            let alpha = alpha * appear_w;
             if figs.len() >= room {
                 stats.dropped += 1;
                 continue;
@@ -664,20 +884,24 @@ impl FinePass {
             let rig_instance = live_model == Some(inst.model) && matches!(inst.place, FinePlace::Figure { .. } | FinePlace::Posed { .. });
             let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(asked)));
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
+            let swap_fading = swap.fading(now, &look);
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
             let (a, b) = match self.scene.level {
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
-                None if style_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
+                None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
                 None => {
                     let s: LodState = self.book.step(inst.key, ideal, levels, now, &look);
                     s.draw(now, &look)
                 }
             };
-            // Its sphere, round the ring's laps in view.
-            let c = model.centre;
-            let centre = [0, 1, 2].map(|k| pos[k] + axes[0][k] * c[0] + axes[1][k] * c[1] + axes[2][k] * c[2]);
-            let r = model.radius + CULL_MARGIN;
+            // Its sphere, round the ring's laps in view: round both models while one switches.
+            let world_of = |m: &Model| [0, 1, 2].map(|k| pos[k] + axes[0][k] * m.centre[0] + axes[1][k] * m.centre[1] + axes[2][k] * m.centre[2]);
+            let centre = world_of(model);
+            let arriving = &self.scene.models[inst.model];
+            let to = world_of(arriving);
+            let apart = ((to[0] - centre[0]).powi(2) + (to[1] - centre[1]).powi(2) + (to[2] - centre[2]).powi(2)).sqrt();
+            let r = model.radius.max(apart + arriving.radius) + CULL_MARGIN;
             let base_x = pos[0] - wf * (pos[0] / wf).floor();
             let shift0 = base_x - pos[0];
             let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
@@ -688,45 +912,79 @@ impl FinePass {
                     let (x, z) = (centre[0] + dx, centre[2] + dz);
                     super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
                 }).collect();
+            // MODELS-SHADOW: whether its shadow can fall in view on some lap (its sphere's box
+            // swept down its sun rays to the ground).
+            let casts_kind = sun_up && (self.shadow_plants || !matches!(inst.place, FinePlace::Plant { .. }));
+            let shadow_seen = casts_kind && laps.iter().any(|&(lx, lz)| {
+                let c = [centre[0] + shift0 + lx as f32 * wf, centre[1], centre[2] + shift_z + lz as f32 * d as f32];
+                let drop = c[1] + r;
+                let e = [c[0] - sa * drop, c[1] - drop, c[2] - sb * drop];
+                let lo = [0, 1, 2].map(|k| c[k].min(e[k]) - r);
+                let hi = [0, 1, 2].map(|k| c[k].max(e[k]) + r);
+                super::super::mesh_core::in_view(&view.view_proj, lo, hi)
+            });
             if in_laps.is_empty() {
-                // Out of sight it takes the style asked for at once.
+                // MODELS-SHADOW: out of sight, a still model whose shadow reaches the view casts
+                // at the level it would show (a rigged or swaying one casts once in sight).
+                if shadow_seen && bone_span.is_none() && posed.is_none() && sway[2] < 0.5 && alpha > 0.0 {
+                    let lm = &self.scene.models[inst.model];
+                    let level = LodState::new(ideal, lm.levels.len().min(255) as u8).level();
+                    if lm.levels.get(level as usize).is_some_and(|l| !l.faces.is_empty()) {
+                        let c = world_of(lm);
+                        casts.push(((inst.model, level), entry_of(lm, level, pos, axes, sway, -1, 0, pal_of[inst.model], 0, [0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)]), c, lm.radius + 1.0));
+                        casters += 1;
+                    }
+                }
+                // Out of sight it takes the style and the model asked for at once.
                 if let Some(mut s) = style {
                     s.snap(asked);
                     self.styles.insert(inst.key, s);
                 }
+                self.swaps.insert(inst.key, ModelSwap::new(inst.model));
                 continue;
             }
             if let Some(s) = &mut style {
                 s.update(asked, b.is_some(), now, &look);
                 self.styles.insert(inst.key, *s);
             }
-            // Each layer's level and style: a switch draws the style it leaves into layer A and
-            // the one it reaches into B, at the held level; else a change of level, in the style
+            if !style.is_some_and(|s| s.fading(now, &look)) {
+                swap.update(inst.model, b.is_some(), now, &look);
+            }
+            self.swaps.insert(inst.key, swap);
+            // Each layer's model, level and style: a switch of style draws the style it leaves
+            // into layer A and the one it reaches into B, at the held level; a switch of model,
+            // the model it leaves and the one it reaches; else a change of level, in the style
             // shown. A LIVE layer needs the arm (built above whenever one can be asked for).
             let (style_a, style_b) = style.map_or((FineStyle::Skin, None), |s| s.draw(now, &look));
-            let mut layers: Vec<(u8, bool, FineStyle)> = vec![(a, false, style_a)];
-            let weight_b = match (style_b, b) {
-                (Some((sb, w)), _) => {
-                    layers.push((a, true, sb));
+            let (model_a, model_b) = swap.draw(now, &look);
+            let clamp = |m: usize, l: u8| l.min((self.scene.models[m].levels.len().min(255) as u8).saturating_sub(1));
+            let mut layers: Vec<(usize, u8, bool, FineStyle)> = vec![(model_a, clamp(model_a, a), false, style_a)];
+            let weight_b = match (style_b, model_b, b) {
+                (Some((sb, w)), _, _) => {
+                    layers.push((model_a, clamp(model_a, a), true, sb));
                     w
                 }
-                (None, Some((lb, w))) => {
-                    layers.push((lb, true, style_a));
+                (None, Some((mb, w)), _) => {
+                    layers.push((mb, clamp(mb, a), true, style_a));
                     w
                 }
-                (None, None) => 0.0,
+                (None, None, Some((lb, w))) => {
+                    layers.push((model_a, clamp(model_a, lb), true, style_a));
+                    w
+                }
+                (None, None, None) => 0.0,
             };
             if live_batch.is_none() {
                 for l in &mut layers {
-                    l.2 = FineStyle::Skin;
+                    l.3 = FineStyle::Skin;
                 }
             }
-            let drawn_skin = layers.iter().any(|l| l.2 == FineStyle::Skin);
-            let drawn_live = layers.iter().any(|l| l.2 == FineStyle::Live);
+            let drawn_skin = layers.iter().any(|l| l.3 == FineStyle::Skin);
+            let drawn_live = layers.iter().any(|l| l.3 == FineStyle::Live);
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
             stats.instances += 1;
-            stats.per_level[(layers.last().map_or(a, |l| l.0) as usize).min(7)] += 1;
-            stats.fading += u32::from(layers.len() > 1);
+            stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            stats.fading += u32::from(layers.len() > 1 || appear_w < 1.0);
             stats.style_fading += u32::from(style_b.is_some());
             stats.live += u32::from(drawn_live);
             let local = figs.len() as i32;
@@ -744,9 +1002,10 @@ impl FinePass {
                 0,
                 0,
             ]);
+            let rigged = self.scene.models[model_a].rigged;
             let bone_base = match bone_span {
                 _ if !drawn_skin => -1,
-                Some((first, n)) if posed.is_none() && model.rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
+                Some((first, n)) if posed.is_none() && rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
                     let (first, n) = (first as usize, n as usize);
                     match frame.bones.get(first..first + n) {
                         Some(rows) => {
@@ -782,9 +1041,9 @@ impl FinePass {
                     }
                     let mask = in_laps.iter().filter(|l| l.0 < 31).fold(0u32, |m, l| m | 1 << l.0);
                     let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
-                    for &(level, layer_b, st) in &layers {
+                    for &(m, level, layer_b, st) in &layers {
                         if st == FineStyle::Live {
-                            if lp.job(batch, first, &place, model.levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
+                            if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
                                 // The lattice bounds every face LIVE can emit, after posing
                                 // and rounding. Its origin already includes the base lap.
                                 let job = batch.jobs.last().unwrap();
@@ -803,8 +1062,9 @@ impl FinePass {
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
             // A's SKIN bounds follow the actual uploaded pose, including skinned faces'
             // maximum widening; swaying plants use the full-screen fallback.
-            if let Some(edge) = layers.iter().filter(|l| !l.1 && l.2 == FineStyle::Skin)
-                .map(|l| model.levels[l.0 as usize].size).reduce(f32::max)
+            let ma = &self.scene.models[model_a];
+            if let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
+                .map(|l| ma.levels[l.1 as usize].size).reduce(f32::max)
             {
                 let rows = bones.get(bone_base as usize..).unwrap_or(&[]);
                 for &(_, dx, dz) in &in_laps {
@@ -812,27 +1072,58 @@ impl FinePass {
                     if sway[2] > 0.5 {
                         a_spheres.push((base, f32::INFINITY));
                     } else {
-                        skin_spheres(model.centre, model.radius, axes, base, rows, edge,
+                        skin_spheres(ma.centre, ma.radius, axes, base, rows, edge,
                             |c, r| a_spheres.push((c, r)));
                     }
                 }
             }
-            if layers.iter().any(|l| l.1) {
-                b_spheres.extend(in_laps.iter().map(|&(_, dx, dz)| ([centre[0] + dx, centre[1], centre[2] + dz], r)));
+            if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2) {
+                let m = &self.scene.models[mb];
+                let c = world_of(m);
+                let rb = m.radius + CULL_MARGIN;
+                b_spheres.extend(in_laps.iter().map(|&(_, dx, dz)| ([c[0] + dx, c[1], c[2] + dz], rb)));
+            }
+            // MODELS-SHADOW: each SKIN layer casts once, its share of the dither its share of the
+            // picture (a fade's layers complementary: B the first `weight_b`, A the rest).
+            if casts_kind {
+                let a_share = alpha.clamp(0.0, 1.0);
+                let mut cast_any = false;
+                for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
+                    let lm = &self.scene.models[m];
+                    if lm.levels[level as usize].faces.is_empty() {
+                        continue;
+                    }
+                    let span = match (layer_b, layers.len() > 1) {
+                        (true, _) => [0.0, weight_b * a_share],
+                        (false, true) => [weight_b, weight_b + (1.0 - weight_b) * a_share],
+                        (false, false) => [0.0, a_share],
+                    };
+                    if span[1] <= span[0] {
+                        continue;
+                    }
+                    // Its own model's sphere: a switch's arriving model joins the window only
+                    // once it draws a share.
+                    let r = lm.radius + if bone_span.is_some() || posed.is_some() || sway[2] > 0.5 { CULL_MARGIN } else { 1.0 };
+                    casts.push(((m, level), entry_of(lm, level, pos, axes, sway, bone_base, local, pal_of[m], 0, [0.0, 0.0, span[0], span[1]]), world_of(lm), r));
+                    cast_any = true;
+                }
+                casters += u32::from(cast_any);
             }
             for (_, dx, dz) in in_laps {
-                for &(level, layer_b, _) in layers.iter().filter(|l| l.2 == FineStyle::Skin) {
-                    let lv = &model.levels[level as usize];
+                for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
+                    let lm = &self.scene.models[m];
+                    let lv = &lm.levels[level as usize];
                     keyed.push((
-                        (inst.model, level, layer_b),
+                        (m, level, layer_b),
                         EntryGpu {
                             pos: v([pos[0] + dx, pos[1], pos[2] + dz], lv.size),
                             ax: v(axes[0], 0.0),
                             ay: v(axes[1], 0.0),
                             az: v(axes[2], 0.0),
-                            origin: v(lv.origin, model.top),
+                            origin: v(lv.origin, lm.top),
                             sway,
-                            k: [bone_base, local, gpu_model.palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
+                            k: [bone_base, local, self.models[m].palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
+                            cast: [0.0; 4],
                         },
                     ));
                 }
@@ -849,7 +1140,42 @@ impl FinePass {
             }
         }
         draws.retain(|d| d.faces > 0);
-        let entries: Vec<EntryGpu> = keyed.iter().map(|(_, e)| *e).collect();
+        let mut entries: Vec<EntryGpu> = keyed.iter().map(|(_, e)| *e).collect();
+        // MODELS-SHADOW: the sun map's window over the casters, each moved into it by whole
+        // laps, after the camera's entries.
+        let window = super::fine_sun::SunWindow::over(&casts.iter().map(|c| (c.2, c.3)).collect::<Vec<_>>(), toward, w, d, p.wrap_z);
+        let sun = window.map(|win| {
+            casts.truncate(MAX_ENTRIES.saturating_sub(entries.len()));
+            casts.sort_by_key(|c| c.0);
+            let mut sun_draws: Vec<Draw> = Vec::new();
+            let mut laps: Vec<(f32, f32)> = Vec::new();
+            // A footprint past the window's end (a whole-ring window) is drawn again a lap
+            // back, so the read, which wraps into the first lap, finds all of it.
+            'casts: for ((m, level), e, c, r) in casts.iter() {
+                laps.clear();
+                win.laps(*c, *r, w, d, p.wrap_z, &mut laps);
+                let (first_face, faces, skin) = self.models[*m].levels[*level as usize];
+                for &(sx, sz) in &laps {
+                    if entries.len() >= MAX_ENTRIES {
+                        break 'casts;
+                    }
+                    let mut e = *e;
+                    e.cast[0] = sx;
+                    e.cast[1] = sz;
+                    let at = entries.len() as u32;
+                    entries.push(e);
+                    match sun_draws.last_mut() {
+                        Some(dr) if dr.first_face == first_face && dr.first + dr.count == at => dr.count += 1,
+                        _ => sun_draws.push(Draw { b: false, first_face, faces, skin, first: at, count: 1 }),
+                    }
+                }
+            }
+            let map = super::fine_sun::MAP as f32;
+            let u: [f32; 8] = [win.a, win.b, 1.0 / h as f32, 0.0, win.x0, win.z0, win.kx * 2.0 / map, win.kz * 2.0 / map];
+            gpu.queue.write_buffer(&self.sun_uniform, 0, bytemuck::cast_slice(&u));
+            let faces = sun_draws.iter().map(|d| u64::from(d.faces) * u64::from(d.count)).sum();
+            SunFrame { pipeline: self.sun_pipeline.clone(), window: win, draws: sun_draws, casters, faces }
+        });
         if !entries.is_empty() {
             gpu.queue.write_buffer(&self.entries, 0, bytemuck::cast_slice(&entries));
         }
@@ -866,6 +1192,7 @@ impl FinePass {
             (3, self.bones.as_entire_binding()),
             (4, tips.as_entire_binding()),
             (5, self.skin.as_entire_binding()),
+            (6, self.sun_uniform.as_entire_binding()),
         ]);
         stats.entries = entries.len() as u32;
         stats.bones = bones.len() as u32 + live_rows_only;
@@ -900,7 +1227,9 @@ impl FinePass {
         self.cpu = cpu;
         let mut hidden_plants: Vec<u32> = hidden_plants.into_iter().collect();
         hidden_plants.sort_unstable();
-        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live })
+        self.stats.casters = sun.as_ref().map_or(0, |s| s.casters);
+        self.stats.cast_faces = sun.as_ref().map_or(0, |s| s.faces);
+        Ok(FineFrame { pipeline: self.pipeline.clone(), group, draws, quads, figs, hidden, has_b, b_spheres, a_spheres, plant_cells, hidden_plants, live, sun })
     }
 }
 
