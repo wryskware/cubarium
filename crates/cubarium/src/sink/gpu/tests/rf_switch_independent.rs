@@ -250,6 +250,16 @@ impl Driver {
         // A readback is a queue barrier, not a readiness poll; all subsequent frame
         // operations observe completed work from this explicitly submitted frame.
         let guard = self.host.shared.sink.lock().unwrap();
+        // The presenter polls its read-back ring without blocking, so without this a frame
+        // submitted now is handed over only once the GPU happens to finish it: the CPU
+        // fallback (no GPU world to read back below) then delivered nothing in ten passes on
+        // a loaded GPU. Finish everything submitted; the next pass hands it over.
+        if let Some(st) = guard.as_ref() {
+            st.sink
+                .gpu
+                .wait_off_frame(None, Duration::from_secs(30))
+                .expect("the submitted frame finishes on the GPU");
+        }
         if let Some(f) = guard.as_ref().and_then(|s| s.sink.feed_world.as_ref()) {
             let sink = &guard.as_ref().unwrap().sink;
             f.read_lanes(&sink.gpu).unwrap();
