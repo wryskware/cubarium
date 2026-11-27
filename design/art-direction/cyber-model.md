@@ -84,8 +84,10 @@ ones in the UI's red.
 
 > i like C with but with a bit more of the shading from B
 
-- **Pick: C, the dark solid forms, with a bit more of B's shading.** How much of B's shading is open: options at
-  several strengths are being made for Wrysk to pick from.
+- **Pick: C, the dark solid forms, with a bit more of B's shading.** The amount, from options at 0, 25, 50
+  and 75 % (`art/gen/runs/plan-shade-2026-11-26/`, not in git), same day: "i like 50%. will it be adjustable later? somewhere between 25 and 50 might be a better final value but id rather see it in game before tuning further".
+  So: 50 % is the working value, not final; Wrysk tunes it after seeing it in game, perhaps to between 25 and
+  50 %. The setting is `[plan.solid] volumetric_shading`.
 - A and B stay in the render core as settings; which other uses they get (Wrysk, 2026-10-22: the minimal and the
   volumetric look "might have different use cases") is open.
 

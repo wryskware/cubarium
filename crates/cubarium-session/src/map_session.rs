@@ -221,6 +221,26 @@ pub(crate) fn lock(editor: &Mutex<Editor>) -> std::sync::MutexGuard<'_, Editor> 
     editor.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// [`lock`] without waiting: `None` while another thread holds the editor.
+pub(crate) fn try_lock(editor: &Mutex<Editor>) -> Option<std::sync::MutexGuard<'_, Editor>> {
+    match editor.try_lock() {
+        Ok(e) => Some(e),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// `map_state()`'s value, read under the editor lock the caller holds.
+fn state_value(e: &Editor) -> Value {
+    let meta = e.current.as_ref().map(|c| &c.meta);
+    let (sculpt, undo) = map_sculpt::state_values(e);
+    json!({"state": e.state, "op": e.op, "progress": e.progress, "label": e.label,
+        "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty,
+        "revisions": e.revisions.value(), "water": e.water.value(meta),
+        "life": map_life::state_value(e), "checks": e.checks.summary(),
+        "sculpt": sculpt, "undo": undo, "heights_t": e.heights.t})
+}
+
 fn summary(c: &Current) -> Value {
     let m = &c.meta;
     json!({"name": m.name, "size": c.size, "width": m.width, "height": m.height,
@@ -586,14 +606,15 @@ impl Session {
     }
 
     pub fn map_state(&self) -> Value {
-        let e = lock(&self.editor);
-        let meta = e.current.as_ref().map(|c| &c.meta);
-        let (sculpt, undo) = map_sculpt::state_values(&e);
-        json!({"state": e.state, "op": e.op, "progress": e.progress, "label": e.label,
-            "error": e.error, "map": e.current.as_ref().map(summary), "dirty": e.dirty,
-            "revisions": e.revisions.value(), "water": e.water.value(meta),
-            "life": map_life::state_value(&e), "checks": e.checks.summary(),
-            "sculpt": sculpt, "undo": undo, "heights_t": e.heights.t})
+        state_value(&lock(&self.editor))
+    }
+
+    /// **The frame's read of [`Session::map_state`]: it never waits.** `None` while another
+    /// holder has the editor (a command point rebuilding the heightmap or applying a chunked
+    /// undo, a worker posting progress); the caller keeps the state it last read and asks
+    /// again next frame. A read that gets the lock is as fresh as `map_state`.
+    pub fn map_state_try(&self) -> Option<Value> {
+        try_lock(&self.editor).map(|e| state_value(&e))
     }
 
     /// Metadata only: neither this nor map_list opens terrain.bin.

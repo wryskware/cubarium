@@ -24,6 +24,11 @@ var _check_ticket := -1
 ## advances; the next pushed transaction runs as a chunked undo; the next den gets an
 ## expectation row; keep at most this many transactions (0: no limit, the fake's budget).
 var lag_steps := 0
+## The frame reads' double (review 2026-11-26, finding 5): while `busy` (the sim's command
+## point holding the editor) map_state_try and map_checks_try give nothing, as the binding's
+## do. Each read counts, so a test can see which ones a frame makes.
+var busy := false
+var reads := {"map_state": 0, "map_checks": 0, "map_state_try": 0, "map_checks_try": 0}
 var big_next := false
 var den_expect_next := false
 var undo_keep := 0
@@ -225,6 +230,16 @@ func map_checks_cancel() -> void:
 
 
 func map_checks() -> Dictionary:
+	reads["map_checks"] += 1
+	return _checks_value()
+
+
+func map_checks_try() -> Dictionary:
+	reads["map_checks_try"] += 1
+	return {} if busy else _checks_value()
+
+
+func _checks_value() -> Dictionary:
 	var revs := _revisions()
 	var rows: Array = []
 	for row in _rows + _op_rows:
@@ -252,7 +267,20 @@ func cancel() -> void:
 
 
 func map_state() -> Dictionary:
-	return _state.duplicate(true)
+	reads["map_state"] += 1
+	return _state_value()
+
+
+func map_state_try() -> Dictionary:
+	reads["map_state_try"] += 1
+	return {} if busy else _state_value()
+
+
+## checks.rev moves whenever what map_checks() reports does (here: a hash of it).
+func _state_value() -> Dictionary:
+	var s := _state.duplicate(true)
+	s["checks"]["rev"] = hash(_checks_value())
+	return s
 
 
 func map_info(dir: String) -> Dictionary:

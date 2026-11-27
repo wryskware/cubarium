@@ -489,3 +489,86 @@ fn catalog_pairings_name_listed_presets_at_their_written_size() {
         assert!(t["sizes"].as_array().is_none_or(|ids| ids.contains(&s["id"])), "{name} on {}", s["id"]);
     }
 }
+
+/// The editor's frame read (`map_state_try`, `map_checks_try`): what the Godot editor calls
+/// every frame.
+fn frame_state(s: &Session) -> Option<Value> {
+    s.map_state_try()
+}
+
+/// A frame read again until another holder (the loop's command point) lets it through: bounded.
+fn frame_read_until_free(s: &Session, read: impl Fn(&Session) -> Option<Value>) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(v) = read(s) {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "the editor stayed locked with no writer holding it");
+        std::thread::yield_now();
+    }
+}
+
+/// Review finding 5 (2026-11-26): a command point holds the editor while it rebuilds the
+/// heightmap over every column; the frame's read must not wait for it, and must read the
+/// writer's work once it lets go.
+#[test]
+fn a_held_editor_never_delays_the_frame_read_and_its_work_shows_once_released() {
+    let s = session();
+    assert_eq!(reply(&s, s.install_editor(tiny())).unwrap()["ok"], true);
+    let before = frame_read_until_free(&s, frame_state);
+    assert_ne!(before["label"], "Rebuilt heights");
+    let editor = s.editor.clone();
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        let mut e = lock(&editor);
+        e.label = "Rebuilt heights".into();
+        held_tx.send(()).unwrap();
+        // Bounded: a reader that waits for the lock is let through after 3 s, and fails below.
+        let _ = release_rx.recv_timeout(Duration::from_secs(3));
+    });
+    held_rx.recv_timeout(Duration::from_secs(5)).expect("the writer took the editor");
+    let at = Instant::now();
+    let state = frame_state(&s);
+    let checks = s.map_checks_try();
+    let waited = at.elapsed();
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert!(waited < Duration::from_millis(500), "the frame's reads waited {waited:?} for the writer");
+    assert!(state.is_none() && checks.is_none(), "a held editor gives the frame nothing new to read");
+    let after = frame_read_until_free(&s, frame_state);
+    assert_eq!(after["label"], "Rebuilt heights", "the writer's work shows once it is done");
+    assert!(frame_read_until_free(&s, |s| s.map_checks_try())["rows"].is_array());
+}
+
+/// `map_state().checks.rev` moves exactly when what `map_checks()` reports does, so the editor
+/// can fetch the rows only then; it never repeats across an editor clear.
+#[test]
+fn checks_rev_moves_with_the_rows_and_only_then() {
+    let s = session();
+    assert_eq!(reply(&s, s.install_editor(tiny())).unwrap()["ok"], true);
+    let rev = |s: &Session| s.map_state()["checks"]["rev"].as_u64().expect("checks.rev");
+    // The loop may still be running the first checks on the new map: compare a quiet editor.
+    let held = lock(&s.editor);
+    let quiet = held.checks.summary()["rev"].clone();
+    assert_eq!(held.checks.summary()["rev"], quiet, "reading changes nothing");
+    drop(held);
+    let a = {
+        let mut e = lock(&s.editor);
+        let r = e.revisions;
+        let row = cubarium_voxel_sim::found::checks::CheckRow {
+            tier: cubarium_voxel_sim::found::checks::Tier::Quick,
+            check: "review_probe".into(),
+            group: cubarium_voxel_sim::found::checks::Group::Expectations,
+            message: "a probe row".into(),
+            at: None,
+            subject: None,
+        };
+        e.checks.set_op_rows("review_probe", vec![row], r, 0);
+        e.checks.summary()["rev"].as_u64().unwrap()
+    };
+    assert_ne!(json!(a), quiet, "new rows move the rev");
+    assert!(s.map_checks()["rows"].as_array().unwrap().iter().any(|r| r["check"] == "review_probe"));
+    lock(&s.editor).clear();
+    assert_ne!(rev(&s), a, "a cleared editor's rev is new");
+}

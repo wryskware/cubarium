@@ -304,7 +304,7 @@ func continue_takes_everything() -> void:
 	await key(KEY_P)
 	await key(KEY_DOWN)
 	await key(KEY_ENTER)
-	await key(KEY_F3)
+	await key(KEY_BACKSLASH)
 	await frames(2)
 	check(fake.load_calls == 1, "A: clicks on Continue's and Load's places start nothing (%d loads)" % fake.load_calls)
 	check(fake.pause_calls == pauses and not main.player_paused, "A: P and Esc reach no pause or menu")

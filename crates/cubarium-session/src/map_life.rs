@@ -153,7 +153,7 @@ pub(crate) fn on_map_install(e: &mut Editor, removed_by_edit: bool) {
         finished: std::mem::take(&mut e.life.finished),
         ..EditorLife::default()
     };
-    e.checks.op_rows.clear();
+    e.checks.op_rows_mut().clear();
     if e.life.intent.mode == Mode::Automatic && e.life.intent.has_entries() {
         e.checks.set_op_rows("population_mode_read", vec![CheckRow { tier: Tier::Quick, check: "population_mode_read".into(), group: Group::Expectations,
             message: "automatic population with entries is read as fill around the fixed entries".into(), at: None, subject: None }], rev, 0);
@@ -389,6 +389,13 @@ impl Session {
     pub fn map_checks(&self) -> Value {
         let e = lock(&self.editor);
         e.checks.value(e.revisions)
+    }
+
+    /// The frame's read of [`Session::map_checks`]: `None`, without waiting, while another
+    /// holder has the editor. Its caller fetches only when `map_state().checks.rev` (or the
+    /// revisions) moved since the rows it holds.
+    pub fn map_checks_try(&self) -> Option<Value> {
+        super::try_lock(&self.editor).map(|e| e.checks.value(e.revisions))
     }
 
     /// A life operation's worker: `work` makes a [`Commit`] the loop installs, or fails the op.
