@@ -1,5 +1,6 @@
 {
   "kind": "command",
+  "gpu": false,
   "name": "step3-encode-world5-probe",
   "threads": 10,
   "l3": true,
