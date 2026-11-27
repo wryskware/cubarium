@@ -7,6 +7,7 @@
 [ext_resource type="StyleBox" path="res://ui/neon/styles/chip.tres" id="4_chip"]
 [ext_resource type="StyleBox" path="res://ui/neon/styles/chip_selected.tres" id="5_selected"]
 [ext_resource type="StyleBox" path="res://ui/neon/styles/fact_rule.tres" id="6_rule"]
+[ext_resource type="Script" path="res://ui/neon/neon_fade_mask.gd" id="7_fade"]
 
 [sub_resource type="StyleBoxFlat" id="WarmNotice"]
 bg_color = Color(0.992, 0.635, 0.263, 0.10)
@@ -70,21 +71,18 @@ theme = SubResource("CompactTabs")
 unique_name_in_owner = true
 theme_override_constants/separation = 6
 
-[node name="Pieces" type="HBoxContainer" parent="Canvas"]
+[node name="Pieces" type="Control" parent="Canvas"]
 unique_name_in_owner = true
-theme_override_constants/separation = 34
 anchor_top = 1.0
 anchor_bottom = 1.0
 offset_left = 28.0
 offset_top = -28.0
 offset_bottom = -28.0
-grow_vertical = 0
 mouse_filter = 2
 
 [node name="StageFrame" type="PanelContainer" parent="Canvas/Pieces"]
 unique_name_in_owner = true
 theme_type_variation = &"BracketFrame"
-size_flags_vertical = 8
 
 [node name="Margin" type="MarginContainer" parent="Canvas/Pieces/StageFrame"]
 theme_override_constants/margin_left = 20
@@ -125,7 +123,6 @@ theme_override_constants/separation = 0
 [node name="BrushFrame" type="PanelContainer" parent="Canvas/Pieces"]
 unique_name_in_owner = true
 theme_type_variation = &"BracketFrame"
-size_flags_vertical = 8
 
 [node name="Margin" type="MarginContainer" parent="Canvas/Pieces/BrushFrame"]
 theme_override_constants/margin_left = 22
@@ -259,12 +256,12 @@ theme_type_variation = &"SmallText"
 text = ""
 vertical_alignment = 1
 
-[node name="WaterPage" type="VBoxContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack"]
+[node name="WaterPage" type="Control" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack"]
 unique_name_in_owner = true
 visible = false
+script = ExtResource("7_fade")
 
 [node name="Scroll" type="ScrollContainer" parent="Canvas/PanelAnchor/Panel/Margin/PanelStack/WaterPage"]
-custom_minimum_size = Vector2(0, 366)
 horizontal_scroll_mode = 0
 follow_focus = true
 

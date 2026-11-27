@@ -15,6 +15,7 @@ const NewWorld := preload("res://ui/new_world.gd")
 const Fake := preload("res://tests/map_session_fake.gd")
 const Brush := preload("res://ui/map_brush.gd")
 const Bindings := preload("res://ui/colony/colony_bindings.gd")
+const WindowFit := preload("res://ui/window_fit.gd")
 const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_state", "map_info", "map_list", "take_reply",
 	"cancel", "map_add_water", "map_rebuild_water", "map_edit", "map_populate", "map_life_apply", "map_checks_run",
 	"map_checks_cancel", "map_checks", "map_heightmap", "map_life_catalog", "map_life_entries", "map_life_pick"]
@@ -56,6 +57,9 @@ const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["remov
 ## Check and lake rows wrap their text at this width (px) inside the panel.
 const ROW_TEXT_WIDTH := 510
 const THUMB := Vector2i(320, 180)
+const COMPACT_SIZE := Vector2(1000, 760)
+const FRAME_GAP := 34.0
+const PAGE_HEIGHTS := {"Terrain": 560.0, "Water": 366.0, "Life": 560.0}
 ## The top-down view's largest picture (px) and its fetch interval floor (contract §6: a few a second).
 const TOPDOWN_BOX := Vector2(820, 580)
 const TOPDOWN_MIN_MS := 250
@@ -110,8 +114,13 @@ var state := {}
 var _previous_frame = null
 var _message := ""
 @onready var panel: PanelContainer = %Panel
-@onready var pieces: HBoxContainer = %Pieces
+@onready var pieces: Control = %Pieces
+@onready var stage_frame: PanelContainer = %StageFrame
+@onready var brush_frame: PanelContainer = %BrushFrame
+@onready var fold_frame: PanelContainer = %FoldFrame
 var pages := {}
+var _page_fades := {}
+var _layout_queued := false
 var tabs := {}
 var panel_toggle: BaseButton
 var size_choice: Control
@@ -236,7 +245,25 @@ var check_rows: VBoxContainer
 
 func _ready() -> void:
 	_build()
+	resized.connect(_fit_canvas)
+	canvas.resized.connect(_queue_layout)
+	fold_frame.resized.connect(_queue_layout)
+	for frame in [stage_frame, brush_frame, %PanelStack]:
+		frame.minimum_size_changed.connect(_queue_layout)
+	_fit_canvas()
 	visible = false
+
+
+## The editor fits its canvas independently of the shell's 1920×1080 design.
+func fit_to_window(screen: Vector2, shell_scale: float) -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	scale = Vector2.ONE / shell_scale
+	size = screen
+
+
+func _fit_canvas() -> void:
+	# Keep the authored frames readable while allowing room for the compact stack.
+	WindowFit.apply(canvas, size, COMPACT_SIZE)
 
 
 func setup(p_session, p_view) -> void:
@@ -313,6 +340,7 @@ func show_tab(which: String) -> void:
 		tabs[key].set_pressed_no_signal(key == which)
 	if which == "Map":
 		list_maps()
+	_queue_layout()
 
 
 func toggle_panel() -> void:
@@ -321,6 +349,7 @@ func toggle_panel() -> void:
 		_show_notices()
 		refresh()
 	_sync_toggle()
+	_queue_layout()
 	if panel.visible:
 		tabs[tab].grab_focus()
 	else:
@@ -378,19 +407,25 @@ func _process(delta: float) -> void:
 		refresh()
 
 
-## Handle plain Tab before Godot uses it for focus traversal. The other editor keys
-## yield to text fields and all keys yield to the shell's confirmation dialog.
-func _input(event: InputEvent) -> void:
+func _shortcut_press(event: InputEvent) -> bool:
 	if not is_visible_in_tree() or not event is InputEventKey or not event.pressed or event.echo:
-		return
+		return false
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit:
+		return false
 	if shell != null and shell.dialog != null and shell.dialog.has_method("is_open") and shell.dialog.is_open():
+		return false
+	return true
+
+
+## Handle plain Tab before Godot uses it for focus traversal, unless a text field owns focus.
+func _input(event: InputEvent) -> void:
+	if not _shortcut_press(event):
 		return
 	if event.is_command_or_control_pressed() or event.alt_pressed or event.shift_pressed or event.meta_pressed:
 		return
 	if event.keycode == KEY_TAB:
 		toggle_panel()
-	elif get_viewport().gui_get_focus_owner() is LineEdit:
-		return
 	elif event.keycode == KEY_Z and not undo_button.disabled:
 		undo()
 	elif event.keycode == KEY_Y and not redo_button.disabled:
@@ -415,9 +450,11 @@ func _input(event: InputEvent) -> void:
 ## Ctrl+Z undoes, Ctrl+Shift+Z redoes (contract §6; default keys, Wrysk's to veto). A focused
 ## text field keeps its own undo: it takes the keys before they are unhandled.
 func _unhandled_key_input(event: InputEvent) -> void:
-	if visible and history_key(event):
+	if not _shortcut_press(event):
+		return
+	if history_key(event):
 		get_viewport().set_input_as_handled()
-	elif visible and Bindings.is_key("dev_menu", event):
+	elif Bindings.is_key("dev_menu", event):
 		set_dev_lines(not dev_lines)
 		get_viewport().set_input_as_handled()
 
@@ -1736,12 +1773,20 @@ func _build() -> void:
 		button.pressed.connect(show_tab.bind(title))
 		tab_row.add_child(button)
 		tabs[title] = button
-		pages[title] = %WaterPage if title == "Water" else _column(stack, 12)
-	_build_terrain(_scroll_page(pages["Terrain"]))
+		if title == "Water":
+			pages[title] = %WaterPage
+		elif title == "Map":
+			pages[title] = _column(stack, 12)
+		else:
+			var fade := NeonFadeMask.new()
+			stack.add_child(fade)
+			pages[title] = fade
+	_build_terrain(_scroll_page("Terrain"))
+	_configure_page_scroll("Water", %WaterContent.get_parent())
 	_build_water(%WaterContent)
-	_build_life(_scroll_page(pages["Life"]))
-	_build_checks(pages["Checks"])
-	_build_map(pages["Map"])
+	_build_life(_scroll_page("Life"))
+	_build_checks(_scroll_page("Checks"))
+	_build_map(_scroll_page("Map"))
 	var progress_row := _row(stack, 16)
 	progress = Progress.new()
 	progress.custom_minimum_size = Vector2(280, 28)
@@ -1829,7 +1874,7 @@ func _build_map(parent: Control) -> void:
 	load_rows = _column(scroll, 8)
 	load_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	refresh_button = _button(parent, " Refresh list ", list_maps)
-	_button(parent, " Back to title ", back.emit)
+	_button(pages["Map"], " Back to title ", back.emit)
 
 
 func _build_floating_controls() -> void:
@@ -1900,16 +1945,85 @@ func _build_topdown() -> void:
 	column.add_child(topdown_rect)
 
 
-## A tab page whose content scrolls inside the panel's height.
-func _scroll_page(page: Control, height := 560) -> VBoxContainer:
+func _scroll_page(title: String) -> VBoxContainer:
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, height)
 	scroll.follow_focus = true
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	page.add_child(scroll)
 	var column := _column(scroll, 12)
 	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_configure_page_scroll(title, scroll)
 	return column
+
+
+## Use the field guide's fade. The mask can shrink independently of the content.
+func _configure_page_scroll(title: String, scroll: ScrollContainer) -> void:
+	var fade := pages[title] as NeonFadeMask
+	if fade == null:
+		# The Map page keeps Back to title below the scroll.
+		fade = NeonFadeMask.new()
+		pages[title].add_child(fade)
+	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if scroll.get_parent() == null:
+		fade.add_child(scroll)
+	fade.follow_scroll = true
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_page_fades[title] = fade
+	scroll.minimum_size_changed.connect(_queue_layout)
+	scroll.get_child(0).minimum_size_changed.connect(_queue_layout)
+
+
+func _queue_layout() -> void:
+	if not _layout_queued:
+		_layout_queued = true
+		_fit_layout.call_deferred()
+
+
+func _fit_layout() -> void:
+	_layout_queued = false
+	stage_frame.reset_size()
+	brush_frame.reset_size()
+	var stage_size := stage_frame.size
+	var brush_size := brush_frame.size
+	var width := stage_size.x + FRAME_GAP + brush_size.x
+	var height := maxf(stage_size.y, brush_size.y)
+	var room := fold_frame.position.x - pieces.position.x - FRAME_GAP
+	var stacked := width > room
+	var frame_scale := 1.0
+	if stacked:
+		# Keep the floating frames in a column clear of the warning box.
+		frame_scale = clampf(room / maxf(stage_size.x, brush_size.x), 0.001, 1.0)
+		stage_size *= frame_scale
+		brush_size *= frame_scale
+		width = maxf(stage_size.x, brush_size.x)
+		height = brush_size.y + FRAME_GAP + stage_size.y
+	if stage_frame.scale.x != frame_scale:
+		for frame in [stage_frame, brush_frame]:
+			frame.scale = Vector2.ONE * frame_scale
+			frame.propagate_call(&"queue_redraw")
+	pieces.offset_top = pieces.offset_bottom - height
+	pieces.size = Vector2(width, height)
+	stage_frame.position = Vector2(0, height - stage_size.y)
+	brush_frame.position = Vector2.ZERO if stacked else Vector2(stage_size.x + FRAME_GAP, height - brush_size.y)
+
+	if not panel.is_visible_in_tree():
+		return
+	var fade: Control = _page_fades[tab]
+	var scroll: ScrollContainer = fade.get_child(0)
+	var content: Control = scroll.get_child(0)
+	fade.custom_minimum_size.x = scroll.get_combined_minimum_size().x
+	var anchor: MarginContainer = panel.get_parent()
+	var top := anchor.get_theme_constant("margin_top")
+	var right := canvas.size.x - anchor.get_theme_constant("margin_right")
+	var left := right - panel.get_combined_minimum_size().x
+	var bottom := canvas.size.y - top
+	# Only frames below the panel's horizontal span limit the page's height.
+	for frame in [stage_frame, brush_frame, fold_frame]:
+		var origin: Vector2 = frame.position if frame == fold_frame else pieces.position + frame.position
+		if origin.x + frame.size.x * frame.scale.x + FRAME_GAP > left:
+			bottom = minf(bottom, origin.y - FRAME_GAP)
+	var chrome := panel.get_combined_minimum_size().y - fade.get_combined_minimum_size().y
+	var preferred: float = PAGE_HEIGHTS.get(tab, content.get_combined_minimum_size().y)
+	fade.custom_minimum_size.y = clampf(floorf(bottom - top - chrome), 0.0, preferred)
 
 
 func _build_water(parent: Control) -> void:

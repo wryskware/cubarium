@@ -388,7 +388,9 @@ func _build_ui() -> void:
 
 
 func _fit_ui() -> void:
-	WindowFit.apply(ui, get_viewport().get_visible_rect().size)
+	var screen := get_viewport().get_visible_rect().size
+	var fit := WindowFit.apply(ui, screen)
+	map_editor.fit_to_window(screen, fit)
 	WindowFit.fit_inspector(inspect, ui)
 	_place_inspect()
 
@@ -520,6 +522,8 @@ func _input(event: InputEvent) -> void:
 		return
 	# The editor owns its mode. Living-world shortcuts and pause controls stay in gameplay.
 	if editor_mode and not dialog.is_open():
+		if event is InputEventKey and _typing():
+			return
 		if event.is_action_pressed("shell_menu") or event.is_action_pressed("shell_back"):
 			get_viewport().set_input_as_handled()
 			close_map_editor()
