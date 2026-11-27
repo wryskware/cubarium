@@ -103,7 +103,8 @@ fn a_fine_model_darkens_the_floor_on_the_suns_far_side_and_not_the_near_side() {
     let far = [mid[0] - l[0] * 4.0 / l[1], mid[2] - l[2] * 4.0 / l[1]];
     let hl = (l[0] * l[0] + l[2] * l[2]).sqrt();
     let near = [foot[0] + 1.0 + 3.0 * l[0] / hl, foot[2] + 1.0 + 3.0 * l[2] / hl];
-    for (primary, look) in [("ray", CoreLook::default()), ("mesh", CoreLook { primary: Primary::Mesh { samples: 4 }, ..CoreLook::default() })] {
+    let app = CoreLook { sun: crate::wgpu_backend::render_core::SunPath::March, ..CoreLook::app() };
+    for (primary, look) in [("ray", CoreLook::default()), ("mesh", CoreLook { primary: Primary::Mesh { samples: 4 }, ..CoreLook::default() }), ("mesh", app)] {
         for (name, v) in views([12.0, GROUND, 13.0]) {
             let mut core = rig.core();
             let shoot = |core: &mut RenderCore| if primary == "mesh" { super::mesh_glyphs::mesh_shot(&rig, core, &scene, &v, look) } else { rig.shot(core, &v, look) };
