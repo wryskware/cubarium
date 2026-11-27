@@ -113,6 +113,9 @@ func refresh() -> void:
 	for s in slots:
 		_list.add_child(_row(s, has_world))
 	_update_busy()
+	# Deleting the active world closes this page before the delete handler refreshes it.
+	if not is_visible_in_tree():
+		return
 	if focus_meta != "":
 		for row in _rows.values():
 			for key in ACTIONS:
