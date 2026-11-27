@@ -827,7 +827,7 @@ func _build_dev_models() -> Control:
 	col.add_theme_constant_override("separation", 2)
 	col.add_child(Kit.label(Words.HUD["dev_models"], &"SmallText"))
 	for subject in DEV_MODEL_SUBJECTS:
-		var b := Kit.button(&"Chip", "")
+		var b := Kit.button(&"Chip", "–")
 		b.name = "Model_" + subject
 		b.focus_mode = Control.FOCUS_NONE
 		b.tooltip_text = Words.HUD["dev_model_hint"]
@@ -845,7 +845,7 @@ func _sync_dev_models() -> void:
 		if view != null and view.has_method("building_model"):
 			model = String(view.building_model(subject))
 		var title: String = Words.HUD["dev_model_" + subject]
-		dev_models[subject].text = Words.HUD["dev_model"].format({"subject": title, "name": model}) \
+		Kit.button_text(dev_models[subject]).text = Words.HUD["dev_model"].format({"subject": title, "name": model}) \
 			if model != "" else Words.HUD["dev_model_none"].format({"subject": title})
 
 
