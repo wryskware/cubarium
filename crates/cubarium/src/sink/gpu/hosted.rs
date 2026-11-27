@@ -72,6 +72,9 @@ use crate::voxel::project::Projection;
 use crate::voxel::{PX_AUTO, VoxelConfig, cover_px_per_voxel, load_config, load_models};
 use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, plan::PlanTreatment};
 
+#[path = "animal_poses.rs"]
+mod animal_poses;
+
 #[path = "plan_view.rs"]
 mod plan_view;
 use plan_view::PlanView;
@@ -1145,6 +1148,10 @@ struct FreeMeta {
 /// The renderer for one world, and its read-back ring. The ring is declared first so it
 /// is dropped first: it waits for its frames, then the sink frees the device.
 struct SinkState {
+    poses: animal_poses::Playback,
+    // Cell prefixes staged on the CPU and submitted to the shared model buffer.
+    models_staged: usize,
+    models_submitted: usize,
     warm_ticket: Ticket,
     ring: Option<ReadbackRing>,
     sink: VoxelGpuSink<Offscreen>,
@@ -1192,6 +1199,12 @@ struct SinkState {
     gave_up: bool,
 }
 
+impl SinkState {
+    fn figures_at(&self, tag: u64) -> Option<Arc<FigurePick>> {
+        self.free_figures.iter().rev().find(|(t, _)| *t == tag).map(|(_, f)| f.clone())
+    }
+}
+
 impl Drop for SinkState {
     fn drop(&mut self) {
         if let Some(ring) = &mut self.ring
@@ -1226,6 +1239,8 @@ struct Shared {
     /// Spent frame buffers, for the next copy.
     spare: Mutex<Vec<Vec<u8>>>,
     clock: Mutex<Clock>,
+    poses: Arc<Mutex<animal_poses::Pair>>,
+    pose_worker: Mutex<Option<animal_poses::Worker>>,
     controls: Mutex<Controls>,
     pick: Mutex<Option<Arc<PickMap>>>,
     /// The figures of the newest frame drawn (the model pass, H2): what picking reads when
@@ -1346,6 +1361,10 @@ impl Shared {
 
     /// Install a renderer for a world just staged into it. Returns its generation.
     fn install(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool, ticket: Ticket) -> Result<u64> {
+        self.install_with_poses(sink, proj, ready, ticket, None)
+    }
+
+    fn install_with_poses(&self, sink: VoxelGpuSink<Offscreen>, proj: Projection, ready: bool, ticket: Ticket, initial: Option<animal_poses::Sample>) -> Result<u64> {
         // The fixed view's read-back ring, for a world that has one: not a torus, nor any world
         // of a renderer drawing through the render core only (made lazily if it is asked).
         // RF-SWITCH 4a: nor a live world on the GPU world (the render feed): drawn through the
@@ -1362,6 +1381,9 @@ impl Shared {
         timing(format_args!("r{trace} installed ({}x{} raster, lighting pending {})", proj.raster_w, proj.raster_h, sink.light_pending()));
         self.warm_progress.complete(ticket, Stage::World);
         let state = SinkState {
+            poses: Default::default(),
+            models_staged: 0,
+            models_submitted: 0,
             warm_ticket: ticket,
             trace,
             traced: (false, false),
@@ -1410,6 +1432,8 @@ impl Shared {
                     self.pick_serial.fetch_add(1, Ordering::SeqCst);
                 }
                 self.stand_ask.clear();
+                *self.figures.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.poses.lock().unwrap_or_else(|e| e.into_inner()).reset(generation, initial);
                 self.plan_cells.lock().unwrap_or_else(|e| e.into_inner()).install(generation);
                 s.replace(state)
             }
@@ -1429,6 +1453,7 @@ impl Shared {
         // so does the pack thread waiting for a snapshot (one mid-pack finishes it first).
         STAGE_TURNS.wake();
         self.lane.quit();
+        self.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in &threads {
             t.thread().unpark();
@@ -1443,6 +1468,8 @@ impl Shared {
         }
         let old = self.sink.lock().ok().and_then(|mut s| s.take());
         drop(old);
+        self.poses.lock().unwrap_or_else(|e| e.into_inner()).reset(0, None);
+        *self.figures.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let side = self.pack_side.lock().ok().and_then(|mut s| s.take());
         drop(side);
     }
@@ -1630,6 +1657,53 @@ impl Shared {
         );
     }
 
+    fn apply_poses(&self, st: &mut SinkState) {
+        let samples = self.poses.lock().unwrap_or_else(|e| e.into_inner()).after(st.generation, st.poses.sequence());
+        for sample in samples.into_iter().flatten() {
+            let sink = &mut st.sink;
+            let Some(track) = &mut sink.figure_track else { return };
+            if st.models_staged < sample.revision {
+                if !sink.renderer.put_figure_models(st.models_staged, &sample.models.voxels()[st.models_staged..]) {
+                    return;
+                }
+                st.models_staged = sample.revision;
+            }
+            // The core shares the strip renderer's model buffer. New cells reach it
+            // on the upload submission. While its slot is busy, draw the old track.
+            if st.models_submitted < sample.revision {
+                st.free_uploaded = None;
+                st.free_drawn = None;
+                if sink.renderer.world_inputs().is_some() { return; }
+            }
+            sink.feed_figures = Some((sample.models.clone(), sample.revision));
+            track.push(sample.tick, &sample.specs, sample.sim_s);
+            sink.figure_tick = None;
+            sink.packer.fine_animals.clone_from(&sample.fine);
+            if let Some(feed) = &mut sink.feed_world {
+                feed.animal_emitters = sample.emitters.clone();
+            }
+            let paused = self.clock.lock().unwrap_or_else(|e| e.into_inner()).paused;
+            st.poses.apply(sample, paused);
+            st.free_drawn = None;
+            st.drawn_version = None;
+        }
+    }
+
+    fn draw_clocks(&self, st: &mut SinkState) -> f64 {
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        let t = clock.now();
+        let tps = if clock.paused { 0.0 } else { clock.tps };
+        drop(clock);
+        let pose = st.poses.time(Instant::now(), tps).unwrap_or(t);
+        let before_figures = st.sink.set_clocks(t.floor() as u64, t.fract(), pose);
+        // set_figures also invalidates the strip picture. Its pose alone does not
+        // need a world upload. Preserve pending weather, model and world uploads.
+        if st.poses.latest.is_some() && st.free_uploaded == Some(before_figures) {
+            st.free_uploaded = Some(st.sink.renderer.content_version());
+        }
+        t
+    }
+
     /// RB-UNTANGLE, the presenter at a frame boundary: adopt the newest packet if it applies to
     /// what this renderer holds, then tell the pack what it reads of the presenter. Moves the
     /// frame clock to the adopted tick (the frames run on from the world shown).
@@ -1745,6 +1819,7 @@ impl Shared {
         self.apply_particles(&mut st.sink);
         // RB-UNTANGLE: the newest prepared world, at this frame boundary.
         self.adopt_ready(st);
+        self.apply_poses(st);
         // What the app's stats read of the renderer, published here: the app's thread never
         // takes this lock (`Hosted::stats`).
         if let Ok(mut s) = self.stats.lock() {
@@ -1934,11 +2009,10 @@ impl Shared {
             st.ring = Some(ReadbackRing::new(&gpu, st.sink.renderer.raster_size(), RING)?);
         }
         if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
-            let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
             let view_x = self.controls.lock().map_or(0, |c| c.view_x);
             let figures = st.sink.figures_on();
             let (highlight, _) = self.apply_figure_controls(st);
-            st.sink.set_clock(t.floor() as u64, t.fract());
+            let t = self.draw_clocks(st);
             if figures && let Ok(mut f) = self.figures.lock() {
                 *f = Some(st.sink.figure_pick());
             }
@@ -2058,27 +2132,16 @@ impl Shared {
         let mut picks = Vec::new();
         st.sink.free_picks(&mut st.free_flight, |tag, p, hit| picks.push((tag, p, hit)))?;
         if let Some((tag, p, hit)) = picks.pop() {
-            // The figures that frame drew (the newest, for a frame no longer kept).
-            let figures = st
-                .free_figures
-                .iter()
-                .rev()
-                .find(|(t, _)| *t == tag)
-                .map(|(_, f)| f.clone())
-                .or_else(|| self.figures.lock().ok().and_then(|f| f.clone()));
+            // A figure index is meaningful only in the frame that produced the hit.
+            let figures = st.figures_at(tag);
             let animal = self.free_animal(hit, figures.as_deref(), &p.cam, p.size, p.at, p.radius);
-            // A figure's texel carries its frame index, not a cell: the pick names the cell
-            // the animal stands in.
-            let hit = hit.map(|h| match h.figure().and_then(|i| figures.as_ref()?.figures.get(i)) {
-                Some(f) => {
-                    let w = i64::from(width.max(1));
-                    let x = (f.pos[0].floor() as i64).rem_euclid(w) as u32;
-                    // z on the first lap on a torus (a figure walking over the z seam), held
-                    // at the front on a ring.
-                    let z = if wrap_z { (f.pos[2].floor() as i64).rem_euclid(i64::from(depth.max(1))) as u32 } else { f.pos[2].floor().max(0.0) as u32 };
-                    SurfaceHit { cell: [x, f.pos[1].floor().max(0.0) as u32, z], ..h }
-                }
-                None => h,
+            let hit = hit.and_then(|h| {
+                let Some(i) = h.figure() else { return Some(h) };
+                let f = figures.as_ref()?.figures.get(i)?;
+                // Translate the original frame's figure index to its world cell.
+                let x = (f.pos[0].floor() as i64).rem_euclid(i64::from(width.max(1))) as u32;
+                let z = if wrap_z { (f.pos[2].floor() as i64).rem_euclid(i64::from(depth.max(1))) as u32 } else { f.pos[2].floor().max(0.0) as u32 };
+                Some(SurfaceHit { cell: [x, f.pos[1].floor().max(0.0) as u32, z], ..h })
             });
             // What you see is what you pick: the stand the packer stamped in the hit cell.
             let plant = hit.filter(|h| h.kind == 2 && animal.is_none());
@@ -2242,16 +2305,10 @@ impl Shared {
         {
             f.drawn = size;
         }
-        let t = self.clock.lock().map(|mut c| c.now()).unwrap_or(0.0);
         // CORE-FIGURE-CONTROLS: the core draws the animals with the viewer's settings too.
         let figure_controls = self.apply_figure_controls(st);
-        st.sink.set_clock(t.floor() as u64, t.fract());
+        let t = self.draw_clocks(st);
         let drawn_figures = st.sink.figures_on().then(|| st.sink.figure_pick());
-        if let Some(d) = &drawn_figures
-            && let Ok(mut f) = self.figures.lock()
-        {
-            *f = Some(d.clone());
-        }
         let version = st.sink.renderer.content_version();
         // PARTICLE-CORE: a still camera redraws while particles move (not a world change, so
         // not `version`, which also owns the upload).
@@ -2304,6 +2361,7 @@ impl Shared {
                 size,
             };
             st.free_flight.set_probe(probe);
+            let bytes_before = st.sink.renderer.upload_totals().0;
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
@@ -2327,6 +2385,7 @@ impl Shared {
                 }
             }
             // RB-UNTANGLE-4: a withheld frame's upload went up all the same.
+            if sub.uploaded { st.models_submitted = st.models_staged; }
             if sub.withheld && sub.uploaded && !sub.upload_owed {
                 st.free_uploaded = Some(version);
             }
@@ -2337,6 +2396,8 @@ impl Shared {
             }
             if sub.submitted {
                 if let Some(d) = drawn_figures {
+                    *self.figures.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
+                    st.poses.meter_draw(&d, st.sink.renderer.upload_totals().0 - bytes_before);
                     if st.free_figures.len() >= FREE_FIGURES {
                         st.free_figures.pop_front();
                     }
@@ -2456,8 +2517,8 @@ impl Shared {
             return Some(id);
         }
         let figures = figures?;
-        if let Some(f) = hit.and_then(|h| h.figure()).and_then(|i| figures.figures.get(i)) {
-            return Some(f.id);
+        if let Some(i) = hit.and_then(|h| h.figure()) {
+            return figures.figures.get(i).map(|f| f.id);
         }
         let view = cam.view(size);
         let (eye, fwd) = (cam.eye(), view.forward);
@@ -2638,6 +2699,8 @@ impl Hosted {
             mailbox: Mailbox::default(),
             spare: Mutex::new(Vec::new()),
             clock: Mutex::new(Clock::still(0)),
+            poses: Default::default(),
+            pose_worker: Mutex::new(None),
             controls: Mutex::new(Controls { plan, view_x: 0, camera: None, highlight: None, motion: None, drawn: None, free: None, particles: None, fine: None, fine_detail: None, fine_draw: None, buildings: None }),
             pick: Mutex::new(None),
             figures: Mutex::new(None),
@@ -3585,6 +3648,7 @@ impl LoopHook for LiveHook {
             return;
         }
         let ticket = self.shared.warm_progress.begin();
+        self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.copier.reset();
         self.fed = false;
         if let Ok(mut c) = self.shared.clock.lock() {
@@ -3624,6 +3688,7 @@ impl LoopHook for LiveHook {
                 // RF-SWITCH 4b: a fed world's pack packs nothing (the encoder makes its
                 // lists), the presenter keeps no texels, the session posts only the scene.
                 self.fed = lists.is_some() && sink.feeds_all();
+                sink.packer.published_poses = lists.is_some() && sink.feeds() && sink.figures_on();
                 // RF-SWITCH 4c: nor does its install: the GPU world composes the whole volume
                 // from the whole lists; the renderer takes the glyph and style planes, the
                 // weather and the column tops alone ([`VoxelGpuSink::stage_fed`]).
@@ -3641,6 +3706,9 @@ impl LoopHook for LiveHook {
                     _ => self.shared.publish_pick(&sink, &proj, solid),
                 }
                 // RB-UNTANGLE: from here on the pack thread owns the pack's state.
+                let mut producer = sink.packer.published_poses.then(||
+                    animal_poses::Producer::new(&self.shared.cfg, world.config(), sink.packer.models.clone()));
+                let initial = producer.as_mut().map(|p| p.initial(world.tick(), fauna.view()));
                 let mut side = match lists {
                     Some((encoder, whole, mesh)) if self.fed => {
                         let side = sink.split_fed(0, encoder, now, mesh);
@@ -3659,9 +3727,18 @@ impl LoopHook for LiveHook {
                 if let Ok(mut pp) = self.shared.pick_proj.lock() {
                     *pp = Some(proj);
                 }
-                match self.shared.install(sink, proj, ready, ticket) {
+                match self.shared.install_with_poses(sink, proj, ready, ticket, initial) {
                     Ok(g) => {
                         self.generation = g;
+                        if let Some(p) = producer {
+                            match animal_poses::Worker::start(p, g, self.shared.poses.clone()) {
+                                Ok(worker) => {
+                                    let mut slot = self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner());
+                                    if !self.shared.quit.load(Ordering::SeqCst) { *slot = Some(worker); }
+                                }
+                                Err(e) => self.shared.fail(e.into()),
+                            }
+                        }
                         self.publish_plan(fauna);
                         side.generation = g;
                         self.shared.handover.reset(g, (p.width, p.height, p.depth));
@@ -3675,7 +3752,7 @@ impl LoopHook for LiveHook {
                 // snapshot until it is.
                 self.shared.unlit.store(pending, Ordering::SeqCst);
                 // RF-SWITCH 4c: a fed install packed nothing, so the presenter's particles,
-                // candle and fine lists come with the first packet: the install's tick is
+                // candle and fine plants come with the first packet: the install's tick is
                 // posted at the next period, paused or not.
                 self.owed = !ready || pending || self.fed;
             }
@@ -3689,15 +3766,21 @@ impl LoopHook for LiveHook {
     fn period(&mut self, world: &World, flora: &Flora, fauna: &Fauna, moved: bool, clock: HookClock) {
         self.clock(clock);
         self.publish_plan(fauna);
+        if moved && let Some(worker) = self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            worker.post(self.generation, world.tick(), fauna.view());
+        }
         if moved || self.owed {
             self.owed = !self.post(world, flora, fauna);
         }
     }
 
     fn closed(&mut self) {
+        self.shared.pose_worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.proj = None;
         let old = self.shared.sink.lock().ok().and_then(|mut s| s.take());
         drop(old);
+        self.shared.poses.lock().unwrap_or_else(|e| e.into_inner()).reset(0, None);
+        *self.shared.figures.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let side = self.shared.pack_side.lock().ok().and_then(|mut s| s.take());
         drop(side);
         self.shared.handover.reset(0, (0, 0, 0));
@@ -4454,7 +4537,7 @@ fn meter_encoder(ms: f64, prepare_ms: f64, mesh_ms: f64, laps: Option<([f64; 3],
     let mut phases = serde_json::Map::new();
     phases.insert("prepare".into(), serde_json::json!(prepare_ms));
     if let Some((l, m)) = laps {
-        for (k, v) in ["marks", "instances", "figures"].into_iter().zip(l) {
+        for (k, v) in ["marks", "instances", "shapes_glow"].into_iter().zip(l) {
             phases.insert(k.into(), serde_json::json!(v));
         }
         for (k, v) in ["marks_stands", "marks_cands", "marks_judge", "marks_apply"].into_iter().zip(m) {

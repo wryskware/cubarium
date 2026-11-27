@@ -142,6 +142,7 @@ pub(super) struct FeedWorld {
     /// RF-SWITCH 3: the mark emitters and vine fades of the versions applied, evaluated on
     /// the frame clock each frame into the glow's sources and the emitter table.
     mark_glow: Option<std::sync::Arc<super::encode::MarkGlow>>,
+    pub(super) animal_emitters: std::sync::Arc<[([u32; 3], [f32; 3])]>,
     /// The epoch of the records applied: the life clock is the frame clock less it.
     epoch: f64,
     /// The mark style table (the encoder's palette), its candle curves, and its key.
@@ -258,6 +259,7 @@ impl FeedWorld {
             live: FxHashMap::default(),
             by_stand: FxHashMap::default(),
             mark_glow: None,
+            animal_emitters: Default::default(),
             epoch: 0.0,
             styles: vec![VoxelStyle::default(); MAX_STYLES],
             curves: [0; MAX_STYLES],
@@ -724,7 +726,8 @@ impl FeedWorld {
             if planes.life {
                 let gains = renderer.emit_gains();
                 if let Some(g) = &self.mark_glow {
-                    let (sources, cells) = g.at(now);
+                    let (mut sources, cells) = g.at(now);
+                    sources.extend_from_slice(&self.animal_emitters);
                     self.life.mark_emitters(&sources);
                     self.life.vine_fades(&cells);
                 }
