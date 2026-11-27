@@ -827,7 +827,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
         let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
         let core = self.core.as_mut().map(|(c, _)| c);
-        if carried { feed.fine_next.clone_from(&self.packer.fed_plants); }
+        if carried || (feed.fine_next.is_none() && feed.fine_plants.is_none() && feed.withholds()) {
+            feed.fine_next.clone_from(&self.packer.fed_plants);
+        }
         let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s)?;
         if f.sky_swapped && self.sky_fade_s > 0.0 && self.frames > 0 {
             self.renderer.set_sky_lift(1.0);
@@ -1172,7 +1174,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let culls = self.core.as_ref().is_some_and(|(c, _)| c.culls_life(view));
         let plants: Vec<_> = match by_slot.and_then(|f| f.fine_plants.as_ref()) {
             _ if by_slot.is_some() && !culls => Vec::new(),
-            Some(fed) => fed.iter().filter(|_| by_slot.is_some()).map(|&s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect(),
+            Some(fed) => fed.iter().map(|&s| (s, if self.fine_turn { crate::voxel::model::plant_quarter(s.stand) } else { 0 })).collect(),
             None => self.packer.plants.as_ref().map(|p| p.slots()).unwrap_or_default()
                 .into_iter()
                 .filter(|s| self.packer.fine_bloomcrowns.contains(&s.stand))

@@ -9,7 +9,7 @@
 //! 1. the versions carried, in order: the scatter of their lane and mark records into
 //!    [`WorldFeed`] (`record_apply`; a whole lane or mark list first flushes what precedes it),
 //!    their instances, shapes and colour rows into [`LifeFeed`];
-//! 2. `LifeFeed::record_expand`, whose bins the compose reads;
+//! 2. expand the plant revision and publish its canopy, shading bytes and sparse light pages;
 //! 3. the rolling scrub, then the compose of at most `COMPOSE_BUDGET` dirty bricks (terrain,
 //!    water and mark bricks first);
 //! 4. the brick hierarchy of the bricks composed (`record_hierarchy`, over the core's
@@ -669,9 +669,7 @@ impl FeedWorld {
             if !lanes_up {
                 return Ok(());
             }
-            // The plants' planes (RF-SWITCH 3): the canopy, into the renderer's plane (the
-            // compose and the passes read it there), then the plant bytes and role slots the
-            // compose writes plant cells with.
+            // Publish the front revision’s canopy and cell bytes before its light pages.
             if planes.life && lit {
                 if std::mem::take(&mut self.terrain_moved) {
                     self.life.record_glow_terrain(gpu, &mut encoder, self.world.terrain(), self.solid)?;

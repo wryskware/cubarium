@@ -7,6 +7,7 @@
 @group(0) @binding(4) var<storage, read> marks: array<u32>;
 @group(0) @binding(5) var atlas: texture_storage_2d<rg32uint, write>;
 var<workgroup> cells: array<u32, 512>;
+var<workgroup> slots: array<u32, 512>;
 var<workgroup> handles: array<u32, 512>;
 var<workgroup> occupied: atomic<u32>;
 
@@ -29,6 +30,7 @@ fn publish(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     for (var i = offsets[2u * b] + lane; i < offsets[2u * b + 1u]; i += 64u) {
         let e = bins[i];
         if ((e.y & 64u) != 0u) {
+            slots[e.x & 511u] = e.x >> 12u;
             handles[e.x & 511u] = e.z + 1u;
             cells[e.x & 511u] = (e.y & 0x00ffff3fu) | (1u << 30u) | (((e.x >> 9u) & 7u) << 24u);
         }
@@ -51,7 +53,14 @@ fn publish(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
             let sub = local / 4u;
             atomicOr(&occupied, 1u << (sub.x + 2u * sub.y + 4u * sub.z));
         }
-        storeWord(job.y + c, word, handles[c]);
+        // Two words: life(6), shade(8), role(3), leaving, slot low(12),
+        // present, canopy mark; physical handle+1(24) and the slot high bits.
+        let slot = slots[c];
+        let packed = (word & 63u) | (((word >> 8u) & 255u) << 6u)
+            | ((((word >> 16u) & 255u) - 251u) & 7u) << 14u
+            | select(0u, 1u << 17u, ((word >> 24u) & 7u) == 2u)
+            | ((slot & 4095u) << 18u) | (word & 0xc0000000u);
+        storeWord(job.y + c, packed, handles[c] | ((slot >> 12u) << 24u));
     }
     workgroupBarrier();
     if (lane == 0u) { storeWord(b, job.y | atomicLoad(&occupied), 0u); }

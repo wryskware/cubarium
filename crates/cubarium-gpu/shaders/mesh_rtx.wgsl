@@ -97,7 +97,7 @@ fn mrPlantSun(p: vec3<f32>, cell: vec3<i32>, L: vec3<f32>, tCap: f32) -> f32 {
         let part = partOf(v);
         if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
         if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-            through *= 1.0 - plantSize(c.x, c.y, c.z);
+            through *= 1.0 - rcPlantSize(c);
             if (through <= 0.0) { through = 0.0; break; }
         }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
@@ -123,7 +123,7 @@ fn mrStops(v: vec4<u32>, c: vec3<i32>) -> bool {
 fn mrLets(v: vec4<u32>, c: vec3<i32>) -> f32 {
     let part = partOf(v);
     if (part == LOG || part == ANIMAL_INTERIM) { return 0.0; }
-    return 1.0 - plantSize(c.x, c.y, c.z);
+    return 1.0 - rcPlantSize(c);
 }
 // A stop cell of the second geometry: an open cell whose part is one `mrStops` looks at
 // (`mesher::class_of`'s STOP class), whatever its hash or marks say.
@@ -178,7 +178,9 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     // of the strip's depth (it never comes back in).
     var tEnd = tCap;
     if (L.y > 1e-6) { tEnd = min(tEnd, (f32(TOP) - p.y) / L.y - 1e-4); }
-    if (MR_SUN != 1u) {
+    // A fed world has no living plants in the stop geometry. Trace terrain
+    // and march the separate occupancy even when the stop-mesh trial is selected.
+    if (MR_SUN != 1u || textureDimensions(plantLight).x > 1u) {
         if (mrBlocked(p, L, 1e-3, tEnd)) { return 0.0; }
         if (MR_SUN == 2u) { return fine; }
         return fine * mrPlantSun(p, cell, L, tCap);

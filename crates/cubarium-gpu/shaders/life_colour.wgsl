@@ -179,7 +179,7 @@ fn glowWeight(i: u32, c: vec4<u32>) -> f32 {
         let page = textureLoad(glowOccupancy, vec2(brick % w, brick / w), 0).r & ~511u;
         if (page != 0u) {
             let address = page + local;
-            handle = textureLoad(glowOccupancy, vec2(address % w, address / w), 0).g;
+            handle = textureLoad(glowOccupancy, vec2(address % w, address / w), 0).g & 0xffffffu;
         }
     } else {
         // Standalone LifeFeed tools can draw glow before publishing an atlas.

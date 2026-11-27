@@ -76,6 +76,7 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("mwFaceShade", shader!("rcore_water_pass"), None),
     ("rcHidden", shader!("rcore"), None),
     ("rcFineSun", shader!("rcore"), None),
+    ("rcPlantSize", shader!("rcore"), None),
     ("rcPlantBits", shader!("rcore"), None),
     ("lightPage", shader!("world"), None),
     ("terrainAt", shader!("world"), None),

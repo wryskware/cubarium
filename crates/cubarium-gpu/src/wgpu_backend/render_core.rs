@@ -2693,7 +2693,8 @@ impl RenderCore {
             }
             self.life.fine = Some(frame);
         }
-        self.fine_sun.write(gpu, window);
+        let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
+        self.fine_sun.write(gpu, window, casting);
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {

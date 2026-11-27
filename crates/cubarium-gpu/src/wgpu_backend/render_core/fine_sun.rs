@@ -202,6 +202,7 @@ pub(crate) struct FineSun {
     /// The hidden cells (texture-order indices, ascending) and whether they are owed a write.
     hidden: Vec<u32>,
     hidden_owed: bool,
+    casting_plants: Vec<u32>,
     header: [u32; HEADER_WORDS],
     header_written: bool,
 }
@@ -210,7 +211,7 @@ impl FineSun {
     pub(crate) fn new(gpu: &Gpu, world: [u32; 3]) -> FineSun {
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun"),
-            size: HEIGHTS_AT + u64::from(MAP) * u64::from(MAP) * 2,
+            size: HEIGHTS_AT + u64::from(MAP) * u64::from(MAP) * 2 + super::fine::MAX_ENTRIES as u64 * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -222,7 +223,7 @@ impl FineSun {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let view = map.create_view(&Default::default());
-        let mut sun = FineSun { buffer, map, view, world, hidden: Vec::new(), hidden_owed: false, header: [0; HEADER_WORDS], header_written: false };
+        let mut sun = FineSun { buffer, map, view, world, hidden: Vec::new(), casting_plants: Vec::new(), hidden_owed: false, header: [0; HEADER_WORDS], header_written: false };
         sun.header[1] = MAP;
         sun.header[2] = MAP;
         sun.header[3] = (HEIGHTS_AT / 4) as u32;
@@ -258,10 +259,19 @@ impl FineSun {
 
     /// Write this frame's header (the map on in `window`, off for `None`) and the hidden
     /// cells when they changed.
-    pub(crate) fn write(&mut self, gpu: &Gpu, window: Option<SunWindow>) {
+    pub(crate) fn write(&mut self, gpu: &Gpu, window: Option<SunWindow>, casting_plants: &[u32]) {
         let [w, h, _] = self.world;
         let mut head = self.header;
         head[0] = u32::from(window.is_some());
+        head[22] = casting_plants.len() as u32;
+        head[23] = (HEIGHTS_AT / 4) as u32 + MAP * MAP / 2;
+        if casting_plants != self.casting_plants {
+            self.casting_plants.clear();
+            self.casting_plants.extend_from_slice(casting_plants);
+            if !casting_plants.is_empty() {
+                gpu.queue.write_buffer(&self.buffer, u64::from(head[23]) * 4, bytemuck::cast_slice(casting_plants));
+            }
+        }
         head[4] = self.hidden.len() as u32;
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
         for &i in &self.hidden {

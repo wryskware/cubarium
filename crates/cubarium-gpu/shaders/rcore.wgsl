@@ -329,6 +329,34 @@ fn rcPlantBits(c: vec3<i32>, coarse: bool) -> u32 {
     return select(0u, BIT_DRAWN | BIT_SUN, (lightPage(pos) & bit) != 0u);
 }
 
+// A fed plant that actually wrote the fine sun map has one caster in this
+// frame. Its porous voxel still contributes its normal AO and surface bytes.
+fn rcPlantSize(c: vec3<i32>) -> f32 {
+    var size = plantSize(c.x, c.y, c.z);
+    if (rcExtra[22] != 0u) {
+        let pos = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
+        let local = pos & vec3(7u);
+        let base = lightPage(pos) & ~511u;
+        if (base != 0u) {
+            let i = base + local.x + 8u*local.y + 64u*local.z;
+            let w = textureDimensions(plantLight).x;
+            let cell = textureLoad(plantLight, vec2(i % w, i / w), 0);
+            if ((cell.r & (1u << 30u)) != 0u) {
+                let slot = ((cell.r >> 18u) & 4095u) | ((cell.g >> 24u) << 12u);
+                var lo = 0u;
+                var hi = rcExtra[22];
+                while (lo < hi) {
+                    let mid = (lo + hi) / 2u;
+                    let k = rcExtra[rcExtra[23] + mid];
+                    if (k == slot) { size = 0.0; break; }
+                    if (k < slot) { lo = mid + 1u; } else { hi = mid; }
+                }
+            }
+        }
+    }
+    return size;
+}
+
 struct Hit {
     c: vec3<i32>,
     axis: i32,
@@ -444,7 +472,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             let part = partOf(v);
             if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
             if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-                through *= 1.0 - plantSize(c.x, c.y, c.z);
+                through *= 1.0 - rcPlantSize(c);
                 if (through <= 0.0) { through = 0.0; break; }
             }
         }

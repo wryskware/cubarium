@@ -287,10 +287,10 @@ fn at(x: i32, y: i32, z: i32) -> vec4<u32> {
         if (page != 0u) {
             let local = vec3<u32>(pos) & vec3(7u);
             let word = lightWord(page + local.x + 8u * local.y + 64u * local.z);
-            if ((word & (1u << 30u)) != 0u && (((word >> 24u) & 7u) != 2u || v.g == 0u)) {
+            if ((word & (1u << 30u)) != 0u && ((word & (1u << 17u)) == 0u || v.g == 0u)) {
                 v.r = (v.r & 3u) | ((word & 63u) << 2u);
-                v.b = (word >> 8u) & 255u;
-                v.a = (word >> 16u) & 255u;
+                v.b = (word >> 6u) & 255u;
+                v.a = 251u + ((word >> 14u) & 7u);
             } else if (LIT && (word & (1u << 31u)) != 0u) {
                 v.b = u32(floor(canopyAt(x, z, y) * 15.0 + 0.5));
             }
