@@ -723,6 +723,37 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_cell_leaves_the_meshes_and_the_floor_under_it_shows() {
+        // A floor row and one cell standing on it, at a chunk's top border (y 15) so the cell
+        // above it is in the next chunk.
+        let mut s = Solid::new([16, 32, 16]);
+        for x in 0..16 {
+            for z in 0..16 {
+                s.set(x, 14, z, true);
+            }
+        }
+        s.set(4, 15, 4, true);
+        let before = mesh_chunk(&s, [0, 0, 0]);
+        let mut bare = s.clone();
+        bare.set(4, 15, 4, false);
+        let without = mesh_chunk(&bare, [0, 0, 0]);
+        let index = (4 * 32 + 15) * 16 + 4;
+        let mut chunks = s.set_hidden(std::sync::Arc::from([index]));
+        chunks.sort();
+        assert_eq!(chunks, vec![[0, 0, 0], [0, 1, 0]], "its own chunk and the one across its top");
+        assert_eq!(s.class(4, 15, 4), 0, "a hidden cell reads as open");
+        let after = mesh_chunk(&s, [0, 0, 0]);
+        for k in 0..6 {
+            assert_eq!(area(&after, k), area(&without, k), "side {k}: meshed as if the cell were open");
+        }
+        assert!(area(&before, 0) > area(&after, 0), "the hidden cell's own faces are gone");
+        // The same list again changes nothing; clearing it brings the cell back.
+        assert!(s.set_hidden(std::sync::Arc::from([index])).is_empty());
+        assert_eq!(s.set_hidden(std::sync::Arc::from([])).len(), 2);
+        assert_eq!(mesh_chunk(&s, [0, 0, 0]).quads(), before.quads());
+    }
+
+    #[test]
     fn a_lone_block_has_six_faces_facing_out() {
         let mut s = Solid::new([16, 16, 16]);
         for (x, y, z) in [(4, 2, 4), (5, 2, 4), (4, 2, 5), (5, 2, 5)] {

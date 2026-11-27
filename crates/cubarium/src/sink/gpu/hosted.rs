@@ -101,6 +101,11 @@ mod hosted_frame_tests;
 #[path = "plan_independent_tests.rs"]
 mod plan_independent_tests;
 
+/// MODELS-WORLD: the buildings as fine models through the presenter (GPU).
+#[cfg(test)]
+#[path = "models_world_tests.rs"]
+mod models_world_tests;
+
 // RF-SWITCH: the hosted pack's lists, adopted, build the live world.
 #[cfg(test)]
 #[path = "tests/hosted_feed.rs"]
