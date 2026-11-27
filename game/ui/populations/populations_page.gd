@@ -30,6 +30,10 @@ extends Control
 ## same world reads only what is new. Each chart is drawn again only when its span or the series
 ## has changed.
 
+## Species `id`'s chart in `bars` bars was drawn afresh (not from its cache): a refresh with
+## nothing new draws none.
+signal chart_drawn(id: String, bars: int)
+
 const FieldGuide := preload("res://ui/field_guide/field_guide.gd")
 const ROW := preload("res://ui/populations/population_row.tscn")
 const NOTES := "res://data/field_guide.md"
@@ -72,8 +76,6 @@ var _incoming: Array = []
 var _incoming_species: Array = []
 ## Each chart and change start drawn, by species and bars: {key, bars, start}.
 var _charts := {}
-## Charts drawn afresh (not from _charts): a refresh with nothing new draws none.
-var charts_drawn := 0
 var _extra: Array = []  # notes made for census kinds the field guide has no entry for
 var _group := ButtonGroup.new()
 var _today := {}
@@ -442,9 +444,9 @@ func _chart(id: String, n: int) -> Dictionary:
 	var k := "%s/%d" % [id, n]
 	var c: Dictionary = _charts.get(k, {})
 	if c.get("key") != key:
-		charts_drawn += 1
 		c = {"key": key, "bars": bar_values(id, n), "start": _span_start(id)}
 		_charts[k] = c
+		chart_drawn.emit(id, n)
 	return c
 
 
