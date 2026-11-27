@@ -80,7 +80,7 @@ func run() -> void:
 	check(main.tabbed.visible and main.tabbed.tab == "settings" and main.settings_page.visible and not main.menu.visible,
 		"with no world Settings opens the tabbed page on Settings")
 	check(main.tabbed.buttons["guide"].disabled and main.tabbed.buttons["populations"].disabled,
-		"with no world its Field guide tab is off (Populations is always off)")
+		"with no world its Field guide and Populations tabs are off")
 	pad(JOY_BUTTON_LEFT_SHOULDER)
 	await frames(1)
 	check(main.tabbed.tab == "settings" and not main.guide.visible, "LB doesn't reach the Field guide tab with no world")

@@ -354,6 +354,9 @@ func _build_ui() -> void:
 	ui.add_child(tabbed)
 	guide = tabbed.guide
 	guide.show_in_world.connect(_on_show_in_world)
+	# MENU-TABS: the Colonists tab's Follow, and the HUD rail's shortcut onto that tab.
+	tabbed.colonists.follow.connect(_on_follow_colonist)
+	colony.colonists_page_requested.connect(open_colonists_page)
 	settings_page = tabbed.settings
 	settings_page.changed.connect(_on_motion_changed)
 	settings_page.scope_changed.connect(_on_scope_changed)
@@ -959,6 +962,23 @@ func _on_show_in_world(lineage: String) -> void:
 	tabbed.close()
 	tabbed_from_menu = false
 	_on_clicked(pick)
+
+
+## MENU-TABS: the HUD rail's shortcut: the tabbed page straight onto Colonists with colonist
+## `id` picked (-1: none).
+func open_colonists_page(id: int) -> void:
+	if not has_world() or overlay_open():
+		return
+	tabbed.colonists.selected = id
+	open_tabbed("colonists")
+
+
+## The Colonists tab's Follow: close the page (and the menu under it) and follow colonist `id`
+## in the world, picked as a click picks it.
+func _on_follow_colonist(id: int) -> void:
+	tabbed.close()
+	tabbed_from_menu = false
+	_on_clicked(id)
 
 
 # --- Settings -----------------------------------------------------------------------
