@@ -340,6 +340,7 @@ fn a_plant_move_and_removal_update_light_without_terrain_work_or_stale_pages() {
     let darker = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4))
         .filter(|(a, b)| (0..3).any(|i| a[i].saturating_sub(b[i]) > 2)).count();
     let plant_frame = |sink: &mut VoxelGpuSink<Offscreen>, e: Encoded, what: &str| -> Vec<u8> {
+        eprintln!("plant edit {what}");
         sink.stage_lists(Box::new(e));
         sink.feed_frame(true).unwrap();
         let f = feed(sink);
@@ -363,7 +364,13 @@ fn a_plant_move_and_removal_update_light_without_terrain_work_or_stale_pages() {
     assert!(darker(&first, &moved) > 0 && darker(&moved, &first) > 0,
         "a move both lightens the old receivers and darkens new ones: {} and {} pixels",
         darker(&moved, &first), darker(&first, &moved));
-    let gone = plant_frame(&mut sink, Encoded { tick: 3, shapes_from: shape + 1, removes: vec![9], ..Default::default() }, "removal");
+    let recoloured = plant_frame(&mut sink, Encoded { tick: 3, shapes_from: shape + 1,
+        upserts: vec![Instance { look: 0x0101, ..at(27) }], ..Default::default()
+    }, "recolour");
+    let update = feed(&sink).life().last_plant_update();
+    assert_eq!((update.geometry_slots, update.appearance_slots), (0, 1));
+    assert!(darker(&bare, &recoloured) > 0, "the recoloured stand lost its shadow");
+    let gone = plant_frame(&mut sink, Encoded { tick: 4, shapes_from: shape + 1, removes: vec![9], ..Default::default() }, "removal");
     let stale = bare.chunks_exact(4).zip(gone.chunks_exact(4))
         .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count();
     eprintln!("plant move: {} darker at birth, {} lighter and {} darker after the move, {stale} stale after the removal",

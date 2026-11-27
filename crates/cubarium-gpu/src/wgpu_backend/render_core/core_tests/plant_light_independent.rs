@@ -4,11 +4,8 @@
 //! into the composed world. The oracle is the stamped volume the compose still writes for
 //! tools (`WorldFeed::record_compose` given the published claim bins and the canopy plane):
 //! the texels every light reader read before plants left the compose. The probe compiles
-//! the production `at()`, `terrainAt()`, `lightPage()`, `lightWord()` and `canopyAt()` of
-//! world.wgsl and `rcPlantBits()` of rcore.wgsl into a compute shader and evaluates them at
-//! every cell of a hosted-style terrain-only volume with the published light atlas bound.
-//! Every light reader (sun march, AO, surface reads, plant bytes) reads plants through
-//! `at()` and skips through `rcPlantBits`, so equality here is equality of their inputs.
+//! the production voxel, water and hierarchy readers, binds the resolved texture and its
+//! two skip levels, and evaluates them at every cell, including across wrapped seams.
 #![forbid(unsafe_code)]
 
 use super::life_feed::instance;
