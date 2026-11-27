@@ -168,6 +168,9 @@ struct Twin {
     clock: f32,
     scrub_fixed: u32,
     frames: u32,
+    /// Cells compared with the stamp, and stamped plant cells among them, over all frames.
+    compared: usize,
+    plants_seen: usize,
 }
 
 struct Seen {
@@ -241,6 +244,8 @@ impl Twin {
             clock: 0.0,
             scrub_fixed: 0,
             frames: 0,
+            compared: 0,
+            plants_seen: 0,
         }
     }
 
@@ -294,6 +299,8 @@ impl Twin {
         let live_tex = self.live.read_volume(gpu, &self.live_vol).unwrap();
         let stamp = self.oracle.read_volume(gpu, &self.stamp_vol).unwrap();
         let plant_cells = self.check(gpu, &live_tex, &stamp, lit);
+        self.compared += stamp.len();
+        self.plants_seen += plant_cells;
         Seen { jobs, composed: counts.composed, seen: counts.seen, live: live_tex, stamp, plant_cells }
     }
 
@@ -618,29 +625,46 @@ fn plant_light_pages_read_like_the_stamped_volume_after_random_edits() {
         assert!(stamped_changes >= 8, "the edit sequence changed the stamp in only {stamped_changes} steps");
 
         // Churn: single stands come and go in otherwise empty pages. Released pages give
-        // their atlas slots back, so the atlas stops growing after the first cycle.
+        // their atlas slots back, so the atlas stops growing after the first cycle. The
+        // edited world above keeps nearly every page resident (its stands and its
+        // canopy-shaded marks), so churn runs in its own plant-free, mark-free twin where
+        // each churn stand is alone in its 8-cell page: a page that keeps its slot after
+        // its last stand left leaks 8 slots a cycle, past the atlas's headroom.
+        let bare_marks = vec![0u32; n];
+        let mut churner = Twin::new(&gpu, wrap_z, &lib, &terrain, &bare_marks);
         let churn: Vec<u32> = (500..508).collect();
         let mut heights = Vec::new();
-        for cycle in 0..8 {
+        let mut churn_cells = 0;
+        for cycle in 0..8u32 {
             let born: Vec<_> = churn.iter().enumerate()
                 .map(|(k, &slot)| record(&shapes, slot, Stand { kind: 1, at: (8 * k as u32 + 3 * (cycle % 2), 21, 2 + 9 * (cycle % 3)) }, false))
                 .collect();
-            twin.life.upsert(&born);
-            let seen = twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), true);
-            assert!(seen.jobs > 0);
-            twin.life.remove(&churn);
-            twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), true);
-            heights.push(twin.pages.texture().height());
+            churner.life.upsert(&born);
+            let seen = churner.frame(&gpu, &LaneLists::default(), &MarkList::default(), true);
+            assert!(seen.jobs > 0, "cycle {cycle}: the churn stands published no page");
+            churn_cells += seen.plant_cells;
+            churner.life.remove(&churn);
+            let seen = churner.frame(&gpu, &LaneLists::default(), &MarkList::default(), true);
+            assert!(seen.jobs > 0, "cycle {cycle}: emptied pages published nothing");
+            assert_eq!(seen.plant_cells, 0, "cycle {cycle}: a churn stand outlived its removal");
+            heights.push(churner.pages.texture().height());
         }
+        assert!(churn_cells >= 8 * 8, "fixture: the churn stands drew {churn_cells} stamped cells");
         assert!(heights.iter().all(|&h| h == heights[0]), "the light atlas grew under churn: rows {heights:?}");
         // Remove every stand: no reader sees a plant (the stamp holds none either).
         let all: Vec<u32> = stands.keys().copied().collect();
         twin.life.remove(&all);
-        let seen = twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), true);
-        assert_eq!(seen.plant_cells, 0);
+        // Stands that left fade out over a few frames; each frame is still checked against
+        // the stamp, and the fades must end.
+        let mut fading = 0;
+        while twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), true).plant_cells != 0 {
+            fading += 1;
+            assert!(fading < 32, "leaving stands never finished fading");
+        }
         // Unlit, the canopy byte of a mark is its own (no plane), as the stamp's was.
         twin.life.upsert(&records);
         twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), false);
-        eprintln!("torus {wrap_z}: {} frames, {stamped_changes} stamp changes, atlas rows {heights:?}", twin.frames);
+        eprintln!("torus {wrap_z}: {} frames, {} cells compared, {} stamped plant cells among them, {stamped_changes} stamp changes; churn {} frames, {churn_cells} plant cells, atlas rows {heights:?}",
+            twin.frames, twin.compared, twin.plants_seen, churner.frames);
     }
 }

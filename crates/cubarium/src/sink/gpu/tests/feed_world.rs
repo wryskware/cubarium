@@ -359,12 +359,14 @@ fn a_plant_move_and_removal_update_light_without_terrain_work_or_stale_pages() {
         upserts: vec![at(19)], slots: vec![(9, 321)], ..Default::default()
     }, "birth");
     assert!(darker(&bare, &first) > 0, "the stand casts no shade");
-    let moved = plant_frame(&mut sink, Encoded { tick: 2, upserts: vec![at(27)], ..Default::default() }, "move");
+    let moved = plant_frame(&mut sink, Encoded { tick: 2, shapes_from: shape + 1, upserts: vec![at(27)], ..Default::default() }, "move");
     assert!(darker(&first, &moved) > 0 && darker(&moved, &first) > 0,
         "a move both lightens the old receivers and darkens new ones: {} and {} pixels",
         darker(&moved, &first), darker(&first, &moved));
-    let gone = plant_frame(&mut sink, Encoded { tick: 3, removes: vec![9], ..Default::default() }, "removal");
+    let gone = plant_frame(&mut sink, Encoded { tick: 3, shapes_from: shape + 1, removes: vec![9], ..Default::default() }, "removal");
     let stale = bare.chunks_exact(4).zip(gone.chunks_exact(4))
         .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count();
+    eprintln!("plant move: {} darker at birth, {} lighter and {} darker after the move, {stale} stale after the removal",
+        darker(&bare, &first), darker(&moved, &first), darker(&first, &moved));
     assert_eq!(stale, 0, "after the last stand left, {stale} pixels differ from the bare world");
 }
