@@ -204,6 +204,9 @@ fn main() -> Result<()> {
     }
     let shot = *shots.get(&args.camera).with_context(|| format!("no shot {:?} in {:?}", args.camera, args.shots))?;
     let to = *shots.get(&args.zoom_to).with_context(|| format!("no shot {:?}", args.zoom_to))?;
+    cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
+    let device = cubarium::sink::gpu::voxel::warm::shared_gpu()?.name.clone();
+    eprintln!("device: {device}");
     let t0 = Instant::now();
     let mut live = Live::open(&root.join(&args.config), &root, size, world, flora, fauna, true)?;
     live.host.set_fine_enabled(args.fine);
@@ -300,7 +303,7 @@ fn main() -> Result<()> {
     let shown_rate = times.len() as f64 / args.seconds;
     eprintln!("step3_film: {} frames in {:.1} s ({shown_rate:.1}/s)", times.len(), args.seconds);
     std::fs::write(args.out.join("film.json"), serde_json::to_string_pretty(&json!({
-        "scene": args.scene, "camera": args.camera, "shot": shot, "zoom_to": args.zoom_to, "zoom_from_to": [near_zoom, far_zoom],
+        "device": device, "scene": args.scene, "camera": args.camera, "shot": shot, "zoom_to": args.zoom_to, "zoom_from_to": [near_zoom, far_zoom],
         "size": [size.0, size.1], "config": args.config, "fine": args.fine, "running": running, "seconds": args.seconds,
         "frames": times.len(), "film_frames_60fps": film_frames, "frames_per_s": shown_rate,
         "times_s": times, "notes": notes, "presenter": spent(&before, &after),

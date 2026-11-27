@@ -1,0 +1,36 @@
+{
+  "kind": "command",
+  "name": "step3-film-farzoom",
+  "gpu": "5090",
+  "vram_gb": 10,
+  "threads": 12,
+  "l3": true,
+  "mem_gb": 24,
+  "local_only": true,
+  "timeout_h": 2,
+  "est_h": 0.6,
+  "timing_max_min": 45,
+  "cwd": ".",
+  "env": {
+    "MESA_VK_DEVICE_SELECT": "10de:2b85!",
+    "CUBARIUM_GPU": "5090"
+  },
+  "prebuild": [
+    "python3",
+    "scripts/render-bench/step3-film.py",
+    "build",
+    "{job}/film"
+  ],
+  "argv": [
+    "python3",
+    "scripts/render-bench/step3-film.py",
+    "ready",
+    "{job}/film"
+  ],
+  "timing": [
+    "python3",
+    "scripts/render-bench/step3-film.py",
+    "run",
+    "{job}/film"
+  ]
+}
