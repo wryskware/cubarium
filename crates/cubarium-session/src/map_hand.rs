@@ -144,7 +144,7 @@ pub(crate) fn remove_entries(
         e.life.refused.retain(|r| r.id != id);
         removed.push(entry);
     }
-    e.checks.op_rows.retain(|r| {
+    e.checks.op_rows_mut().retain(|r| {
         !["place", "den", "route_pending"].contains(&r.row.check.as_str())
             || !r
                 .row
@@ -449,7 +449,7 @@ fn rows(e: &mut Editor, sim: &Sim, entry: &Entry, error: Option<&str>) -> Vec<Va
         rows
     };
     for name in [check, "route_pending"] {
-        e.checks.op_rows.retain(|r| {
+        e.checks.op_rows_mut().retain(|r| {
             r.row.check != name
                 || r.row.subject.as_ref().and_then(|s| s.editor_id) != Some(entry.id())
         });
@@ -466,7 +466,7 @@ fn rows(e: &mut Editor, sim: &Sim, entry: &Entry, error: Option<&str>) -> Vec<Va
                 index,
             })
             .collect();
-        e.checks.op_rows.extend(tagged);
+        e.checks.op_rows_mut().extend(tagged);
     }
     // Ensure error strings from the lower edit APIs use display names too.
     for row in &mut rows {
