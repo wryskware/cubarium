@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import pathlib
 import struct
@@ -38,7 +39,7 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 REPO = TOOLS.parents[2]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(REPO / "art" / "buildings"))
-from org_fine import ARTBOOK, ORGANISMS, RUN, SEEDS  # noqa: E402
+from org_fine import RUN, SEEDS  # noqa: E402
 from shots_r2 import NORMAL_PX_1080, framed  # noqa: E402
 
 FONT = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"
@@ -46,8 +47,8 @@ FIGURE = "/home/wrysk/wryskware/cubarium/art/gen/runs/colonist-voxel-2026-10-22/
 BG, BAND, INK, DIM = (238, 236, 242), (24, 22, 34), (255, 255, 255), (176, 170, 196)
 POS = [32.0, 0.0, 32.0]
 PANEL = (960, 720)
-THREE_QUARTER, SIDE = (235.0, 22.0), (180.0, 6.0)
-VIEWS = [("front", 270.0, 8.0), ("left", 180.0, 8.0), ("back", 90.0, 8.0), ("right", 0.0, 8.0),
+THREE_QUARTER, SIDE = (235.0, 22.0), (180.0, 20.0)
+VIEWS = [("front", 270.0, 20.0), ("left", 180.0, 20.0), ("back", 90.0, 20.0), ("right", 0.0, 20.0),
          ("top", 180.0, 89.0), ("back-right", 55.0, 22.0)]
 
 
@@ -102,6 +103,9 @@ def shots(a):
             flat.append(dict(base, name=f"panels/{key}-{tag}.png", level=0,
                              instances=[{"model": model_name(a, key), "pos": POS}]))
     seeds = [k for k in infos if k != "today"]
+    base = framed("", [], [box(infos[k]) for k in seeds], PANEL, margin=1.06, yaw=THREE_QUARTER[0], pitch=THREE_QUARTER[1])
+    for key in seeds:
+        flat.append(dict(base, name=f"panels/{key}-close.png", level=0, instances=[{"model": model_name(a, key), "pos": POS}]))
     for key in seeds:
         for tag, yaw, pitch in VIEWS:
             base = framed("", [], [box(infos[key])], (640, 520), margin=1.08, yaw=yaw, pitch=pitch)
@@ -110,7 +114,9 @@ def shots(a):
     lod = a.lod_seed if a.lod_seed in infos else seeds[0]
     info = infos[lod]
     levels = info["per"].bit_length()
-    base = framed("", [], [box(info)], (640, 640), margin=1.06, yaw=THREE_QUARTER[0], pitch=THREE_QUARTER[1])
+    # framed on the model's box grown to whole world cells, which the coarsest level fills
+    whole = {"lo": [math.floor(v) for v in info["lo"]], "hi": [math.ceil(v) for v in info["hi"]]}
+    base = framed("", [], [box(whole)], (640, 640), margin=1.2, yaw=THREE_QUARTER[0], pitch=THREE_QUARTER[1])
     inst = [{"model": model_name(a, lod), "pos": POS}]
     table = []
     for k in range(levels):
@@ -159,7 +165,7 @@ def text_centred(d, cx, y, s, f, fill=INK):
 
 
 def art_cell(a, w, h):
-    art = a.art or (ARTBOOK / ORGANISMS[a.name]["art"])
+    art = a.art or json.loads((a.run / a.name / "src" / "prep.json").read_text())["art"]  # the art `prep` used
     im = Image.open(art).convert("RGBA")
     al = np.asarray(im)[..., 3] >= 128
     ys, xs = np.nonzero(al)
@@ -178,7 +184,7 @@ def sheet(a):
     head, sub, rowband, foot, gap = 110, 96, 54, 64, 8
     cols = 1 + len(keys)
     SW = cols * W + (cols + 1) * gap
-    SH = head + sub + 2 * (rowband + H) + foot + gap
+    SH = head + sub + 3 * (rowband + H) + foot + gap
     s = Image.new("RGB", (SW, SH), BG)
     dr = ImageDraw.Draw(s)
     dr.rectangle([0, 0, SW, head + sub], fill=BAND)
@@ -198,16 +204,18 @@ def sheet(a):
         text_centred(dr, cx, 14, lab, font(72))
         text_centred(dr, cx, head + 4, note[0], font(26), DIM)
         text_centred(dr, cx, head + 40, note[1], font(26), DIM)
-    rows = [("tq", "THREE-QUARTER VIEW (from its front left)"), ("side", "SIDE VIEW (its left side, head at the left)")]
+    rows = [("tq", "THREE-QUARTER VIEW (from its front left), ONE SCALE"), ("side", "SIDE VIEW (its left side, head at the left), ONE SCALE"),
+            ("close", "CLOSER (the three seeds at one scale; TODAY is not in this row)")]
     for r, (tag, title) in enumerate(rows):
         y = head + sub + r * (rowband + H)
-        dr.rectangle([0, y, SW, y + rowband - 1], fill=(58, 54, 78))
+        dr.rectangle([gap + W + gap, y, SW, y + rowband - 1], fill=(58, 54, 78))
         dr.text((gap + W + gap + 12, y + 9), title, font=font(30), fill=INK)
         for c, k in enumerate(keys):
-            im = Image.open(d / "capture" / "panels" / f"{k}-{tag}.png").convert("RGB")
-            s.paste(im, (gap + (c + 1) * (W + gap), y + rowband))
+            f = d / "capture" / "panels" / f"{k}-{tag}.png"
+            if f.exists():
+                s.paste(Image.open(f).convert("RGB"), (gap + (c + 1) * (W + gap), y + rowband))
     y0 = head + sub
-    s.paste(art_cell(a, W, 2 * (rowband + H) - rowband), (gap, y0 + rowband))
+    s.paste(art_cell(a, W, 3 * (rowband + H) - gap), (gap, y0))
     dr.rectangle([0, SH - foot, SW, SH], fill=BAND)
     dev = (d / "capture" / "device.txt").read_text().split("\n")[0]
     dr.text((gap + 8, SH - foot + 16),
@@ -254,10 +262,10 @@ def levels_sheet(a):
         text_centred(dr, x + E // 2, y + 50, f"{lv[k]['voxel_mm']:.4g} mm voxels", f_note, DIM)
         s.paste(im, (x, y + band))
     dr.rectangle([0, SH - foot, SW, SH], fill=BAND)
-    dr.text((gap + 8, SH - foot + 16),
-            "Top row: each level at the picture size where the app draws it (its normal detail: a drawn voxel covers 4 px at 1080 rows; "
-            "the level was picked by the app's own rule). Bottom row: the same level, one size. Seed "
-            f"{lod['seed']} only because it is the first; the others have the same chain.", font=font(24), fill=DIM)
+    dr.text((gap + 8, SH - foot + 6), "Top row: each level at the picture size where the app draws it (its normal detail: a drawn voxel covers 4 px at "
+            "1080 rows; the level was picked by the app's own rule).", font=font(22), fill=DIM)
+    dr.text((gap + 8, SH - foot + 34), f"Bottom row: the same level, one size. Seed {lod['seed']} only because it is the first; the others "
+            "have the same chain. Each coarser level is the engine's own downsample of the one before.", font=font(22), fill=DIM)
     out = a.run / f"{a.name}-levels.png"
     s.save(out)
     print(out, s.size)

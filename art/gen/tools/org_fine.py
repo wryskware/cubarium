@@ -26,6 +26,8 @@ NAME is the organism's model name (`assets/voxel-models/125/NAME.cvm`). The stag
 The seeds: A is the workflow template's own (56/42/42/43), B is 1, C is 2, as the frondgrazer's
 three were. `org_fine_sheets.py` then draws them (the engine's fine pass, headless).
 
+A new organism needs a row in ORGANISMS (or --art, --head and, with no founder row in
+assets/voxel-models/source.json, --size). `org_fine.sh NAME` runs the whole route.
 Run from anywhere; RUN defaults to the main checkout's art/gen/runs/org-fine-2026-11-27.
 """
 from __future__ import annotations
@@ -62,7 +64,6 @@ ORGANISMS = {
     "capgnawer": {"art": "capgnawer-rose-bark.png", "head": [-0.4, 0, 1], "size_m": [0.25, 0.21, 0.19]},
     # its plough is at the picture's left
     "littershredder": {"art": "littershredder.png", "head": [-1, 0, 0]},
-    "frondgrazer": {"art": "frondgrazer.png", "head": [-1, 0, 0]},
 }
 
 
@@ -108,7 +109,7 @@ def mesh(a):
     p["mesh"].mkdir(parents=True, exist_ok=True)
     out = p["mesh"] / f"{a.name}-seed{a.seed}-trellis2.glb"
     cmd = [sys.executable, str(TOOLS / "img2mesh_trellis2.py"), "--image", str(p["src"] / f"{a.name}-input.png"),
-           "--out", str(out), "--timeout", "265"]
+           "--out", str(out), "--timeout", str(a.wait)]
     if SEEDS[a.seed] is not None:
         cmd += ["--seed", str(SEEDS[a.seed])]
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -246,13 +247,19 @@ def art_palette(a, k):
     in Oklab over the figure's pixels, each centre moved to the nearest real pixel. Returns the
     sRGB colours and each one's (x, y) in the art."""
     from scipy.spatial import cKDTree
-    from voxel_from_views import kmeans, to_oklab
+    from voxel_from_views import to_oklab
     ys, xs = np.nonzero(a[..., 3] >= 250)
     px = a[ys, xs, :3]
     lab = to_oklab(px.astype(np.float64))
     rng = np.random.default_rng(0)
-    centres, _ = kmeans(lab[rng.choice(len(lab), min(60_000, len(lab)), replace=False)], k)
-    _, at = cKDTree(lab).query(centres)
+    x = lab[rng.choice(len(lab), min(60_000, len(lab)), replace=False)]
+    c = x[rng.choice(len(x), k, replace=False)]
+    for _ in range(30):
+        _, own = cKDTree(c).query(x)
+        n = np.bincount(own, minlength=k)
+        mean = np.stack([np.bincount(own, x[:, j], minlength=k) for j in range(3)], 1) / np.maximum(n, 1)[:, None]
+        c = np.where(n[:, None] > 0, mean, c)
+    _, at = cKDTree(lab).query(c)
     at = np.unique(at)
     return px[at], np.stack([xs[at], ys[at]], 1)
 
@@ -263,14 +270,19 @@ def paint(pts, nrm, M, plane_z, vs, art, colours):
     The mesh's own texture is not used: TRELLIS.2's came out dark, bluish speckle with none of the
     art's markings. Instead, with the picture's viewpoint `M` (`fit_view`):
     - a sample the picture shows (nothing in front of it in a depth buffer of 4 art pixels a
-      cell, turned at least 15 degrees from edge-on, under an opaque art pixel) takes that pixel;
-    - every other sample takes the pixel of the nearest shown sample, measured both from where it
-      is and from its mirror image in the animal's symmetry plane, whichever is nearer: the far
-      side takes the near side's markings mirrored, and what neither shows (the rear, the
-      underside) is filled from the nearest part that is shown.
-    The pixels are then drawn from a palette of `colours` actual art pixels (the nearest in
-    Oklab). Returns each sample's palette index, the palette, each entry's (x, y) in the art and
-    a report (how much was shown, mirrored, filled, and from how far)."""
+      cell, turned at least 25 degrees from edge-on, under an opaque art pixel at least 10 pixels
+      inside the figure, so the outline's ink round the silhouette is never a source) takes that
+      pixel;
+    - every other sample looks for the nearest shown sample, both from where it is and from its
+      mirror image in the animal's symmetry plane, whichever is nearer: within 4 voxels it takes
+      that sample's pixel (the far side takes the near side's markings mirrored);
+    - farther than that (the rear, the underside: what neither the picture nor its mirror image
+      shows) it takes the palette colour nearest the median (Oklab) of the 32 nearest shown
+      samples: a plain local colour without markings, because the art gives none there.
+    The pixels are drawn from a palette of `colours` actual art pixels (the nearest in Oklab).
+    Returns each sample's palette index, how it got it, the palette, each entry's (x, y) in the
+    art and a report."""
+    from scipy import ndimage as ndi
     from scipy.spatial import cKDTree
     from voxel_from_views import to_oklab
     a, box, k, small = art_figure(art)
@@ -286,28 +298,37 @@ def paint(pts, nrm, M, plane_z, vs, art, colours):
     px, py = np.floor(ax).astype(int), np.floor(ay).astype(int)
     shown = ok & (px >= 0) & (px < full.shape[1]) & (py >= 0) & (py < full.shape[0])
     shown[shown] = q[shown, 2] >= zb[(cy * gw + cx)[shown]] - 8 / (s * k)
-    shown &= np.abs(nrm @ M[2]) >= np.sin(np.radians(15))
-    shown[shown] = full[py[shown], px[shown], 3] >= 250
+    shown &= np.abs(nrm @ M[2]) >= np.sin(np.radians(25))
+    inner = ndi.binary_erosion(full[..., 3] >= 250, iterations=10)
+    shown[shown] = inner[py[shown], px[shown]]
     palette, where = art_palette(a, colours)
     tree = cKDTree(to_oklab(palette.astype(np.float64)))
     pix, inverse = np.unique(py[shown].astype(np.int64) * full.shape[1] + px[shown], return_inverse=True)
-    _, pal_of_pix = tree.query(to_oklab(full[pix // full.shape[1], pix % full.shape[1], :3].astype(np.float64)))
+    _, pal_of_pix = tree.query(to_oklab(full[pix // full.shape[1], pix % full.shape[1], :3].astype(np.float64)), workers=-1)
     ci = np.full(len(pts), -1, np.int32)
     ci[shown] = pal_of_pix[inverse]
     src = cKDTree(pts[shown])
     rest = np.flatnonzero(~shown)
-    d_here, i_here = src.query(pts[rest])
-    d_mirror, i_mirror = src.query(pts[rest] * [1, 1, -1] + [0, 0, 2 * plane_z])
+    d_here, i_here = src.query(pts[rest], workers=-1)
+    d_mirror, i_mirror = src.query(pts[rest] * [1, 1, -1] + [0, 0, 2 * plane_z], workers=-1)
     through = d_mirror < d_here
-    ci[rest] = ci[shown][np.where(through, i_mirror, i_here)]
+    ci_shown = ci[shown]
+    ci[rest] = ci_shown[np.where(through, i_mirror, i_here)]
     d = np.where(through, d_mirror, d_here) / vs
+    far = d > 4
+    if far.any():
+        at = np.where(through[far, None], pts[rest[far]] * [1, 1, -1] + [0, 0, 2 * plane_z], pts[rest[far]])
+        _, near = src.query(at, k=min(32, int(shown.sum())), workers=-1)
+        pal_lab = to_oklab(palette.astype(np.float64))
+        _, plain = tree.query(np.median(pal_lab[ci_shown[near]], 1), workers=-1)
+        ci[rest[far]] = plain
+    # how each sample got its pixel: 0 the art shows it, 1 its mirror image is shown (within 4
+    # voxels), 2 a shown part beside it (within 4 voxels), 3 filled from farther away
+    how = np.zeros(len(pts), np.int8)
+    how[rest] = np.where(far, 3, np.where(through, 1, 2))
     report = {"silhouette_overlap": round(overlap, 3), "palette_art_pixels": len(palette),
-              "samples_shown_by_the_art": round(float(shown.mean()), 3),
-              "samples_from_the_mirror_image": round(float(through.sum() / len(pts)), 3),
-              "samples_filled_from_here": round(float((~through).sum() / len(pts)), 3),
-              "samples_filled_from_over_4_voxels_away": round(float((d > 4).sum() / len(pts)), 3),
-              "samples_filled_from_over_16_voxels_away": round(float((d > 16).sum() / len(pts)), 3)}
-    return ci, palette, where, report
+              "fill_distance_voxels_median_of_far": round(float(np.median(d[far])), 1) if far.any() else 0.0}
+    return ci, how, palette, where, report
 
 
 def voxelise(V, F, yaw, length_vox):
@@ -442,7 +463,10 @@ def model(a):
         name = f"{a.name}-seed{seed}"
         V, F = read_glb(p["mesh"] / f"{name}-trellis2.glb")
         pts0, _, _, _ = sample_surface(V, F, np.ptp(V, axis=0).max() / 200)
+        timing = {}
+        tm = time.time()
         view = fit_view(pts0, art_of(a))
+        timing["view"] = round(time.time() - tm, 1)
         # Forward: of the symmetry plane's two ends, the one that points in the picture where the
         # art's animal faces (`head`).
         yaw, off, overlap, away = symmetry_plane(pts0)
@@ -458,6 +482,7 @@ def model(a):
         # lowest 8 rows of 106), by volume and by share of the height here.
         small = int(round(128 * (3.90625 / vox_mm) ** 3))
         want = length_vox
+        tm = time.time()
         for _ in range(2):  # once more when specks had stretched the length
             solid, gi, spts, snrm, shift, vs = voxelise(V, F, yaw, want)
             solid, cleaned = clean(solid, small, int(round(solid.shape[1] * 8 / 106)))
@@ -466,13 +491,17 @@ def model(a):
             if abs(got - length_vox) <= 1:
                 break
             want = want * length_vox / got
+        timing["voxelise"] = round(time.time() - tm, 1)
         # Colours: every surface sample takes an art pixel (`paint`); a voxel the colour most of
         # its samples took; a voxel with none the nearest coloured one's.
         ok = solid[gi[:, 0], gi[:, 1], gi[:, 2]]
+        ok &= np.arange(len(ok)) % 4 == 0  # a quarter of the samples (nine a voxel face) carry colour
         turn = rot_y(yaw)
         plane_z = float((mid @ turn.T)[2] + off + shift[2])
-        ci, palette, palette_xy, colouring = paint(spts[ok], snrm[ok], view_matrix(view["yaw"], view["pitch"]) @ turn.T,
+        tm = time.time()
+        ci, how, palette, palette_xy, colouring = paint(spts[ok], snrm[ok], view_matrix(view["yaw"], view["pitch"]) @ turn.T,
                                                     plane_z, vs, art_of(a), a.colours)
+        timing["paint"] = round(time.time() - tm, 1)
         colouring["picture_viewpoint"] = view
         flat = np.ravel_multi_index(gi[ok].T, solid.shape)
         pair, count = np.unique(flat.astype(np.int64) * 256 + ci, return_counts=True)
@@ -481,6 +510,14 @@ def model(a):
         col = np.full(solid.size, -1, np.int16)
         col[pair[order][last] // 256] = pair[order][last] % 256
         col = col.reshape(solid.shape)
+        # Of the voxels that show (an empty neighbour) and hold a coloured sample: the share the
+        # art shows (any of its samples), the share mirrored, beside a shown part, filled from afar.
+        best = np.full(solid.size, 9, np.int8)
+        np.minimum.at(best, flat, how)
+        best = best.reshape(solid.shape)
+        open_ = solid & ~ndi.binary_erosion(solid, border_value=0) & (best < 9)
+        names_how = ("shown_by_the_art", "mirror_image_of_a_shown_part", "beside_a_shown_part", "plain_colour_no_markings")
+        colouring["surface_voxels"] = {n: round(float((best[open_] == i).mean()), 3) for i, n in enumerate(names_how)}
         near = ndi.distance_transform_edt(col < 0, return_distances=False, return_indices=True)
         col = col[tuple(near)]
         # The frame: the engine's (x forward, y up, z = -the mesh's z, so nothing is mirrored: its
@@ -517,12 +554,12 @@ def model(a):
                         "best_overlap_a_quarter_turn_away": round(away, 3), "head_hint": hint.tolist()},
             "specks": cleaned, "colours_used": len(names), "colouring": colouring,
             "ground_contact": {"rows": rows, "patches": feet(grid, rows)},
-            "seconds": round(time.time() - t0, 1),
-            "palette": [["#%02x%02x%02x" % tuple(palette[i]), list(palette_xy[i])] for i in rank],
+            "seconds": round(time.time() - t0, 1), "seconds_by_part": timing,
+            "palette": [["#%02x%02x%02x" % tuple(palette[i]), [int(v) for v in palette_xy[i]]] for i in rank],
         }
         (p["models"] / f"{name}.json").write_text(json.dumps(info, indent=1) + "\n")
         print(name, json.dumps({k: info[k] for k in ("voxel_mm", "size_voxels_xyz", "size_mm_xyz", "cells", "forward",
-                                                     "specks", "colours_used", "colouring", "seconds")}))
+                                                     "specks", "colours_used", "colouring", "seconds", "seconds_by_part")}))
 
 
 # ---------------------------------------------------------------- today's coarse model
@@ -595,11 +632,15 @@ def main():
     ap.add_argument("name")
     ap.add_argument("stages", nargs="+")
     ap.add_argument("--seed", choices=sorted(SEEDS))
+    ap.add_argument("--wait", type=int, default=265, help="mesh: seconds to wait for the generation (then `collect`)")
     ap.add_argument("--art", help="the accepted illustration (RGBA); default ORGANISMS[NAME]")
     ap.add_argument("--head", help="which way the animal faces in the art: x,y,z (picture right, up, toward the viewer)")
     ap.add_argument("--size", help="today's adult length,width,height in metres")
     ap.add_argument("--per-world", type=int, help="the fine voxel is 125 mm over this (a power of two)")
-    ap.add_argument("--colours", type=int, default=255, help="art pixels in the palette (at most 255)")
+    ap.add_argument("--colours", type=int, default=48,
+                    help="art pixels in the palette (at most 255). 48: with 255 near-alike shades the chain's "
+                         "rule (a coarser voxel takes the colour most of its eight children have) let the few "
+                         "uniform colours, the ink and the white, win the coarse levels")
     ap.add_argument("--app-palette", help="godot_palette's file (today)")
     ap.add_argument("--run", type=pathlib.Path, default=RUN)
     a = ap.parse_args()
