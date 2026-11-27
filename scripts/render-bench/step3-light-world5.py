@@ -47,7 +47,7 @@ def build(arm, revision):
         end = "pass.dispatch_workgroups_indirect(&c.args, 0);"
         edit(compose, end, end + "\n        drop(pass);\n        if let Some(s) = sample { s.finish(gpu,encoder,1); }")
         example = src / "crates/cubarium/examples/hosted_vram.rs"
-        edit(example, 'set_phase("running");', 'set_phase("running");\n        let before = live.host.stats();')
+        edit(example, 'set_phase("running");', 'set_phase("running");\n        let before = live.host.stats();\n        eprintln!("LIGHT_BEGIN");')
         edit(example, 'live.session.console("p on");', '''let after = live.host.stats();
         let frames = after.pass_free_n - before.pass_free_n;
         assert!(frames > 0);
@@ -79,19 +79,28 @@ def measure(arm, queries, fixture):
     measured = json.loads(memory.read_text())
     if "5090" not in measured["device"]:
         raise RuntimeError(measured["device"])
-    data = {"peak_reserved_mib": measured["peak_reserved_mib"], "peak_live_mib": measured["peak"]["live_mib"]}
+    data = {"device": measured["device"], "peak_reserved_mib": measured["peak_reserved_mib"],
+            "peak_live_mib": measured["peak"]["live_mib"]}
     active = False
+    frames = set()
+    samples = []
     gpu = {"occupancy": [], "compose": []}
     for line in log.read_text().splitlines():
-        if "settle frames" in line and line.startswith("hosted_vram:"):
+        if line == "LIGHT_BEGIN":
             active = True
         elif line.startswith("LIGHT_FRAME "):
             data.update(json.loads(line.split(" ", 1)[1]))
             active = False
-        elif active and line.startswith("PLANT_GPU "):
-            _, stage, ms, items, _ = line.split()
+        elif active and line.startswith("PLANT_FRAME "):
+            frames.add(int(line.split()[1]))
+        elif line.startswith("PLANT_GPU "):
+            _, stage, ms, items, frame = line.split()
             if stage in gpu:
-                gpu[stage].append((float(ms), int(items)))
+                samples.append((int(frame), stage, float(ms), int(items)))
+    # Readback callbacks can land after a phase boundary.
+    for frame, stage, ms, items in samples:
+        if frame in frames:
+            gpu[stage].append((ms, items))
     if "frames" not in data or not gpu["compose"] or (arm == "step3-light" and not gpu["occupancy"]):
         raise RuntimeError(f"Missing measurements in {log}")
     for stage, values in gpu.items():
