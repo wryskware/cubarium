@@ -37,7 +37,13 @@ func command(line: String) -> void:
 		if w.get("tick") != null and int(w["tick"]) > tick + 1:
 			return
 
+## STEP3-MEASURE: RENDER_BENCH_WINDOW_SCALE (a proof run's shorter windows; 1 by default).
+func window_scale() -> float:
+	var s := OS.get_environment("RENDER_BENCH_WINDOW_SCALE")
+	return float(s) if s.is_valid_float() and float(s) > 0.0 else 1.0
+
 func phase(label: String, seconds: float, orbit: bool, line: String = "") -> void:
+	seconds *= window_scale()
 	if line != "":
 		await command(line)
 	var weather_start := weather()

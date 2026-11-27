@@ -1,0 +1,36 @@
+{
+  "kind": "command",
+  "name": "step3-measure-world5",
+  "gpu": "5090",
+  "vram_gb": 8,
+  "threads": 12,
+  "l3": true,
+  "mem_gb": 24,
+  "local_only": true,
+  "timeout_h": 3,
+  "est_h": 1.0,
+  "timing_max_min": 35,
+  "cwd": ".",
+  "env": {
+    "MESA_VK_DEVICE_SELECT": "10de:2b85!",
+    "CUBARIUM_GPU": "5090"
+  },
+  "prebuild": [
+    "python3",
+    "scripts/render-bench/step3-measure-world5.py",
+    "build",
+    "{job}/world5"
+  ],
+  "argv": [
+    "python3",
+    "scripts/render-bench/step3-measure-world5.py",
+    "ready",
+    "{job}/world5"
+  ],
+  "timing": [
+    "python3",
+    "scripts/render-bench/step3-measure-world5.py",
+    "run",
+    "{job}/world5"
+  ]
+}

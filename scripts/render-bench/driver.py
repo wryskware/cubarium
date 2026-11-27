@@ -140,6 +140,8 @@ def step3_fields(w, seconds, events, plants, has):
         # Distinct samples that reached a draw: a dropped sample never does.
         row['pose_samples_drawn_s'] = len({(e['generation'], e['seq']) for e in drawn}) / seconds
         row['pose_draws_s'] = len(drawn) / seconds
+        # Motion pictures can only be seen while the sampled moving body is drawn on screen.
+        row['pose_draws_with_mover_s'] = sum(1 for e in drawn if e.get('moving_id') is not None) / seconds
         draws = sorted((e for e in events if e['event'] == 'pose_draw'), key=lambda e: e['wall_s'])
         pictures, pose_only, hold, ident = motion(draws, start, end)
         row['motion_pictures_s'] = pictures / seconds
@@ -148,7 +150,7 @@ def step3_fields(w, seconds, events, plants, has):
     else:
         for k in ('pose_published_s', 'pose_ticks_published_s', 'pose_applied_s', 'pose_ticks_applied_s',
                   'pose_post_ms', 'pose_age_ms_p50', 'pose_age_ms_p95', 'pose_skipped', 'pose_samples_drawn_s',
-                  'pose_draws_s', 'motion_pictures_s', 'pose_only_motion_pictures_s', 'moving_pose_hold_s_max',
+                  'pose_draws_s', 'pose_draws_with_mover_s', 'motion_pictures_s', 'pose_only_motion_pictures_s', 'moving_pose_hold_s_max',
                   'moving_pose_hold_id'):
             row[k] = None
     # The plant meter's GPU stages (expand, fork, bytes, cull, occupancy, resolve): GPU ms
