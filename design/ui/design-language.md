@@ -269,6 +269,10 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.
 - The species list scrolls under a fixed search box, with the same fade, and focus keeps the selected row in view. Wrysk: "i think the compendium area definitely needs scrolling cuz it overflowed easily".
 
+- **No F keys.** Wrysk, 2026-11-26: "can we not use the F keys? i dont have any keyboards that have them, and
+  prefer better hotkeys." No function is bound to F1–F12. Keys sit on the main block (letters, digits,
+  punctuation), clear of the camera's W, A, S, D. The keys in the mockups are proposals.
+
 ## Godot notes
 
 These come from `round2/godot/specimen.gd`.

@@ -621,6 +621,8 @@ ambient piece stays a mode.
   them: "D" = a table of every species with the picked one's detail beside it. The main screen, from the hub as
   built, the hub with a worlds list, and a large title on the undimmed world: "yeah C looks good" = the title on
   the world.
+- **No F keys** (2026-11-26): "can we not use the F keys? i dont have any keyboards that have them, and prefer
+  better hotkeys." Nothing in the app is bound to F1–F12, dev functions included; hotkeys sit on the main block.
 
 ## Ideas not decided
 
