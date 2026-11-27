@@ -711,16 +711,11 @@ pub fn clear(fauna: &mut Fauna, world: &VoxelView<'_>, cells: &[Cell]) -> Result
 /// the plan's own digs or a stocked dirt pile for a soil fill), a working colonist's stopped job's reason, or its open
 /// order's (`Blocked::name`).
 ///
-/// `spoil` is [`spoil_coming`]'s answer, read once for a whole query.
-pub fn cell_state(state: &ColonyState, world: &VoxelView<'_>, piece: &Piece, pc: &PlanCell, spoil: bool, job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>) -> (&'static str, Option<&'static str>) {
-    let orders = state.designations.list.iter().filter(|d| d.plan == Some(piece.id) && d.status != Status::Done);
-    state_with_orders(state, world, piece, pc, spoil, job_blocked, orders)
-}
-
-pub(crate) fn state_with_orders<'a>(state: &ColonyState, world: &VoxelView<'_>, piece: &Piece, pc: &PlanCell, spoil: bool,
-    job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>, orders: impl Iterator<Item = &'a Designation>) -> (&'static str, Option<&'static str>) {
+/// `orders` is [`PlanOrders::of`] and `spoil` [`spoil_coming`]'s answer, each read once for a
+/// whole query.
+pub fn cell_state(state: &ColonyState, world: &VoxelView<'_>, orders: &PlanOrders<'_>, piece: &Piece, pc: &PlanCell, spoil: bool,
+    job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>) -> (&'static str, Option<&'static str>) {
     let building = piece.building.and_then(|b| state.buildings.get(b));
-    let mine = |kind: fn(&DesignationKind) -> bool| orders.filter(move |d| kind(&d.kind));
     let by_order = |d: &Designation| match d.status {
         Status::Claimed(by) => match job_blocked(by) {
             Some(b) => ("blocked", Some(b.name())),
@@ -735,8 +730,7 @@ pub(crate) fn state_with_orders<'a>(state: &ColonyState, world: &VoxelView<'_>, 
         Work::Held => ("blocked", Some("holds_support")),
         Work::Dig if pending => ("working", None),
         Work::Dig => {
-            let order = mine(|k| matches!(k, DesignationKind::Dig { .. })).find(|d| matches!(&d.kind, DesignationKind::Dig { cells } if cells.binary_search(&pc.cell).is_ok()));
-            match order.map(by_order) {
+            match orders.dig(piece.id, pc.cell).map(by_order) {
                 Some(("", Some(why))) => ("blocked", Some(why)),
                 Some(("", None)) | None => ("dig", None),
                 Some(s) => s,
@@ -769,12 +763,55 @@ pub(crate) fn state_with_orders<'a>(state: &ColonyState, world: &VoxelView<'_>, 
                     return ("blocked", Some("missing_materials"));
                 }
             }
-            let mut orders = mine(|k| matches!(k, DesignationKind::Build { .. }));
-            match orders.find(|d| d.status == Status::Open).map(by_order) {
+            match orders.open_build(piece.id).map(by_order) {
                 Some(("", Some(why))) => ("blocked", Some(why)),
                 _ => ("fill", None),
             }
         }
+    }
+}
+
+/// **The plan pieces' open orders, indexed once per query** ([`cell_state`]): per piece, its
+/// Dig orders (not done) in the orders' list order and its first open Build order, so a cell's
+/// order is a lookup rather than a scan of every order.
+pub struct PlanOrders<'a> {
+    pieces: FxHashMap<u64, PieceOrders<'a>>,
+}
+
+#[derive(Default)]
+struct PieceOrders<'a> {
+    digs: Vec<&'a Designation>,
+    build: Option<&'a Designation>,
+}
+
+impl<'a> PlanOrders<'a> {
+    pub fn of(state: &'a ColonyState) -> Self {
+        let mut pieces: FxHashMap<u64, PieceOrders<'a>> = FxHashMap::default();
+        for d in &state.designations.list {
+            let Some(piece) = d.plan else { continue };
+            if d.status == Status::Done {
+                continue;
+            }
+            match &d.kind {
+                DesignationKind::Dig { .. } => pieces.entry(piece).or_default().digs.push(d),
+                DesignationKind::Build { .. } if d.status == Status::Open => {
+                    pieces.entry(piece).or_default().build.get_or_insert(d);
+                }
+                _ => {}
+            }
+        }
+        PlanOrders { pieces }
+    }
+
+    /// Piece `piece`'s first Dig order (not done) that holds cell `c`.
+    pub fn dig(&self, piece: u64, c: Cell) -> Option<&'a Designation> {
+        self.pieces.get(&piece)?.digs.iter().copied()
+            .find(|d| matches!(&d.kind, DesignationKind::Dig { cells } if cells.binary_search(&c).is_ok()))
+    }
+
+    /// Piece `piece`'s first open Build order.
+    pub fn open_build(&self, piece: u64) -> Option<&'a Designation> {
+        self.pieces.get(&piece)?.build
     }
 }
 

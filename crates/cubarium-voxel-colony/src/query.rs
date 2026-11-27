@@ -714,6 +714,7 @@ pub struct PlanReply {
 pub fn plan_rows(state: &crate::ColonyState, world: &cubarium_voxel::VoxelView<'_>, job_blocked: &dyn Fn(u64) -> Option<crate::Blocked>, cells: bool, only: Option<&[u32]>) -> PlanReply {
     let width = world.config.width;
     let spoil = crate::plan::spoil_coming(state, world);
+    let orders = crate::plan::PlanOrders::of(state);
     let mut pieces = Vec::new();
     let mut chunks: std::collections::BTreeMap<u32, Vec<PlanCellRow>> = std::collections::BTreeMap::new();
     for p in &state.plan.pieces {
@@ -748,7 +749,7 @@ pub fn plan_rows(state: &crate::ColonyState, world: &cubarium_voxel::VoxelView<'
         let n = p.cells.len().max(1) as f64;
         row.centre = [sx / n + 0.5, f64::from(top) + 1.0, sz / n + 0.5];
         for c in &p.cells {
-            let (st, why) = crate::plan::cell_state(state, world, p, c, spoil, job_blocked);
+            let (st, why) = crate::plan::cell_state(state, world, &orders, p, c, spoil, job_blocked);
             match st {
                 "dig" => row.dig += 1,
                 "fill" => row.fill += 1,
