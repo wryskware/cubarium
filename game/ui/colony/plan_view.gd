@@ -299,6 +299,7 @@ func forget() -> void:
 	_cells_ticket = -1
 	buildings = []
 	_reply_seen = null
+	_tag_specs = {}
 	_log_size = -1
 	_log_last = null
 	_dirty = true
@@ -1390,14 +1391,18 @@ func _sync_log() -> void:
 func _sync_tags(rebuild: bool) -> void:
 	var levels := int(_knobs().get("levels", 5))
 	if rebuild:
+		var was := _tag_specs
 		_tag_specs = _tag_contents()
 		for k in _tags.keys():
-			if not _tag_specs.has(k):
+			if not _tag_specs.has(k) and k != "new_beacon":
 				_tags[k].queue_free()
 				_tags.erase(k)
 		for k in _tag_specs:
 			var w: Array = _tag_specs[k]
-			_tag(k).set_tag(w[0], w[1], w[2], w[3], levels)
+			# Only a tag whose words changed is set again (each setting lays the tag out).
+			var old: Array = was.get(k, [])
+			if not _tags.has(k) or old.slice(0, 4) != w.slice(0, 4):
+				_tag(k).set_tag(w[0], w[1], w[2], w[3], levels)
 	var camera = view.shown_camera_key() if view != null and view.has_method("shown_camera_key") else null
 	if rebuild or camera == null or camera != _camera_seen:
 		_camera_seen = camera
