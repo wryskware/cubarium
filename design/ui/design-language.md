@@ -141,10 +141,10 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     rows, opens it; Tab or Esc leaves. Keys inside, a working choice and not Wrysk's pick: Build 1–5 for the
     buildings and 6–0 for the plan pieces, Beacons 1–3 for the jobs. The mockup's letter keys clashed with the
     camera (W, D) and the field guide (G).
-  - The picture behind the frames is the render core's plan mode. Its treatment (minimal outline, volumetric or
-    dark solid forms; captures in `art/gen/runs/cyber-render-2026-11-26/`, not in git) is Wrysk's open pick; the
-    app uses minimal outline until then.
-
+  - The picture behind the frames is the render core's plan mode. Wrysk, 2026-11-26, on its three treatments
+    (captures in `art/gen/runs/cyber-render-2026-11-26/`, not in git): "i like C with but with a bit more of the
+    shading from B" = the dark solid forms, with some of the volumetric treatment's shading; how much is open.
+    Record: `design/art-direction/cyber-model.md`.
 - **Bracket frames sit on an 82 % dark backing.** Wrysk, 2026-11-23, on round 5's three backing values (A 66 % as
   the mockup had it, B 82 %, C 94 % near solid): "B".
   - Every bracket frame in the plan view and the colony HUD: an 82 % wash of the frame dark (rgba(5,3,20,.82)); the

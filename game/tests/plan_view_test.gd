@@ -129,7 +129,7 @@ func test_enter_and_leave() -> void:
 	var hud = made[0]
 	var view = made[2]
 	check(not hud.plan_open() and not view.plan_mode, "enter: closed at first, normal picture")
-	check(hud.tool_key(key(KEY_TAB)) and hud.plan_open() and view.plan_mode and view.treatment == "minimal",
+	check(hud.tool_key(key(KEY_TAB)) and hud.plan_open() and view.plan_mode and view.treatment == hud.plan.treatment,
 		"enter: Tab opens it, plan mode on in the set treatment")
 	check(hud.plan.visible and not hud.tools.visible and not hud.clock.visible and not hud.log_line.visible,
 		"enter: the plan view's frames replace the HUD's")

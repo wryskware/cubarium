@@ -623,6 +623,9 @@ ambient piece stays a mode.
   the world.
 - **No F keys** (2026-11-26): "can we not use the F keys? i dont have any keyboards that have them, and prefer
   better hotkeys." Nothing in the app is bound to F1–F12, dev functions included; hotkeys sit on the main block.
+- **Plan view picture** (2026-11-26): of the render core's three treatments (A minimal outline, B volumetric, C
+  dark solid forms with contour lines): "i like C with but with a bit more of the shading from B" = C, with some
+  of B's shading; how much is open. Record: `design/art-direction/cyber-model.md`.
 
 ## Ideas not decided
 

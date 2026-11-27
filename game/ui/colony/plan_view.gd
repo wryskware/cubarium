@@ -29,9 +29,10 @@ const Dev := preload("res://ui/colony/colony_dev.gd")
 const Log := preload("res://ui/colony/colony_log.gd")
 const TagScene := preload("res://ui/colony/plan_tag.tscn")
 
-## Which treatment the render core draws the plan view in: Wrysk's pick is pending
-## ("minimal", "volumetric" or "solid"; round 5 CYBER-RENDER). This is the one place it is set.
-@export_enum("minimal", "volumetric", "solid") var treatment := "minimal"
+## Which treatment the render core draws the plan view in. Wrysk, 2026-11-26: "i like C with but
+## with a bit more of the shading from B" = the dark solid forms; how much of the volumetric
+## treatment's shading it takes is being shown in options.
+@export_enum("minimal", "volumetric", "solid") var treatment := "solid"
 
 @export_group("Plan pieces")
 ## A wall's height in cells (the shelter's headroom knob's default, `dig.shelter.headroom`).

@@ -73,3 +73,19 @@ Outputs and complete prompts: `art/gen/runs/cyber-model-2026-10-22/`.
 
 - The batch confirms the direction; it is not a base to design from. Use it only very loosely.
 - **Amber glow = pending** (plans, ghosts, orders not yet done); **white glow = highlighted**.
+
+## In the engine: three treatments and Wrysk's pick (2026-11-26)
+
+The render core draws the model view as a live mode in three treatments (captures side by side in
+`art/gen/runs/cyber-render-2026-11-26/`, not in git): A minimal outline, B volumetric (glowing translucent
+faces, stronger bloom), C dark solid forms (near-black planes, neon edges, cyan contour lines at the terrain's
+height steps). The colony's plan is drawn in the scene in amber, highlighted cells in white, blocked or refused
+ones in the UI's red.
+
+> i like C with but with a bit more of the shading from B
+
+- **Pick: C, the dark solid forms, with a bit more of B's shading.** How much of B's shading is open: options at
+  several strengths are being made for Wrysk to pick from.
+- A and B stay in the render core as settings; which other uses they get (Wrysk, 2026-10-22: the minimal and the
+  volumetric look "might have different use cases") is open.
+
