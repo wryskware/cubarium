@@ -83,10 +83,10 @@ pub(crate) struct DrawParams {
 
 /// **What the plant pass draws under `FEED_LIFE`**, from one [`LifeFeed::record_draw`]:
 /// - `out`: the expansion ([`LifeOut`]: cells, keys, previous keys, the colour table);
-/// - `slots`: four planes of `out.slot_cap` f32s: each slot's tip (voxels, signed, as
+/// - `slots`: six planes of `out.slot_cap` words, starting with each slot's tip (voxels, signed, as
 ///   `plants::tips_into`'s), its `t0`, its candle curve's gain and its captured fade starts'
-///   first row plus one (bits). The tips plane comes first: a pass that reads tips by plant
-///   (the fine models) binds this buffer as them, the slot standing for the plant;
+///   first row plus one (bits), then its range base and count-tree entry. Fine models
+///   bind the first plane directly for their plant tips;
 /// - `params`: the plant pass's `LifeDrawParams` uniform;
 /// - `args`: the indirect draw (36 vertices, one instance a cell, every cell the expansion
 ///   wrote);
@@ -103,9 +103,11 @@ pub struct LifeDraw {
 }
 
 /// [`LifeFeed::record_draw`]'s buffers and pipeline, made on first use.
+#[derive(Clone)]
 pub(super) struct DrawState {
     planes: wgpu::Buffer,
     cap: u32,
+    directory_revision: Option<u64>,
     colour: wgpu::Buffer,
     wind: wgpu::Buffer,
     params: wgpu::Buffer,
@@ -139,6 +141,7 @@ impl DrawState {
         Ok(DrawState {
             planes: storage(gpu, "life slot planes", 16, wgpu::BufferUsages::empty()),
             cap: 0,
+            directory_revision: None,
             colour: uniform(gpu, "life draw colour params", std::mem::size_of::<ColourParams>() as u64),
             wind: uniform(gpu, "life draw wind", std::mem::size_of::<WindUniform>() as u64),
             params: uniform(gpu, "life draw params", std::mem::size_of::<DrawParams>() as u64),
@@ -163,7 +166,7 @@ impl LifeFeed {
         let d = self.draw.as_mut().expect("made above");
         if d.cap != out.slot_cap {
             d.cap = out.slot_cap;
-            d.planes = storage(gpu, "life slot planes", u64::from(4 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
+            d.planes = storage(gpu, "life slot planes", u64::from(6 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
         }
         let params = DrawParams {
             base: out.row_base,
@@ -179,6 +182,12 @@ impl LifeFeed {
         staging.put(bytemuck::bytes_of(&params), &d.params);
         staging.record(gpu, encoder)?;
         encoder.copy_buffer_to_buffer(&out.offsets, u64::from(out.slots) * 4, &d.args, 4, 4);
+        if d.directory_revision != Some(out.revision) {
+            let bytes = u64::from(d.cap) * 4;
+            encoder.copy_buffer_to_buffer(&out.offsets, 0, &d.planes, 4 * bytes, bytes);
+            encoder.copy_buffer_to_buffer(&out.offsets, 3 * bytes + 4, &d.planes, 5 * bytes, bytes);
+            d.directory_revision = Some(out.revision);
+        }
         if out.slots > 0 {
             let group = bind(
                 gpu,
@@ -249,16 +258,35 @@ struct Probe {
     first: u32,
     n: u32,
     now: f32,
-    _pad: u32,
+    total: u32,
 }
 @group(0) @binding(7) var<uniform> probe: Probe;
 @group(0) @binding(8) var<storage, read_write> shown: array<vec4<f32>>;
+
+// Resolve a compact diagnostic ordinal through the same tip directory as the draw.
+fn probeAddress(ordinal: u32) -> u32 {
+    let cap = lifeDraw.slot_cap;
+    var slot = 0u;
+    var left = ordinal;
+    for (var bit = cap; bit > 0u; bit >>= 1u) {
+        let next = slot + bit;
+        if (next <= cap) {
+            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            if (count <= left) {
+                slot = next;
+                left -= count;
+            }
+        }
+    }
+    return bitcast<u32>(tips[4u * cap + slot]) + left;
+}
 
 @compute @workgroup_size(64)
 fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let k = gid.x + gid.y * groups.x * 64u;
     if (k >= probe.n) { return; }
-    let i = probe.first + k;
+    let ordinal = probe.first + k;
+    let i = probeAddress(ordinal);
     // The visibility pass's sample of cell i (texel bits 0: face 0's corner texel), read back
     // as the shade reads it.
     let s = plantIdPack(i + 1u, 0u, 1234.5);
@@ -280,7 +308,7 @@ fn probe_main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     var col = row.crown;
     if (part == 1u) { col = row.wood; }
     if (part == 3u) { col = row.heart; }
-    shown[2u * k] = vec4(col.rgb, bitcast<f32>(j));
+    shown[2u * k] = vec4(col.rgb, bitcast<f32>(select(0xFFFFFFFFu, ordinal, i == j)));
     shown[2u * k + 1u] = vec4(row.emit.rgb, 0.0);
 }
 "#;

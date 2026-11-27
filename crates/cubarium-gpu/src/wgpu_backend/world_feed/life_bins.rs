@@ -4,8 +4,8 @@
 //!
 //! Layout, both storage buffers:
 //! - `offsets: array<u32, bricks + 1>`: brick `b`'s entries are `cells[offsets[b] ..
-//!   offsets[b + 1]]` (`brick_of` order, so the cells are sorted by brick); the buffer may run
-//!   on past `bricks + 1` words (RF-LIFE keeps scratch there);
+//!   offsets[b + 1]]` for compact tool inputs. The resident GPU directory uses two words
+//!   per brick (start and end), followed by its format tag;
 //! - `cells: array<vec4<u32>>`, one entry a life cell:
 //!   - `w0` = the cell within its brick, `x & 7 | (y & 7) << 3 | (z & 7) << 6` (9 bits)
 //!     | priority (3 bits) << 9 | slot (20 bits) << 12;
@@ -88,6 +88,14 @@ fn buffer(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
 }
 
 impl LifeBins {
+    /// The resident feed supplies independent begin/end pairs for each brick.
+    /// CPU-built bins and raw compact tool inputs keep the original prefix layout.
+    pub(super) fn compose_source(source: &str) -> String {
+        let source = source.replace("let o0 = bin_offsets[brick];", "let o0 = bin_offsets[binDirectoryIndex(brick)];")
+            .replace("let o1 = bin_offsets[brick + 1u];", "let o1 = bin_offsets[binDirectoryIndex(brick) + 1u];");
+        format!("{source}\n{}", include_str!("../render_core/plant_bin_directory.wgsl"))
+    }
+
     /// No life cells in a `dims` world.
     pub fn empty(gpu: &Gpu, dims: (u32, u32, u32)) -> LifeBins {
         Self::build(gpu, dims, &[]).expect("no cells always bin")

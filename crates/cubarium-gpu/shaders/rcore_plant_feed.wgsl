@@ -2,8 +2,8 @@
 // `rcore_plant.wgsl` with `life_rows.wgsl` before it (`render_core::life::plant_source_for`).
 // The cells are the GPU expansion's (`life_feed::LifeOut::cells`, `plants::pack_cell` words
 // whose face word carries the cell's part and glyph in bits 24–29); `tips` is
-// `life_feed::LifeDraw::slots`, four planes of `slot_cap` per slot: its tip, its `t0`, its
-// candle curve's gain and its captured fade starts' first row plus one.
+// `life_feed::LifeDraw::slots`, six planes of `slot_cap` per slot: its tip, its `t0`, its
+// candle curve's gain, its captured fade starts' first row plus one, its range base and its count-tree entry.
 //
 // A cell draws its part and glyph from the expansion, its plant byte from the volume (the
 // compose wrote it from the canopy), and its colours from the colour table: the row of its
@@ -36,11 +36,39 @@ struct LifeDrawParams {
 // more cells than the list has room for, `life_cull::ALL_CELLS`).
 @group(1) @binding(7) var<storage, read> lifeCull: array<u32>;
 
+// Fenwick select over live counts. The indirect instance ordinal skips all range slack.
+fn liveCell(ordinal: u32, cap: u32) -> u32 {
+    var slot = 0u;
+    var left = ordinal;
+    for (var bit = cap; bit > 0u; bit >>= 1u) {
+        let next = slot + bit;
+        if (next <= cap) {
+            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            if (count <= left) {
+                slot = next;
+                left -= count;
+            }
+        }
+    }
+    return bitcast<u32>(tips[4u * cap + slot]) + left;
+}
+
 // The cell the visibility pass's instance `i` draws.
 fn lifeCellOf(i: u32) -> u32 {
-    if (pc.k.x < 0) { return i; }
+    if (pc.k.x < 0) { return liveCell(i, lifeDraw.slot_cap); }
     let head = lifeCull[u32(pc.k.x)];
-    if (head == 0xFFFFFFFFu) { return i; }
+    if (head == 0xFFFFFFFFu) {
+        let cell = liveCell(i, lifeDraw.slot_cap);
+        let slot = cells[cell].y & 0x7FFFFu;
+        let end = arrayLength(&lifeCull) - 1u;
+        var lo = end - lifeCull[end];
+        var hi = end;
+        while (lo < hi) {
+            let mid = lo + (hi - lo) / 2u;
+            if (lifeCull[mid] < slot) { lo = mid + 1u; } else { hi = mid; }
+        }
+        return select(cell, arrayLength(&cells), lo < end && lifeCull[lo] == slot);
+    }
     return lifeCull[head + i];
 }
 

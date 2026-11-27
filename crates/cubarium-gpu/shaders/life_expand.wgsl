@@ -12,10 +12,10 @@
 // Entry points, in the order `LifeFeed::record_expand` records them:
 // - `scatter`: the frame's changed records into their slots;
 // - `dirty_or`: the bricks of changed instances' old and new boxes into RF-WORLD's dirty bits;
-// - `count`: each slot's cells, and each brick's life cells (atomic);
-// - (`life_scan.wgsl` turns both counts into offsets);
-// - `write`: each cell into the plant pass's cell list (`plants::pack_cell` words), its
-//   colour keys (now and faded from) and its brick's bin.
+// - `write`: changed stands into retained cell ranges, including original motion;
+// - `rekey`: colour references for appearance edits;
+// - `finish_count`: publish the live total from the slot count tree;
+// - `reset_pages`, `gather_page`, `claim_voxels`: rebuild and resolve the affected pages.
 // `capture` runs before `scatter` when a record retargets a running fade (below); the
 // emitter table's `emit_extras`, `emit_plants` and `emit_finish` run from
 // `LifeFeed::record_emit_table`, after an expansion.
@@ -96,12 +96,11 @@ struct Instance {
 @group(0) @binding(2) var<storage, read> upserts: array<Instance>;
 // Shape headers (first cell, count, top, fruit ramp), then shape cells.
 @group(0) @binding(3) var<storage, read> lib: array<vec4<u32>>;
-// Per slot: its kept cells, then (scanned) its first cell; [slots] is the total.
-@group(0) @binding(4) var<storage, read_write> offsets: array<u32>;
+// Physical slot bases, total at [slots], capture offsets, live counts, then Fenwick sums.
+@group(0) @binding(4) var<storage, read_write> offsets: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> outCells: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read_write> outKeys: array<u32>;
-// Per brick: its life cells, then (scanned) its first bin cell; [bricks] is the total; then
-// `bricks` cursors the write pass fills its bins with.
+// Each brick's retained start and live end. Gather advances the end as it bins claimants.
 @group(0) @binding(7) var<storage, read_write> bins: array<atomic<u32>>;
 @group(0) @binding(8) var<storage, read_write> binCells: array<vec4<u32>>;
 @group(0) @binding(9) var<storage, read> brickList: array<u32>;
@@ -338,6 +337,7 @@ fn packOff(off: vec3<i32>) -> u32 {
 // The index in its shape of a state's cell at `off` that the state keeps, or −1.
 fn holds(side: Side, idmix: vec2<u32>, off: vec3<i32>) -> i32 {
     let key = packOff(off);
+    var found = -1;
     var lo = 0u;
     var hi = side.head.y;
     loop {
@@ -348,9 +348,9 @@ fn holds(side: Side, idmix: vec2<u32>, off: vec3<i32>) -> i32 {
         let c = lib[p.shapes + side.head.x + mid];
         if (c.x == key) {
             if (kept(side.fill, idmix, c.y & 0xFFu, off)) {
-                return i32(mid);
+                found = i32(mid);
             }
-            return -1;
+            break;
         }
         if (c.x < key) {
             lo = mid + 1u;
@@ -358,7 +358,7 @@ fn holds(side: Side, idmix: vec2<u32>, off: vec3<i32>) -> i32 {
             hi = mid;
         }
     }
-    return -1;
+    return found;
 }
 
 // `colours::band`, in integers: `round(clamp(dy, 0, top) · (bands − 1) / top)`, halves up.
@@ -601,7 +601,11 @@ fn orderKey(inst: Instance) -> u32 {
     return ((x * p.height + y) * p.depth + z) * 4u + layer;
 }
 
-fn put(s: u32, at: u32, d: Drawn) {
+// Original motion survives destructive claim resolution. The last two words name
+// the model cells for recolouring without another turn, placement or thinning walk.
+@group(0) @binding(23) var<storage, read_write> original: array<vec4<u32>>;
+@group(0) @binding(24) var<storage, read> jobs: array<vec4<u32>>;
+fn put(s: u32, at: u32, d: Drawn, cur: u32, prev: u32) {
     let h = f32(d.dy);
     if (at < arrayLength(&outCells)) {
         outCells[at] = vec4<u32>(
@@ -614,26 +618,14 @@ fn put(s: u32, at: u32, d: Drawn) {
         outKeys[at] = d.keyed.key;
         outPrevKeys[at] = d.prevKey;
     }
-    let brick = brickOf(d.cell);
-    let b = atomicLoad(&bins[brick]) + atomicAdd(&bins[p.bricks + 1u + brick], 1u);
-    if (b < arrayLength(&binCells)) {
-        let local = (d.cell.x & 7u) | ((d.cell.y & 7u) << 3u) | ((d.cell.z & 7u) << 6u);
-        let priority = select(PRIORITY_PLANT, PRIORITY_LEAVING, d.leaving);
-        binCells[b] = vec4<u32>(
-            local | (priority << 9u) | ((s & 0xFFFFFu) << 12u),
-            d.keyed.part | (d.glyph << 3u) | (select(0u, 1u, d.leaving) << 24u),
-            at,
-            orderKey(instances[s]),
-        );
-    }
+    original[at] = vec4(outCells[at].yz, cur, prev);
 }
 
-// **One instance's cells** (`emit` false: count them, and each brick's; true: write them
-// from `offsets[s]`). Its current state's kept cells, each arriving when the previous state
-// does not hold it, then the previous state's kept cells the current does not hold, leaving.
+// Expand one changed slot at its retained base. Its current kept cells come first,
+// followed by the previous state's kept cells that are leaving.
 // A settled instance (both states the same, or `SETTLED_BIT`, a clock jump) draws its
 // current cells as they stand; a leaving one (`LEAVING`) draws its previous cells leaving.
-fn walk(s: u32, emit: bool) -> u32 {
+fn walk(s: u32, base: u32) -> u32 {
     let inst = instances[s];
     if ((inst.bits & ALIVE) == 0u) {
         return 0u;
@@ -646,14 +638,11 @@ fn walk(s: u32, emit: bool) -> u32 {
     let leavingAll = (inst.bits & LEAVING) != 0u;
     let settled = !leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst));
     let same = cur.shape == prv.shape;
-    var at = 0u;
+    var at = base;
     // The fade starts captured when this instance was retargeted mid-fade (`capture`).
     var fromRow = 0u;
-    if (emit) {
-        at = offsets[s];
-    }
     if (!settled) {
-        fromRow = offsets[p.slot_cap + 1u + s];
+        fromRow = atomicLoad(&offsets[p.slot_cap + 1u + s]);
     }
     var n = 0u;
     if (!leavingAll) {
@@ -666,10 +655,6 @@ fn walk(s: u32, emit: bool) -> u32 {
                 continue;
             }
             n += 1u;
-            if (!emit) {
-                atomicAdd(&bins[brickOf(cell)], 1u);
-                continue;
-            }
             // The previous state's cell here, if it held one.
             var pj = i32(k);
             if (!settled) {
@@ -704,7 +689,7 @@ fn walk(s: u32, emit: bool) -> u32 {
             d.top = bitcast<i32>(cur.head.z);
             d.drape = select(0u, 1u, (tag >> 4u) == 2u);
             d.leaving = false;
-            put(s, at, d);
+            put(s, at, d, k, u32(pj));
             at += 1u;
         }
     }
@@ -729,10 +714,6 @@ fn walk(s: u32, emit: bool) -> u32 {
                 }
             }
             n += 1u;
-            if (!emit) {
-                atomicAdd(&bins[brickOf(cell)], 1u);
-                continue;
-            }
             // Drawn from the previous state, as it was, no arriving neighbours; its colour
             // fades on from where a retarget caught it.
             let keyed = keyOf(species, prv, idmix, tag, (c.y >> 8u) & 0xFFu, off);
@@ -751,7 +732,7 @@ fn walk(s: u32, emit: bool) -> u32 {
             d.top = bitcast<i32>(prv.head.z);
             d.drape = select(0u, 1u, (tag >> 4u) == 2u);
             d.leaving = true;
-            put(s, at, d);
+            put(s, at, d, CLAIM_NONE, k);
             at += 1u;
         }
     }
@@ -765,10 +746,6 @@ fn walk(s: u32, emit: bool) -> u32 {
             let packed = bitcast<u32>(info.wood.x);
             let cell = vec3<u32>(packed & 4095u, (packed >> 12u) & 1023u, packed >> 22u);
             n += 1u;
-            if (!emit) {
-                atomicAdd(&bins[brickOf(cell)], 1u);
-                continue;
-            }
             let bits = bitcast<u32>(info.wood.z);
             var d: Drawn;
             d.cell = cell;
@@ -780,7 +757,7 @@ fn walk(s: u32, emit: bool) -> u32 {
             d.top = bitcast<i32>(info.crown.x);
             d.drape = (bits >> 6u) & 1u;
             d.leaving = true;
-            put(s, at, d);
+            put(s, at, d, CLAIM_NONE, d.prevKey);
             at += 1u;
         }
     }
@@ -826,22 +803,87 @@ fn putOrphan(hdr: u32, shown: Row, cell: vec3<u32>, key: u32, bits: u32, dy: i32
     );
 }
 
+// Each job owns one slot and its reserved range. Fenwick sums map dense draw
+// instances to live cells, including the GPU-only orphan count.
 @compute @workgroup_size(64)
-fn count(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let s = slotOf(wg, li);
-    if (s >= p.slots) {
-        return;
+fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let j = slotOf(wg, li);
+    if (j >= arrayLength(&jobs)) { return; }
+    let job = jobs[j];
+    let s = job.x;
+    atomicStore(&offsets[s], job.y);
+    let n = walk(s, job.y);
+    let old = atomicExchange(&offsets[2u * p.slot_cap + 1u + s], n);
+    if (old != n) {
+        for (var k = s + 1u; k <= p.slot_cap; k += k & (0u - k)) {
+            atomicAdd(&offsets[3u * p.slot_cap + k], n - old);
+        }
     }
-    offsets[s] = walk(s, false);
+}
+
+@compute @workgroup_size(1)
+fn finish_count() {
+    atomicStore(&offsets[p.slots], atomicLoad(&offsets[4u * p.slot_cap]));
+}
+
+fn modelKey(species: u32, side: Side, idmix: vec2<u32>, k: u32) -> u32 {
+    let c = lib[p.shapes + side.head.x + k];
+    return keyOf(species, side, idmix, c.y & 255u, (c.y >> 8u) & 255u, offsetOf(c)).key;
 }
 
 @compute @workgroup_size(64)
-fn write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let s = slotOf(wg, li);
-    if (s >= p.slots) {
-        return;
+fn rekey(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let j = wg.y * ROW + wg.x;
+    if (j >= arrayLength(&jobs)) { return; }
+    let s = jobs[j].x;
+    let inst = instances[s];
+    let cur = sideOf(inst, false);
+    let prev = sideOf(inst, true);
+    let species = (inst.bits >> 8u) & 255u;
+    let idmix = mix64(vec2(inst.id_lo, inst.id_hi));
+    let settled = (inst.bits & LEAVING) == 0u && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst));
+    let captured = atomicLoad(&offsets[p.slot_cap + 1u + s]) != 0u;
+    let n = atomicLoad(&offsets[2u * p.slot_cap + 1u + s]);
+    for (var k = li; k < n; k += WG) {
+        let i = jobs[j].y + k;
+        let source = original[i];
+        if (source.z == CLAIM_NONE && (source.w & FROM_BIT) != 0u) { continue; }
+        var key = 0u;
+        if (source.z != CLAIM_NONE) { key = modelKey(species, cur, idmix, source.z); }
+        else { key = modelKey(species, prev, idmix, source.w); }
+        var previousKey = key;
+        if (!settled && source.w != CLAIM_NONE) {
+            if (captured) { previousKey = FROM_BIT | source.w; }
+            else { previousKey = modelKey(species, prev, idmix, source.w); }
+        }
+        outKeys[i] = key;
+        outPrevKeys[i] = previousKey;
     }
-    _ = walk(s, true);
+}
+
+// One group per (dirty brick, overlapping stand). Read its retained cells,
+// restoring original motion before the winner pass. No neighbouring model is expanded.
+@compute @workgroup_size(64)
+fn gather_page(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let j = wg.y * ROW + wg.x;
+    if (j >= arrayLength(&jobs)) { return; }
+    let job = jobs[j];
+    let n = atomicLoad(&offsets[2u * p.slot_cap + 1u + job.y]);
+    for (var k = li; k < n; k += WG) {
+        let i = job.z + k;
+        let packed = outCells[i].x;
+        let xyz = vec3(packed & 4095u, (packed >> 12u) & 1023u, packed >> 22u);
+        if (brickOf(xyz) != job.x) { continue; }
+        let motion = original[i];
+        outCells[i].y = motion.x;
+        outCells[i].z = motion.y;
+        let leaving = (motion.x >> 19u) & 1u;
+        let local = (xyz.x & 7u) | ((xyz.y & 7u) << 3u) | ((xyz.z & 7u) << 6u);
+        let priority = select(PRIORITY_PLANT, PRIORITY_LEAVING, leaving != 0u);
+        let b = atomicAdd(&bins[2u * job.x + 1u], 1u);
+        binCells[b] = vec4(local | (priority << 9u) | (job.y << 12u),
+            ((outCells[i].w >> 24u) & 63u) | (leaving << 24u), i, orderKey(instances[job.y]));
+    }
 }
 
 // --- one stand a voxel ---------------------------------------------------------------------
@@ -886,7 +928,8 @@ fn wholeAt(c: vec4<u32>) -> f32 {
 // cell set leaving (`outCells`' leaving bit and time).
 @compute @workgroup_size(256)
 fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let brick = wg.y * ROW + wg.x;
+    let j = wg.y * ROW + wg.x;
+    let brick = brickList[min(j, arrayLength(&brickList) - 1u)];
     atomicStore(&claimBest[li], CLAIM_NONE);
     atomicStore(&claimBest[li + 256u], CLAIM_NONE);
     atomicStore(&claimOrder[li], 0u);
@@ -895,9 +938,9 @@ fn claim_voxels(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_
     atomicStore(&claimPick[li + 256u], CLAIM_NONE);
     var o0 = 0u;
     var o1 = 0u;
-    if (brick < p.bricks) {
-        o0 = atomicLoad(&bins[brick]);
-        o1 = min(atomicLoad(&bins[brick + 1u]), arrayLength(&binCells));
+    if (j < arrayLength(&brickList) && brick < p.bricks) {
+        o0 = atomicLoad(&bins[2u * brick]);
+        o1 = min(atomicLoad(&bins[2u * brick + 1u]), arrayLength(&binCells));
     }
     workgroupBarrier();
     for (var i = o0 + li; i < o1; i += 256u) {
@@ -1021,8 +1064,8 @@ const EDGE_WG: u32 = 64u;
 
 // Brick `nb`'s winners in its column `lx` into `edgeWin` from `base`, by (y, z).
 fn edgeColumn(nb: u32, lx: u32, base: u32, li: u32) {
-    let o0 = atomicLoad(&bins[nb]);
-    let o1 = min(atomicLoad(&bins[nb + 1u]), arrayLength(&binCells));
+    let o0 = atomicLoad(&bins[2u * nb]);
+    let o1 = min(atomicLoad(&bins[2u * nb + 1u]), arrayLength(&binCells));
     for (var i = o0 + li; i < o1; i += EDGE_WG) {
         let e = binCells[i];
         if ((e.x & 7u) == lx && edgeWinner(e)) {
@@ -1035,12 +1078,13 @@ fn edgeColumn(nb: u32, lx: u32, base: u32, li: u32) {
 // (`LifeFeed::record_plant_bytes`): each cell's edge bits into `edges`.
 @compute @workgroup_size(64)
 fn crown_edges(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let brick = wg.y * ROW + wg.x;
+    let j = wg.y * ROW + wg.x;
+    let brick = brickList[min(j, arrayLength(&brickList) - 1u)];
     var o0 = 0u;
     var o1 = 0u;
-    if (brick < p.bricks) {
-        o0 = atomicLoad(&bins[brick]);
-        o1 = min(atomicLoad(&bins[brick + 1u]), arrayLength(&binCells));
+    if (j < arrayLength(&brickList) && brick < p.bricks) {
+        o0 = atomicLoad(&bins[2u * brick]);
+        o1 = min(atomicLoad(&bins[2u * brick + 1u]), arrayLength(&binCells));
     }
     // Most bricks hold no plant: done at once.
     if (li == 0u) {
@@ -1121,18 +1165,21 @@ fn faces(w: u32, key: u32) -> bool {
 // After `crown_edges`: each crown cell's edges into its cell word and its bin entry.
 @compute @workgroup_size(64)
 fn crown_glyphs(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let i = slotOf(wg, li);
-    if (i >= min(atomicLoad(&bins[p.bricks]), arrayLength(&binCells))) {
-        return;
+    let j = wg.y * ROW + wg.x;
+    if (j >= arrayLength(&brickList)) { return; }
+    let brick = brickList[j];
+    let begin = atomicLoad(&bins[2u * brick]);
+    let end = atomicLoad(&bins[2u * brick + 1u]);
+    for (var i = begin + li; i < end; i += WG) {
+        let e = binCells[i];
+        if ((e.y & 7u) == PART_TRUNK || e.z >= arrayLength(&outCells) || e.z >= arrayLength(&edges)) {
+            continue;
+        }
+        let g = edges[e.z] & 3u;
+        binCells[i].y = (e.y & ~(3u << 3u)) | (g << 3u);
+        let w = outCells[e.z].w;
+        outCells[e.z].w = (w & ~(3u << 27u)) | (g << 27u);
     }
-    let e = binCells[i];
-    if ((e.y & 7u) == PART_TRUNK || e.z >= arrayLength(&outCells) || e.z >= arrayLength(&edges)) {
-        return;
-    }
-    let g = edges[e.z] & 3u;
-    binCells[i].y = (e.y & ~(3u << 3u)) | (g << 3u);
-    let w = outCells[e.z].w;
-    outCells[e.z].w = (w & ~(3u << 27u)) | (g << 27u);
 }
 
 // --- fades that never jump ----------------------------------------------------------------
@@ -1372,11 +1419,13 @@ fn claim(cell: vec3<u32>) -> i32 {
     let key = (cell.z * p.height + cell.y) * p.width + cell.x + 1u;
     let cap = ep.cap;
     var h = ((key * 0x9E3779B1u) >> (32u - min(firstTrailingBit(cap), 31u))) & (cap - 1u);
-    for (var i = 0u; i < 32u; i += 1u) {
+    var result = -1;
+    for (var i = 0u; i < 32u && result < 0; i += 1u) {
         loop {
             let r = atomicCompareExchangeWeak(&table[h * 4u], 0u, key);
             if (r.exchanged || r.old_value == key) {
-                return i32(h);
+                result = i32(h);
+                break;
             }
             if (r.old_value != 0u) {
                 break;
@@ -1384,7 +1433,7 @@ fn claim(cell: vec3<u32>) -> i32 {
         }
         h = (h + 1u) & (cap - 1u);
     }
-    return -1;
+    return result;
 }
 
 fn code(share: f32, steps: f32) -> u32 {
@@ -1410,62 +1459,21 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
     if (j >= ep.jobs) {
         return;
     }
-    let inst = instances[emitJobs[j]];
-    let leavingAll = (inst.bits & LEAVING) != 0u;
-    if ((inst.bits & ALIVE) == 0u || (!leavingAll && ((inst.bits & SETTLED_BIT) != 0u || sameState(inst)))) {
-        return;
-    }
-    let species = (inst.bits >> 8u) & 0xFFu;
-    let quarter = inst.bits & 3u;
-    let idmix = mix64(vec2<u32>(inst.id_lo, inst.id_hi));
-    let cur = sideOf(inst, false);
-    let prv = sideOf(inst, true);
-    let same = cur.shape == prv.shape;
-    // The walk's times: from the sizes a retarget captured, if any.
-    let fromRow = offsets[p.slot_cap + 1u + emitJobs[j]];
-    if (!leavingAll) {
-        for (var k = li; k < cur.head.y; k += WG) {
-            let c = lib[p.shapes + cur.head.x + k];
-            let off = offsetOf(c);
-            let cell = place(inst.anchor, quarter, off);
-            let tag = c.y & 0xFFu;
-            if (cell.x == OUTSIDE || !kept(cur.fill, idmix, tag, off)) {
-                continue;
-            }
-            var s = -1.0;
-            if (fromRow != 0u) {
-                s = capturedSize(fromRow, prv.head.y, k);
-            }
-            let time = arriveAt(inst, heldBy(prv, same, k, idmix, tag, off) >= 0, s, c.y >> 16u, cell);
-            if (time != SETTLED_TIME) {
-                lightCell(cell, false, time);
-            }
+    let slot = emitJobs[j];
+    let base = atomicLoad(&offsets[slot]);
+    let count = atomicLoad(&offsets[2u * p.slot_cap + 1u + slot]);
+    for (var k = li; k < count; k += WG) {
+        let i = base + k;
+        let source = original[i];
+        // The table tracks the current and previous model's eased cells. Captured
+        // orphans retain their separate draw motion, as in the original walk.
+        let orphan = source.z == CLAIM_NONE && (source.w & FROM_BIT) != 0u;
+        let time = bitcast<f32>(source.y);
+        if (!orphan && time != SETTLED_TIME) {
+            let word = outCells[i].x;
+            let cell = vec3(word & 4095u, (word >> 12u) & 1023u, word >> 22u);
+            lightCell(cell, (source.x & 0x80000u) != 0u, time);
         }
-    }
-    for (var k = li; k < prv.head.y; k += WG) {
-        let c = lib[p.shapes + prv.head.x + k];
-        let off = offsetOf(c);
-        let cell = place(inst.anchor, quarter, off);
-        let tag = c.y & 0xFFu;
-        if (cell.x == OUTSIDE || !kept(prv.fill, idmix, tag, off)) {
-            continue;
-        }
-        if (!leavingAll) {
-            var stays = false;
-            if (same) {
-                stays = kept(cur.fill, idmix, tag, off);
-            } else {
-                stays = holds(cur, idmix, off) >= 0;
-            }
-            if (stays) {
-                continue;
-            }
-        }
-        var s = -1.0;
-        if (fromRow != 0u) {
-            s = capturedPrevSize(fromRow, k);
-        }
-        lightCell(cell, true, leaveAt(inst, s, c.y >> 16u, cell));
     }
 }
 
@@ -1473,10 +1481,12 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
 // bits 2-3), that edge at one less its size, the least where several meet (CELL-SHRINK).
 @compute @workgroup_size(64)
 fn emit_edges(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let i = slotOf(wg, li);
-    if (i >= offsets[p.slots] || i >= arrayLength(&edges) || i >= arrayLength(&outCells)) {
-        return;
-    }
+    let j = wg.y * ROW + wg.x;
+    if (j >= arrayLength(&jobs)) { return; }
+    let job = jobs[j];
+    let entry = atomicLoad(&bins[2u * job.x]) + job.y + li;
+    if (entry >= atomicLoad(&bins[2u * job.x + 1u])) { return; }
+    let i = binCells[entry].z;
     let f = (edges[i] >> 2u) & 3u;
     if (f == 0u) {
         return;
@@ -1552,4 +1562,14 @@ fn emit_finish(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgr
         w = (w & ~(0x7Fu << 24u)) | (min(size, 127u) << 24u);
     }
     atomicStore(&table[at + 3u], w);
+}
+
+@compute @workgroup_size(64)
+fn reset_pages(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let j = slotOf(wg, li);
+    if (j < arrayLength(&jobs)) {
+        let job = jobs[j];
+        atomicStore(&bins[2u * job.x], job.y);
+        atomicStore(&bins[2u * job.x + 1u], job.y);
+    }
 }

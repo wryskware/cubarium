@@ -132,7 +132,7 @@ impl Composer {
             .create_view(&Default::default());
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("feed compose"),
-            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
+            source: wgpu::ShaderSource::Wgsl(LifeBins::compose_source(SOURCE).into()),
         });
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
