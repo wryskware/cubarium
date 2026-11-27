@@ -103,9 +103,11 @@ pub struct LifeDraw {
 }
 
 /// [`LifeFeed::record_draw`]'s buffers and pipeline, made on first use.
+#[derive(Clone)]
 pub(super) struct DrawState {
     planes: wgpu::Buffer,
     cap: u32,
+    directory_revision: Option<u64>,
     colour: wgpu::Buffer,
     wind: wgpu::Buffer,
     params: wgpu::Buffer,
@@ -139,6 +141,7 @@ impl DrawState {
         Ok(DrawState {
             planes: storage(gpu, "life slot planes", 16, wgpu::BufferUsages::empty()),
             cap: 0,
+            directory_revision: None,
             colour: uniform(gpu, "life draw colour params", std::mem::size_of::<ColourParams>() as u64),
             wind: uniform(gpu, "life draw wind", std::mem::size_of::<WindUniform>() as u64),
             params: uniform(gpu, "life draw params", std::mem::size_of::<DrawParams>() as u64),
@@ -179,9 +182,12 @@ impl LifeFeed {
         staging.put(bytemuck::bytes_of(&params), &d.params);
         staging.record(gpu, encoder)?;
         encoder.copy_buffer_to_buffer(&out.offsets, u64::from(out.slots) * 4, &d.args, 4, 4);
-        let bytes = u64::from(d.cap) * 4;
-        encoder.copy_buffer_to_buffer(&out.offsets, 0, &d.planes, 4*bytes, bytes);
-        encoder.copy_buffer_to_buffer(&out.offsets, 3*bytes+4, &d.planes, 5*bytes, bytes);
+        if d.directory_revision != Some(out.revision) {
+            let bytes = u64::from(d.cap) * 4;
+            encoder.copy_buffer_to_buffer(&out.offsets, 0, &d.planes, 4 * bytes, bytes);
+            encoder.copy_buffer_to_buffer(&out.offsets, 3 * bytes + 4, &d.planes, 5 * bytes, bytes);
+            d.directory_revision = Some(out.revision);
+        }
         if out.slots > 0 {
             let group = bind(
                 gpu,

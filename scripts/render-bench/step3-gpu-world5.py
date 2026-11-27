@@ -29,15 +29,44 @@ for mode in ("cull", "overflow"):
     measured = json.loads(memory.read_text())
     if "5090" not in measured["device"]:
         raise RuntimeError(measured["device"])
-    stages = {}
+    phase = "install"
+    frames = {}
+    samples = []
     for line in log.read_text().splitlines():
-        if line.startswith("PLANT_GPU "):
-            _, stage, ms, count = line.split()
-            stages.setdefault(stage, []).append(float(ms))
+        if line.startswith("hosted_vram:") and "settle frames" in line:
+            phase = "downpour"
+        elif line.startswith("hosted_vram:") and "frames running" in line:
+            phase = "finished"
+        elif line.startswith("PLANT_FRAME "):
+            _, frame, interval = line.split()
+            frames[int(frame)] = {"phase": phase, "interval_ms": float(interval), "gpu_ms": {}}
+        elif line.startswith("PLANT_GPU "):
+            _, stage, ms, items, frame = line.split()
+            samples.append((int(frame), stage, float(ms), int(items)))
+
+    def distribution(values):
+        ordered = sorted(values)
+        if not ordered:
+            return {"count": 0}
+        return {"count": len(ordered), "median_ms": ordered[len(ordered) // 2],
+                "p95_ms": ordered[math.ceil(.95 * len(ordered)) - 1], "max_ms": ordered[-1]}
+
+    for frame, stage, ms, _ in samples:
+        if frame in frames:
+            stamps = frames[frame]["gpu_ms"]
+            stamps[stage] = stamps.get(stage, 0.0) + ms
     result = {"device": measured["device"], "peak_reserved_mib": measured["peak_reserved_mib"],
-              "peak_live_mib": measured["peak"]["live_mib"], "stages": {}}
+              "peak_live_mib": measured["peak"]["live_mib"], "peak_labels": measured["peak"]["labels"]}
+    for phase in ("install", "downpour"):
+        phase_frames = [f for f in frames.values() if f["phase"] == phase]
+        metrics = {"feed_frame_interval": distribution([f["interval_ms"] for f in phase_frames][1:])}
+        for stage in ("expand", "fork", "bytes", "cull"):
+            metrics[stage] = distribution([f["gpu_ms"][stage] for f in phase_frames if stage in f["gpu_ms"]])
+        metrics["expand_including_fork"] = distribution([
+            f["gpu_ms"].get("expand", 0) + f["gpu_ms"].get("fork", 0) for f in phase_frames
+            if "expand" in f["gpu_ms"] or "fork" in f["gpu_ms"]])
+        result[phase] = metrics
     for stage in ("expand", "bytes", "cull"):
-        times = sorted(stages[stage])
-        result["stages"][stage] = {"count": len(times), "median_ms": times[len(times)//2],
-                                   "p95_ms": times[math.ceil(.95*len(times))-1], "max_ms": times[-1]}
+        if not result["downpour"][stage]["count"]:
+            raise RuntimeError(f"No downpour {stage} samples in {log}")
     (out / (mode + "-timings.json")).write_text(json.dumps(result, indent=2) + "\n")

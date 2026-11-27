@@ -7,6 +7,7 @@ pub struct PlantUpdate {
     pub geometry_slots: u32,
     pub appearance_slots: u32,
     pub claim_pages: Vec<u32>,
+    pub dirty_pages: Vec<u32>,
     pub dirty_columns: Vec<u32>, // horizontal 8 × 8 brick columns
 }
 
@@ -39,16 +40,17 @@ impl LifeFeed {
             if !r.alive() && !before.contains_key(&slot) { continue; }
             self.picks.set(slot,r.alive().then(|| r.stand_id()));
             let old = before.get(&slot).copied().unwrap_or(r);
+            self.planes.record_moved(&old, &r, self.wrap_z);
             let captured = self.captures.contains_key(&slot);
-            if self.stale || ranges::geometry(&self.models, &old, &r, self.orphans.get(&slot).copied().unwrap_or(0) != 0) ||
-                (fresh.contains(&slot) && self.orphans.get(&slot).copied().unwrap_or(0) > 0) {
+            let forced = self.force_geometry.remove(&slot);
+            if forced || self.stale || ranges::geometry(&self.models, &old, &r, self.moving_captures.contains(&slot)) {
                 let bound = self.cells_of(&r) as u32 + self.orphans.get(&slot).copied().unwrap_or(0);
                 self.ranges.update(&self.models, old, r, self.dims, self.wrap_z,
                     fresh.contains(&slot), captured, bound, &mut pages);
                 self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
                 work.geometry.push([slot,self.ranges.range(slot).start,0,0]);
-            } else if (old.look,old.accent,old.prev_accent,old.bits >> SPECIES_SHIFT,settled(&old))
-                != (r.look,r.accent,r.prev_accent,r.bits >> SPECIES_SHIFT,settled(&r))
+            } else if (old.look,old.accent,old.prev_accent,(old.bits >> SPECIES_SHIFT) & 255,settled(&old))
+                != (r.look,r.accent,r.prev_accent,(r.bits >> SPECIES_SHIFT) & 255,settled(&r))
                 || fresh.contains(&slot) || from_changed.contains(&slot) {
                 self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
                 work.appearance.push([slot,self.ranges.range(slot).start,0,0]);
@@ -81,11 +83,19 @@ impl LifeFeed {
         }
         edges.extend(&pages);
         edges.extend(self.dirty_bricks.iter().copied());
-        self.dirty_bricks.extend(edges.iter().copied());
         self.byte_pages.extend(edges.iter().copied());
         let (bw,bh,_) = self.brick_grid;
         self.update.dirty_columns = edges.iter().map(|&b| b % bw + bw * (b / (bw*bh)))
             .collect::<BTreeSet<_>>().into_iter().collect();
+        // A changed crown count affects bytes of other resident heights in its column.
+        for &column in &self.update.dirty_columns {
+            for y in 0..bh {
+                let b = column % bw + bw * (y + bh * (column / bw));
+                if self.ranges.pages.contains_key(&b) { edges.insert(b); }
+            }
+        }
+        self.dirty_bricks = edges.iter().copied().collect();
+        self.update.dirty_pages = edges.into_iter().collect();
         self.update.geometry_slots = work.geometry.len() as u32;
         self.update.appearance_slots = work.appearance.len() as u32;
         self.update.claim_pages = pages.into_iter().collect();

@@ -165,6 +165,7 @@ fn disc_columns(r: &GpuInstance, dims: (u32,u32,u32), wrap: bool, mut visit: imp
     }
 }
 
+#[derive(Clone)]
 struct Pipes {
     canopy_resolve: wgpu::ComputePipeline,
     canopy_crowns: wgpu::ComputePipeline,
@@ -210,11 +211,13 @@ struct CrownMask {
 }
 
 /// The planes' state, inside [`LifeFeed`].
+#[derive(Clone)]
 pub(super) struct Planes {
     dims: (u32, u32, u32),
     /// The plant bytes need recomputing (an expansion, a canopy rebuild, a colour change).
     pub(super) bytes_stale: bool,
     canopy_stale: bool,
+    copy_canopy: bool,
     /// The frame clock of the last canopy build (`f32::NEG_INFINITY`: none yet).
     canopy_clock: f32,
     layers: std::collections::HashMap<u32, Vec<u32>>,
@@ -245,6 +248,24 @@ pub(super) struct Planes {
 }
 
 impl Planes {
+    pub(super) fn fork_canopy(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        super::revision::private_buffer(gpu, encoder, &mut self.canopy, "plant staging canopy");
+    }
+
+    pub(super) fn clock(&self) -> f32 {
+        if self.canopy_clock.is_finite() { self.canopy_clock } else { 0.0 }
+    }
+
+    pub(super) fn publish(&mut self, front: &mut Self) {
+        self.copy_canopy = true;
+        self.glow = front.glow;
+        self.marks = std::mem::take(&mut front.marks);
+        self.extras = std::mem::take(&mut front.extras);
+        self.extras_vines = front.extras_vines;
+        self.terrain_pending = front.terrain_pending.take();
+        self.lane.clone_from(&front.lane);
+    }
+
     pub(super) fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Planes {
         let cols = dims.0 * dims.2;
         let g = glow_grid(dims);
@@ -278,6 +299,7 @@ impl Planes {
             dims,
             bytes_stale: true,
             canopy_stale: true,
+            copy_canopy: false,
             canopy_clock: f32::NEG_INFINITY,
             layers: Default::default(),
             changed_columns: Default::default(),
@@ -376,6 +398,7 @@ impl LifeFeed {
     /// The canopy and the plant bytes are made again at their next record (a new renderer
     /// took the planes: its canopy plane holds nothing yet).
     pub fn rebuild_planes(&mut self) {
+        if let Some(stage) = &mut self.stage { stage.back.rebuild_planes(); }
         self.planes.canopy_stale = true;
         self.planes.bytes_stale = true;
     }
@@ -391,6 +414,10 @@ impl LifeFeed {
         let buf = filled(gpu, "glow terrain params", bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM)?;
         self.planes.terrain_pending = None;
         // The crown counts follow the lane too.
+        if let Some(stage) = &mut self.stage {
+            stage.back.planes.lane = Some((terrain.clone(), solid));
+            stage.back.planes.bytes_stale = true;
+        }
         self.planes.lane = Some((terrain.clone(), solid));
         self.planes.bytes_stale = true;
         let pl = &self.planes;
@@ -454,7 +481,10 @@ impl LifeFeed {
                 }
             }
         }
-        if !pl.canopy_stale && pl.changed_columns.is_empty() { return Ok(pl.canopy_out()); }
+        if !pl.canopy_stale && pl.changed_columns.is_empty() {
+            return Ok(CanopyOut { rebuilt: std::mem::take(&mut pl.copy_canopy), ..pl.canopy_out() });
+        }
+        pl.copy_canopy = false;
         if pl.canopy_stale { pl.changed_columns.extend(pl.layers.keys().copied()); }
         pl.canopy_stale = false;
         pl.canopy_clock = clock;
@@ -564,12 +594,16 @@ impl LifeFeed {
         let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
         // Each affected column may receive crowns from every vertical page.
         // Clear only its eight-cell row segments, including partial edge bricks.
-        for &col in &columns {
-            let x = (col % bw) * 8;
-            let z = (col / bw) * 8;
-            for dz in z..(z+8).min(self.dims.2) {
-                let at = 8*cols + u64::from(x + self.dims.0*dz);
-                encoder.clear_buffer(&pl.canopy,4*at,Some(u64::from((self.dims.0-x).min(8))*4));
+        if columns.len() == (bw * self.brick_grid.2) as usize {
+            encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
+        } else {
+            for &col in &columns {
+                let x = (col % bw) * 8;
+                let z = (col / bw) * 8;
+                for dz in z..(z + 8).min(self.dims.2) {
+                    let at = 8 * cols + u64::from(x + self.dims.0 * dz);
+                    encoder.clear_buffer(&pl.canopy, 4 * at, Some(u64::from((self.dims.0 - x).min(8)) * 4));
+                }
             }
         }
         if jobs.is_empty() {

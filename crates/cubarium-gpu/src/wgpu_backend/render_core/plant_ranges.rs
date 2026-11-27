@@ -29,7 +29,7 @@ impl Range {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Stand {
     range: Range,
     footprint: Footprint,
@@ -40,14 +40,14 @@ struct Stand {
     orphan_keys: BTreeSet<u32>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Page {
     pub range: Range,
     pub stands: BTreeSet<u32>,
     bound: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct PlantRanges {
     stands: HashMap<u32, Stand>,
     pub pages: BTreeMap<u32, Page>,
@@ -302,6 +302,11 @@ impl PlantRanges {
     }
 }
 
+pub(super) fn moving(lib: &ShapeLib, r: &GpuInstance) -> bool {
+    !settled(r) && (r.bits & (BIT_RETURN | BIT_LEAVING) != 0 || r.shape != r.prev_shape
+        || !lib.same_fill(r.shape, r.stand_id(), &r.fill, &r.prev_fill))
+}
+
 pub(super) fn geometry(lib: &ShapeLib, a: &GpuInstance, b: &GpuInstance, captured: bool) -> bool {
     let identity = |r: &GpuInstance| (r.id, r.anchor, r.shape, r.prev_shape,
         r.bits & (BIT_ALIVE | BIT_QUARTER | BIT_LEAVING | BIT_RETURN));
@@ -309,10 +314,8 @@ pub(super) fn geometry(lib: &ShapeLib, a: &GpuInstance, b: &GpuInstance, capture
     if !lib.same_fill(b.shape,b.stand_id(),&a.fill,&b.fill)
         || !lib.same_fill(b.prev_shape,b.stand_id(),&a.prev_fill,&b.prev_fill) { return true; }
     // Colour-only fades with the same kept cell on each side have no cell motion.
-    let moving = |r: &GpuInstance| !settled(r) &&
-        (r.bits & (BIT_RETURN | BIT_LEAVING) != 0 || r.shape != r.prev_shape
-        || !lib.same_fill(r.shape,r.stand_id(),&r.fill,&r.prev_fill));
-    moving(a) != moving(b) || ((moving(a) || captured) && (a.t0 != b.t0 || settled(a) != settled(b)))
+    let old_motion = moving(lib, a);
+    old_motion != moving(lib, b) || ((old_motion || captured) && (a.t0 != b.t0 || settled(a) != settled(b)))
 }
 
 /// Retain this value with a submitted pick until its readback retires. Empty slots

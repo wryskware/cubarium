@@ -47,6 +47,9 @@ fn sparse_stand_update_matches_a_fresh_install() {
     let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
     let short = lib.push(&shape(2), 2, None).unwrap();
     let tall = lib.push(&shape(4), 4, None).unwrap();
+    let mut extra = shape(4);
+    extra.push(ShapeCell { offset: [2, 4, 0], tag: 0x10, material: 2, rank: 0 });
+    let one_more = lib.push(&extra, 4, None).unwrap();
     let make = || LifeFeed::new(gpu,(64,32,64),true,&lib).unwrap();
     let record = |feed: &mut LifeFeed| {
         let mut e = gpu.encoder("local plant edit");
@@ -66,6 +69,8 @@ fn sparse_stand_update_matches_a_fresh_install() {
         fresh.upsert(records);
         record(&mut fresh);
         let normal = |mut r: crate::wgpu_backend::life_feed::LifeRead| {
+            // An incremental directory retains empty trailing slots after a removal.
+            r.offsets.resize(f.out().slots as usize + 1, r.cells.len() as u32);
             for w in r.bin_offsets.windows(2) {
                 r.bin_cells[w[0] as usize..w[1] as usize].sort_unstable();
             }
@@ -80,6 +85,15 @@ fn sparse_stand_update_matches_a_fresh_install() {
     assert_eq!(f.last_plant_update().geometry_slots,1);
     assert_eq!(f.last_plant_update().claim_pages, [0, 7, 224, 231]);
     compare(&f,&[a,b,far]);
+    let count = f.read(gpu).unwrap().cells.len();
+    a.shape = one_more;
+    a.prev_shape = one_more;
+    f.upsert(&[a]);
+    record(&mut f);
+    assert_eq!(f.read(gpu).unwrap().cells.len(), count + 1);
+    assert_eq!(f.last_plant_update().geometry_slots, 1);
+    assert_eq!(f.last_plant_update().claim_pages, [0, 7, 224, 231]);
+    compare(&f, &[a, b, far]);
     a.look = 0x0101;
     f.upsert(&[a]);
     record(&mut f);
@@ -103,6 +117,32 @@ fn sparse_stand_update_matches_a_fresh_install() {
     record(&mut f);
     assert_eq!(picking.stand(4),Some(b.stand_id()));
     assert_eq!(f.out().picks.stand(4),Some(17));
+    // Freeze three changed slots, then enqueue a fourth edit between submissions.
+    // The first two draws still see the old data and slot identities.
+    let published = f.out().revision;
+    let before = f.read(gpu).unwrap();
+    let mut moved = far;
+    moved.anchor = pack_anchor(10, 0, 18);
+    let mut coloured = replacement;
+    coloured.look = 0x0202;
+    a.shape = tall;
+    a.prev_shape = tall;
+    f.set_revision_budget(1);
+    f.upsert(&[a, coloured, moved]);
+    record(&mut f);
+    assert_eq!(f.out().revision, published);
+    assert_eq!(f.read(gpu).unwrap(), before);
+    f.remove(&[8]); // belongs to the revision after the frozen one
+    record(&mut f);
+    assert_eq!(f.out().revision, published);
+    assert_eq!(f.read(gpu).unwrap(), before);
+    record(&mut f);
+    assert_eq!(f.out().revision, published + 1);
+    assert_eq!(f.last_plant_update().geometry_slots, 2);
+    assert_eq!(f.last_plant_update().appearance_slots, 1);
+    compare(&f, &[a, coloured, moved]);
+    record(&mut f);
+    compare(&f, &[a, coloured]);
     rig.no_errors();
 }
 
@@ -168,6 +208,28 @@ fn the_plant_pass_draws_the_expansion_and_its_pixels_name_their_slots() {
     assert!(seen.values().all(|&n| n >= 4), "each covers pixels: {seen:?}");
     assert!(plant_rgb[1] > 2.0 * plant_rgb[0] && plant_rgb[1] > 2.0 * plant_rgb[2], "plant pixels are the row's green: {plant_rgb:?}");
     assert!(floor_rgb[1] < 2.0 * floor_rgb[0], "the floor is not: {floor_rgb:?}");
+
+    // Submit a real texel probe, reuse its slot, then retire the older pick.
+    let i = shot.surface.iter().position(|&s| plant_pick_slot(s) == Some(2)).unwrap() as u32;
+    let mut probe = crate::wgpu_backend::TexelProbe::new(&rig.gpu, 1);
+    let mut encoder = rig.gpu.encoder("pending stand pick");
+    assert!(probe.record(&mut encoder, core.surface_texture().unwrap(),
+        (i % PIC.0, i / PIC.0), feed.out().picks));
+    rig.gpu.queue.submit([encoder.finish()]);
+    probe.arm();
+    let prior = feed.record(2);
+    feed.upsert(&[GpuInstance { id: split_id(42), ..prior }]);
+    let mut encoder = rig.gpu.encoder("reuse a picked slot");
+    feed.record_expand(&rig.gpu, &mut encoder, None).unwrap();
+    let submission = rig.gpu.queue.submit([encoder.finish()]);
+    rig.gpu.wait(Some(submission), std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(probe.poll(&rig.gpu, |picks, bytes| {
+        let pixel: [u32; 4] = bytemuck::pod_read_unaligned(bytes);
+        let slot = plant_pick_slot(pixel).unwrap();
+        assert_eq!(picks.stand(slot), Some(prior.stand_id()));
+        assert_eq!(feed.out().picks.stand(slot), Some(42));
+    }).unwrap(), 1);
+    rig.no_errors();
 }
 
 /// RF-ROOM-FIT: a smaller job pool keeps the same supersampled plant picture.

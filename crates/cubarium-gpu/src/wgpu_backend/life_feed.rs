@@ -1,6 +1,6 @@
 //! **RF-LIFE: plants as GPU instances** (`design/render-feed-plan-2026-11-01.md` §2, §5.2,
 //! §5.3). Each stand is one [`GpuInstance`] in a slot that is stable for its life; the shapes
-//! it draws are a [`ShapeLib`] uploaded once. `life_expand.wgsl` voxelises every live
+//! it draws are a [`ShapeLib`] uploaded once. `life_expand.wgsl` voxelises each changed
 //! instance with the CPU's stamping rule, ported (`cubarium::voxel::model::each_plant_cell`,
 //! `keeps`, and `Stands::stamp_model`'s colour key), into:
 //! - the plant pass's cell list, in [`crate::plants::pack_cell`] words, with each cell's
@@ -26,6 +26,8 @@ mod plant_shader;
 mod plant_meter;
 #[path = "render_core/plant_dispatch.rs"]
 mod dispatch;
+#[path = "render_core/plant_revision.rs"]
+mod revision;
 pub use dispatch::PlantUpdate;
 pub use ranges::PlantPickMap;
 
@@ -624,6 +626,7 @@ pub struct LifeRead {
     pub bin_cells: Vec<[u32; 4]>,
 }
 
+#[derive(Clone)]
 struct Pipelines {
     scatter: wgpu::ComputePipeline,
     dirty_or: wgpu::ComputePipeline,
@@ -639,12 +642,14 @@ struct Pipelines {
     capture: wgpu::ComputePipeline,
 }
 
+#[derive(Clone)]
 struct Groups {
     scatter: wgpu::BindGroup,
 
 }
 
 /// **Plants on the GPU**: the instance table, the shape library and the expansion.
+#[derive(Clone)]
 pub struct LifeFeed {
     dims: (u32, u32, u32),
     wrap_z: bool,
@@ -683,10 +688,15 @@ pub struct LifeFeed {
     brick_list: wgpu::Buffer,
     brick_cap: u32,
     ranges: ranges::PlantRanges,
-    models: ShapeLib,
+    models: std::sync::Arc<ShapeLib>,
     original: wgpu::Buffer,
     update: PlantUpdate,
     revision: u64,
+    published_slots: u32,
+    last_frame: Option<std::time::Instant>,
+    revision_budget: usize,
+    stage: Option<Box<revision::Stage>>,
+    queued: Vec<revision::Input>,
     picks: PlantPickMap,
     byte_pages: BTreeSet<u32>,
     pipelines: Pipelines,
@@ -701,6 +711,9 @@ pub struct LifeFeed {
     captures: HashMap<u32, (u32, u32)>,
     /// Each captured slot's orphan bound (`plan_captures`), counted in `bound`.
     orphans: HashMap<u32, u32>,
+    moving_captures: BTreeSet<u32>,
+    force_geometry: BTreeSet<u32>,
+    unknown_shapes: HashMap<u32, BTreeSet<u32>>,
     /// The captured regions' allocator, in rows from the start of the rows buffer.
     spans: Spans,
     /// Each slot's captured region's first row plus one (0: none), to write into `offsets`.
@@ -714,7 +727,7 @@ pub struct LifeFeed {
 }
 
 /// First-fit allocator of row spans (the captured fade starts).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Spans {
     free: BTreeMap<u32, u32>,
     top: u32,
@@ -756,6 +769,7 @@ impl Spans {
 /// **The colour table** (§2.5): one row per `ModelKey` index the encoder has sent, kept on
 /// the CPU too so a change uploads only the span it touched. Row 0 is "none yet". The rows
 /// buffer holds `from_cap` rows of captured fade starts first, then `rows_cap` table rows.
+#[derive(Clone)]
 struct Colours {
     row_of: Vec<u32>,
     rows: Vec<VoxelStyle>,
@@ -921,10 +935,15 @@ impl LifeFeed {
             brick_list: storage(gpu, "life dirty bricks", 4, wgpu::BufferUsages::empty()),
             brick_cap: 1,
             ranges: Default::default(),
-            models: lib.clone(),
+            models: std::sync::Arc::new(lib.clone()),
             original: storage(gpu, "plant original motion and model indices", 16, wgpu::BufferUsages::empty()),
             update: Default::default(),
             revision: 0,
+            published_slots: 0,
+            last_frame: None,
+            revision_budget: 2048,
+            stage: None,
+            queued: Vec::new(),
             picks: Default::default(),
             byte_pages: Default::default(),
             pipelines,
@@ -943,6 +962,9 @@ impl LifeFeed {
             before: HashMap::new(),
             captures: HashMap::new(),
             orphans: HashMap::new(),
+            moving_captures: BTreeSet::new(),
+            force_geometry: BTreeSet::new(),
+            unknown_shapes: HashMap::new(),
             spans: Spans::default(),
             from_dirty: Vec::new(),
             planes: planes::Planes::new(gpu, dims),
@@ -993,6 +1015,10 @@ impl LifeFeed {
     /// first use, and sends them on): `lib` holds every shape this feed had, in the same ids,
     /// and the new ones after them. Existing model indices keep their geometry.
     pub fn set_shapes(&mut self, gpu: &Gpu, lib: &ShapeLib) -> Result<()> {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Shapes(lib.clone()));
+            return Ok(());
+        }
         if lib.heads.len() as u32 == self.shapes {
             return Ok(());
         }
@@ -1004,9 +1030,21 @@ impl LifeFeed {
             words.push([0; 4]);
         }
         self.lib = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE)?;
-        self.models = lib.clone();
+        let mut arriving = BTreeSet::new();
+        for id in self.shapes..lib.len() as u32 {
+            if let Some(slots) = self.unknown_shapes.remove(&id) { arriving.extend(slots); }
+        }
+        for &slot in &arriving { self.bound -= self.cells_of(&self.record(slot)); }
+        self.models = std::sync::Arc::new(lib.clone());
         self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
         self.shapes = lib.heads.len() as u32;
+        for slot in arriving {
+            let r = self.record(slot);
+            self.bound += self.cells_of(&r);
+            self.before.entry(slot).or_insert(r);
+            self.pending.push(r);
+            self.force_geometry.insert(slot);
+        }
         self.groups = None;
         self.dirty_group = None;
         Ok(())
@@ -1015,6 +1053,10 @@ impl LifeFeed {
     /// `PlantConfig::bend_exponent`: how a cell's share of its plant's sway grows with its
     /// height. 1 until set.
     pub fn set_bend_exponent(&mut self, bend: f32) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Bend(bend));
+            return;
+        }
         if bend != self.bend {
             self.bend = bend;
             self.stale = true;
@@ -1033,6 +1075,10 @@ impl LifeFeed {
 
     /// How changes run on the frame clock.
     pub fn set_timing(&mut self, timing: LifeTiming) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Timing(timing));
+            return;
+        }
         if timing != self.timing {
             self.timing = timing;
             self.stale = true;
@@ -1053,6 +1099,10 @@ impl LifeFeed {
     /// A record over a slot still leaving is a return ([`BIT_RETURN`]): its cells grow back
     /// from the sizes they shrank to.
     pub fn upsert(&mut self, records: &[GpuInstance]) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Put(records.to_vec()));
+            return;
+        }
         let window = self.timing.window();
         for r in records {
             let old = self.record(r.slot);
@@ -1066,6 +1116,10 @@ impl LifeFeed {
 
     /// Clear these slots at once: they draw nothing until written again.
     pub fn remove(&mut self, slots: &[u32]) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Remove(slots.to_vec()));
+            return;
+        }
         for &slot in slots {
             if !self.record(slot).alive() { continue; }
             let r = GpuInstance {
@@ -1081,6 +1135,10 @@ impl LifeFeed {
     /// record's current state showed it; [`LifeFeed::expire`] frees the slot once they have.
     /// A slot with nothing alive is left alone.
     pub fn leave(&mut self, slots: &[u32], t0: f32) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Leave(slots.to_vec(), t0));
+            return;
+        }
         for &slot in slots {
             let r = self.record(slot);
             if !r.alive() {
@@ -1103,6 +1161,10 @@ impl LifeFeed {
     /// then gives it to another stand, once its own clock, which never runs ahead of the
     /// frame clock, has passed the same window ([`LifeTiming::window`] of the same config).
     pub fn expire(&mut self, now: f32) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Expire(now));
+            return;
+        }
         let window = self.timing.window();
         let mut due: Vec<u32> = self
             .changing
@@ -1130,6 +1192,10 @@ impl LifeFeed {
     /// instance needs the key and replaced when sent again. A key with no row draws row 0
     /// (black) until it has one.
     pub fn colour_rows(&mut self, rows: &[(u32, VoxelStyle)]) {
+        if self.stage.is_some() || !self.queued.is_empty() {
+            self.queued.push(revision::Input::Rows(rows.to_vec()));
+            return;
+        }
         let c = &mut self.colours;
         let mut pages = BTreeSet::new();
         for &(key, row) in rows {
@@ -1193,8 +1259,18 @@ impl LifeFeed {
         if old == r {
             return;
         }
+        for id in [old.shape, old.prev_shape] {
+            if id >= self.shapes && let Some(users) = self.unknown_shapes.get_mut(&id) {
+                users.remove(&r.slot);
+                if users.is_empty() { self.unknown_shapes.remove(&id); }
+            }
+        }
+        if r.alive() {
+            for id in [r.shape, r.prev_shape] {
+                if id >= self.shapes { self.unknown_shapes.entry(id).or_default().insert(r.slot); }
+            }
+        }
         self.before.entry(r.slot).or_insert(old);
-        self.planes.record_moved(&old, &r, self.wrap_z);
         self.bound -= self.cells_of(&old);
 
         self.bound += self.cells_of(&r);
@@ -1383,10 +1459,10 @@ impl LifeFeed {
     }
 
     /// **The expansion**, into `encoder`: this frame's changed records into their slots, the
-    /// bricks of every changed instance's old and new box into `dirty` (RF-WORLD's dirty
+    /// bricks of every changed instance's old and new footprint and halo into `dirty` (RF-WORLD's dirty
     /// bits, one per brick in u32 words; `None`: not marked), and, when anything changed,
     /// update the affected ranges and resolve their local claims into [`LifeOut`].
-    pub fn record_expand(
+    fn expand_batch(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
@@ -1513,6 +1589,7 @@ impl LifeFeed {
         if let Some(m) = meter { m.finish(gpu,encoder,self.update.geometry_slots as usize); }
         self.stale = false;
         self.revision += 1;
+        self.published_slots = self.slots;
         Ok(self.out())
     }
 
@@ -1559,6 +1636,11 @@ impl LifeFeed {
             };
             let cells = shape_cells(old.shape) + shape_cells(new.shape).div_ceil(16) + 1 + 2 * orphans;
             let want = live && running && !same_change && new.prev_shape == old.shape && shape_cells(old.shape) > 0;
+            let prior_motion = self.moving_captures.remove(&slot);
+            if prior_motion || (want && ranges::moving(&self.models, &old)) {
+                self.force_geometry.insert(slot);
+                if want { self.moving_captures.insert(slot); }
+            }
             if let Some(h) = had {
                 frees.push(h);
                 self.captures.remove(&slot);

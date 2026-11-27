@@ -4,8 +4,8 @@
 //!
 //! Layout, both storage buffers:
 //! - `offsets: array<u32, bricks + 1>`: brick `b`'s entries are `cells[offsets[b] ..
-//!   offsets[b + 1]]` (`brick_of` order, so the cells are sorted by brick); the buffer may run
-//!   on past `bricks + 1` words (RF-LIFE keeps scratch there);
+//!   offsets[b + 1]]` for compact tool inputs. The resident GPU directory uses two words
+//!   per brick (start and end), followed by its format tag;
 //! - `cells: array<vec4<u32>>`, one entry a life cell:
 //!   - `w0` = the cell within its brick, `x & 7 | (y & 7) << 3 | (z & 7) << 6` (9 bits)
 //!     | priority (3 bits) << 9 | slot (20 bits) << 12;

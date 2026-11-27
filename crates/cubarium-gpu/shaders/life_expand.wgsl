@@ -12,10 +12,10 @@
 // Entry points, in the order `LifeFeed::record_expand` records them:
 // - `scatter`: the frame's changed records into their slots;
 // - `dirty_or`: the bricks of changed instances' old and new boxes into RF-WORLD's dirty bits;
-// - `count`: each slot's cells, and each brick's life cells (atomic);
-// - (`life_scan.wgsl` turns both counts into offsets);
-// - `write`: each cell into the plant pass's cell list (`plants::pack_cell` words), its
-//   colour keys (now and faded from) and its brick's bin.
+// - `write`: changed stands into retained cell ranges, including original motion;
+// - `rekey`: colour references for appearance edits;
+// - `finish_count`: publish the live total from the slot count tree;
+// - `reset_pages`, `gather_page`, `claim_voxels`: rebuild and resolve the affected pages.
 // `capture` runs before `scatter` when a record retargets a running fade (below); the
 // emitter table's `emit_extras`, `emit_plants` and `emit_finish` run from
 // `LifeFeed::record_emit_table`, after an expansion.
