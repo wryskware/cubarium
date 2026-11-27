@@ -48,6 +48,13 @@ struct Args {
     film: bool,
     #[arg(long)]
     cost: Option<String>,
+    /// MODELS-SHADOW: the weather drawn instead of the save's (`fixed:PHASE[,CLOUD[,RAIN]]`,
+    /// e.g. `fixed:0.36,0.1,clear` for a clear morning sun), as `--weather-preview` elsewhere.
+    #[arg(long)]
+    weather: Option<cubarium::sink::gpu::weather::WeatherPreview>,
+    /// MODELS-SHADOW: the fine models cast their shadow (`on`, the default) or not (`off`).
+    #[arg(long, default_value = "on")]
+    fine_shadow: String,
 }
 
 fn load(save: &Path) -> Result<Sim> {
@@ -151,7 +158,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(cfg: &VoxelConfig, sim: &Sim, device: &mut String) -> Result<Stage> {
+    fn new(cfg: &VoxelConfig, sim: &Sim, device: &mut String, args: &Args) -> Result<Stage> {
         let projection = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &cfg.sim.world)?;
         let mut sink = VoxelGpuSink::new(cfg, projection, VoxelGpuSinkOptions { models: cubarium::voxel::load_models(cfg), ..Default::default() })?;
         *device = sink.renderer_parts().0.name.clone();
@@ -162,6 +169,14 @@ impl Stage {
             ensure!(sink.wait_sky(Duration::from_secs(100)), "sky did not arrive");
             ensure!(sink.stage_world(sim.world(), sim.flora(), sim.fauna()), "sky pack refused");
         }
+        // MODELS-SHADOW: a fixed weather (a clear sun, no rain) in place of the save's, and the
+        // fine models' shadow on or off.
+        sink.set_weather_preview(args.weather);
+        sink.set_fine_shadows(match args.fine_shadow.as_str() {
+            "on" => true,
+            "off" => false,
+            other => anyhow::bail!("--fine-shadow on|off, not {other}"),
+        });
         sink.set_clock(sim.world().tick(), 0.0);
         // The save's weather (rain) hides the models' detail: no particles in these pictures.
         sink.set_particles(cubarium::voxel::effects::ParticleLevel::Off.config(&cfg.particles));
@@ -258,7 +273,7 @@ fn main() -> Result<()> {
         if !on {
             cfg.render.buildings.enabled = false;
         }
-        let mut st = Stage::new(&cfg, &sim, &mut device)?;
+        let mut st = Stage::new(&cfg, &sim, &mut device, &args)?;
         let size = (3840, 2160);
         let focus = [site[0] as f32 + 30.0, site[1] as f32 + 3.0, site[2] as f32 + 22.0];
         let cam = CoreCamera::framing(focus, 29.0, 34.0, 35.0, 72.0, size);
@@ -274,7 +289,7 @@ fn main() -> Result<()> {
         }
         let stats = st.sink.fine_stats();
         let bytes = st.sink.fine_buffer_bytes();
-        let mut out = format!("# device={device}, buildings drawn as models: {on}, size=3840x2160, warm-up 4, samples 9 (median), ms\n");
+        let mut out = format!("# device={device}, buildings drawn as models: {on}, fine shadows: {}, weather {:?}, size=3840x2160, warm-up 4, samples 9 (median), ms\n", args.fine_shadow, args.weather);
         out.push_str(&format!("{}\n", COLUMNS.join("\t")));
         let med: Vec<String> = (0..COLUMNS.len())
             .map(|i| {
@@ -286,7 +301,7 @@ fn main() -> Result<()> {
         out.push_str(&med.join("\t"));
         out.push('\n');
         out.push_str(&format!("fine pass: {stats:?}\nfine pass device bytes: {bytes:?}\nbuildings:\n{placed}"));
-        std::fs::write(args.out.join(format!("cost-{arm}.txt")), &out)?;
+        std::fs::write(args.out.join(format!("cost-{arm}-shadow-{}.txt", args.fine_shadow)), &out)?;
         std::fs::write(args.out.join("device.txt"), format!("{device}\n"))?;
         print!("{out}");
         return Ok(());
@@ -303,7 +318,7 @@ fn main() -> Result<()> {
     }
     std::fs::write(args.out.join("camp.txt"), &camp)?;
     eprint!("{camp}");
-    let mut st = Stage::new(&cfg, &sim, &mut device)?;
+    let mut st = Stage::new(&cfg, &sim, &mut device, &args)?;
     std::fs::write(args.out.join("device.txt"), format!("{device}\n"))?;
     let focus = [site[0] as f32 + CAMP_W as f32 * 0.5, site[1] as f32 + 2.0, site[2] as f32 + CAMP_D as f32 * 0.5];
 

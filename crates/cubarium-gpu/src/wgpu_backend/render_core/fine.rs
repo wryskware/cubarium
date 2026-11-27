@@ -346,6 +346,8 @@ pub(super) struct FinePass {
     /// Whether fine plants cast into the sun map too (off: their cells in the volume cast,
     /// as before).
     shadow_plants: bool,
+    /// Whether the fine models cast at all (a capture's A/B).
+    shadows: bool,
     data_layout: wgpu::BindGroupLayout,
     faces: wgpu::Buffer,
     palette: wgpu::Buffer,
@@ -586,6 +588,7 @@ impl FinePass {
             sun_pipeline,
             sun_uniform,
             shadow_plants: false,
+            shadows: true,
             data_layout,
             faces: faces_buf,
             palette: palette_buf,
@@ -642,6 +645,11 @@ impl FinePass {
     /// cells in the volume cast, as before).
     pub(super) fn set_shadow_plants(&mut self, on: bool) {
         self.shadow_plants = on;
+    }
+
+    /// MODELS-SHADOW: whether the fine models cast at all (on by default).
+    pub(super) fn set_shadows(&mut self, on: bool) {
+        self.shadows = on;
     }
 
     /// Draw faces as indexed quads (the default) or six unindexed vertices each.
@@ -780,7 +788,7 @@ impl FinePass {
         // MODELS-SHADOW: the sun, and each casting layer's entry (one lap: the map's window
         // takes whole laps off), with its model's centre and radius for the window.
         let toward = renderer.look().sun;
-        let sun_up = toward[1] >= super::fine_sun::LOW_SUN;
+        let sun_up = self.shadows && toward[1] >= super::fine_sun::LOW_SUN;
         let (sa, sb) = if sun_up { (toward[0] / toward[1], toward[2] / toward[1]) } else { (0.0, 0.0) };
         let mut casts: Vec<((usize, u8), EntryGpu, [f32; 3], f32)> = Vec::new();
         let mut casters = 0u32;

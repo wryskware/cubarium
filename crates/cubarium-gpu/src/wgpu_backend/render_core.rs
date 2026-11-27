@@ -2169,6 +2169,14 @@ impl RenderCore {
         }
     }
 
+    /// MODELS-SHADOW: whether the fine models cast into the sun map (on by default; off, a
+    /// capture's A/B, draws no map and reads none).
+    pub fn set_fine_shadows(&mut self, on: bool) {
+        if let Some(f) = &mut self.fine {
+            f.set_shadows(on);
+        }
+    }
+
     /// MODELS-SHADOW: the device bytes of the fine sun map and its buffer.
     pub fn fine_sun_bytes(&self) -> u64 {
         self.fine_sun.bytes()

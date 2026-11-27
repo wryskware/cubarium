@@ -311,6 +311,9 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     fine_emission: bool,
     fine_voxel_m: f64,
     fine_started: Instant,
+    /// MODELS-SHADOW: whether the fine models cast into the core's sun map (a capture's A/B;
+    /// on by default).
+    fine_shadows: bool,
     /// MODELS-WORLD: the buildings' settings, their candidates once loaded (on a thread of
     /// their own, [`Buildings`]), the standing buildings the colony last published, the cells
     /// the drawn models stand in for this frame, and a count that moves with any of them.
@@ -494,6 +497,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_emission: cfg.light.emission,
             fine_voxel_m: cfg.sim.world.voxel_m,
             fine_started: Instant::now(),
+            fine_shadows: true,
             buildings: Buildings::new(cfg.render.buildings.clone()),
             figure_highlight: None,
             figure_pick: Arc::new(FigurePick::default()),
@@ -995,6 +999,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Some((core, _)) = &mut self.core { core.set_fine_indexed(on); }
     }
 
+    /// MODELS-SHADOW, a capture's A/B: the fine models cast their shadow (the default) or not.
+    pub fn set_fine_shadows(&mut self, on: bool) {
+        self.fine_shadows = on;
+    }
+
     /// What the free camera's last frame drew of the fine trial (`None`: no fine pass).
     pub fn fine_stats(&self) -> Option<cubarium_gpu::wgpu_backend::render_core::FineStats> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
@@ -1192,6 +1201,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             target_px: self.fine_config.target_px(size.1), ..Default::default()
         }, None);
         core.set_fine_poses(rows);
+        core.set_fine_shadows(self.fine_shadows);
         core.set_fine_style(crate::voxel::fine::style(&self.fine_config));
         core.set_fine_clock(now);
         Ok(())
