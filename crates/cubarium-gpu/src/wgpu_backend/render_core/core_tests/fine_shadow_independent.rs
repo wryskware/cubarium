@@ -792,9 +792,10 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
             rig.load(&wall);
             set_sun(&mut rig, sun);
             let mut wall_core = rig.core();
+            wall_core.sync_meshes(&rig.gpu,&rig.r,&wall.cells).unwrap();
             wall_core.set_hidden_cells(&rig.gpu, &hidden).unwrap();
             wall_core.set_fine(&rig.gpu,&rig.r,Some(FineScene {
-                models: vec![block("footprint",1,1,1,GREY)], ..Default::default()
+                models: vec![block("low building",1,1,1,GREY), block("tall building",1,6,1,GREY)], ..Default::default()
             })).unwrap();
             wall_core.set_fine_instances(vec![building(1,0,[x as f32,G,z as f32])],look_now(),Some(0));
             let sample = |rig: &Rig, core: &mut RenderCore| {
@@ -802,6 +803,17 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
                 mean_lum(&shot,&floor_patch(&view,&shot,focus[0],focus[2],"hidden plant footprint"))
             };
             assert!((sample(&rig,&mut wall_core)-reference[0]).abs() <= 2.);
+            let wide = CoreCamera::orthographic([focus[0]+5.,G,focus[2]],0.,PITCH_MAX,16.).view(PIC);
+            for (name,look) in primaries() {
+                let mut model_shadow = |model| {
+                    wall_core.set_fine_instances(vec![building(1,model,[x as f32,G,z as f32])],look_now(),Some(0));
+                    let shot = shoot(&rig,&mut wall_core,&wall,&wide,look);
+                    mean_lum(&shot,&floor_patch(&wide,&shot,focus[0],focus[2],"building over a plant"))
+                };
+                let low = model_shadow(0);
+                let tall = model_shadow(1);
+                assert!(low > tall + 5., "{name}: paused building switch above a hidden trunk: {low} vs {tall}");
+            }
             rig.load(&raw);
             rig.r.set_emit_cells(&[]);
             set_sun(&mut rig,sun);
@@ -823,7 +835,6 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
             dug.set_fine_instances(vec![FineInstance { key: 4, model: 0, place: FinePlace::Plant {
                 root: [x as f32,G,z as f32], quarter: 0, plant: Some(4), exponent: 1., top: 1.,
             }}],look_now(),Some(0));
-            let wide = CoreCamera::orthographic([focus[0]+5.,G,focus[2]],0.,PITCH_MAX,16.).view(PIC);
             for (_,look) in primaries() {
                 let replacement = |core: &mut RenderCore| {
                     let shot = shoot(&rig,core,&raw,&wide,look);
