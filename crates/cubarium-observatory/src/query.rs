@@ -134,6 +134,11 @@ pub struct WorldClock {
     pub day_length_s: f64,
     /// The day, counted from 1: the cycle's days since the world began at its start hour.
     pub day: i64,
+    /// Where in a day the day count starts, `0..1`: the cycle's start hour (0 for a local or
+    /// off clock). `day = floor(day_start + sim_elapsed_s / day_length_s) + 1`, so an event's
+    /// day follows from its tick in every clock mode (the sun's phase need not).
+    #[serde(default)]
+    pub day_start: f64,
     /// Where in the day, `0..1`: 0 midnight, 0.5 noon. Noon with the clock off.
     pub day_phase: f64,
     /// The same on a 24-hour dial, `0..24`.
@@ -177,6 +182,7 @@ pub fn clock(world: &World) -> WorldClock {
         .to_string(),
         day_length_s: day_s,
         day,
+        day_start: start,
         day_phase: phase,
         hour,
         time_of_day: format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60),

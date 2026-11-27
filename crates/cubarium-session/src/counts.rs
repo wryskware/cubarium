@@ -67,8 +67,8 @@ pub struct Today {
 struct ClockMark {
     tick: u64,
     sim_s: f64,
-    day: i64,
-    day_phase: f64,
+    /// Where in a day the day count starts (`WorldClock::day_start`).
+    day_start: f64,
     day_length_s: f64,
 }
 
@@ -117,7 +117,7 @@ impl CountSeries {
 
     /// A publication: its clock moves today on, and its populations are sampled if one is due.
     pub fn publish(&mut self, clock: &WorldClock, pops: &Populations) {
-        self.set_clock(clock.tick, clock.sim_elapsed_s, clock.day, clock.day_phase, clock.day_length_s);
+        self.set_clock(clock.tick, clock.sim_elapsed_s, clock.day, clock.day_start, clock.day_length_s);
         let (species, counts) = counts_of(pops);
         let counts = self.arrange(species, counts);
         self.take(clock.tick, clock.sim_elapsed_s, clock.day_length_s, counts);
@@ -149,9 +149,10 @@ impl CountSeries {
         self.species.iter().map(|m| species.iter().position(|s| s == m).map(|i| counts[i])).collect()
     }
 
-    /// The clock now: a later day starts today's tallies again.
-    pub fn set_clock(&mut self, tick: u64, sim_s: f64, day: i64, day_phase: f64, day_length_s: f64) {
-        self.clock = Some(ClockMark { tick, sim_s, day, day_phase, day_length_s: day_length(day_length_s) });
+    /// The clock now (`day_start` as `WorldClock::day_start`): a later day starts today's
+    /// tallies again.
+    pub fn set_clock(&mut self, tick: u64, sim_s: f64, day: i64, day_start: f64, day_length_s: f64) {
+        self.clock = Some(ClockMark { tick, sim_s, day_start, day_length_s: day_length(day_length_s) });
         if day > self.today.day {
             self.today = Today { day, ..Today::default() };
         }
@@ -197,13 +198,14 @@ impl CountSeries {
         self.samples.iter().filter(move |s| tick.is_none_or(|t| s.tick > t))
     }
 
-    /// The game day an event at `tick` fell on, read against the newest clock; `None` before
-    /// the first publication.
+    /// The game day an event at `tick` fell on, `None` before the first publication: its
+    /// simulated time counted in days from the clock's start, as the published day number is
+    /// (`query::clock`). Never the sun's phase, which follows the wall clock in local mode and
+    /// stays at noon with the clock off.
     fn day_of(&self, tick: u64) -> Option<i64> {
         let c = self.clock?;
         let per_tick = if c.tick > 0 { c.sim_s / c.tick as f64 } else { cubarium_voxel::DT };
-        let dt_s = (tick as f64 - c.tick as f64) * per_tick;
-        Some(c.day + (c.day_phase + dt_s / c.day_length_s).floor() as i64)
+        Some((c.day_start + tick as f64 * per_tick / c.day_length_s).floor() as i64 + 1)
     }
 
     /// Tally life events (after the book has filed them, so every animal they name has its
@@ -336,18 +338,19 @@ mod tests {
     fn tallies_today_by_species() {
         let mut book = LifeBook::default();
         let mut s = CountSeries::new();
-        // Day 3 at noon, 20 ticks a second, a 24 h day: tick 1000 is 50 s after it.
-        s.set_clock(1000, 50.0, 3, 0.5, 86_400.0);
+        // 20 ticks a second, a 24 h day counted from midnight: tick `t0` is day 3, 50 s past noon.
+        let t0 = (2.5 * 86_400.0 + 50.0) as u64 * 20;
+        s.set_clock(t0, t0 as f64 / 20.0, 3, 0.0, 86_400.0);
         let events = vec![
-            born(990, 1, "lanternjaw", "live_birth"),
-            born(991, 2, "littershredder", "hatched"),
-            born(992, 3, "lanternjaw", "introduced"),
-            born(993, 4, "chorister", "live_birth"),
-            event(995, 4, What::Kill { prey: 2, prey_species: "littershredder".into() }),
-            event(995, 2, What::Died { cause: "killed_by_chorister".into(), by: Some(4) }),
-            event(996, 1, What::Died { cause: "aged".into(), by: None }),
-            event(996, 3, What::Died { cause: "removed".into(), by: None }),
-            event(997, 4, What::Meal { bout: "normal".into(), foods: vec![FoodAmount { food: "carrion".into(), organic: 0.5 }], duration_s: 3.0 }),
+            born(t0 - 10, 1, "lanternjaw", "live_birth"),
+            born(t0 - 9, 2, "littershredder", "hatched"),
+            born(t0 - 8, 3, "lanternjaw", "introduced"),
+            born(t0 - 7, 4, "chorister", "live_birth"),
+            event(t0 - 5, 4, What::Kill { prey: 2, prey_species: "littershredder".into() }),
+            event(t0 - 5, 2, What::Died { cause: "killed_by_chorister".into(), by: Some(4) }),
+            event(t0 - 4, 1, What::Died { cause: "aged".into(), by: None }),
+            event(t0 - 4, 3, What::Died { cause: "removed".into(), by: None }),
+            event(t0 - 3, 4, What::Meal { bout: "normal".into(), foods: vec![FoodAmount { food: "carrion".into(), organic: 0.5 }], duration_s: 3.0 }),
         ];
         book.apply(&events);
         s.tally(&events, &book);
@@ -361,7 +364,7 @@ mod tests {
         assert_eq!(t.kills["chorister"].get("littershredder"), Some(&1));
         assert_eq!(t.meals["chorister"].get("carrion"), Some(&0.5));
         // Half a day plus later (12 h = 864 000 ticks): day 4 starts again.
-        let late = 1000 + 864_000 + 20;
+        let late = t0 + 864_000 + 20;
         let next = vec![born(late, 5, "lanternjaw", "live_birth")];
         book.apply(&next);
         s.tally(&next, &book);
@@ -369,7 +372,7 @@ mod tests {
         assert_eq!(s.today().born.get("lanternjaw"), Some(&1));
         assert!(s.today().died.is_empty());
         // A straggler from day 3 is left out.
-        let old = vec![born(1001, 6, "lanternjaw", "live_birth")];
+        let old = vec![born(t0 + 1, 6, "lanternjaw", "live_birth")];
         book.apply(&old);
         s.tally(&old, &book);
         assert_eq!(s.today().born.get("lanternjaw"), Some(&1));

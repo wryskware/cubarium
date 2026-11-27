@@ -77,7 +77,7 @@ fn publication(tick: u64, animals: &[(&str, u32)], series: &mut CountSeries) {
     let phase = tick as f64 / day_s;
     series.publish(&WorldClock {
         tick, sim_elapsed_s: tick as f64, mode: "cycle".into(), day_length_s: day_s,
-        day: 1, day_phase: phase, hour: phase * 24.0, time_of_day: String::new(),
+        day: 1, day_start: 0.0, day_phase: phase, hour: phase * 24.0, time_of_day: String::new(),
         sunrise_phase: 0.25, sunset_phase: 0.75, daylight: 0.0, night: true,
         year: None, dry_season: false,
     }, &Populations {
@@ -128,7 +128,7 @@ fn count_contract_today_excludes_departures_and_yesterdays_late_batch() {
     // One simulated second per tick and a day boundary at tick 288.
     let midnight = 288;
     let day_s = midnight as f64;
-    series.set_clock(midnight - 1, day_s - 1.0, 1, (day_s - 1.0) / day_s, day_s);
+    series.set_clock(midnight - 1, day_s - 1.0, 1, 0.0, day_s);
     let yesterday = [
         born(280, 8, "frondgrazer", "introduced"),
         born(280, 18, "bellwing", "introduced"),
@@ -161,7 +161,7 @@ fn count_contract_today_excludes_departures_and_yesterdays_late_batch() {
         "meals": {"bellwing": {"nectar": 0.25, "flesh": 0.5}},
     }));
 
-    series.set_clock(midnight + 1, day_s + 1.0, 2, 1.0 / day_s, day_s);
+    series.set_clock(midnight + 1, day_s + 1.0, 2, 0.0, day_s);
     let empty_today = json!({"day": 2, "born": {}, "died": {}, "kills": {}, "meals": {}});
     assert_eq!(series.query(None)["today"], empty_today, "roll over even before the first event");
 
@@ -174,4 +174,60 @@ fn count_contract_today_excludes_departures_and_yesterdays_late_batch() {
     let mut expected = empty_today;
     expected["born"] = json!({"bellwing": 1});
     assert_eq!(series.query(None)["today"], expected, "midnight birth counts on day two only");
+}
+
+/// A publication of a world whose clock is `mode`, as `query::clock` would give it: the day
+/// counted from `day_start` by simulated time, the sun at `phase` (which need not follow it),
+/// or for `None` where the cycle puts it.
+fn clock_publication(series: &mut CountSeries, tick: u64, mode: &str, day_start: f64, day_s: f64, phase: Option<f64>) -> i64 {
+    let sim_s = tick as f64 * cubarium_voxel::DT;
+    let day = (day_start + sim_s / day_s).floor() as i64 + 1;
+    let phase = phase.unwrap_or((day_start + sim_s / day_s).rem_euclid(1.0));
+    series.publish(&WorldClock {
+        tick, sim_elapsed_s: sim_s, mode: mode.into(), day_length_s: day_s,
+        day, day_start, day_phase: phase, hour: phase * 24.0, time_of_day: String::new(),
+        sunrise_phase: 0.25, sunset_phase: 0.75, daylight: 1.0, night: false,
+        year: None, dry_season: false,
+    }, &Populations {
+        tick, animals: vec![], plants: vec![], vines: VineCount { vines: 0, faces: 0 },
+        ground: GroundStocks { litter: 0.0, dead_wood: 0.0, carrion: 0.0, film: 0.0 },
+    });
+    day
+}
+
+/// REV-TABS 13: an event's day is the simulated day of its tick, the same day count the
+/// published day number uses, whatever the sun shows: noon with the clock off, the wall
+/// clock's hour in local mode, the cycle's own phase in cycle mode. A birth on the tick before
+/// the first midnight, delivered after it, is yesterday's; one on the midnight tick is today's.
+#[test]
+fn count_contract_event_day_follows_its_tick_in_every_clock_mode() {
+    let day_s = 1200.0;
+    let ticks_per_day = (day_s / cubarium_voxel::DT).round() as u64;
+    // (mode, the day count's start, the sun's phase: noon when off, the wall clock's when local)
+    for (mode, day_start, phase) in
+        [("off", 0.0, Some(0.5)), ("local", 0.0, Some(0.9)), ("local", 0.0, Some(0.05)), ("cycle", 0.25, None)]
+    {
+        let midnight = ((1.0 - day_start) * ticks_per_day as f64).round() as u64;
+        let mut book = LifeBook::default();
+        let mut series = CountSeries::new();
+        let day = clock_publication(&mut series, midnight + 1, mode, day_start, day_s, phase);
+        assert_eq!(day, 2, "{mode}: the publication is on day two");
+        let batch = [born(midnight - 1, 1, "bellwing", "hatched"), born(midnight, 2, "bellwing", "hatched")];
+        book.apply(&batch);
+        series.tally(&batch, &book);
+        assert_eq!(series.query(None)["today"]["day"], 2, "{mode}");
+        assert_eq!(series.query(None)["today"]["born"], json!({"bellwing": 1}),
+            "{mode} (sun at {phase:?}): yesterday's birth left out, the midnight one counted");
+
+        // Before midnight, with the sun anywhere: an event after midnight starts day two.
+        let mut book = LifeBook::default();
+        let mut series = CountSeries::new();
+        let day = clock_publication(&mut series, midnight - 10, mode, day_start, day_s, phase);
+        assert_eq!(day, 1, "{mode}");
+        let batch = [born(midnight - 5, 3, "bellwing", "hatched"), born(midnight + 5, 4, "bellwing", "hatched")];
+        book.apply(&batch);
+        series.tally(&batch, &book);
+        assert_eq!(series.query(None)["today"]["day"], 2, "{mode} (sun at {phase:?}): the later birth starts day two");
+        assert_eq!(series.query(None)["today"]["born"], json!({"bellwing": 1}), "{mode}");
+    }
 }
