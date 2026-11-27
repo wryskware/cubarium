@@ -482,7 +482,9 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
     if s.vine_cells {
         vines(s, view, flora);
     }
+    lap!("vines");
     resolve(s);
+    lap!("resolve");
 
     // A style table grown far past what is live (stands without a model renaming their
     // colours) starts again next rebuild.

@@ -806,7 +806,10 @@ impl SnapshotCopier {
                         crate::voxel::tufts::merge_into(flora.stands, tufts.drawn(), stands);
                     }
                     stands_ms = ms(t);
-                    // STEP3-FLORA: the changes, read off the live view's change list.
+                });
+                // STEP3-FLORA: the changes, read off the live view's change list (beside the
+                // copies: it reads the live view only).
+                s.spawn(|_| {
                     let t = std::time::Instant::now();
                     *changes = Some(flora_track.fill(flora, world_id, changes.as_ref(), kept));
                     changes_ms = ms(t);
