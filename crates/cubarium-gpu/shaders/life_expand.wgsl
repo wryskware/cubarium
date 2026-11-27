@@ -853,13 +853,13 @@ fn rekey(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         var key = 0u;
         if (source.z != CLAIM_NONE) { key = modelKey(species, cur, idmix, source.z); }
         else { key = modelKey(species, prev, idmix, source.w); }
-        var from = key;
+        var previousKey = key;
         if (!settled && source.w != CLAIM_NONE) {
-            if (captured) { from = FROM_BIT | source.w; }
-            else { from = modelKey(species, prev, idmix, source.w); }
+            if (captured) { previousKey = FROM_BIT | source.w; }
+            else { previousKey = modelKey(species, prev, idmix, source.w); }
         }
         outKeys[i] = key;
-        outPrevKeys[i] = from;
+        outPrevKeys[i] = previousKey;
     }
 }
 
@@ -1524,10 +1524,12 @@ fn emit_plants(@builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) gr
 // bits 2-3), that edge at one less its size, the least where several meet (CELL-SHRINK).
 @compute @workgroup_size(64)
 fn emit_edges(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
-    let i = slotOf(wg, li);
-    if (i >= arrayLength(&outCells) || i >= arrayLength(&edges) || i >= arrayLength(&outCells)) {
-        return;
-    }
+    let j = wg.y * ROW + wg.x;
+    if (j >= arrayLength(&jobs)) { return; }
+    let job = jobs[j];
+    let entry = atomicLoad(&bins[2u * job.x]) + job.y + li;
+    if (entry >= atomicLoad(&bins[2u * job.x + 1u])) { return; }
+    let i = binCells[entry].z;
     let f = (edges[i] >> 2u) & 3u;
     if (f == 0u) {
         return;

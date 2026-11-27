@@ -38,6 +38,68 @@ fn instance(slot: u32, shape: u32, at: (u32, u32, u32)) -> GpuInstance {
     }
 }
 
+/// A local edit and a cold installation must agree on coverage, timing, colours and
+/// every brick's claims, including the losing stand's restored motion.
+#[test]
+fn sparse_stand_update_matches_a_fresh_install() {
+    let Some(rig) = rig() else { return };
+    let gpu = &rig.gpu;
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let short = lib.push(&shape(2), 2, None).unwrap();
+    let tall = lib.push(&shape(4), 4, None).unwrap();
+    let make = || LifeFeed::new(gpu,(64,32,64),true,&lib).unwrap();
+    let record = |feed: &mut LifeFeed| {
+        let mut e = gpu.encoder("local plant edit");
+        feed.record_expand(gpu,&mut e,None).unwrap();
+        feed.record_plant_bytes(gpu,&mut e).unwrap();
+        gpu.queue.submit([e.finish()]);
+    };
+    let mut a = instance(3,short,(0,0,0));
+    let mut b = instance(4,tall,(0,0,0));
+    b.site = 1;
+    let far = instance(8,tall,(32,0,32));
+    let mut f = make();
+    f.upsert(&[a,b,far]);
+    record(&mut f);
+    let compare = |f: &LifeFeed, records: &[GpuInstance]| {
+        let mut fresh = make();
+        fresh.upsert(records);
+        record(&mut fresh);
+        let normal = |mut r: crate::wgpu_backend::life_feed::LifeRead| {
+            for w in r.bin_offsets.windows(2) {
+                r.bin_cells[w[0] as usize..w[1] as usize].sort_unstable();
+            }
+            r
+        };
+        assert_eq!(normal(f.read(gpu).unwrap()), normal(fresh.read(gpu).unwrap()));
+    };
+    a.shape = tall;
+    a.prev_shape = tall;
+    f.upsert(&[a]);
+    record(&mut f);
+    assert_eq!(f.last_plant_update().geometry_slots,1);
+    assert!(!f.last_plant_update().claim_pages.contains(&36));
+    compare(&f,&[a,b,far]);
+    a.look = 0x0101;
+    f.upsert(&[a]);
+    record(&mut f);
+    assert_eq!(f.last_plant_update().geometry_slots,0);
+    assert_eq!(f.last_plant_update().appearance_slots,1);
+    compare(&f,&[a,b,far]);
+    f.remove(&[4]);
+    record(&mut f);
+    compare(&f,&[a,far]);
+    a.shape = short;
+    a.prev_shape = short;
+    f.upsert(&[a]);
+    record(&mut f);
+    compare(&f,&[a,far]);
+    record(&mut f);
+    assert_eq!(f.last_plant_update().geometry_slots,0);
+    assert!(f.last_plant_update().claim_pages.is_empty());
+    rig.no_errors();
+}
+
 /// Two stands drawn from above through the expansion: every plant pixel names one of their
 /// slots and lies over that stand's own columns, both stands show, and the pixels take the
 /// rows' colours (the trunks' and crowns' rows are green, the floor is not).

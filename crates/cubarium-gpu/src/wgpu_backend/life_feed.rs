@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "render_core/plant_ranges.rs"]
 mod ranges;
+#[path = "render_core/plant_shader.rs"]
+mod plant_shader;
 #[path = "render_core/plant_dispatch.rs"]
 mod dispatch;
 pub use dispatch::PlantUpdate;
@@ -488,7 +490,6 @@ pub const MAX_DRAWN_CELLS: u64 = (1 << 24) - 2;
 
 const WG: u32 = 64;
 const ROW: u32 = 65535;
-const SCAN_BLOCK: u32 = 1024;
 
 /// Whether a record draws its current state as it stands: nothing arriving, leaving or
 /// fading (`life_expand.wgsl`'s `settled`).
@@ -611,9 +612,6 @@ struct Pipelines {
     claim: wgpu::ComputePipeline,
     crown_edges: wgpu::ComputePipeline,
     crown_glyphs: wgpu::ComputePipeline,
-    scan_blocks: wgpu::ComputePipeline,
-    scan_sums: wgpu::ComputePipeline,
-    scan_add: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
     capture: wgpu::ComputePipeline,
 }
@@ -621,12 +619,6 @@ struct Pipelines {
 struct Groups {
     scatter: wgpu::BindGroup,
 
-}
-
-/// One scan's parameters and block sums.
-struct Scan {
-    params: wgpu::Buffer,
-    sums: wgpu::Buffer,
 }
 
 /// **Plants on the GPU**: the instance table, the shape library and the expansion.
@@ -939,13 +931,9 @@ impl LifeFeed {
             label: Some("life expand"),
             source: wgpu::ShaderSource::Wgsl(EXPAND_WGSL.into()),
         });
-        let scan = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("life scan"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/life_scan.wgsl").into()),
-        });
         let colour = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("life colour"),
-            source: wgpu::ShaderSource::Wgsl(COLOUR_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(plant_shader::colour().into()),
         });
         let make = |module: &wgpu::ShaderModule, entry: &str| {
             crate::pipeline_cache::compute_pipeline(
@@ -971,9 +959,6 @@ impl LifeFeed {
             claim: make(&expand, "claim_voxels"),
             crown_edges: make(&expand, "crown_edges"),
             crown_glyphs: make(&expand, "crown_glyphs"),
-            scan_blocks: make(&scan, "scan_blocks"),
-            scan_sums: make(&scan, "scan_sums"),
-            scan_add: make(&scan, "scan_add"),
             resolve: make(&colour, "resolve"),
             capture: make(&expand, "capture"),
         }
@@ -1178,7 +1163,7 @@ impl LifeFeed {
             return;
         }
         self.before.entry(r.slot).or_insert(old);
-        self.planes.record_moved(&old, &r);
+        self.planes.record_moved(&old, &r, self.wrap_z);
         self.bound -= self.cells_of(&old);
 
         self.bound += self.cells_of(&r);
