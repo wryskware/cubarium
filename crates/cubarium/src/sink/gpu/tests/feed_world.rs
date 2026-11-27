@@ -480,3 +480,240 @@ fn a_plant_revision_published_during_a_load_still_shades_once_it_ends() {
         darker(&bare, &got));
     assert_eq!(differ, 0, "a revision published during the load: {differ} pixels differ from the same revision published before it");
 }
+
+/// STEP3-LIGHT-TESTS-3: **the resolved light texture against an independent stamp**, every
+/// cell. The oracle is a separate GPU world given the feed's lanes as read back, composed
+/// with the published life bins and the renderer's canopy plane (the stamped volume the
+/// light readers read before plants left the compose). Call it once the compose owes
+/// nothing. Returns the cells unlike the stamp (with the first), and the stamped plant cells
+/// per box of `boxes` (`[x0, x1) x [y0, y1) x [z0, z1)`).
+fn resolved_against_stamp(sink: &VoxelGpuSink<Offscreen>, materials: &cubarium_voxel::material::Materials,
+    boxes: &[[u32; 6]]) -> (usize, Option<String>, Vec<usize>) {
+    use cubarium_gpu::wgpu_backend::life_feed::PLANT_ROLE_BASE;
+    use cubarium_gpu::wgpu_backend::upload::UploadRing;
+    use cubarium_gpu::wgpu_backend::world_feed::{LifeBins, VOLUME_USAGE, WholeSlice, WorldFeed};
+    use std::time::Duration;
+    let gpu = &sink.gpu;
+    let f = feed(sink);
+    let dims = f.world().dims();
+    let (w, h, d) = dims;
+    let n = (w * h * d) as usize;
+    let p = sink.renderer.params();
+    let (terrain, marks) = f.read_lanes(gpu).expect("read back the lanes");
+    let mut oracle = WorldFeed::new(gpu, dims, p.wrap_z, &super::feed_materials(materials)).expect("the oracle world");
+    let stamp_vol = gpu.texture("stamped light oracle",
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d }, wgpu::TextureDimension::D3,
+        wgpu::TextureFormat::Rgba8Uint, VOLUME_USAGE | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
+    let mut ring = UploadRing::new(gpu, 8 << 20, 1);
+    let mut run = |f: &mut dyn FnMut(&mut wgpu::CommandEncoder, &mut cubarium_gpu::wgpu_backend::upload::Upload<'_>)| {
+        let mut e = gpu.encoder("stamped light oracle");
+        let mut up = ring.begin(gpu, 0).expect("an upload slot");
+        f(&mut e, &mut up);
+        up.finish(&mut e);
+        let s = gpu.queue.submit([e.finish()]);
+        gpu.wait(Some(s), Duration::from_secs(20)).expect("the oracle frame finished");
+        ring.reclaim_completed();
+    };
+    run(&mut |e, up| {
+        oracle.upload_whole(gpu, e, up, &[WholeSlice::Terrain { first: 0, words: &terrain }, WholeSlice::Marks { first: 0, words: &marks }]).unwrap();
+    });
+    let out = f.life().out();
+    let bins = LifeBins { offsets: out.bins.offsets.clone(), cells: out.bins.cells.clone(), bricks: out.bins.bricks };
+    let canopy = p.lit.then(|| sink.renderer.canopy_texture());
+    run(&mut |e, up| {
+        oracle.dirty_all(e, up).unwrap();
+        let all = oracle.bricks();
+        oracle.record_compose(gpu, e, up, &stamp_vol, &bins, canopy, all).unwrap();
+    });
+    let stamp = oracle.read_volume(gpu, &stamp_vol).expect("read back the stamp");
+    // The resolved texture has no copy usage: a probe loads every texel.
+    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("resolved light probe"),
+        source: wgpu::ShaderSource::Wgsl(r#"
+@group(0) @binding(0) var t: texture_3d<u32>;
+@group(0) @binding(1) var<storage, read_write> o: array<vec4<u32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let s = textureDimensions(t);
+    if (g.x >= s.x * s.y * s.z) { return; }
+    o[g.x] = textureLoad(t, vec3(g.x % s.x, (g.x / s.x) % s.y, g.x / (s.x * s.y)), 0);
+}
+"#.into()),
+    });
+    let pipe = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("resolved light probe"), layout: None, module: &module, entry_point: Some("main"),
+        compilation_options: Default::default(), cache: None,
+    });
+    let bytes = (n * 16) as u64;
+    let buf = |usage| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("resolved light probe"), size: bytes, usage, mapped_at_creation: false });
+    let probed = buf(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buf(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("resolved light probe"), layout: &pipe.get_bind_group_layout(0), entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(f.occupancy.resolved()) },
+            wgpu::BindGroupEntry { binding: 1, resource: probed.as_entire_binding() },
+        ],
+    });
+    let mut e = gpu.encoder("resolved light probe");
+    {
+        let mut pass = e.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups((n as u32).div_ceil(64), 1, 1);
+    }
+    e.copy_buffer_to_buffer(&probed, 0, &read, 0, bytes);
+    let s = gpu.queue.submit([e.finish()]);
+    let slice = read.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(s), timeout: Some(Duration::from_secs(20)) }).expect("the probe finished");
+    let got: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+    read.unmap();
+    let at = |i: usize| (i as u32 % w, i as u32 / w % h, i as u32 / (w * h));
+    let bad: Vec<usize> = (0..n).filter(|&i| got[4 * i..4 * i + 4] != stamp[i].0.map(u32::from)[..]).collect();
+    let first = bad.first().map(|&i| format!("cell {:?}: resolved {:?}, stamped {:?}", at(i), &got[4 * i..4 * i + 4], stamp[i]));
+    let plants = boxes.iter().map(|b| (0..n).filter(|&i| {
+        let (x, y, z) = at(i);
+        (b[0]..b[1]).contains(&x) && (b[2]..b[3]).contains(&y) && (b[4]..b[5]).contains(&z)
+            && stamp[i].0[0] & 3 == 0 && u32::from(stamp[i].0[3]) >= PLANT_ROLE_BASE
+    }).count()).collect();
+    let errors = gpu.take_errors();
+    assert!(errors.is_empty(), "GPU validation errors: {errors:?}");
+    (bad.len(), first, plants)
+}
+
+/// STEP3-LIGHT-TESTS-3: **the resolved light texture is whole after a fade's end, a rebind
+/// and a reload of another world**, every cell against the independent stamp
+/// ([`resolved_against_stamp`]). Two stands are born; one leaves and its fade ends on a
+/// later frame with no list staged: that frame and the fade's first do no terrain work
+/// (no brick dirtied or composed, the hosted volume byte-identical, no mesh edit, no upload
+/// bytes) and the stand's cells leave the texture. A new renderer takes the world (a zoom)
+/// while a plant revision (a birth and the other stand's removal) is published during its
+/// load. Then a whole reload of the scripted world after some digs, without the hand-made
+/// stands: none of them stays. Rejects a fade's end that waits for a terrain edit, a
+/// resolve that loses a revision published during a rebind's load, and a reload that keeps
+/// the plants of the world before or misses its own.
+#[test]
+fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
+    use super::super::encode::{self, Encoded, Instance, ShapeCell, ShapeDef};
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore};
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 24, ..config(Topology::Ring) });
+    let Some(mut sink) = loaded(&mut r) else { return };
+    let materials = r.world.config().materials.clone();
+    let settle = |sink: &mut VoxelGpuSink<Offscreen>, what: &str| {
+        let mut frames = 0;
+        while sink.feed_withholds() || feed(sink).owed_compose() {
+            sink.feed_frame(false).expect("a frame");
+            frames += 1;
+            assert!(frames < 256, "{what}: the feed never settled");
+        }
+    };
+    settle(&mut sink, "loaded");
+    let (bad, first, _) = resolved_against_stamp(&sink, &materials, &[]);
+    assert_eq!(bad, 0, "loaded: {bad} resolved cells unlike the stamp; {first:?}");
+    let size = (96, 80);
+    let view = CoreCamera::orthographic([24., 3., 12.], 0., 85., 16.).view(size);
+    let look = CoreLook { stamped: false, life: false, water: false, ..Default::default() };
+    assert!(sink.stage_fed(&r.world.view()));
+    sink.free_frame(&view, look, size, true).expect("upload the first world uniforms");
+    let shape = feed(&sink).shapes_held();
+    let mut cells = Vec::new();
+    for x in 0..3 {
+        for y in 0..6 {
+            for z in 0..3 {
+                cells.push(ShapeCell { offset: [x, y, z], material: 1, ..Default::default() });
+            }
+        }
+    }
+    let stand = |slot: u32, id: u32, x: u32| Instance {
+        slot, id: [id, 0], shape, prev_shape: shape, anchor: encode::pack_anchor(x, 3, 10),
+        bits: encode::BIT_ALIVE, fill: [encode::FULL; 4], prev_fill: [encode::FULL; 4], ..Default::default()
+    };
+    // Each hand-made stand's box: its 3x6x3 cells from its anchor.
+    let footprint = |x: u32| [x, x + 3, 3, 9, 10, 13];
+    let (a, b, c) = ((910u32, 411u32, 17u32), (911u32, 412u32, 29u32), (912u32, 413u32, 5u32));
+    let boxes = [footprint(a.2), footprint(b.2), footprint(c.2)];
+    sink.stage_lists(Box::new(Encoded {
+        tick: 1, shapes_from: shape, shapes: vec![ShapeDef { cells, top: 6, fruit: None }],
+        upserts: vec![stand(a.0, a.1, a.2), stand(b.0, b.1, b.2)], slots: vec![(a.0, a.1.into()), (b.0, b.1.into())], ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    settle(&mut sink, "births");
+    let (bad, first, plants) = resolved_against_stamp(&sink, &materials, &boxes);
+    assert_eq!(bad, 0, "births: {bad} resolved cells unlike the stamp; {first:?}");
+    assert!(plants[0] > 0 && plants[1] > 0 && plants[2] == 0, "fixture: stamped stand cells {plants:?}");
+
+    // A's fade: begun by a list, ended by the clock alone. No terrain work on any of it.
+    let raw = feed(&sink).world().read_volume(&sink.gpu, sink.renderer.volume_texture()).unwrap();
+    let scrubbed = feed(&sink).world().read_counters(&sink.gpu).unwrap().scrub_fixed_texels;
+    let (core, _) = sink.core.as_mut().unwrap();
+    core.sync_meshes(&sink.gpu, &sink.renderer, &raw).unwrap();
+    let uploads = sink.renderer.upload_totals();
+    let no_terrain_work = |sink: &mut VoxelGpuSink<Offscreen>, what: &str| {
+        let f = feed(sink);
+        let work = f.world().read_counters(&sink.gpu).unwrap();
+        assert_eq!((work.seen, work.composed, work.deferred), (0, 0, 0), "{what}: terrain bricks dirtied or composed");
+        assert_eq!(work.scrub_fixed_texels, scrubbed, "{what}: the scrub found texels to fix");
+        assert!(raw == f.world().read_volume(&sink.gpu, sink.renderer.volume_texture()).unwrap(), "{what}: the hosted volume moved");
+        let (core, _) = sink.core.as_mut().unwrap();
+        let edit = RenderCore::sync_meshes(core, &sink.gpu, &sink.renderer, &raw).unwrap();
+        assert!(edit.is_none_or(|e| (e.chunks, e.quads) == (0, 0)), "{what}: terrain remeshed");
+        assert_eq!(uploads, sink.renderer.upload_totals(), "{what}: terrain bytes uploaded");
+    };
+    let fade_s = r.cfg().foliage_fade_s;
+    assert!(fade_s > 0.0, "fixture: the config fades foliage over {fade_s} s");
+    sink.stage_lists(Box::new(Encoded {
+        tick: 2, shapes_from: shape + 1,
+        upserts: vec![Instance { bits: encode::BIT_ALIVE | encode::BIT_LEAVING, ..stand(a.0, a.1, a.2) }],
+        ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    no_terrain_work(&mut sink, "the fade's first frame");
+    let hz = f64::from(cubarium_voxel::TICK_HZ);
+    sink.set_clock(((fade_s + 30.0) * hz) as u64, 0.0);
+    let mut frames = 0;
+    loop {
+        sink.feed_frame(false).unwrap();
+        no_terrain_work(&mut sink, &format!("fade frame {frames} past its end"));
+        frames += 1;
+        let (bad, first, plants) = resolved_against_stamp(&sink, &materials, &boxes);
+        assert_eq!(bad, 0, "fade frame {frames}: {bad} resolved cells unlike the stamp; {first:?}");
+        if plants[0] == 0 {
+            assert!(plants[1] > 0, "the fade's end took the other stand too: {plants:?}");
+            break;
+        }
+        assert!(frames < 8, "the faded stand's cells outlived its fade by {frames} frames: {plants:?}");
+    }
+
+    // A zoom: a new renderer takes the world; a birth and a removal publish during its load.
+    let mut cfg = r.cfg().clone();
+    cfg.px_per_voxel = 8;
+    cfg.textures = false;
+    cfg.vine_tiles = false;
+    cfg.light.volumetric = false;
+    let world = cfg.sim.world.clone();
+    let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &world).unwrap();
+    let next = sink.projected_renderer(&cfg, proj).expect("a zoomed renderer");
+    sink.replace_renderer(next);
+    sink.stage_lists(Box::new(Encoded {
+        tick: 3, shapes_from: shape + 1, upserts: vec![stand(c.0, c.1, c.2)], slots: vec![(c.0, c.1.into())],
+        removes: vec![b.0], ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    settle(&mut sink, "the zoom");
+    let (bad, first, plants) = resolved_against_stamp(&sink, &materials, &boxes);
+    assert_eq!(bad, 0, "after the zoom: {bad} resolved cells unlike the stamp; {first:?}");
+    assert!(plants[0] == 0 && plants[1] == 0 && plants[2] > 0, "after the zoom, stamped stand cells {plants:?}");
+
+    // A whole reload of the scripted world after some births, water and digs (all at z <= 7
+    // or z = 23, clear of the hand-made stands' boxes), without the hand-made stands.
+    for step in 0..8 {
+        script(&mut r, step);
+    }
+    sink.stage_lists(Box::new(r.whole()));
+    sink.feed_frame(false).unwrap();
+    settle(&mut sink, "the reload");
+    let (bad, first, plants) = resolved_against_stamp(&sink, &materials, &boxes);
+    assert_eq!(bad, 0, "after the reload: {bad} resolved cells unlike the stamp; {first:?}");
+    assert_eq!(plants, vec![0, 0, 0], "after the reload, the world before's stands still stamp cells");
+    assert_lanes(&sink, r.image(), "after the reload");
+}

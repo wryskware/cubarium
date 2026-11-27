@@ -168,6 +168,9 @@ struct Twin {
     clock: f32,
     scrub_fixed: u32,
     frames: u32,
+    /// Material edits staged on the hosted world that its volume does not show yet (a
+    /// limited compose budget), cell to code; the oracle takes each once the volume shows it.
+    owed: BTreeMap<u32, u8>,
     /// Cells compared with the stamp, and stamped plant cells among them, over all frames.
     compared: usize,
     plants_seen: usize,
@@ -248,6 +251,7 @@ impl Twin {
             clock: 0.0,
             scrub_fixed: 0,
             frames: 0,
+            owed: BTreeMap::new(),
             compared: 0,
             plants_seen: 0,
         }
@@ -303,6 +307,77 @@ impl Twin {
         assert_eq!(counts.scrub_fixed_texels, self.scrub_fixed,
             "frame {}: the terrain-only scrub found the hosted volume stale", self.frames);
         let live_tex = self.live.read_volume(gpu, &self.live_vol).unwrap();
+        let stamp = self.oracle.read_volume(gpu, &self.stamp_vol).unwrap();
+        let plant_cells = self.check(gpu, &live_tex, &stamp, lit);
+        self.compared += stamp.len();
+        self.plants_seen += plant_cells;
+        Seen { jobs, composed: counts.composed, seen: counts.seen, live: live_tex, stamp, plant_cells }
+    }
+
+    /// STEP3-LIGHT-TESTS-3: one hosted frame under a terrain compose budget of `budget`
+    /// bricks, then the oracle's stamp of the terrain the hosted volume shows. The oracle
+    /// takes a material edit only once the hosted volume shows it (each edit flips a cell's
+    /// solidity, so the read-back tells), so its stamp is the hosted terrain of this frame
+    /// plus the published plants and canopy: what every light reader must see on this
+    /// frame, whatever the budget left owed.
+    fn frame_budget(&mut self, gpu: &Gpu, edits: &BTreeMap<u32, u8>, lit: bool, budget: u32) -> Seen {
+        let (w, _, d) = DIMS;
+        self.clock += 0.5;
+        let clock = self.clock;
+        if !edits.is_empty() {
+            let lanes = LaneLists { material: sorted_lane(edits), ..Default::default() };
+            self.live.stage(&lanes, &MarkList::default()).unwrap();
+            for (&c, &v) in edits {
+                assert!(self.owed.insert(c, v).is_none(), "fixture: cell {c} edited again while its edit is owed");
+            }
+        }
+        let mut jobs = 0;
+        let Twin { live, life, pages, live_vol, canopy, levels, .. } = self;
+        frame(gpu, |e, up| {
+            live.record_apply(gpu, e, up).unwrap();
+            life.expire(clock);
+            life.record_expand(gpu, e, None).unwrap();
+            let plane = life.record_canopy(gpu, e, clock, None).unwrap();
+            e.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &plane.buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(2 * d) },
+                },
+                canopy.as_image_copy(),
+                wgpu::Extent3d { width: w, height: 2 * d, depth_or_array_layers: 1 },
+            );
+            life.record_plant_bytes(gpu, e).unwrap();
+            jobs = pages.record(gpu, e, life, live.marks()).unwrap();
+            live.record_scrub(gpu, e, up, live_vol, None, None, SCRUB).unwrap();
+            live.record_compose(gpu, e, up, live_vol, None, None, budget).unwrap();
+            pages.resolve(gpu, e, live, live_vol, canopy, lit, &life.last_plant_update().dirty_columns,
+                false, Some((&levels[0], &levels[1])), up).unwrap();
+        });
+        let live_tex = self.live.read_volume(gpu, &self.live_vol).unwrap();
+        let shown: BTreeMap<u32, u8> = self.owed.iter()
+            .filter(|&(&c, &v)| (live_tex[c as usize].0[0] & 3 != 0) == (v != 0))
+            .map(|(&c, &v)| (c, v)).collect();
+        self.owed.retain(|c, _| !shown.contains_key(c));
+        if !shown.is_empty() {
+            let lanes = LaneLists { material: sorted_lane(&shown), ..Default::default() };
+            self.oracle.stage(&lanes, &MarkList::default()).unwrap();
+        }
+        let Twin { oracle, life, stamp_vol, canopy, .. } = self;
+        frame(gpu, |e, up| {
+            oracle.record_apply(gpu, e, up).unwrap();
+            let out = life.out();
+            let bins = LifeBins { offsets: out.bins.offsets.clone(), cells: out.bins.cells.clone(), bricks: out.bins.bricks };
+            oracle.dirty_all(e, up).unwrap();
+            let all = oracle.bricks();
+            oracle.record_compose(gpu, e, up, stamp_vol, &bins, lit.then_some(&*canopy), all).unwrap();
+        });
+        self.frames += 1;
+        let counts = self.live.read_counters(gpu).unwrap();
+        if self.frames == 1 {
+            self.scrub_fixed = counts.scrub_fixed_texels;
+        }
+        assert_eq!(counts.scrub_fixed_texels, self.scrub_fixed,
+            "frame {}: the terrain-only scrub found the hosted volume stale", self.frames);
         let stamp = self.oracle.read_volume(gpu, &self.stamp_vol).unwrap();
         let plant_cells = self.check(gpu, &live_tex, &stamp, lit);
         self.compared += stamp.len();
@@ -392,6 +467,34 @@ impl Twin {
         );
         assert!(terrain_bad.is_empty(), "torus {} frame {}: {} cells' solidAt/freeQ differ from the stamp; first {:?}",
             self.wrap_z, self.frames, terrain_bad.len(), terrain_bad.first().map(|&i| at(i)));
+        // STEP3-LIGHT-TESTS-3: each skip level is exactly the OR of its cells' bits over the
+        // stamp (`rcore_bricks.wgsl`'s contract: 1 solid, 2 a drawn part 1-6, 4 a sun part
+        // 1,2,3,5,6, 8 water in an open cell). Not only never hiding a caster: a block whose
+        // last plant left reads without plant bits, and a block's terrain bits stay.
+        let bits = |t: &VoxelTexel| {
+            let (r, g) = (u32::from(t.0[0]), t.0[1]);
+            let part = (r >> 2) & 7;
+            u32::from(r & 3 != 0) | u32::from((1..=6).contains(&part)) << 1
+                | u32::from(matches!(part, 1 | 2 | 3 | 5 | 6)) << 2 | u32::from(r & 3 == 0 && g != 0) << 3
+        };
+        let blocks = |size: u32| (w.div_ceil(size), h.div_ceil(size));
+        let block = |i: usize, size: u32| {
+            let (bw, bh) = blocks(size);
+            let (x, y, z) = at(i);
+            (x / size + bw * (y / size + bh * (z / size))) as usize
+        };
+        let mut levels = [vec![0u32; (blocks(4).0 * blocks(4).1 * d.div_ceil(4)) as usize],
+            vec![0u32; (blocks(16).0 * blocks(16).1 * d.div_ceil(16)) as usize]];
+        for (i, t) in stamp.iter().enumerate() {
+            levels[0][block(i, 4)] |= bits(t);
+            levels[1][block(i, 16)] |= bits(t);
+        }
+        let skip_bad: Vec<_> = (0..n).filter(|&i| words[8 * i + 4] != levels[0][block(i, 4)] || words[8 * i + 5] != levels[1][block(i, 16)])
+            .map(|i| (at(i), [words[8 * i + 4], levels[0][block(i, 4)]], [words[8 * i + 5], levels[1][block(i, 16)]]))
+            .collect();
+        assert!(skip_bad.is_empty(),
+            "torus {} frame {} lap {lap}: {} cells read a skip level unlike the OR of the stamp's cells; first {:?} (4^3 read/want, 16^3 read/want)",
+            self.wrap_z, self.frames, skip_bad.len(), skip_bad.first());
         let errors = gpu.take_errors();
         assert!(errors.is_empty(), "GPU validation errors: {errors:?}");
         plants
@@ -668,5 +771,107 @@ fn plant_light_pages_read_like_the_stamped_volume_after_random_edits() {
         twin.frame(&gpu, &LaneLists::default(), &MarkList::default(), false);
         eprintln!("torus {wrap_z}: {} frames, {} cells compared, {} stamped plant cells among them, {stamped_changes} stamp changes; churn {} frames, {churn_cells} plant cells, atlas rows {heights:?}",
             twin.frames, twin.compared, twin.plants_seen, churner.frames);
+    }
+}
+
+/// STEP3-LIGHT-TESTS-3: **a one-brick terrain compose budget never shows a wrong light
+/// frame.** One 16-cube block (x 48..63, y 0..15, z 16..31: on the ring's x seam, and the
+/// torus's z seam) holds a tall canopy stand T alone in its four pages, a canopy-shaded mark
+/// in the page below T, a stand S whose crown is raised into, and a stand U whose trunk
+/// starts buried. Terrain edits in five bricks (a crown cell made solid, U's buried trunk
+/// freed, a T trunk cell made solid, plain air, another block's ground) go up one brick a
+/// frame. While they are owed: T leaves (its pages are evicted, the mark's canopy shade
+/// changes on a frame without terrain work), then terrain and a birth in T's evicted brick
+/// land on one frame, then the owed bricks compose on frames without plant change; then T
+/// comes back over freed cells under the same budget. Every frame, every cell (both laps) is
+/// compared with the stamp of the terrain the hosted volume shows that frame plus the
+/// published plants, and both skip levels with the OR of that stamp. Rejects plants lost
+/// when their brick recomposes alone, a page change resolved over terrain the hosted volume
+/// does not hold, a canopy mark left with the evicted stand's shade, stale skip bits of an
+/// evicted page, and a resolve that waits for the terrain to catch up.
+#[test]
+fn a_one_brick_terrain_budget_never_shows_a_wrong_light_frame() {
+    let Ok(gpu) = Gpu::open() else {
+        eprintln!("skipped: no GPU device");
+        return;
+    };
+    let (w, h, d) = DIMS;
+    let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
+    let shapes = shapes(&mut lib);
+    let n = (w * h * d) as usize;
+    let ground = 3;
+    let mut terrain = vec![0u32; n];
+    for z in 0..d {
+        for y in 0..h {
+            for x in 0..w {
+                let code = if y < ground { 1 + (x + z) % 3 } else { 0 };
+                terrain[idx(x, y, z) as usize] = terrain_word(code as u8, 0, (x * 7 + y) as u8);
+            }
+        }
+    }
+    // Present, b from the canopy; a part-3 glyph with its own b and a.
+    let mark_cell = idx(57, 4, 25);
+    let mut marks = vec![0u32; n];
+    marks[mark_cell as usize] = PRESENT | FROM_CANOPY | 0x0B | 0x40 << 8 | 37 << 16;
+    let tall = Stand { kind: 0, at: (56, 9, 24) };
+    let (t, s, u, v, q, r) = (30u32, 31, 32, 33, 34, 35);
+    let stands = [
+        record(&shapes, t, tall, true),
+        record(&shapes, s, Stand { kind: 0, at: (50, 3, 18) }, false),
+        record(&shapes, u, Stand { kind: 0, at: (61, 1, 29) }, false),
+        record(&shapes, v, Stand { kind: 4, at: (10, 3, 8) }, true),
+    ];
+    let budget = 1;
+    for wrap_z in [false, true] {
+        let mut twin = Twin::new(&gpu, wrap_z, &lib, &terrain, &marks);
+        twin.life.upsert(&stands);
+        let all = twin.live.bricks();
+        let installed = twin.frame_budget(&gpu, &BTreeMap::new(), true, all);
+        assert!(installed.plant_cells > 20, "fixture: the stands drew {} stamped cells", installed.plant_cells);
+        let mut lagging = 0;
+        let mut step = |twin: &mut Twin, edits: &[((u32, u32, u32), u8)], what: &str| {
+            let edits: BTreeMap<u32, u8> = edits.iter().map(|&((x, y, z), code)| (idx(x, y, z), code)).collect();
+            let seen = twin.frame_budget(&gpu, &edits, true, budget);
+            assert!(seen.composed <= budget, "{what}: the budget let {} bricks compose", seen.composed);
+            lagging += usize::from(!twin.owed.is_empty());
+            seen
+        };
+        let before = step(&mut twin, &[
+            ((51, 6, 19), 2),
+            ((61, 1, 29), 0),
+            ((61, 2, 29), 0),
+            ((56, 10, 24), 2),
+            ((52, 13, 30), 2),
+            ((20, 2, 5), 0),
+        ], "terrain in five bricks");
+        assert!(twin.owed.len() >= 3, "fixture: {} edits owed after the first budget frame", twin.owed.len());
+        twin.life.remove(&[t]);
+        let removed = step(&mut twin, &[], "T leaves");
+        assert!(removed.jobs > 0, "T's removal published no page");
+        assert!(!twin.owed.is_empty(), "fixture: the terrain caught up before T left");
+        assert_ne!(before.stamp[mark_cell as usize], removed.stamp[mark_cell as usize],
+            "fixture: the mark's stamped shade does not follow T's canopy");
+        twin.life.upsert(&[
+            record(&shapes, q, Stand { kind: 2, at: (58, 12, 26) }, false),
+            record(&shapes, r, Stand { kind: 0, at: (40, 5, 5) }, true),
+        ]);
+        step(&mut twin, &[((60, 4, 28), 2), ((50, 9, 22), 2)], "terrain and a birth in T's evicted brick");
+        let mut frames = 0;
+        while !twin.owed.is_empty() {
+            step(&mut twin, &[], "the owed bricks compose");
+            frames += 1;
+            assert!(frames < 16, "the owed terrain never composed: {:?}", twin.owed);
+        }
+        // T comes back over its freed trunk cell and S's crown cell, both dug back to air.
+        twin.life.upsert(&[record(&shapes, t, tall, true)]);
+        step(&mut twin, &[((51, 6, 19), 0), ((56, 10, 24), 0), ((44, 2, 20), 0)], "T returns over freed cells");
+        while !twin.owed.is_empty() {
+            step(&mut twin, &[], "the second edit composes");
+            frames += 1;
+            assert!(frames < 32, "the second edit never composed: {:?}", twin.owed);
+        }
+        assert!(lagging >= 5, "fixture: only {lagging} frames ran with terrain owed");
+        eprintln!("torus {wrap_z}: {} frames, {lagging} with terrain owed, {} cells compared, {} stamped plant cells",
+            twin.frames, twin.compared, twin.plants_seen);
     }
 }
