@@ -462,6 +462,16 @@ func _last_slot() -> String:
 	return str(_continue_save().get("name", ""))
 
 
+## Continue on the main screen: the save its card shows. One gone since the card was filled
+## is not loaded: the card is filled again and nothing loads by surprise.
+func _continue_shown() -> void:
+	var shown := str(menu.main_screen.save.get("name", ""))
+	if shown != "" and saves.exists(shown):
+		load_slot(shown)
+	else:
+		menu.open(false, _continue_save())
+
+
 ## The save Continue opens, as the saves list gives it (name, meta, thumb); {} for none.
 func _continue_save() -> Dictionary:
 	var slots_now: Array = saves.list(session)
@@ -665,9 +675,7 @@ func _on_menu(item: String) -> void:
 			if has_world():
 				close_menu()
 			else:
-				var last := _last_slot()
-				if last != "":
-					load_slot(last)
+				_continue_shown()
 		"save":
 			slots.open("save")
 		"load":
