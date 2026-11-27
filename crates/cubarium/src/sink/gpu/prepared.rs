@@ -1079,7 +1079,7 @@ impl PackSide {
     /// RF-SWITCH 4a: `mesh`, the classes of the version it encoded last (the install's), are
     /// the ones the pack's meshes go on from ([`Self::feed_meshes`]).
     /// Only the fully fed split releases its CPU state. A fallback keeps packing beside
-    /// the encoder (whose lists still supply figures and mesh classes).
+    /// the encoder (whose lists still supply mesh classes).
     pub(super) fn set_encoder(&mut self, encoder: super::encode::Encoder, now: f64, mesh: MeshPrep) {
         if self.fed && self.encoder.is_none() {
             self.packer = self.packer.fed_holder(&self.params);
@@ -1249,7 +1249,7 @@ impl PackSide {
             self.awaiting_light = false;
             restore_sky = true;
         }
-        let (figure_put, figure_push) = if self.figures {
+        let (figure_put, figure_push) = if self.figures && !packer.published_poses {
             let (first, cells) = packer.figure_models.pending();
             let put = (!cells.is_empty()).then(|| (first, cells.to_vec()));
             packer.figure_models.uploaded();
@@ -1402,7 +1402,7 @@ impl PackSide {
         lap!("weather");
         let tick = view.tick;
         let core_terrain = packer.take_core_terrain();
-        let feed = packer.take_feed(true);
+        let feed = packer.take_feed(!packer.published_poses);
         self.mirror.packed();
         self.prepared += 1;
         Prep::Ready(Box::new(Prepared {
@@ -1560,12 +1560,13 @@ impl Packer {
         let mut t = Packer::new(&tiny, self.models.clone(), self.vine_tiles, self.species.clone(), Emission::OFF);
         t.light = None;
         t.figures = self.figures;
+        t.published_poses = self.published_poses;
         t.incremental = self.incremental;
         if !fed {
             t.delta.master = self.delta.master.clone();
         }
         t.delta.full = false;
-        t.put_feed(self.take_feed(!fed));
+        t.put_feed(self.take_feed(!fed && !self.published_poses));
         if fed {
             t.plants = None;
             t.ease = None;

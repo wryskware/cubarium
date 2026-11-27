@@ -1298,7 +1298,7 @@ impl Encoder {
     /// on their ramps (each at its nectar fill), moved to this version's targets at `now`.
     fn mark_glow(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) -> MarkGlow {
         let c = view.config;
-        let (w, h, d) = (c.width, c.height, c.depth);
+        let (w, h) = (c.width, c.height);
         let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
         let mut steady: Vec<([u32; 3], [f32; 3])> = Vec::new();
         if self.emission {
