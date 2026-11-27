@@ -178,9 +178,9 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     // of the strip's depth (it never comes back in).
     var tEnd = tCap;
     if (L.y > 1e-6) { tEnd = min(tEnd, (f32(TOP) - p.y) / L.y - 1e-4); }
-    // A fed world has no living plants in the stop geometry. Trace terrain
-    // and march the separate occupancy even when the stop-mesh trial is selected.
-    if (MR_SUN != 1u || textureDimensions(plantLight).x > 1u) {
+    // Keep each reader’s chosen ray. Only the terrain-plus-plants path
+    // marches the sparse light pages after the terrain query.
+    if (MR_SUN != 1u) {
         if (mrBlocked(p, L, 1e-3, tEnd)) { return 0.0; }
         if (MR_SUN == 2u) { return fine; }
         return fine * mrPlantSun(p, cell, L, tCap);
