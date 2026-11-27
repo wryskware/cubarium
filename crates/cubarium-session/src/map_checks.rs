@@ -41,6 +41,13 @@ pub(crate) fn next_run() -> u64 {
     NEXT_RUN.fetch_add(1, Ordering::Relaxed)
 }
 
+/// [`EditorChecks::rev`] values: unique across editors, so a cleared editor's never repeats.
+static NEXT_REV: AtomicU64 = AtomicU64::new(1);
+
+fn next_rev() -> u64 {
+    NEXT_REV.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A row, tagged with what it was read at.
 #[derive(Clone, Debug)]
 pub(crate) struct Tagged {
@@ -133,7 +140,7 @@ pub(crate) struct EditorChecks {
     /// (changed elsewhere only through [`EditorChecks::op_rows_mut`]).
     op_rows: Vec<Tagged>,
     /// **What `map_checks()` reports moved** (its rows or a tier's state): a fresh number from
-    /// [`next_run`]'s counter at every change, so it never repeats across editor clears.
+    /// [`next_rev`] at every change, so it never repeats across editor clears.
     /// `map_state().checks.rev`: the editor fetches the rows only when it (or the revisions,
     /// which set the rows' `current`) changes.
     rev: u64,
@@ -156,7 +163,7 @@ impl Default for EditorChecks {
             background: TierState { state: "idle", ..TierState::default() },
             rows: Vec::new(),
             op_rows: Vec::new(),
-            rev: next_run(),
+            rev: next_rev(),
             running: None,
             manual: None,
             finished: Vec::new(),
@@ -176,7 +183,7 @@ impl Drop for EditorChecks {
 impl EditorChecks {
     /// Something `map_checks()` reports changed.
     fn touch(&mut self) {
-        self.rev = next_run();
+        self.rev = next_rev();
     }
 
     /// The operations' rows, to change: counts as a change of what `map_checks()` reports.
