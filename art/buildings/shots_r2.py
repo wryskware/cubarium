@@ -17,6 +17,7 @@ anchor is the low corner of the air cell over its origin face.
 """
 
 import json
+import math
 import os
 import sys
 
@@ -32,36 +33,60 @@ def cells(i):
 
 def lineup(infos, cx=48.0, cz=30.0, gap=3.0, figure=True, bar=True):
     """Models left to right, the bar at the left and the figure at the right; returns the
-    instances and the span's (x0, x1, z0, z1, top)."""
+    instances and every instance's box (lo, hi) in world voxels."""
     widths = [cells(i)[1][0] - cells(i)[0][0] for i in infos]
     total = sum(widths) + gap * (len(infos) - 1)
     x = cx - total / 2
     first = x
-    inst = []
+    inst, boxes = [], []
     zlo = min(cells(i)[0][2] for i in infos)
-    zhi = max(cells(i)[1][2] for i in infos)
-    top = max(cells(i)[1][1] for i in infos)
     for i, w in zip(infos, widths):
-        lo, _ = cells(i)
-        inst.append({"model": i["name"], "pos": [round(x - lo[0], 3), 0, cz]})
+        lo, hi = cells(i)
+        ax = round(x - lo[0], 3)
+        inst.append({"model": i["name"], "pos": [ax, 0, cz]})
+        boxes.append(([ax + lo[0], 0, cz + lo[2]], [ax + hi[0], hi[1], cz + hi[2]]))
         x += w + gap
     right = x - gap
-    x0, x1 = first, right
     if bar:
         inst.append({"model": "ruler", "pos": [first - 3.0, 0, cz + zlo]})
-        x0 = first - 3.0
+        boxes.append(([first - 3.0, 0, cz + zlo], [first - 2.0, 8, cz + zlo + 1]))
     if figure:
         inst.append({"model": "figure", "pos": [right + 3.0, 0, cz + zlo + 1.0], "heading": 180})
-        x1 = right + 4.5
-        top = max(top, 8.0)
-    return inst, (x0, x1, cz + zlo, cz + zhi, top)
+        boxes.append(([right + 1.8, 0, cz + zlo - 0.2], [right + 4.2, 8.2, cz + zlo + 2.2]))
+    return inst, boxes
 
 
-def framed(name, inst, span, size, level=0, tight=1.12, yaw=YAW, pitch=PITCH):
-    x0, x1, z0, z1, top = span
-    width = (x1 - x0) + (z1 - z0) * 0.5
-    across = max(width * tight, top * 1.7 * size[0] / size[1] * 0.75, 6.0)
-    return {"name": name, "size": list(size), "focus": [(x0 + x1) / 2, top * 0.42, (z0 + z1) / 2], "yaw": yaw, "pitch": pitch,
+FOV = 30.0
+
+
+def framed(name, inst, boxes, size, level=0, margin=1.07, yaw=YAW, pitch=PITCH):
+    """A camera that holds every box: the capture's perspective camera (`CoreCamera::framing`:
+    `across` voxels span the picture's width at the focus) is emulated on the boxes' corners,
+    and the focus and `across` are moved until the corners fill the picture less a margin."""
+    cy, sy = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+    d = (sy * cp, -sp, cy * cp)
+    r = (cy, 0.0, -sy)
+    up = (d[1] * r[2] - d[2] * r[1], d[2] * r[0] - d[0] * r[2], d[0] * r[1] - d[1] * r[0])
+    th = math.tan(math.radians(FOV) / 2)
+    aspect = size[0] / size[1]
+    pts = [(x, y, z) for lo, hi in boxes for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+    focus = [sum(p[a] for p in pts) / len(pts) for a in range(3)]
+    across = 16.0
+    for _ in range(12):
+        dist = across * 0.5 / (th * aspect)
+        cam = [focus[a] - d[a] * dist for a in range(3)]
+        xs, ys = [], []
+        for p in pts:
+            q = [p[a] - cam[a] for a in range(3)]
+            depth = max(1e-3, sum(q[a] * d[a] for a in range(3)))
+            xs.append(sum(q[a] * r[a] for a in range(3)) / (depth * th * aspect))
+            ys.append(sum(q[a] * up[a] for a in range(3)) / (depth * th))
+        mx, my = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        for a in range(3):
+            focus[a] += r[a] * mx * th * aspect * dist + up[a] * my * th * dist
+        across *= max((max(xs) - min(xs)) / 2, (max(ys) - min(ys)) / 2) * margin
+    return {"name": name, "size": list(size), "focus": [round(f, 3) for f in focus], "yaw": yaw, "pitch": pitch, "fov": FOV,
             "across": round(across, 3), "level": level, "instances": inst}
 
 
@@ -107,31 +132,31 @@ def main():
 
     if "panels" in groups:
         for n in building_names + layout["beacons"]:
-            inst, span = lineup([info[n]])
-            flat.append(framed(f"panels/{n}.png", inst, span, (960, 720)))
+            inst, boxes = lineup([info[n]])
+            flat.append(framed(f"panels/{n}.png", inst, boxes, (960, 720)))
         for k, names in enumerate(layout["marks"]):
-            inst, span = lineup([info[n] for n in names], gap=3.0)
-            flat.append(framed(f"panels/marks-{'abc'[k]}.png", inst, span, (1280, 720)))
+            inst, boxes = lineup([info[n] for n in names], gap=3.0)
+            flat.append(framed(f"panels/marks-{'abc'[k]}.png", inst, boxes, (1280, 720)))
     if "close" in groups:
         for n in building_names + layout["beacons"]:
-            inst, span = lineup([info[n]], figure=False, bar=False)
-            flat.append(framed(f"close/{n}.png", inst, span, (1440, 1080), tight=1.05))
+            inst, boxes = lineup([info[n]], figure=False, bar=False)
+            flat.append(framed(f"close/{n}.png", inst, boxes, (1440, 1080), margin=1.05))
             # the back, from the other side
-            s = framed(f"close/{n}-back.png", inst, span, (1440, 1080), tight=1.05, yaw=YAW + 180)
+            s = framed(f"close/{n}-back.png", inst, boxes, (1440, 1080), margin=1.05, yaw=YAW + 180)
             flat.append(s)
         for k, names in enumerate(layout["marks"]):
-            inst, span = lineup([info[n] for n in names], gap=2.0, figure=False, bar=False)
-            flat.append(framed(f"close/marks-{'abc'[k]}.png", inst, span, (1440, 720), tight=1.12))
+            inst, boxes = lineup([info[n] for n in names], gap=2.0, figure=False, bar=False)
+            flat.append(framed(f"close/marks-{'abc'[k]}.png", inst, boxes, (1440, 720), margin=1.05))
     if "lod" in groups:
         picks = [b["rows"][0]["wood"] for b in layout["buildings"]] + [layout["beacons"][1]]
         lod = []
         for n in picks:
-            inst, span = lineup([info[n]], figure=False, bar=False)
-            lod.append((n, inst, span))
-        inst, span = lineup([info[n] for n in layout["marks"][0]], gap=2.0, figure=False, bar=False)
-        lod.append(("marks-a", inst, span))
-        for n, inst, span in lod:
-            base = framed("", inst, span, (640, 640), tight=1.15)
+            inst, boxes = lineup([info[n]], figure=False, bar=False)
+            lod.append((n, inst, boxes))
+        inst, boxes = lineup([info[n] for n in layout["marks"][0]], gap=2.0, figure=False, bar=False)
+        lod.append(("marks-a", inst, boxes))
+        for n, inst, boxes in lod:
+            base = framed("", inst, boxes, (640, 640), margin=1.06)
             levels = max(info[i["model"]]["levels"] for i in inst)
             for k in range(levels):
                 # true size: a level-k voxel (2^k / 16 of a world voxel) covers NORMAL_PX_1080 px

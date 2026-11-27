@@ -43,7 +43,7 @@ def wrap(draw, text, f, width):
     return lines
 
 
-def cell(im, width, big, lines, big_size=56, small_size=24, pre=None):
+def cell(im, width, big, lines, big_size=56, small_size=24, pre=None, head_min=0):
     """A picture scaled to `width` under its own header band: an optional small line over a
     large label, then small lines."""
     im = im.convert("RGB")
@@ -52,7 +52,7 @@ def cell(im, width, big, lines, big_size=56, small_size=24, pre=None):
     fb, fs = font(big_size), font(small_size, False)
     probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     wrapped = [w for line in lines for w in wrap(probe, line, fs, width - 32)]
-    head = 14 + (small_size + 8 if pre else 0) + big_size + 12 + len(wrapped) * (small_size + 6) + 12
+    head = max(head_min, 14 + (small_size + 8 if pre else 0) + big_size + 12 + len(wrapped) * (small_size + 6) + 12)
     out = Image.new("RGB", (width, head + im.height), BG)
     d = ImageDraw.Draw(out)
     y = 14
@@ -68,8 +68,19 @@ def cell(im, width, big, lines, big_size=56, small_size=24, pre=None):
     return out, head
 
 
+def spec(im, width, big, lines, **kw):
+    """A cell to be drawn by `grid`, which gives a row's cells one band height."""
+    return (im, width, big, lines, kw)
+
+
 def grid(rows, title, out, notes=()):
-    """Rows of cells (each a list of images), top-aligned by their bands, under a title band."""
+    """Rows of cells (each a list of `spec`s), their bands one height a row so the pictures
+    line up, under a title band."""
+    drawn = []
+    for row in rows:
+        head = max(cell(*c[:4], **c[4])[1] for c in row)
+        drawn.append([cell(*c[:4], head_min=head, **c[4])[0] for c in row])
+    rows = drawn
     tf, nf = font(34), font(24, False)
     widths = [sum(c.width for c in row) + GAP * (len(row) + 1) for row in rows]
     W = max(widths)
@@ -119,14 +130,14 @@ def main():
             row, crow, brow = [], [], []
             for make, label in makes:
                 if make not in names:
-                    row.append(Image.new("RGB", (960, 8), BG))
+                    row.append(spec(Image.new("RGB", (960, 720), BG), 960, "", []))
                     continue
                 i = info[names[make]]
-                row.append(cell(pic("panels", f"{i['name']}.png"), 960, f"{label}  {'ABCDEF'[r]}", [i["title"] + ". " + i["idea"] + ".", dims(i), "From: " + i["parent"] + "."],
-                                pre=None)[0])
+                row.append(spec(pic("panels", f"{i['name']}.png"), 960, f"{label}  {'ABCDEF'[r]}", [i["title"] + ". " + i["idea"] + ".", dims(i), "From: " + i["parent"] + "."],
+                                pre=None))
                 if have("close", f"{i['name']}.png"):
-                    crow.append(cell(pic("close", f"{i['name']}.png"), 1280, f"{label}  {'ABCDEF'[r]}", [i["title"] + ", front"])[0])
-                    brow.append(cell(pic("close", f"{i['name']}-back.png"), 1280, f"{label}  {'ABCDEF'[r]}", [i["title"] + ", back"], big_size=36)[0])
+                    crow.append(spec(pic("close", f"{i['name']}.png"), 1280, f"{label}  {'ABCDEF'[r]}", [i["title"] + ", front"]))
+                    brow.append(spec(pic("close", f"{i['name']}-back.png"), 1280, f"{label}  {'ABCDEF'[r]}", [i["title"] + ", back"], big_size=36))
             rows.append(row)
             if crow:
                 close += [crow, brow]
@@ -135,19 +146,19 @@ def main():
             grid(close, f"{b['title']}: close-ups at the finest level (7.8 mm voxels).", os.path.join(out, f"close-{b['key']}.png"))
 
     if all(have("panels", f"{n}.png") for n in layout["beacons"]):
-        row = [cell(pic("panels", f"{n}.png"), 960, f"{'ABC'[k]}  {info[n]['title']}", [info[n]["idea"] + ".", dims(info[n]), "From: " + info[n]["parent"] + "."])[0]
+        row = [spec(pic("panels", f"{n}.png"), 960, f"{'ABC'[k]}  {info[n]['title']}", [info[n]["idea"] + ".", dims(info[n]), "From: " + info[n]["parent"] + "."])
                for k, n in enumerate(layout["beacons"])]
         grid([row], "Beacon (ship tech, set down by a drone): three ideas. The cyan light is the slot a job colour would take.", os.path.join(out, "sheet-beacon.png"), [scale])
         if all(have("close", f"{n}.png") for n in layout["beacons"]):
-            row = [cell(pic("close", f"{n}.png"), 1280, f"{'ABC'[k]}  {info[n]['title']}", [])[0] for k, n in enumerate(layout["beacons"])]
+            row = [spec(pic("close", f"{n}.png"), 1280, f"{'ABC'[k]}  {info[n]['title']}", []) for k, n in enumerate(layout["beacons"])]
             grid([row], "Beacon: close-ups at the finest level (7.8 mm voxels).", os.path.join(out, "close-beacon.png"))
     if all(have("panels", f"marks-{l}.png") for l in "abc"):
-        row = [cell(pic("panels", f"marks-{'abc'[k]}.png"), 1280, f"{'ABC'[k]}  {info[names[0]]['title']}",
-                    ["dig / fell / gather, left to right. " + info[names[0]]["idea"] + ".", "From: " + info[names[0]]["parent"] + "."])[0]
+        row = [spec(pic("panels", f"marks-{'abc'[k]}.png"), 1280, f"{'ABC'[k]}  {info[names[0]]['title']}",
+                    ["dig / fell / gather, left to right. " + info[names[0]]["idea"] + ".", "From: " + info[names[0]]["parent"] + "."])
                for k, names in enumerate(layout["marks"])]
         grid([row], "Designation markers (dig here, fell this, gather here): three families.", os.path.join(out, "sheet-marks.png"), [scale])
         if all(have("close", f"marks-{l}.png") for l in "abc"):
-            row = [cell(pic("close", f"marks-{'abc'[k]}.png"), 1280, f"{'ABC'[k]}  {info[names[0]]['title']}", ["dig / fell / gather"])[0]
+            row = [spec(pic("close", f"marks-{'abc'[k]}.png"), 1280, f"{'ABC'[k]}  {info[names[0]]['title']}", ["dig / fell / gather"])
                    for k, names in enumerate(layout["marks"])]
             grid([row], "Designation markers: close-ups at the finest level (7.8 mm voxels).", os.path.join(out, "close-marks.png"))
 
@@ -167,10 +178,10 @@ def main():
                 strip.paste(t, (x, h - t.height))
                 x += t.width + GAP
             title = info[n]["title"] if n in info else "Flag stakes"
-            row = [cell(strip, strip.width, f"{title}: true size", ["Each level at the pixel size where the app's normal detail draws it (a drawn voxel covers 4 px at 1080 rows): "
-                                                                     "levels 0 to 4, voxels 7.8, 15.6, 31, 62.5 and 125 mm. Unscaled pixels."], big_size=40)[0]]
+            row = [spec(strip, strip.width, f"{title}: true size", ["Each level at the pixel size where the app's normal detail draws it (a drawn voxel covers 4 px at 1080 rows): "
+                                                                     "levels 0 to 4, voxels 7.8, 15.6, 31, 62.5 and 125 mm. Unscaled pixels."], big_size=40)]
             for k in levels:
-                row.append(cell(pic("lod", f"{n}-same-{k}.png"), 420, f"level {k}", [f"{125 / 16 * (1 << k):.1f} mm"], big_size=40)[0])
+                row.append(spec(pic("lod", f"{n}-same-{k}.png"), 420, f"level {k}", [f"{125 / 16 * (1 << k):.1f} mm"], big_size=40))
             rows.append(row)
         grid(rows, "Level chain: one model per subject at every level (the fine path's downsampling, ball rule).", os.path.join(out, "sheet-lod.png"),
              ["Left: what the pick draws at each distance, at true size. Right: the same levels forced, all at one size, to compare shape and colour blocks."])
@@ -186,7 +197,7 @@ def main():
             c, _ = cell(im, im.width, f"{label} camp", [note, "With " + what[make] + "."], big_size=72, small_size=32)
             c.save(os.path.join(out, f"camp-{make}.png"))
             print(os.path.join(out, f"camp-{make}.png"), c.size)
-            row.append(cell(im, 1600, f"{label} camp", ["With " + what[make] + "."])[0])
+            row.append(spec(im, 1600, f"{label} camp", ["With " + what[make] + "."]))
         grid([[r] for r in row], "Three camps, one per make, among the world's plants.", os.path.join(out, "sheet-camps.png"), [note])
 
 

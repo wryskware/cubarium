@@ -189,18 +189,19 @@ def store_wood():
     for x in (P + 4, W // 2 - 2, W - P - 8):
         m.box(x, 52, D - 30, x + 4, 62, D - 5, "wood_dark")
         m.where(x, 52, D - 30, x + 4, 62, D - 5, lambda X, Y, Z: (Y - 52) < (D - 5 - Z) * 0.45 - 1, "air")
-    # stock on the deck: sacks left, a log stack in the middle, stone blocks right
-    sack(m, 22, 7, 30, r=10, h=15, seed=1)
-    sack(m, 24, 7, 56, r=10, h=14, seed=2)
-    sack(m, 21, 20, 43, r=9, h=13, seed=3)
-    for k, x in enumerate((52, 65, 78)):
+    # stock on the deck: a log stack left, sacks front right, stone blocks back right
+    for x in (28, 41, 54):
         log_z(m, x, 13.5, 18, 76, r=6.5)
-    for x in (58.5, 71.5):
+    for x in (34.5, 47.5):
         log_z(m, x, 25, 20, 78, r=6.5)
-    log_z(m, 65, 36.5, 22, 74, r=6.5)
-    stone_block(m, 94, 7, 22, 114, 19, 40, "stone", seed=4)
-    stone_block(m, 96, 7, 44, 116, 18, 62, "stone_d", seed=5)
-    stone_block(m, 98, 19, 28, 113, 29, 44, "stone_c", seed=6)
+    log_z(m, 41, 36.5, 22, 74, r=6.5)
+    sack(m, 76, 7, 26, r=10, h=15, seed=1)
+    sack(m, 100, 7, 28, r=10, h=14, seed=2)
+    sack(m, 89, 7, 50, r=10, h=14, seed=3)
+    sack(m, 88, 19, 32, r=9, h=13, seed=4)
+    stone_block(m, 68, 7, 64, 88, 19, 82, "stone", seed=4)
+    stone_block(m, 92, 7, 66, 114, 18, 84, "stone_d", seed=5)
+    stone_block(m, 78, 19, 68, 98, 29, 82, "stone_c", seed=6)
     # on the shelf: a basket of fruit, two jars, folded hides
     bx, bz = 28, D - 20
     m.cyl("y", bx, bz, 65, 74, 9, "wattle")
@@ -241,8 +242,8 @@ def store_stone():
     for y in (20, 48):
         m.box(hx0, y, cz - R + 2, hx1, y + 4, cz - R + 3, "wood_dark")
     m.box(hx1 - 7, 32, cz - R + 1, hx1 - 4, 40, cz - R + 3, "rope")
-    m.tone(hx0 - 5, 60, cz - R - 3, hx1 + 5, 68, cz - R + 8, "stone_light", ["stone_c"], cell=(4, 3, 4), seed=5, share=0.3)
-    m.tone(hx0 - 4, 0, cz - R - 16, hx1 + 4, 8, cz - R - 4, "stone_light", ["stone_c"], cell=(4, 3, 4), seed=6, share=0.3)
+    m.tone(hx0 - 5, 60, cz - R - 3, hx1 + 5, 68, cz - R + 8, "stone_light", ["stone_c"], cell=(11, 6, 9), seed=5, share=0.3)
+    m.tone(hx0 - 4, 0, cz - R - 16, hx1 + 4, 8, cz - R - 4, "stone_light", ["stone_c"], cell=(11, 6, 9), seed=6, share=0.3)
     # the cap: a thatch cone in three overlapping skirts, a timber finial
     for (y0, y1, r0, r1) in ((92, 112, R + 9, R - 6), (108, 130, R - 3, 22), (126, 150, 25, 5)):
         m.where(cx - r0 - 1, y0, cz - r0 - 1, cx + r0 + 1, y1, cz + r0 + 1,
@@ -265,7 +266,7 @@ def bench_tech():
           "the ship's fabricator as a console with a lit print bed under a gantry and a part half made, an ore hopper "
           "feeding it; assumes making is printed, not hand-worked",
           "bench", "tech", "a", "round 1 bench B (fabricator bench)")
-    W, D, H = 5 * C, 4 * C, 50
+    W, D, H = 5 * C, 4 * C, 56
     m.rbox(-2, 0, -2, W + 2, 6, D + 2, 2, "frame_dark", axes="y")
     m.rbox(0, 6, 0, W, H, D, 3, "hull")
     m.paint(0, 6, 0, W, 12, D, "frame")
@@ -291,7 +292,13 @@ def bench_tech():
             m.paint(x, y, 12, x + 1, y + 2, D - 12, "frame_dark")
     # the bed: a metal tray with a lit plate, a part half printed on it
     m.box(6, H, 6, W - 6, H + 3, D - 14, "metal_dark")
-    m.box(9, H + 2, 9, W - 9, H + 4, D - 17, "glow_cyan")
+    m.box(9, H + 2, 9, W - 9, H + 4, D - 17, "frame_dark")
+    for (a0, b0, a1, b1) in ((9, 9, W - 9, 11), (9, D - 19, W - 9, D - 17), (9, 9, 11, D - 17), (W - 11, 9, W - 9, D - 17)):
+        m.paint(a0, H + 3, b0, a1, H + 4, b1, "glow_cyan")
+    for x in range(21, W - 12, 12):
+        m.paint(x, H + 3, 11, x + 1, H + 4, D - 19, "frame_b")
+    for z in range(21, D - 20, 12):
+        m.paint(11, H + 3, z, W - 11, H + 4, z + 1, "frame_b")
     m.cyl("y", W // 2 - 6, 26, H + 4, H + 12, 9, "hull_b", r_in=4.5)
     for a in range(8):
         ang = a * math.pi / 4
@@ -333,7 +340,7 @@ def bench_wood():
           "a thick plank top on two A-frame trestles with a vise, a saw, a mallet and a log half hewn, tools hung on a "
           "board behind; assumes hand tools and local timber",
           "bench", "wood", "a", "round 1 bench A (trestle bench)")
-    W, D, TY = 7 * C, 3 * C, 44
+    W, D, TY = 7 * C, 3 * C, 52
     m.planks(0, TY, 0, W, TY + 6, D, run="x", across="z", w=12, seed=1, joint=0)
     m.box(0, TY, 0, 2, TY + 6, D, "wood_light")
     m.box(W - 2, TY, 0, W, TY + 6, D, "wood_light")
@@ -399,12 +406,12 @@ def bench_stone():
           "a dressed stone slab on two dry-stone piers with a quern hollow and knapping flakes, a chopping stump with "
           "an axe in it and split wood beside; assumes heavy craft (knapping, grinding, splitting) outdoors",
           "bench", "stone", "a", "round 1 bench C (stone workstand)")
-    W, D, TY = 6 * C, 3 * C, 40
+    W, D, TY = 6 * C, 3 * C, 50
     for (x0, x1, s) in ((4, 30, 1), (W - 30, W - 4, 2)):
         m.box(x0, 0, 5, x1, TY, D - 5, "stone")
         m.drystone(x0, 0, 5, x1, TY, D - 5, seed=s, course=7, length=12, depth=11)
     m.rbox(0, TY, 0, W, TY + 8, D, 2, "stone_light")
-    m.tone(0, TY, 0, W, TY + 8, D, "stone_light", ["stone_c", "stone"], cell=(5, 2, 4), seed=3, share=0.35)
+    m.tone(0, TY, 0, W, TY + 8, D, "stone_light", ["stone_c"], cell=(11, 6, 9), seed=3, share=0.3)
     # chipped edge
     for k in range(9):
         h = (k * 2654435761) & 0xFFFF
@@ -417,9 +424,9 @@ def bench_stone():
     m.clear(18, TY + 12, 16, 24, TY + 18, 22)
     m.ball((40, TY + 11, 34), 3.6, "stone_b")
     m.beam((30, TY + 9.5, 38), (46, TY + 9.5, 42), 1.6, "wood_pale")
-    for k in range(22):
+    for k in range(12):
         h = (k * 2246822519 + 13) & 0xFFFF
-        x, z = 8 + h % 40, 6 + (h >> 6) % 34
+        x, z = 8 + h % 30, 10 + (h >> 6) % 26
         if not m.g[x + 96, TY + 8, z + 96]:
             m.box(x, TY + 8, z, x + 1 + (h >> 3) % 2, TY + 9, z + 1 + (h >> 4) % 2, "rock" if k % 3 else "stone_d")
     for k in range(16):
@@ -562,7 +569,7 @@ def rack_stone():
                 lambda X, Y, Z: np.maximum(np.abs(X - x), np.abs(Z - zc)) <= 12.5 - Y * 0.035, "stone")
         m.drystone(x - 13, 0, zc - 12, x + 13, 96, zc + 12, seed=10 + k, course=7, length=11, depth=11)
         m.rbox(x - 12, 96, zc - 11, x + 12, 102, zc + 11, 2, "stone_light")
-        m.tone(x - 12, 96, zc - 11, x + 12, 102, zc + 11, "stone_light", ["stone_c"], cell=(4, 2, 4), seed=k, share=0.3)
+        m.tone(x - 12, 96, zc - 11, x + 12, 102, zc + 11, "stone_light", ["stone_c"], cell=(11, 6, 9), seed=k, share=0.3)
     for y in (46, 86):
         m.cyl("x", y + 3, zc - 4, x0 + 4, x1 - 4, 3.2, "bark_dark")
         m.tone(x0, y - 1, zc - 8, x1, y + 8, zc, "bark_dark", ["bark", "bark_b"], cell=(9, 2, 2), seed=y, share=0.5)
@@ -608,7 +615,6 @@ def latrine_tech():
     m.paint(cx - R - 3, 10, cz - R - 3, cx + R + 3, 26, cz + R + 3, "cloth_light")
     m.paint(cx - R - 3, 10, cz - R - 3, cx + R + 3, 13, cz + R + 3, "cloth_pale")
     m.paint(cx - R - 3, 116, cz - R - 3, cx + R + 3, 122, cz + R + 3, "cloth_light")
-    m.paint(cx - R - 3, 92, cz - R - 3, cx + R + 3, 95, cz + R + 3, "cloth_pale")
     # poles with foot discs and caps, eyelet ties
     poles = [-math.pi / 2 - 0.68, -math.pi / 2 + 0.68, math.pi * 0.08, math.pi * 0.92, math.pi / 2]
     for k, a in enumerate(poles):
@@ -651,11 +657,11 @@ def latrine_wood():
         m.box(a0, 3, b0, a1, H, b1, "wattle")
         m.weave(a0, 3, b0, a1, H, b1, run=run, stake=10, withy=3)
     # the stakes stand proud of the weave and above it
-    for x in range(x0 + 2, x1, 10):
-        pole(m, x, z1 - T / 2, 0, H + 8 + (x * 7) % 5, r=2.4, seed=x)
-    for z in range(z0 + 2, z1 - 6, 10):
+    for x in range(x0 + 2, x1, 20):
+        pole(m, x, z1 - T / 2, 0, H + 8 + (x * 7) % 5, r=2.7, seed=x)
+    for z in range(z0 + 2, z1 - 6, 20):
         for x in (x0 + T / 2, x1 - T / 2):
-            pole(m, x, z, 0, H + 8 + (z * 5) % 5, r=2.4, seed=z)
+            pole(m, x, z, 0, H + 8 + (z * 5) % 5, r=2.7, seed=z)
     # a ragged top: a few withy ends poking out
     for k in range(10):
         h = (k * 2654435761) & 0xFFFF
@@ -695,13 +701,122 @@ def latrine_stone():
     # the foot slabs and the pit between them
     for x in (-13, C + 1):
         m.rbox(x, 0, -8, x + 12, 5, C + 10, 2, "stone_light", axes="y")
-        m.tone(x, 0, -8, x + 12, 5, C + 10, "stone_light", ["stone_c", "stone"], cell=(4, 2, 5), seed=x, share=0.35)
+        m.tone(x, 0, -8, x + 12, 5, C + 10, "stone_light", ["stone_c"], cell=(11, 6, 9), seed=x, share=0.3)
     m.box(-1, 0, 0, C + 1, 1, C, "pit")
     m.rbox(-12, 0, C + 10, C + 12, 7, C + 20, 2, "stone", axes="y")
     # cover soil and a scoop outside the right wall
     soil_heap(m, cx + R + 22, 6, 17, 20, seed=2)
     m.beam((cx + R + 16, 12, 6), (cx + R + 7, 56, 12), 1.6, "wood_light")
     m.where(cx + R + 11, 2, 0, cx + R + 24, 18, 10, lambda X, Y, Z: (np.abs(X - cx - R - 17.5) < 5.5) & (np.abs(Z - 5 - (Y - 2) * 0.12) < 1.2), "wood")
+    return m
+
+
+def latrine_wood_b():
+    m = M("latrine-wood-b", "Plank booth",
+          "a closed board booth over the pit under a sloping board roof, its door ajar with a moon cut in it, a stone "
+          "step and a small tallow lamp by the door; assumes shelter from rain and a door",
+          "latrine", "wood", "b", "round 1 latrine B (plank booth)")
+    x0, x1, z0, z1, P = -2 * C, 3 * C, -2 * C + 8, 3 * C, 6
+    FH, BH = 146, 134
+    ry = lambda Z: FH + 2 - (Z - z0) * (FH - BH) / (z1 - z0)
+    m.planks(x0, 4, z1 - 3, x1, FH + 6, z1, run="y", across="x", w=8, seed=1)
+    m.planks(x0, 4, z0, x0 + 3, FH + 6, z1, run="y", across="z", w=8, seed=2)
+    m.planks(x1 - 3, 4, z0, x1, FH + 6, z1, run="y", across="z", w=8, seed=3)
+    m.planks(x0, 4, z0, x1, FH + 6, z0 + 3, run="y", across="x", w=8, seed=4)
+    for x in (x0 - 1, x1 - P + 1):
+        for z in (z0 - 1, z1 - P + 1):
+            m.box(x, 0, z, x + P, FH + 6, z + P, "wood_dark")
+    m.box(x0 - 2, 0, z0 - 2, x1 + 2, 5, z0 + 4, "wood_dark")
+    m.box(x0 - 2, 0, z1 - 4, x1 + 2, 5, z1 + 2, "wood_dark")
+    m.box(x0 - 2, 0, z0, x0 + 4, 5, z1, "wood_dark")
+    m.box(x1 - 4, 0, z0, x1 + 2, 5, z1, "wood_dark")
+    m.where(x0 - 2, BH - 4, z0 - 2, x1 + 2, FH + 8, z1 + 2, lambda X, Y, Z: Y > ry(Z), "air")
+    # a vent gap under the roof on each side
+    for x in (x0, x1 - 3):
+        m.where(x, BH - 12, z0 + 10, x + 3, FH + 4, z1 - 10, lambda X, Y, Z: (Y > ry(Z) - 9) & (Y < ry(Z) - 3), "air")
+    # the roof boards down the slope, a fascia at the front
+    m.where(x0 - 10, BH - 10, z0 - 12, x1 + 10, FH + 12, z1 + 10, lambda X, Y, Z: (Y >= ry(Z)) & (Y < ry(Z) + 3), "wood")
+    m.planks(x0 - 10, BH - 10, z0 - 12, x1 + 10, FH + 12, z1 + 10, run="z", across="x", w=10, seed=5, only="wood")
+    m.box(x0 - 10, int(ry(z0 - 12)) - 3, z0 - 14, x1 + 10, int(ry(z0 - 12)) + 4, z0 - 12, "wood_dark")
+    # the doorway, and the door swung out on its left hinge
+    dx0, dx1, DH = x0 + 18, x1 - 18, 122
+    m.clear(dx0, 5, z0, dx1, DH, z0 + 3)
+    m.box(dx0 - 3, 5, z0 - 1, dx0, DH + 3, z0 + 3, "wood_dark")
+    m.box(dx1, 5, z0 - 1, dx1 + 3, DH + 3, z0 + 3, "wood_dark")
+    m.box(dx0 - 3, DH, z0 - 1, dx1 + 3, DH + 3, z0 + 3, "wood_dark")
+    a = math.radians(62)
+    ux, uz = math.cos(a), -math.sin(a)
+    L = dx1 - dx0
+    along = lambda X, Z: (X - dx0) * ux + (Z - z0) * uz
+    off = lambda X, Z: -(X - dx0) * uz + (Z - z0) * ux
+    for k, mat in enumerate(("wood", "wood_b", "wood_c", "wood_b", "wood", "wood_c")):
+        m.where(dx0 - 4, 7, z0 - L - 4, dx0 + L, DH - 2, z0 + 2,
+                lambda X, Y, Z: (np.abs(off(X, Z)) < 1.6) & (along(X, Z) >= k * L / 6) & (along(X, Z) < (k + 1) * L / 6 - 0.8), mat, only="air")
+    for y in (22, 98):
+        m.where(dx0 - 4, y, z0 - L - 4, dx0 + L, y + 5, z0 + 2,
+                lambda X, Y, Z: (off(X, Z) <= -1.6) & (off(X, Z) > -3.4) & (along(X, Z) >= 1) & (along(X, Z) < L - 2), "wood_dark", only="air")
+    m.where(dx0 - 4, 84, z0 - L - 4, dx0 + L, 118, z0 + 2,
+            lambda X, Y, Z: (np.abs(off(X, Z)) < 4) & (np.hypot(along(X, Z) - L * 0.5, Y - 108) < 6.5) & (np.hypot(along(X, Z) - L * 0.5 - 3.5, Y - 109.5) > 5.5), "air")
+    m.where(dx0 - 4, 58, z0 - L - 4, dx0 + L, 66, z0 + 2,
+            lambda X, Y, Z: (off(X, Z) <= -1.6) & (off(X, Z) > -4.5) & (np.abs(along(X, Z) - L + 7) < 2), "rope", only="air")
+    # the step, the lamp on its bracket, the seat box inside over the pit
+    stone_block(m, dx0 - 2, 0, z0 - 14, dx1 + 2, 4, z0 - 2, "stone_d", seed=7)
+    lx = dx1 + 9
+    m.box(lx - 1, 96, z0 - 6, lx + 2, 99, z0, "wood_dark")
+    m.cyl("y", lx + 0.5, z0 - 4.5, 99, 103, 3.2, "earth")
+    m.box(lx - 1, 103, z0 - 6, lx + 2, 108, z0 - 3, "glow_warm")
+    m.planks(x0 + 3, 5, C + 6, x1 - 3, 40, z1 - 3, run="x", across="y", w=9, seed=8)
+    m.planks(x0 + 3, 40, C - 6, x1 - 3, 43, z1 - 3, run="x", across="z", w=9, seed=9)
+    m.cyl("y", C / 2, C + 18, 38, 43, 7, "pit")
+    m.planks(x0 + 3, 0, z0 + 3, x1 - 3, 2, C + 6, run="z", across="x", w=8, seed=10)
+    return m
+
+
+def rack_wood_b():
+    m = M("rack-wood-b", "Muster pole",
+          "one tall bark-on pole with a lashed crossarm, cloth pennants, a caged tallow lantern on top, spears leant "
+          "in a lashed bundle at its foot and a signal horn, on a ring of stones; assumes the rack is chiefly a "
+          "gathering place seen from far off",
+          "rack", "wood", "b", "round 1 rack B (muster pole)")
+    px, pz = C / 2, C + 12
+    for k in range(9):
+        a = k * 2 * math.pi / 9 + 0.3
+        r = 6.5 + (k * 5) % 3
+        m.ball((px + 21 * math.cos(a), r * 0.7, pz + 21 * math.sin(a)), (r, r * 0.75, r), ("stone", "stone_d", "stone_b")[k % 3])
+    m.tone(px - 32, 0, pz - 32, px + 32, 16, pz + 32, ["stone", "stone_d", "stone_b"], ["stone_c"], cell=(3, 2, 3), seed=1, share=0.2)
+    pole(m, px, pz, 0, 222, r=4.2, seed=5)
+    # the crossarm, lashed, with two pennants
+    AY = 178
+    m.cyl("x", AY + 3, pz - 5, px - 46, px + 46, 2.8, "bark_dark")
+    m.tone(px - 46, AY, pz - 9, px + 46, AY + 7, pz - 1, "bark_dark", ["bark", "bark_b"], cell=(9, 2, 2), seed=6, share=0.5)
+    for x in (px - 46, px + 45):
+        m.cyl("x", AY + 3, pz - 5, x, x + 1, 1.8, "wood_light")
+    lashing(m, px, AY - 2, pz - 2, r=6.4, h=10)
+    for k, x in enumerate((px - 38, px + 38)):
+        m.where(x - 8, AY - 58, pz - 6, x + 8, AY + 1, pz - 4,
+                lambda X, Y, Z: np.abs(X - x) < np.minimum(7.5, (Y - (AY - 58)) * 0.45 + 0.5), "cloth")
+        m.where(x - 8, AY - 58, pz - 6, x + 8, AY + 1, pz - 4, lambda X, Y, Z: np.sin((X - x) * 0.9 + k) < -0.4, "cloth_b", only="cloth")
+        m.paint(x - 8, AY - 58, pz - 6, x + 8, AY - 44, pz - 4, "cloth_light")
+        m.paint(x - 8, AY - 20, pz - 6, x + 8, AY - 16, pz - 4, "cloth_pale")
+        m.box(x - 7, AY, pz - 8, x + 7, AY + 6, pz - 2, "rope", only="air")
+    # the lantern: a tallow light in a wooden cage under a cap
+    m.rbox(px - 9, 222, pz - 9, px + 9, 225, pz + 9, 2, "wood_dark", axes="y")
+    for dx in (-7, 5):
+        for dz in (-7, 5):
+            m.box(px + dx, 225, pz + dz, px + dx + 2, 241, pz + dz + 2, "wood_dark")
+    m.box(px - 4, 225, pz - 4, px + 4, 228, pz + 4, "earth")
+    m.rbox(px - 4, 228, pz - 4, px + 4, 239, pz + 4, 2, "glow_warm", axes="y")
+    m.where(px - 11, 241, pz - 11, px + 11, 249, pz + 11, lambda X, Y, Z: np.maximum(np.abs(X - px), np.abs(Z - pz)) < 11 - (Y - 241) * 1.2, "wood")
+    m.planks(px - 11, 241, pz - 11, px + 11, 249, pz + 11, run="x", across="z", w=5, seed=7, only="wood")
+    # spears leant in a bundle against the pole, lashed, and a horn on a cord
+    for k, (bx, bz) in enumerate(((px - 22, pz - 12), (px + 24, pz - 10), (px + 2, pz + 26))):
+        spear(m, (bx, 0, bz), (px + (bx - px) * 0.12, 118 + 5 * k, pz + (bz - pz) * 0.12))
+    lashing(m, px, 96, pz, r=7.5, h=8)
+    m.where(px + 4, 120, pz - 9, px + 22, 142, pz - 5,
+            lambda X, Y, Z: np.abs(np.hypot(X - px - 4, Y - 142) - 13) < 1.2 + (X - px - 4) * 0.16, "hide_dark")
+    m.paint(px + 17, 120, pz - 9, px + 23, 142, pz - 5, "hide")
+    m.beam((px + 3, 150, pz - 5), (px + 6, 141, pz - 7), 0.9, "rope")
+    m.clear(0, 0, 0, C, 6, C)
     return m
 
 
@@ -910,9 +1025,11 @@ BUILDINGS = [
     ]),
     ("rack", "Hunter's rack", "the stand face and 1 timber cell behind it", [
         {"tech": rack_tech, "wood": rack_wood, "stone": rack_stone},
+        {"wood": rack_wood_b},
     ]),
     ("latrine", "Latrine", "the pit face and 2 timber cells behind it", [
         {"tech": latrine_tech, "wood": latrine_wood, "stone": latrine_stone},
+        {"wood": latrine_wood_b},
     ]),
 ]
 MAKES = [("tech", "SHIP TECH"), ("wood", "WOOD"), ("stone", "STONE")]
