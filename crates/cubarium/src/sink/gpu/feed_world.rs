@@ -254,9 +254,11 @@ impl FeedWorld {
         renderer.take_feed_life(gpu)?;
         // No whole volume goes up in slices: the lanes do.
         renderer.set_sliced_whole(false);
+        let occupancy = PlantOccupancy::new(gpu, dims);
+        renderer.set_plant_light(gpu, occupancy.texture(), occupancy.resolved());
         Ok(FeedWorld {
             world: feed,
-            occupancy: PlantOccupancy::new(gpu, dims),
+            occupancy,
             fine_plants: None,
             fine_building: None,
             fine_next: None,
@@ -295,6 +297,7 @@ impl FeedWorld {
     pub(super) fn rebind(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer) -> Result<()> {
         renderer.take_feed_planes(gpu, roof_storage_ok(gpu), self.sky.is_some())?;
         renderer.take_feed_life(gpu)?;
+        renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
         renderer.set_sliced_whole(false);
         self.life.rebuild_planes();
         let d = self.world.dims().2;
@@ -688,7 +691,7 @@ impl FeedWorld {
             self.life.record_plant_bytes(gpu, &mut encoder)?;
             self.occupancy.record(gpu, &mut encoder, &self.life, self.world.marks())?;
             self.life.set_glow_occupancy(self.occupancy.view());
-            renderer.set_plant_light(gpu, self.occupancy.texture());
+            renderer.set_plant_light(gpu, self.occupancy.texture(), self.occupancy.resolved());
             let volume = renderer.volume_texture();
             self.world.record_scrub(gpu, &mut encoder, &mut up, volume, None, None, SCRUB)?;
             self.world.record_compose(gpu, &mut encoder, &mut up, volume, None, None, COMPOSE_BUDGET)?;
@@ -707,8 +710,10 @@ impl FeedWorld {
             };
             let whole = !loading && self.load.take().is_some();
             out.loaded = whole;
+            self.occupancy.resolve(gpu, &mut encoder, &self.world, volume, renderer.canopy_texture(),
+                lit, &self.life.last_plant_update().dirty_columns, whole,
+                core.as_ref().map(|c| c.bricks()), &mut up)?;
             if let Some(core) = core.as_mut() {
-                self.world.record_hierarchy(gpu, &mut encoder, &mut up, volume, core.bricks(), whole)?;
                 if !loading {
                     let cols = self.world.take_columns();
                     let terrain = std::mem::take(&mut self.terrain);

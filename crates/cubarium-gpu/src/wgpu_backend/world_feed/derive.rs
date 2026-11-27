@@ -340,6 +340,13 @@ impl WorldFeed {
         (l1, l2): (&wgpu::TextureView, &wgpu::TextureView),
         whole: bool,
     ) -> Result<()> {
+        self.hierarchy_list(gpu, encoder, upload, volume, (l1,l2), whole, self.composed(), None)
+    }
+
+    pub(crate) fn hierarchy_list(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,
+        upload: &mut Upload<'_>, volume: &wgpu::Texture,
+        (l1,l2): (&wgpu::TextureView, &wgpu::TextureView), whole: bool,
+        work: &wgpu::Buffer, count: Option<u32>) -> Result<()> {
         let (w, h, d) = self.dims;
         ensure!(
             (volume.width(), volume.height(), volume.depth_or_array_layers()) == (w, h, d)
@@ -365,11 +372,11 @@ impl WorldFeed {
             label: Some("feed bricks list"),
             layout: &dv.list_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.composed().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: work.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: dv.list_params.as_entire_binding() },
             ],
         });
-        let n = self.bricks();
+        let n = count.unwrap_or(self.bricks());
         let x = n.min(self.max_groups);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("feed bricks"),
@@ -379,7 +386,7 @@ impl WorldFeed {
         for (pipeline, index, group) in [(&dv.level1_list, 0, &g1), (&dv.level2_list, 1, &g2)] {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(index, group, &[]);
-            if whole {
+            if whole || count.is_some() {
                 pass.dispatch_workgroups(x, n.div_ceil(x), 1);
             } else {
                 pass.dispatch_workgroups_indirect(self.compose_grid(), 0);

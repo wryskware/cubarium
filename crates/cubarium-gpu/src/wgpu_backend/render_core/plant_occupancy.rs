@@ -11,6 +11,9 @@ pub struct PlantOccupancy {
     atlas: wgpu::Texture,
     view: wgpu::TextureView,
     pipe: wgpu::ComputePipeline,
+    resolve: super::plant_resolve::PlantResolve,
+    published: Vec<u32>,
+    last_lit: Option<bool>,
     pages: BTreeMap<u32, u32>,
     slots: Spans,
     canopy_marks: HashMap<u32, HashSet<u32>>,
@@ -35,13 +38,37 @@ impl PlantOccupancy {
         });
         let atlas = texture(gpu, 1, 1);
         let view = atlas.create_view(&Default::default());
-        Self { dims, atlas, view, pipe, pages: Default::default(), slots: Default::default(),
+        Self { dims, atlas, view, pipe, resolve: super::plant_resolve::PlantResolve::new(gpu, dims),
+            published: Vec::new(), last_lit: None, pages: Default::default(), slots: Default::default(),
             canopy_marks: Default::default(), changed: Default::default() }
     }
 
     pub fn view(&self) -> &wgpu::TextureView { &self.view }
 
     pub fn texture(&self) -> &wgpu::Texture { &self.atlas }
+
+    pub fn resolved(&self) -> &wgpu::TextureView { &self.resolve.view }
+
+    /// Resolve exactly the terrain bricks just composed and the changed plant pages.
+    /// Canopy-dependent marks can also live below the edited plant's page.
+    pub fn resolve(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder,
+        world: &super::super::world_feed::WorldFeed, terrain: &wgpu::Texture,
+        canopy: &wgpu::Texture, lit: bool, columns: &[u32], whole: bool,
+        hierarchy: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+        upload: &mut super::super::upload::Upload<'_>) -> Result<()> {
+        let (w,h,_) = self.dims;
+        let (bw,bh) = (w.div_ceil(8),h.div_ceil(8));
+        let mut pages = self.published.clone();
+        let light_changed = self.last_lit.replace(lit) != Some(lit);
+        if light_changed || !columns.is_empty() {
+            pages.extend(self.canopy_marks.keys().copied().filter(|b|
+                light_changed || columns.binary_search(&(b % bw + bw * (b / (bw * bh)))).is_ok()));
+            pages.sort_unstable();
+            pages.dedup();
+        }
+        self.resolve.record(gpu, encoder, world, terrain, &self.view, canopy, lit, whole,
+            &pages, hierarchy, upload)
+    }
 
     /// A mark can mask a winner, or take its shade from the live canopy even on
     /// a page with no stands. Track only those latter marks for page residency.
@@ -74,16 +101,15 @@ impl PlantOccupancy {
     /// changes affecting crown counts all reach the same page set here.
     pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, feed: &LifeFeed,
         marks: &wgpu::Buffer) -> Result<usize> {
+        self.published.clear();
         let update = feed.last_plant_update();
         let mut dirty = std::mem::take(&mut self.changed);
         dirty.extend(&update.dirty_pages);
         if dirty.is_empty() { return Ok(0); }
         let (bw,bh,bd) = feed.brick_grid;
-        let (cw,ch,cd) = (bw.div_ceil(2), bh.div_ceil(2), bd.div_ceil(2));
         let bricks = bw * bh * bd;
-        let data = (bricks + cw * ch * cd).next_multiple_of(512);
+        let data = bricks.next_multiple_of(512);
         let meter = plant_meter::Sample::begin(gpu, encoder, "occupancy");
-        let mut parents = BTreeSet::new();
         let mut jobs = Vec::new();
         for b in dirty {
             let resident = feed.ranges.pages.contains_key(&b) || self.canopy_marks.contains_key(&b);
@@ -94,17 +120,11 @@ impl PlantOccupancy {
                 self.slots.release(slot, 1);
                 0
             } else { continue };
+            self.published.push(b);
             jobs.push([b, address, 0, 0]);
-            parents.insert((b % bw / 2, (b / bw % bh) / 2, b / (bw*bh) / 2));
         }
         if jobs.is_empty() { return Ok(0); }
         let count = jobs.len();
-        // A 16³ block's drawn and sun flags come from its pages' kept winners, by part
-        // (`plant_occupancy.wgsl`'s `parent`), so a block of sprouts alone never stops the
-        // sun march's 16³ skip.
-        for (x,y,z) in parents {
-            jobs.push([bricks + x + cw * (y + ch*z), 0, 1, 0]);
-        }
         let limit = gpu.device.limits().max_texture_dimension_2d;
         // The shaders' readers take this width as a constant (`world.wgsl`'s `lightWord`), a
         // power of two for a shift and mask.

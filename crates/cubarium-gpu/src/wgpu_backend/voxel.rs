@@ -198,6 +198,7 @@ pub struct VoxelRenderer {
     /// feed owns life ([`Self::take_feed_life`]), and its `view.w` (cap and flags).
     feed_emit: Option<wgpu::Buffer>,
     plant_light: Plane,
+    resolved_light: Option<wgpu::TextureView>,
     feed_emit_view: u32,
 }
 
@@ -1348,6 +1349,7 @@ impl VoxelRenderer {
             figures_dropped: 0,
             feed: FeedPlanes::default(),
             feed_emit: None,
+            resolved_light: None,
             plant_light: plane(gpu, "empty plant light", (1,1,1), wgpu::TextureDimension::D2, wgpu::TextureFormat::R32Uint, false),
             feed_emit_view: 0,
         };
@@ -1403,7 +1405,7 @@ impl VoxelRenderer {
         for (i, plane) in self.world.iter().enumerate() {
             entries.push(wgpu::BindGroupEntry {
                 binding: i as u32 + 1,
-                resource: wgpu::BindingResource::TextureView(&plane.view),
+                resource: wgpu::BindingResource::TextureView(if i == 0 { self.light_volume_view() } else { &plane.view }),
             });
         }
         let plant_z = self
@@ -1522,6 +1524,9 @@ impl VoxelRenderer {
     pub fn volume_view(&self) -> &wgpu::TextureView {
         &self.world[0].view
     }
+    pub(crate) fn light_volume_view(&self) -> &wgpu::TextureView {
+        self.resolved_light.as_ref().unwrap_or_else(|| self.volume_view())
+    }
     /// **RENDER-FEED: hand the volume, and the roof and sky planes where `roof` and `sky`, to
     /// the GPU world** (`super::world_feed`): they are made again with the usages its kernels
     /// write them by (`VOLUME_USAGE`, `ROOF_USAGE`, `SKY_USAGE`; the sky plane only on the lit
@@ -1592,8 +1597,9 @@ impl VoxelRenderer {
     }
     /// Bind the published sparse light pages, including after an atlas grows
     /// or a renderer is replaced. Previous draws retain their own view.
-    pub fn set_plant_light(&mut self, gpu: &Gpu, atlas: &wgpu::Texture) {
-        if self.plant_light.texture != *atlas {
+    pub fn set_plant_light(&mut self, gpu: &Gpu, atlas: &wgpu::Texture, resolved: &wgpu::TextureView) {
+        if self.plant_light.texture != *atlas || self.resolved_light.as_ref() != Some(resolved) {
+            self.resolved_light = Some(resolved.clone());
             self.plant_light = Plane { texture: atlas.clone(), view: atlas.create_view(&Default::default()) };
             self.world_groups = (0..STAGING_RING).map(|slot| self.make_world_groups(gpu, slot)).collect();
         }

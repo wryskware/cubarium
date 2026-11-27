@@ -711,6 +711,22 @@ mod traced {
 }
 
 
+// These fixtures upload terrain directly, so each new terrain scene represents a
+// whole refresh of the resolved texture (the hosted feed supplies its compose list).
+fn resolve_fixture(rig: &mut Rig, core: &mut RenderCore,
+    world: &crate::wgpu_backend::world_feed::WorldFeed,
+    atlas: &mut crate::wgpu_backend::life_feed::PlantOccupancy) {
+    rig.r.set_plant_light(&rig.gpu, atlas.texture(), atlas.resolved());
+    core.rebind(&rig.gpu, &rig.r);
+    let mut ring = crate::wgpu_backend::upload::UploadRing::new(&rig.gpu, 4096, 1);
+    let mut up = ring.begin(&rig.gpu, 0).unwrap();
+    let mut e = rig.gpu.encoder("resolve fixture light");
+    atlas.resolve(&rig.gpu, &mut e, world, rig.r.volume_texture(), rig.r.canopy_texture(),
+        true, &[], true, Some(core.bricks()), &mut up).unwrap();
+    up.finish(&mut e);
+    rig.gpu.queue.submit([e.finish()]);
+}
+
 /// A ray crosses the seam before it hits an off-camera trunk. Stamp the
 /// reference independently at its authored coordinates. Compare the floor
 /// receiver through a full grow/shrink cycle, including the submerged case.
@@ -766,16 +782,16 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
         let trunk = super::life_feed::instance(4,tree,(x,2,z));
         let crown = super::life_feed::instance(5,leaf,(x,5,z));
         feed.upsert(&[trunk,crown]);
-        let publish = |rig: &mut Rig, feed: &mut LifeFeed, atlas: &mut PlantOccupancy| {
+        let publish = |rig: &mut Rig, core: &mut RenderCore, feed: &mut LifeFeed, atlas: &mut PlantOccupancy| {
             let mut e = rig.gpu.encoder("plant receiver");
             feed.record_expand(&rig.gpu,&mut e,None).unwrap();
             feed.record_plant_bytes(&rig.gpu,&mut e).unwrap();
             let n = atlas.record(&rig.gpu,&mut e,feed,world.marks()).unwrap();
             rig.gpu.queue.submit([e.finish()]);
-            rig.r.set_plant_light(&rig.gpu, atlas.texture());
+            resolve_fixture(rig, core, &world, atlas);
             n
         };
-        assert_eq!(publish(&mut rig, &mut feed, &mut atlas), 1);
+        assert_eq!(publish(&mut rig, &mut core, &mut feed, &mut atlas), 1);
         let observed = sequence(&mut rig, &mut core);
         assert!(observed[0] > observed[1] + 2. && observed[1] > observed[2] + 2.,
             "the receiver darkens as the trunk grows: {observed:?}, stamp {reference:?}");
@@ -792,6 +808,7 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
             rig.load(&wall);
             set_sun(&mut rig, sun);
             let mut wall_core = rig.core();
+            resolve_fixture(&mut rig, &mut wall_core, &world, &mut atlas);
             wall_core.sync_meshes(&rig.gpu,&rig.r,&wall.cells).unwrap();
             wall_core.set_hidden_cells(&rig.gpu, &hidden).unwrap();
             wall_core.set_fine(&rig.gpu,&rig.r,Some(FineScene {
@@ -818,6 +835,7 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
             rig.r.set_emit_cells(&[]);
             set_sun(&mut rig,sun);
             let mut dug = rig.core();
+            resolve_fixture(&mut rig, &mut dug, &world, &mut atlas);
             assert!((sample(&rig,&mut dug)-reference[2]).abs() <= 2., "dig reveals the trunk");
             // Replace the tall voxel trunk with a short model whose own
             // shadow cannot reach this receiver. Turning the fine map off
@@ -866,15 +884,15 @@ fn a_published_plant_page_shades_like_the_stamp_then_releases_the_receiver() {
             };
             let with = [show_animal(&rig,&mut dug,3.),show_animal(&rig,&mut dug,0.)];
             feed.remove(&[4,5]);
-            publish(&mut rig,&mut feed,&mut atlas);
+            publish(&mut rig,&mut dug,&mut feed,&mut atlas);
             let without = [show_animal(&rig,&mut dug,3.),show_animal(&rig,&mut dug,0.)];
             assert!((with[0]-without[0]).abs() <= 3 && without[1] > with[1]+5,
                 "animal clear and under the trunk: {with:?}, after removal {without:?}");
             feed.upsert(&[trunk,crown]);
-            publish(&mut rig,&mut feed,&mut atlas);
+            publish(&mut rig,&mut dug,&mut feed,&mut atlas);
         }
         feed.remove(&[4,5]);
-        assert_eq!(publish(&mut rig, &mut feed, &mut atlas), 1);
+        assert_eq!(publish(&mut rig, &mut core, &mut feed, &mut atlas), 1);
         let cleared = sequence(&mut rig, &mut core);
         assert!(cleared.iter().all(|&v| (v-reference[0]).abs() <= 2.), "last caster removed: {cleared:?}");
         rig.no_errors();
@@ -924,7 +942,7 @@ fn only_the_replaced_stand_loses_its_voxel_shadow_and_the_fine_scene_survives_a_
         atlas.record(&rig.gpu, &mut e, feed, world.marks()).unwrap();
         let draw = feed.record_draw(&rig.gpu, &mut e, 0., &wind, &[1.; 20]).unwrap();
         rig.gpu.queue.submit([e.finish()]);
-        rig.r.set_plant_light(&rig.gpu, atlas.texture());
+        resolve_fixture(rig, core, &world, atlas);
         core.set_life_draw(Some(draw));
     };
     let (replaced, voxel_z) = ((30u32, 6u32), 16u32);

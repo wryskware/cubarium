@@ -84,7 +84,7 @@ def measure(arm, queries, fixture):
     active = False
     frames = set()
     samples = []
-    gpu = {"occupancy": [], "compose": []}
+    gpu = {"occupancy": [], "resolve": [], "compose": []}
     for line in log.read_text().splitlines():
         if line == "LIGHT_BEGIN":
             active = True
@@ -101,7 +101,7 @@ def measure(arm, queries, fixture):
     for frame, stage, ms, items in samples:
         if frame in frames:
             gpu[stage].append((ms, items))
-    if "frames" not in data or not gpu["compose"] or (arm == "step3-light" and not gpu["occupancy"]):
+    if "frames" not in data or not gpu["compose"] or (arm == "step3-light" and not (gpu["occupancy"] and gpu["resolve"])):
         raise RuntimeError(f"Missing measurements in {log}")
     for stage, values in gpu.items():
         data[stage] = {"submissions":len(values), "items":sum(n for _, n in values),

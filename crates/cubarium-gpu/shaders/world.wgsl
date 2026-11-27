@@ -280,28 +280,8 @@ fn lightPage(c: vec3<u32>) -> u32 {
     return lightWord(b.x + grid.x * (b.y + grid.y * b.z));
 }
 
-// The same effective texel as stamped tools, including marks under a leaving
-// plant and transmitted canopy over a ground mark. Wetness stays in the lane.
-fn at(x: i32, y: i32, z: i32) -> vec4<u32> {
-    let pos = vec3(wrapX(x), y, wrapZ(z));
-    var v = textureLoad(voxels, pos, 0);
-    // A solid cell (most cells read here: a terrain face's own) needs no plant read.
-    if (inY(y) && !offZ(z) && (v.r & 3u) == 0u) {
-        let page = lightPage(vec3<u32>(pos)) & ~511u;
-        if (page != 0u) {
-            let local = vec3<u32>(pos) & vec3(7u);
-            let word = lightWord(page + local.x + 8u * local.y + 64u * local.z);
-            if ((word & (1u << 30u)) != 0u && ((word & (1u << 17u)) == 0u || v.g == 0u)) {
-                v.r = (v.r & 3u) | ((word & 63u) << 2u);
-                v.b = (word >> 6u) & 255u;
-                v.a = 251u + ((word >> 14u) & 7u);
-            } else if (LIT && (word & (1u << 31u)) != 0u) {
-                v.b = u32(floor(canopyAt(x, z, y) * 15.0 + 0.5));
-            }
-        }
-    }
-    return v;
-}
+// The feed resolves its published pages here before drawing.
+fn at(x: i32, y: i32, z: i32) -> vec4<u32> { return textureLoad(voxels, vec3(wrapX(x), y, wrapZ(z)), 0); }
 
 fn matOf(v: vec4<u32>) -> i32 { return i32(v.r & 3u); }
 fn partOf(v: vec4<u32>) -> i32 { return i32((v.r >> 2u) & 7u); }

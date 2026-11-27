@@ -420,7 +420,7 @@ impl WorldFeed {
     }
 
     /// The last compose's indirect grid: one workgroup a brick it wrote.
-    pub(super) fn compose_grid(&self) -> &wgpu::Buffer {
+    pub(crate) fn compose_grid(&self) -> &wgpu::Buffer {
         &self.composer.args
     }
 

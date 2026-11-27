@@ -1368,7 +1368,7 @@ impl RenderCore {
         let l1 = image(gpu, "core bricks 4", dims1, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let l2 = image(gpu, "core bricks 16", dims2, wgpu::TextureDimension::D3, F::R32Uint, brick_usage);
         let build1 = group(gpu, "core bricks 1", &build1_layout, &[
-            (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
+            (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&l1.view)),
         ]);
         let build2 = group(gpu, "core bricks 2", &build2_layout, &[
@@ -3257,7 +3257,7 @@ impl RenderCore {
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
-            (0, wgpu::BindingResource::TextureView(renderer.volume_view())),
+            (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
         ]);
         if let Some(m) = self.mesh.as_mut() {

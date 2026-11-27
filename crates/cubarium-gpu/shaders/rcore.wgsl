@@ -313,30 +313,11 @@ fn rcSkip(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, c: vec3<i32
 fn rcB1(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 2u, c.y >> 2u, wrapZ(c.z) >> 2u); }
 fn rcB2(c: vec3<i32>) -> vec3<i32> { return vec3(wrapX(c.x) >> 4u, c.y >> 4u, wrapZ(c.z) >> 4u); }
 
-// The plant directory is updated independently of terrain's 4³/16³ images. As
-// `rcore_bricks.wgsl` has it, a block is drawn where it holds a plant part 1-6 and
-// may stop the sun where it holds a trunk, crown, heart, animal or log (not a sprout):
-// a directory texel's r carries the page and its sun 4³ blocks (`lightPage`, so a sun
-// march reads its skip bits and its page in one load), g the drawn ones; a 16³ texel the
-// same two flags.
+// The hardware plant leg uses the sun bit of the resolved hierarchy.
 fn rcPlantBits(c: vec3<i32>, coarse: bool) -> u32 {
-    let w = 4096u;
-    let pos = vec3<u32>(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
-    let grid = (vec3<u32>(vec3(W,H,D)) + 7u) / 8u;
-    var i = 0u;
-    var bit = 1u;
-    if (coarse) {
-        let parent = (grid + 1u) / 2u;
-        let b = pos / 16u;
-        i = grid.x * grid.y * grid.z + b.x + parent.x * (b.y + parent.y * b.z);
-    } else {
-        let b = pos / 8u;
-        i = b.x + grid.x * (b.y + grid.y * b.z);
-        let sub = (pos / 4u) & vec3(1u);
-        bit = 1u << (sub.x + 2u * sub.y + 4u * sub.z);
-    }
-    let dir = textureLoad(plantLight, vec2(i & (w - 1u), i >> firstTrailingBit(w)), 0).rg;
-    return select(0u, BIT_SUN, (dir.r & bit) != 0u) | select(0u, BIT_DRAWN, (dir.g & bit) != 0u);
+    if (coarse) { return textureLoad(brick2, rcB2(c), 0).r; }
+    let b1 = rcB1(c);
+    return textureLoad(brick1, b1, 0).r;
 }
 
 // A fed plant that actually wrote the fine sun map has one caster in this
@@ -393,17 +374,13 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
             if (any(b1 != known)) {
                 // A 16^3 brick holding water is walked in 4^3 bricks, so the water a ray
                 // passes is known to a 4^3 brick (RC_SEEN, for the water passes).
-                var k2 = textureLoad(brick2, rcB2(c), 0).r;
-                // Plant blocks matter only to a ray that stops at drawn or sun cells.
-                let plants = (mask & (BIT_DRAWN | BIT_SUN)) != 0u;
-                if (plants) { k2 |= rcPlantBits(c, true); }
+                let k2 = textureLoad(brick2, rcB2(c), 0).r;
                 if ((k2 & (mask | select(0u, BIT_WATER, WATER_ON))) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 16);
                     tMax = rcBounds(o, d, rcp, st, cur.c);
                     continue;
                 }
-                var k1 = textureLoad(brick1, b1, 0).r;
-                if (plants) { k1 |= rcPlantBits(c, false); }
+                let k1 = textureLoad(brick1, b1, 0).r;
                 RC_SEEN |= k1;
                 if ((k1 & mask) == 0u) {
                     cur = rcSkip(o, d, rcp, st, c, 4);
@@ -413,12 +390,9 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
                 known = b1;
             }
         }
-        // The terrain decides unless stamped cells stop the walk: only then is an open
-        // cell's plant read (`at`).
-        var v = terrainAt(c.x, c.y, c.z);
+        let v = at(c.x, c.y, c.z);
         // MODELS-SHADOW: a hidden cell (a building model stands there) is walked past.
         let solid = solidV(v);
-        if (!solid && STAMPED) { v = at(c.x, c.y, c.z); }
         if ((solid && !rcHidden(c)) || (!solid && STAMPED && drawnCell(partOf(v)) && !softMark(v) && !rcPassed(v))) {
             h.c = c;
             h.axis = cur.axis;
@@ -460,51 +434,28 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     cur.t = 0.0;
     var tMax = rcBounds(p, L, rcp, st, cell);
     var known = vec3(-1);
-    // The 8³ page of the 4³ block the march stands in (its directory word, read on entering
-    // the block): each step then reads its voxel and its page word side by side, where `at`
-    // chains voxel, directory and page.
-    var page = 0u;
     let mask = BIT_SOLID | BIT_SUN;
     for (var i = 0; i < MAX_STEPS; i++) {
         let c = cur.c;
         if (c.y >= TOP || offZ(c.z) || cur.t > tCap) { break; }
         if (c.y < 0) { through = 0.0; break; }
-        let b1 = rcB1(c);
-        if (any(b1 != known)) {
-            // The terrain's and the plants' 16³ words first, side by side (most of a ray's
-            // blocks are empty sky); then, side by side, the 4³ word and the block's
-            // directory word (its sun bits and its page).
-            if (SKIP && ((textureLoad(brick2, rcB2(c), 0).r | rcPlantBits(c, true)) & mask) == 0u) {
-                cur = rcSkip(p, L, rcp, st, c, 16);
-                tMax = rcBounds(p, L, rcp, st, cur.c);
-                continue;
-            }
-            let pos = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z)));
-            let k1 = textureLoad(brick1, b1, 0).r;
-            let dir = lightPage(pos);
-            let sub = (pos / 4u) & vec3(1u);
-            if (SKIP && (k1 & mask) == 0u && (dir & (1u << (sub.x + 2u * sub.y + 4u * sub.z))) == 0u) {
-                cur = rcSkip(p, L, rcp, st, c, 4);
-                tMax = rcBounds(p, L, rcp, st, cur.c);
-                continue;
-            }
-            known = b1;
-            page = dir & ~511u;
-        }
-        var v = terrainAt(c.x, c.y, c.z);
-        if (page != 0u) {
-            let local = vec3(u32(wrapX(c.x)), u32(c.y), u32(wrapZ(c.z))) & vec3(7u);
-            let word = lightWord(page + local.x + 8u * local.y + 64u * local.z);
-            if ((v.r & 3u) == 0u) {
-                if ((word & (1u << 30u)) != 0u && ((word & (1u << 17u)) == 0u || v.g == 0u)) {
-                    v.r = (v.r & 3u) | ((word & 63u) << 2u);
-                    v.b = (word >> 6u) & 255u;
-                    v.a = 251u + ((word >> 14u) & 7u);
-                } else if ((word & (1u << 31u)) != 0u) {
-                    v = at(c.x, c.y, c.z);
+        if (SKIP) {
+            let b1 = rcB1(c);
+            if (any(b1 != known)) {
+                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u) {
+                    cur = rcSkip(p, L, rcp, st, c, 16);
+                    tMax = rcBounds(p, L, rcp, st, cur.c);
+                    continue;
                 }
+                if ((textureLoad(brick1, b1, 0).r & mask) == 0u) {
+                    cur = rcSkip(p, L, rcp, st, c, 4);
+                    tMax = rcBounds(p, L, rcp, st, cur.c);
+                    continue;
+                }
+                known = b1;
             }
         }
+        let v = at(c.x, c.y, c.z);
         if (solidV(v)) {
             // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
             if (!rcHidden(c)) { through = 0.0; break; }

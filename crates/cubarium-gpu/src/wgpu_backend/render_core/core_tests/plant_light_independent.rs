@@ -78,18 +78,20 @@ var<private> W: i32;
 var<private> H: i32;
 var<private> D: i32;
 @group(0) @binding(0) var voxels: texture_3d<u32>;
-@group(0) @binding(1) var plantLight: texture_2d<u32>;
-@group(0) @binding(2) var canopyTex: texture_2d<u32>;
+@group(0) @binding(1) var brick1: texture_3d<u32>;
+@group(0) @binding(2) var brick2: texture_3d<u32>;
 @group(0) @binding(3) var<storage, read_write> probed: array<vec4<u32>>;
 @group(0) @binding(4) var<uniform> probeDims: vec4<u32>;
 "#,
     );
     let world = include_str!("../../../../shaders/world.wgsl");
-    for name in ["wrapMod", "wrapX", "wrapZ", "offZ", "inY", "terrainAt", "lightWord", "lightPage", "canopyAt", "at", "matOf", "solidV", "solidAt", "freeQ"] {
+    for name in ["wrapMod", "wrapX", "wrapZ", "offZ", "inY", "terrainAt", "at", "matOf", "solidV", "solidAt", "freeQ"] {
         s.push_str(&function(world, name));
         s.push('\n');
     }
-    s.push_str(&function(include_str!("../../../../shaders/rcore.wgsl"), "rcPlantBits"));
+    for name in ["rcB1", "rcB2", "rcPlantBits"] {
+        s.push_str(&function(include_str!("../../../../shaders/rcore.wgsl"), name));
+    }
     s.push_str(
         r#"
 @compute @workgroup_size(64)
@@ -164,6 +166,7 @@ struct Twin {
     stamp_vol: wgpu::Texture,
     canopy: wgpu::Texture,
     probe: [wgpu::ComputePipeline; 2],
+    levels: [wgpu::TextureView; 2],
     wrap_z: bool,
     clock: f32,
     scrub_fixed: u32,
@@ -240,6 +243,10 @@ impl Twin {
             stamp_vol: volume(gpu, "twin stamped volume"),
             canopy,
             probe,
+            levels: [4, 16].map(|size| gpu.texture("probed light hierarchy",
+                wgpu::Extent3d { width: w.div_ceil(size), height: DIMS.1.div_ceil(size),
+                    depth_or_array_layers: d.div_ceil(size) }, wgpu::TextureDimension::D3,
+                wgpu::TextureFormat::R32Uint, VOLUME_USAGE).create_view(&Default::default())),
             wrap_z,
             clock: 0.0,
             scrub_fixed: 0,
@@ -263,7 +270,7 @@ impl Twin {
         }
         self.pages.marks(false, &marks.cells, &marks.words);
         let mut jobs = 0;
-        let Twin { live, oracle, life, pages, live_vol, stamp_vol, canopy, .. } = self;
+        let Twin { live, oracle, life, pages, live_vol, stamp_vol, canopy, levels, .. } = self;
         frame(gpu, |e, up| {
             live.record_apply(gpu, e, up).unwrap();
             oracle.record_apply(gpu, e, up).unwrap();
@@ -283,6 +290,8 @@ impl Twin {
             live.record_scrub(gpu, e, up, live_vol, None, None, SCRUB).unwrap();
             let all = live.bricks();
             live.record_compose(gpu, e, up, live_vol, None, None, all).unwrap();
+            pages.resolve(gpu, e, live, live_vol, canopy, lit, &life.last_plant_update().dirty_columns,
+                false, Some((&levels[0], &levels[1])), up).unwrap();
             let out = life.out();
             let bins = LifeBins { offsets: out.bins.offsets.clone(), cells: out.bins.cells.clone(), bricks: out.bins.bricks };
             oracle.dirty_all(e, up).unwrap();
@@ -304,7 +313,7 @@ impl Twin {
         Seen { jobs, composed: counts.composed, seen: counts.seen, live: live_tex, stamp, plant_cells }
     }
 
-    /// Every cell: the readers' `at()` over the hosted volume and the published pages
+    /// Every cell: the readers' `at()` over the resolved light volume
     /// equals the stamped texel, and no skip level hides a stamped plant cell.
     fn check(&self, gpu: &Gpu, live: &[VoxelTexel], stamp: &[VoxelTexel], lit: bool) -> usize {
         let (w, h, d) = DIMS;
@@ -325,11 +334,7 @@ impl Twin {
         let lap = self.frames % 2;
         gpu.queue.write_buffer(&dims, 0, bytemuck::cast_slice(&[w, h, d, lap]));
         let pipe = &self.probe[usize::from(lit)];
-        let views = [
-            self.live_vol.create_view(&Default::default()),
-            self.pages.texture().create_view(&Default::default()),
-            self.canopy.create_view(&Default::default()),
-        ];
+        let views = [self.pages.resolved(), &self.levels[0], &self.levels[1]];
         let mut entries: Vec<_> = views.iter().enumerate()
             .map(|(i, v)| wgpu::BindGroupEntry { binding: i as u32, resource: wgpu::BindingResource::TextureView(v) })
             .collect();
