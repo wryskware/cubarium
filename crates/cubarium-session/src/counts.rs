@@ -25,7 +25,8 @@
 //! layers, written on the loop's thread, and this series lives with the readers, so keeping
 //! it would mean a new file and a hand-over between the threads, not a plain added field.
 //!
-//! Served by `Session::query("counts", {since?: tick})`: [`CountSeries::query`].
+//! Served by `Session::query("counts", {since?: tick, after_s?: s, limit?: n})`:
+//! [`CountSeries::page`], read in pages by the Populations tab so no frame builds the ten days.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -252,11 +253,28 @@ impl CountSeries {
 
     /// `query("counts", {since?})`: `{step_s, span_days, species, samples: [{tick, sim_s,
     /// counts}], today: {day, born, died, kills, meals}}`, the samples after tick `since`
-    /// (all of them without it).
+    /// (all of them without it). [`CountSeries::page`] with no page.
     pub fn query(&self, since: Option<u64>) -> Value {
+        self.page(since, None, None)
+    }
+
+    /// `query("counts", {since?, after_s?, limit?})`: [`CountSeries::query`]'s reply with
+    /// the samples after tick `since` and after simulated second `after_s` (each sample's
+    /// `sim_s` is its own, unlike its tick, which a filled step shares with the publication
+    /// that filled it: `after_s` is the cursor for reading in pages), the oldest `limit` of
+    /// them; `more` says whether later ones were left for the next page, and `newest_s` is
+    /// the newest sample's `sim_s` (null with none), so a reader whose cursor is past it
+    /// knows the series has started again. A page of the ten days is a few hundred samples
+    /// to build, where the whole series is 2880.
+    pub fn page(&self, since: Option<u64>, after_s: Option<f64>, limit: Option<usize>) -> Value {
         let step_s = self.clock.map_or(Self::step_s(0.0), |c| Self::step_s(c.day_length_s));
-        let samples: Vec<Value> =
-            self.since(since).map(|s| json!({ "tick": s.tick, "sim_s": s.sim_s, "counts": s.counts })).collect();
+        let mut after = self.since(since).filter(|s| after_s.is_none_or(|a| s.sim_s > a));
+        let samples: Vec<Value> = after
+            .by_ref()
+            .take(limit.unwrap_or(usize::MAX))
+            .map(|s| json!({ "tick": s.tick, "sim_s": s.sim_s, "counts": s.counts }))
+            .collect();
+        let more = after.next().is_some();
         let t = &self.today;
         json!({
             "step_s": step_s,
@@ -264,6 +282,8 @@ impl CountSeries {
             "span_days": SPAN_DAYS,
             "species": self.species,
             "samples": samples,
+            "more": more,
+            "newest_s": self.samples.back().map(|s| s.sim_s),
             "today": { "day": t.day, "born": t.born, "died": t.died, "kills": t.kills, "meals": t.meals },
         })
     }

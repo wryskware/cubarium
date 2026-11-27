@@ -231,3 +231,42 @@ fn count_contract_event_day_follows_its_tick_in_every_clock_mode() {
         assert_eq!(series.query(None)["today"]["born"], json!({"bellwing": 1}), "{mode}");
     }
 }
+
+/// REV-TABS 11: the series read in pages, each page after the newest `sim_s` the last one
+/// gave, is the whole series once, in order, even where a jump filled many steps that share
+/// one publication's tick (a tick cursor would skip the rest of them); `more` is set on every
+/// page but the last, and `newest_s` is the newest sample's time.
+#[test]
+fn count_contract_pages_read_the_whole_series_once() {
+    let day_s = 288.0; // one simulated second a step
+    let mut series = CountSeries::new();
+    for t in 0..40u64 {
+        series.offer(t, t as f64, day_s, vec![t as u32]);
+    }
+    // A jump of 100 steps in one publication: 100 samples carrying tick 40.
+    series.offer(40, 139.0, day_s, vec![139]);
+    let whole = series.query(None)["samples"].as_array().unwrap().clone();
+    assert_eq!(whole.len(), 140);
+
+    let mut read: Vec<Value> = vec![];
+    let mut cursor: Option<f64> = None;
+    let mut pages = 0;
+    loop {
+        let page = series.page(None, cursor, Some(16));
+        let samples = page["samples"].as_array().unwrap();
+        assert!(samples.len() <= 16, "a page holds at most its limit");
+        pages += 1;
+        read.extend(samples.iter().cloned());
+        assert_eq!(page["newest_s"], json!(139.0));
+        if !page["more"].as_bool().unwrap() {
+            break;
+        }
+        cursor = samples.last().and_then(|s| s["sim_s"].as_f64());
+        assert!(pages < 100, "the pages end");
+    }
+    assert_eq!(read, whole, "the pages together are the series, each sample once");
+    assert_eq!(pages, 140usize.div_ceil(16));
+    assert_eq!(series.page(None, Some(139.0), Some(16))["samples"], json!([]), "nothing after the newest");
+    assert_eq!(series.page(None, Some(139.0), Some(16))["more"], json!(false));
+    assert_eq!(CountSeries::new().page(None, None, Some(16))["newest_s"], Value::Null);
+}

@@ -1375,8 +1375,9 @@ impl Session {
     /// **A query** over the latest published snapshot, as a serde value:
     /// `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`,
     /// `animal` (`{"id": N}`: the body and its life history), `history`
-    /// (`{"since": tick}` optional), `counts` (`{"since": tick}` optional: every species'
-    /// count over ten game days and today's births and deaths, [`crate::counts`]), `species`, `status`, `candidates`, `founding`, `saves`
+    /// (`{"since": tick}` optional), `counts` (`{"since": tick, "after_s": s, "limit": n}`
+    /// optional: every species' count over ten game days, in pages, and today's births and
+    /// deaths, [`crate::counts`]), `species`, `status`, `candidates`, `founding`, `saves`
     /// (`{"dir": path}`: the save slots under it, read without loading any), `presets`
     /// (the landform and climate presets a [`WorldSpec`] can name), `vitals`
     /// (`{"since": minute}` optional: the study recorder's per-minute rows, [`VitalsRing`]),
@@ -1447,7 +1448,11 @@ impl Session {
                 return Ok(json!({ "config": h.history.config(), "samples": to(&samples) }));
             }
             "vitals" => return Ok(h.vitals.query(args.get("since").and_then(Value::as_f64))),
-            "counts" => return Ok(h.counts.query(args.get("since").and_then(Value::as_u64))),
+            "counts" => {
+                let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                let page = h.counts.page(args.get("since").and_then(Value::as_u64), args.get("after_s").and_then(Value::as_f64), limit);
+                return Ok(page);
+            }
             "guide" => return h.guide.clone().ok_or_else(|| "no world is running".to_string()),
             "animal" => {
                 let id = args.get("id").and_then(Value::as_u64).ok_or("`animal` wants {\"id\": N}")?;
