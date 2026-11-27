@@ -245,6 +245,10 @@ impl Playback {
 }
 
 #[cfg(test)]
+#[path = "tests/animal_poses_independent.rs"]
+mod independent;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sink::gpu::voxel::encode::tests::{Rig, config};
