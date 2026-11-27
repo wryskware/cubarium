@@ -444,7 +444,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 ## The developer lines (the water's tick and file, the brush-water mode): hidden unless the dev
-## key (the colony dev menu's, F4) shows them (Wrysk 2026-10-25: dev text only in dev mode).
+## key (the colony dev menu's, backquote) shows them (Wrysk 2026-10-25: dev text only in dev mode).
 func set_dev_lines(on: bool) -> void:
 	dev_lines = on
 	%DevMenu.visible = on
