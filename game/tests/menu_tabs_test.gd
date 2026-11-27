@@ -150,7 +150,9 @@ func test_populations() -> void:
 	var page := await make_page(shell)
 	var pop = page.populations
 	page.open("populations", true)
-	await process_frame
+	# The history comes in a page (a game day) a frame.
+	for k in 6:
+		await process_frame
 	var animals: Array = pop.get_node("Columns/List/Stack/ListFade/ListScroll/Rows/AnimalsMargin/AnimalRows").get_children()
 	var plants: Array = pop.get_node("Columns/List/Stack/ListFade/ListScroll/Rows/PlantsMargin/PlantRows").get_children()
 	var animal_names := animals.map(func(r): return r.species)
@@ -212,5 +214,8 @@ func test_populations() -> void:
 	var before: int = pop._samples.size()
 	shell.session.generation = 2
 	pop._refresh()
+	check(pop._samples.size() < before, "populations: a new generation drops the old world's series (%d)" % pop._samples.size())
+	for k in 6:
+		await process_frame
 	check(pop._samples.size() == before, "populations: a new generation reads the whole series again (%d)" % pop._samples.size())
 	await free_all(page, shell)
