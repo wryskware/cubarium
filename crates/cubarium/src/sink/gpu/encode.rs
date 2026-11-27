@@ -1316,7 +1316,7 @@ impl Encoder {
             lap = t;
         };
         out.flora = tag;
-        self.encode_marks(view, flora, fauna, &out.material, now, since, &mut out.marks);
+        self.encode_marks(view, flora, fauna, &out.material, now, &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {
@@ -1340,8 +1340,7 @@ impl Encoder {
 
     // --- marks ---------------------------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
-    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, since: Option<&StandChanges>, out: &mut MarkList) {
+    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, out: &mut MarkList) {
         let c = view.config;
         let (w, h, d) = (c.width, c.height, c.depth);
         // The terrain the mark pass stamps against moved where the material records say.
@@ -1392,9 +1391,10 @@ impl Encoder {
         cand.extend_from_slice(&self.carcass_cells);
         cand.extend_from_slice(&carcass);
         self.carcass_cells = carcass;
-        // STEP3-ENCODE: the faces the description lists, moved locally.
+        // STEP3-ENCODE: the faces that moved, redrawn locally (whatever the description: the
+        // cover is compared with the mirror).
         self.vine_voxels = None;
-        let local = self.tiles && !all && self.sparse && since.is_some_and(|c| self.vines_local(view, flora, c, now, &mut cand));
+        let local = self.tiles && !all && self.sparse && self.vines_local(view, flora, now, &mut cand);
         if local {
             // The key no longer names what the tiles were drawn from.
             self.vine_key = None;
@@ -1625,6 +1625,7 @@ impl Encoder {
     /// STEP3-ENCODE: from `since` (the flora's changes since the last version) when the
     /// sparse walk can follow it ([`changes`]), else every stand walked.
     fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, since: Option<&StandChanges>, out: &mut Encoded) {
+        crate::sink::gpu::pack_timer::lap!("encode: before instances");
         let rebased = self.rebase(now);
         let t0 = (now - self.epoch_s) as f32;
         self.changes.clear();
@@ -1637,6 +1638,7 @@ impl Encoder {
         if !sparse {
             self.instances_full(view, flora, now, t0, settle, out);
         }
+        crate::sink::gpu::pack_timer::lap!("instances: walk");
         out.sparse = sparse;
         out.visits = self.visits;
         out.vine_voxels = self.vine_voxels;
@@ -1653,7 +1655,7 @@ impl Encoder {
         // One change a slot, its bits together (a box before from the first, after from the
         // last; an epoch's re-send carries none of its own).
         let mut ch = std::mem::take(&mut self.changes);
-        ch.sort_by_key(|c| c.slot);
+        ch.sort_unstable_by_key(|c| c.slot);
         let mut merged: Vec<SlotChange> = Vec::with_capacity(ch.len());
         for c in ch.drain(..) {
             match merged.last_mut() {
@@ -1672,6 +1674,7 @@ impl Encoder {
         merged.retain(|c| out.removes.binary_search(&c.slot).is_err());
         self.changes = ch;
         out.changes = merged;
+        crate::sink::gpu::pack_timer::lap!("instances: changes");
     }
 
     /// **Every stand walked** (the full compare): each stand's answer from the parallel
@@ -1694,15 +1697,19 @@ impl Encoder {
         }
         self.seen.clear();
         self.track.unmodelled.clear();
+        crate::sink::gpu::pack_timer::lap!("instances: compare");
         for (stand, p) in flora.stands.iter().zip(pre.drain(..)) {
             self.walk_one(view, flora, stand, p, now, t0, settle, out);
         }
         self.pre = pre;
+        crate::sink::gpu::pack_timer::lap!("instances: apply");
         // Stands gone: leaving, then removed once their fade has passed.
         let mut unseen: Vec<u32> = self.live.keys().copied().filter(|s| !self.seen.contains(s)).collect();
         unseen.sort_unstable();
         self.leave_unseen(&unseen, now, t0, settle, out);
-        self.track_full(view, flora);
+        crate::sink::gpu::pack_timer::lap!("instances: unseen");
+        self.track_full(view, flora, now);
+        crate::sink::gpu::pack_timer::lap!("instances: track");
     }
 
     /// **The f32 clock's epoch** (RF-LIFE's `t0` and frame clock are f32 seconds from it).

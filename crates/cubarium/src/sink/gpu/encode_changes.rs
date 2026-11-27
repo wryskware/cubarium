@@ -26,10 +26,12 @@
 //! or a [`Track`] that does not describe the last version's list all take the full walk,
 //! which rebuilds the [`Track`].
 //!
-//! **The vine tiles** ([`VineMirror`]): a version whose covered face slots moved recomputes
-//! only the air voxels in front of those faces and of the faces whose neighbour mask reads
-//! them, from the cover as it stands; a vine whose dormancy or root moved has every face it
-//! owns revisited. The whole redraw stays for whole descriptions and fresh shadows.
+//! **The vine tiles** ([`VineMirror`]): a version whose covered faces moved recomputes only the
+//! air voxels in front of those faces and of the faces whose neighbour mask reads them, from
+//! the cover as it stands; a vine whose dormancy or root moved has every face it owns
+//! revisited. Which faces moved comes from comparing each slot's tile inputs with a mirror
+//! (the description's face list misses owners handed on and root arches laid); the whole
+//! redraw stays for whole descriptions and fresh shadows.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -380,13 +382,14 @@ impl Encoder {
     }
 
     /// The full walk's bookkeeping for the sparse one: the lookups and the fine list from
-    /// `flora`, the fade queue from the live slots.
-    pub(super) fn track_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>) {
+    /// `flora`. The fade queue holds every fade the walk began (each is queued where it
+    /// begins); the ones the walk saw end leave it here.
+    pub(super) fn track_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) {
         let c = view.config;
         self.track.rebuild(flora, c.width, c.depth);
-        self.track.due.clear();
-        let due: Vec<Due> = self.live.iter().filter_map(|(&slot, l)| l.fade_end.map(|end| Due { end, slot })).collect();
-        self.track.due.extend(due.into_iter().map(Reverse));
+        while self.track.due.peek().is_some_and(|d| now >= d.0.end) {
+            self.track.due.pop();
+        }
         self.visits = Visits { listed: flora.stands.len(), dependants: 0, due: 0 };
         crate::sink::gpu::pack_timer::count!("#visited stands", flora.stands.len());
     }
@@ -461,10 +464,11 @@ impl Encoder {
     }
 
     /// Record what moved in `slot` this version ([`Encoded::changes`]): `was` its record
-    /// before, `now` after.
+    /// before, `now` after; their boxes only where the cells may have moved (geometry, a
+    /// settle, a leave).
     pub(super) fn note(&mut self, slot: u32, bits: u8, was: Option<&Instance>, now: Option<&Instance>) {
-        let was = was.and_then(|r| self.bounds_of(r));
-        let now = now.and_then(|r| self.bounds_of(r));
+        let boxed = bits & (change::GEOMETRY | change::SETTLED | change::LEAVING) != 0;
+        let (was, now) = if boxed { (was.and_then(|r| self.bounds_of(r)), now.and_then(|r| self.bounds_of(r))) } else { (None, None) };
         self.changes.push(SlotChange { slot, bits, was, now });
     }
 
@@ -523,12 +527,30 @@ impl Encoder {
     }
 }
 
-/// **The vine tile layer's mirror of the cover** (module note): the face in each storage slot
-/// and its owner, and each vine's dormancy and root, as of the last version encoded.
+/// What a covered face's tile reads of its own record (`vine::face_cell`): the face, its
+/// owner (whose dormancy and root it reads), its root arch, its leaf density (the owner
+/// awake) and its accent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot {
+    face: Face,
+    owner: VineId,
+    rooted: bool,
+    density: vine::Density,
+    accent: vine::Accent,
+}
+
+impl Slot {
+    fn of(f: &cubarium_voxel_flora::CoveredFace) -> Slot {
+        Slot { face: f.face, owner: f.owner, rooted: f.rooted, density: vine::density(f.leafiness, false), accent: vine::accent(f.spur) }
+    }
+}
+
+/// **The vine tile layer's mirror of the cover** (module note): what each storage slot's tile
+/// reads of its record, and each vine's dormancy and root, as of the last version encoded.
 #[derive(Default)]
 pub(super) struct VineMirror {
     valid: bool,
-    faces: Vec<(Face, VineId)>,
+    faces: Vec<Slot>,
     vines: Vec<(VineId, bool, Site)>,
 }
 
@@ -540,7 +562,7 @@ impl VineMirror {
     /// Afresh from `flora`'s cover.
     pub(super) fn rebuild(&mut self, flora: FloraView<'_>) {
         self.faces.clear();
-        self.faces.extend(flora.cover.iter().map(|f| (f.face, f.owner)));
+        self.faces.extend(flora.cover.iter().map(Slot::of));
         self.vines.clear();
         self.vines.extend(flora.cover.vines().iter().map(|v| (v.id, v.dormant, v.root)));
         self.valid = true;
@@ -584,34 +606,34 @@ fn face_behind(x: u32, y: u32, z: u32, dir: FaceDir, world: &cubarium_voxel::Con
 }
 
 impl Encoder {
-    /// **The vine tiles moved locally** (module note) from `c`: the voxels to judge again into
-    /// `cand`. `false` (nothing done) when the mirror cannot follow (the whole redraw runs).
-    pub(super) fn vines_local(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, c: &StandChanges, now: f64, cand: &mut Vec<u32>) -> bool {
+    /// **The vine tiles moved locally** (module note): the voxels to judge again into `cand`.
+    /// `false` (nothing done) when there is no mirror to compare with (the whole redraw runs).
+    /// Exact whatever the version's description says: the cover itself is compared.
+    pub(super) fn vines_local(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, cand: &mut Vec<u32>) -> bool {
         let world = view.config;
         let cover = &flora.cover;
         let m = &mut self.vine_mirror;
         if !m.valid {
             return false;
         }
+        // The slots whose tile inputs moved. The description lists the faces covered, cleared
+        // and whose stocks moved (`c.faces`), but not an owner handed on (a sister rooted,
+        // `cover.rs` `root_sister`; a contest won, `contest`) or a root arch laid, so every
+        // slot's inputs are compared with the mirror's: one pass over the cover's records.
         let n = cover.face_count();
-        let had = m.faces.len();
-        // Every slot the cover grew into is listed (it was covered on a spread step).
-        if n > had && c.faces.iter().filter(|&&s| (s as usize) >= had && (s as usize) < n).count() != n - had {
-            m.valid = false;
-            return false;
-        }
         let mut faces: Vec<Face> = Vec::new();
-        for &s in &c.faces {
-            if let Some(&(f, _)) = m.faces.get(s as usize) {
-                faces.push(f);
-            }
-        }
+        faces.extend(m.faces.iter().skip(n).map(|e| e.face));
         m.faces.truncate(n);
-        m.faces.resize(n, (Face::new(0, 0, 0, FaceDir::NegZ), 0));
-        for &s in &c.faces {
-            if let Some(cf) = cover.in_slot(s as usize) {
-                m.faces[s as usize] = (cf.face, cf.owner);
-                faces.push(cf.face);
+        let had = m.faces.len();
+        for (s, cf) in cover.iter().enumerate() {
+            let e = Slot::of(cf);
+            if s >= had {
+                m.faces.push(e);
+                faces.push(e.face);
+            } else if m.faces[s] != e {
+                faces.push(m.faces[s].face);
+                faces.push(e.face);
+                m.faces[s] = e;
             }
         }
         // Vines whose dormancy or root moved, or that came or went: every face they own.
@@ -647,7 +669,7 @@ impl Encoder {
                     (None, None) => break,
                 }
             }
-            faces.extend(m.faces.iter().filter(|(_, o)| moved.contains(o)).map(|(f, _)| *f));
+            faces.extend(m.faces.iter().filter(|e| moved.contains(&e.owner)).map(|e| e.face));
             m.vines = vines;
         }
         if faces.is_empty() {
@@ -724,15 +746,21 @@ impl Encoder {
         true
     }
 
-    /// RF-SWITCH 4b / STEP3-ENCODE: **the vine tiles as the cover draws them now**, against
-    /// the tiles the encoder holds: the voxels that differ (a check for tools and tests).
-    pub fn vine_mismatches(&self, view: &VoxelView<'_>, flora: FloraView<'_>) -> usize {
+    /// STEP3-ENCODE: **the vine tiles that differ from the cover's whole redraw** (a check for
+    /// tools and tests): each voxel, the tile held and the tile the redraw draws.
+    pub fn vine_diff(&self, view: &VoxelView<'_>, flora: FloraView<'_>) -> Vec<(u32, Option<vine::VineCell>, Option<vine::VineCell>)> {
         let c = view.config;
         let root = |id| flora.cover.vine(id).map(|v| v.root);
         let index = |x: u32, y: u32, z: u32| cubarium_gpu::voxel::VoxelStaging::index(c.width, c.height, x, y, z) as u32;
         let want: FxHashMap<u32, vine::VineCell> =
             vine::cells(&flora.cover.draw(), c, root).into_iter().filter(|v| v.kind.tiled()).map(|v| (index(v.x, v.y, v.z), v)).collect();
-        let wrong = want.iter().filter(|(t, v)| self.vine_cells.get(t) != Some(v)).count();
-        wrong + self.vine_cells.keys().filter(|t| !want.contains_key(t)).count()
+        let mut out: Vec<_> = want.iter().filter(|(t, v)| self.vine_cells.get(t) != Some(v)).map(|(&t, &v)| (t, self.vine_cells.get(&t).copied(), Some(v))).collect();
+        out.extend(self.vine_cells.iter().filter(|(t, _)| !want.contains_key(t)).map(|(&t, &v)| (t, Some(v), None)));
+        out
+    }
+
+    /// [`Encoder::vine_diff`]'s count.
+    pub fn vine_mismatches(&self, view: &VoxelView<'_>, flora: FloraView<'_>) -> usize {
+        self.vine_diff(view, flora).len()
     }
 }
