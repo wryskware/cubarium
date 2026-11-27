@@ -72,8 +72,8 @@ fn lifeCellOf(i: u32) -> u32 {
     return lifeCull[head + i];
 }
 
-// Cell `i`'s voxel: its part and glyph from the expansion, its plant byte from the volume
-// (every nibble lit where the volume holds no plant there); false inside solid terrain.
+// The expansion supplies the part and glyph. The effective world texel supplies the
+// published winner's shade byte, with full light in empty cells. Solid terrain hides the cell.
 fn lifeVoxel(i: u32, c: vec4<u32>, v: ptr<function, vec4<u32>>) -> bool {
     let p = plantCellAt(c);
     let here = at(p.x, p.y, p.z);

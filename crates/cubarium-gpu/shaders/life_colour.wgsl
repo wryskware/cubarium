@@ -160,8 +160,8 @@ fn cellScale(t: f32, time: f32, leaving: bool) -> f32 {
 }
 
 // Draw coverage stays full until the winner is whole. Light instead hands over during
-// grow-in. Only a leaving emitter with nonzero size scans its brick; settled losers
-// return immediately. Ordinary departing winners keep their own fade unchanged.
+// grow-in. A leaving emitter with nonzero size looks up its published winner.
+// Ordinary departing winners keep their own fade.
 fn glowWeight(i: u32, c: vec4<u32>) -> f32 {
     let leaving = (c.y & 0x80000u) != 0u;
     let size = cellScale(cp.now, bitcast<f32>(c.z), leaving);
