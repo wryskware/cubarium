@@ -29,7 +29,12 @@ fn producer() -> FieldFeed {
 
 /// A soil strip `width × depth`, two voxels deep, row `z` wetted to `pore(z)` of its capacity.
 fn plot_with(width: u32, depth: u32, pore: impl Fn(u32) -> f64) -> World {
-    let config = WorldConfig { width, height: 8, depth, voxel_m: 1.0, seed: 11, rain_m_per_s: 0.0, ..WorldConfig::default() };
+    plot_at(width, depth, 1.0, pore)
+}
+
+/// [`plot_with`] at `voxel_m` metres a voxel.
+fn plot_at(width: u32, depth: u32, voxel_m: f64, pore: impl Fn(u32) -> f64) -> World {
+    let config = WorldConfig { width, height: 8, depth, voxel_m, seed: 11, rain_m_per_s: 0.0, ..WorldConfig::default() };
     let mut world = World::empty(config);
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     for z in 0..depth {
@@ -50,14 +55,19 @@ fn plot_with(width: u32, depth: u32, pore: impl Fn(u32) -> f64) -> World {
 /// latticevines on a rock wall (their faces in the change list); a spread plant step of
 /// `slices` slices.
 fn busy(slices: u32) -> (World, Flora) {
+    busy_at(slices, 1.0)
+}
+
+/// [`busy`] at `voxel_m` metres a voxel (the model library is baked at 0.125 and 0.25).
+fn busy_at(slices: u32, voxel_m: f64) -> (World, Flora) {
     let (w, d) = (40u32, 12u32);
-    let mut world = plot_with(w, d, |z| if z >= 10 { 0.0 } else { 0.6 });
+    let mut world = plot_at(w, d, voxel_m, |z| if z >= 10 { 0.0 } else { 0.6 });
     for x in 14..=22 {
         for y in 3..=5 {
             world.apply(WorldCommand::SetMaterial { x, y, z: 6, material: Material::Rock });
         }
     }
-    let mut c = FloraConfig { step_every: E, plant_slices: slices, ..FloraConfig::default() }.drop_seeds_checked_each_tick();
+    let mut c = FloraConfig { step_every: E, plant_slices: slices, voxel_m, ..FloraConfig::default() }.drop_seeds_checked_each_tick();
     {
         let s = c.species_mut(Species::Springturf);
         s.propagule_rate = 3.0;
@@ -337,8 +347,14 @@ fn overflow_far_behind_commands_other_layers_worlds_configs_and_the_field_read_w
     c.species_mut(Species::Bloomcrown).maintenance *= 1.5;
     flora.set_config_rebinned(c);
     assert_eq!(next(&mut copier, &world, &flora, &mut snap), Err(Whole::Config), "a config change");
-    tick(&mut flora, &mut world);
-    assert!(next(&mut copier, &world, &flora, &mut snap).is_ok(), "the tick after follows");
+    // The layer may begin its list afresh on the first step after a config change; a later
+    // spread tick follows.
+    let mut after: Vec<Option<Whole>> = Vec::new();
+    for _ in 0..4 {
+        tick(&mut flora, &mut world);
+        after.push(next(&mut copier, &world, &flora, &mut snap).err());
+    }
+    assert!(after.iter().all(|w| w.is_none_or(|w| w == Whole::Journal)) && after.contains(&None), "the ticks after: {after:?}");
 
     // Another world (another runtime identity) at a later tick, the same layer.
     let (mut world2, _) = busy(20);
@@ -420,7 +436,7 @@ fn fresh_marks(cfg: &VoxelConfig, lib: &Arc<ModelLibrary>, snap: &PackSnapshot, 
 /// change-only encoder's marks equal a fresh encoder's after every post.
 #[test]
 fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits_and_ageing_marks() {
-    let (mut world, mut flora) = busy(20);
+    let (mut world, mut flora) = busy_at(20, 0.25);
     {
         let mut c = flora.config().clone();
         c.seed_mark_recent_s = 0.5;
@@ -434,6 +450,8 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
     let seed_site = Site { x: 30, y: 2, z: 5 };
     let mut seed_marked: Vec<bool> = Vec::new();
     let mut quiet_ground = 0;
+    let mut vine_moved = false;
+    let (w, h) = (world.config().width, world.config().height);
     for k in 0..40u32 {
         let mut ground_only = false;
         match k {
@@ -462,6 +480,13 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
         }
         let now = f64::from(k) * 0.05;
         let packet = enc.encode_snapshot(&mut snap, now);
+        if (12..=16).contains(&k) {
+            vine_moved |= packet.marks.cells.iter().any(|&t| (6..=7).contains(&(t / (w * h))) && (15..=18).contains(&(t % w)));
+        }
+        if k == 11 {
+            let n = image.marks.keys().filter(|&&t| (6..=7).contains(&(t / (w * h))) && (15..=18).contains(&(t % w))).count();
+            assert!(n > 0, "fixture: the vine marks its wall before the edit");
+        }
         image.apply(&packet);
         assert_eq!(marks(&image), fresh_marks(&cfg, &lib, &snap, now), "marks after post {k}");
         let (_, v, _) = snap.scene_views();
@@ -470,4 +495,5 @@ fn marks_only_passes_match_a_fresh_encoding_through_ground_only_ticks_vine_edits
     assert!(seed_marked[5], "fixture: the landing marks its site");
     assert!(!seed_marked[39], "fixture: the seed mark fades inside the run");
     assert!(quiet_ground > 0, "fixture: the mark aged on posts whose changes did not name its site");
+    assert!(vine_moved, "fixture: the edit moved marks on the vine's wall");
 }
