@@ -541,6 +541,52 @@ fn a_held_editor_never_delays_the_frame_read_and_its_work_shows_once_released() 
     assert!(frame_read_until_free(&s, |s| s.map_checks_try())["rows"].is_array());
 }
 
+/// Review follow-up (2026-11-26): the editor's other two reads, the top-down picture's heightmap
+/// and the Life page's entries, must not wait for a command point holding the editor either
+/// (the heightmap rebuild holds it over every column), and must read the writer's work, with
+/// the heightmap's own `t`, once it lets go.
+#[test]
+fn a_held_editor_never_delays_the_heightmap_or_entries_read() {
+    let s = session();
+    assert_eq!(reply(&s, s.install_editor(tiny())).unwrap()["ok"], true);
+    let filter = json!({"offset": 0, "limit": 10});
+    let before = frame_read_until_free(&s, |s| s.map_life_entries_try(&filter));
+    assert!(before["total"].is_u64(), "an entries page: {before}");
+    let editor = s.editor.clone();
+    let (held_tx, held_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        let mut e = lock(&editor);
+        // The writer's work: a heightmap made at a new terrain revision (as the rebuild does).
+        let t = e.revisions.t + 1000;
+        e.revisions.t = t;
+        e.heights.t = Some(t);
+        held_tx.send(t).unwrap();
+        // Bounded: a reader that waits for the lock is let through after 3 s, and fails below.
+        let _ = release_rx.recv_timeout(Duration::from_secs(3));
+    });
+    let t = held_rx.recv_timeout(Duration::from_secs(5)).expect("the writer took the editor");
+    let at = Instant::now();
+    let heights = s.map_heightmap_try();
+    let entries = s.map_life_entries_try(&filter);
+    let waited = at.elapsed();
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    assert!(waited < Duration::from_millis(500), "the frame's reads waited {waited:?} for the writer");
+    assert!(heights.is_none() && entries.is_none(), "a held editor gives the frame nothing new to read");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let h = loop {
+        if let Some(h) = s.map_heightmap_try() {
+            break h.expect("the installed map has a heightmap");
+        }
+        assert!(Instant::now() < deadline, "the editor stayed locked with no writer holding it");
+        std::thread::yield_now();
+    };
+    assert_eq!(h.t, t, "the heightmap read once the writer is done is the writer's, with its own t");
+    let after = frame_read_until_free(&s, |s| s.map_life_entries_try(&filter));
+    assert_eq!(after, s.map_life_entries(&filter), "a free frame read is the blocking read's value");
+}
+
 /// `map_state().checks.rev` moves exactly when what `map_checks()` reports does, so the editor
 /// can fetch the rows only then; it never repeats across an editor clear.
 #[test]

@@ -290,6 +290,20 @@ fn entry_value(e: &Editor, entry: &Entry) -> Value {
         "placed":e.life.ids.contains_key(&entry.id()),"refused":e.life.refused.iter().find(|r| r.id == entry.id()).map(|r| checks::row_message(&r.reason))})
 }
 
+/// `map_life_entries()`'s value, read under the editor lock the caller holds.
+fn entries_value(e: &Editor, filter: &Value) -> Value {
+    let entries: Vec<_> = e
+        .life
+        .intent
+        .all()
+        .into_iter()
+        .filter(|x| filter["kind"].as_str().is_none_or(|k| k == x.kind()))
+        .collect();
+    let offset = filter["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = filter["limit"].as_u64().unwrap_or(100).min(1000) as usize;
+    json!({"total":entries.len(),"entries":entries.iter().skip(offset).take(limit).map(|x| entry_value(e,x)).collect::<Vec<_>>()})
+}
+
 impl Session {
     pub fn map_life_catalog(&self) -> Value {
         let e = lock(&self.editor);
@@ -304,17 +318,12 @@ impl Session {
         }).collect::<Vec<_>>(),"species":Species::ALL.iter().map(|s| json!({"code":s.name(),"display":s.name(),"stages":["seed","seedling","mature"]})).collect::<Vec<_>>()})
     }
     pub fn map_life_entries(&self, filter: &Value) -> Value {
-        let e = lock(&self.editor);
-        let entries: Vec<_> = e
-            .life
-            .intent
-            .all()
-            .into_iter()
-            .filter(|x| filter["kind"].as_str().is_none_or(|k| k == x.kind()))
-            .collect();
-        let offset = filter["offset"].as_u64().unwrap_or(0) as usize;
-        let limit = filter["limit"].as_u64().unwrap_or(100).min(1000) as usize;
-        json!({"total":entries.len(),"entries":entries.iter().skip(offset).take(limit).map(|x| entry_value(&e,x)).collect::<Vec<_>>()})
+        entries_value(&lock(&self.editor), filter)
+    }
+    /// The frame's read of [`Session::map_life_entries`]: `None`, without waiting, while
+    /// another holder has the editor; the caller keeps the rows it shows and asks again later.
+    pub fn map_life_entries_try(&self, filter: &Value) -> Option<Value> {
+        super::try_lock(&self.editor).map(|e| entries_value(&e, filter))
     }
     pub fn map_life_pick(&self, pick: &Value) -> Value {
         let e = lock(&self.editor);

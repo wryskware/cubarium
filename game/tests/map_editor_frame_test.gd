@@ -5,6 +5,9 @@ extends SceneTree
 ##   point holds the editor (the double's `busy`) the editor keeps its last state and reads the
 ##   writer's work once it is free; the check rows are fetched only while the Checks page shows,
 ##   and then only when what they report moved.
+## - Follow-up: the top-down picture's heightmap read and the Life page's entries read never
+##   wait either; a held read keeps what shows, and a heightmap read before the rebuild never
+##   marks the picture as current, so a later read catches up.
 ## - 17: seen notices are retired, the unseen ones are bounded, and the count stays exact.
 ## Run: LIBGL_ALWAYS_SOFTWARE=1 godot --headless --path game --script res://tests/map_editor_frame_test.gd
 
@@ -113,6 +116,52 @@ func run() -> void:
 	editor.show_tab("Checks")
 	await frames(1)
 	check(backend.reads["map_checks_try"] == 1, "returning to Checks fetches them again")
+
+	# Follow-up: the top-down picture's heightmap read and the entries read never wait either.
+	editor.show_tab("Terrain")
+	editor.topdown_ms = 0
+	editor.topdown_box.button_pressed = true
+	await frames(2)
+	var ramp: PackedByteArray = editor.topdown_image.get_data() if editor.topdown_image != null else PackedByteArray()
+	check(editor.topdown.visible and not ramp.is_empty(), "the top-down picture shows")
+	backend.held_reads = ["map_heightmap_try"]
+	backend.heights_shape = "hills"
+	backend._bump(["t"])
+	reset_reads()
+	await frames(3)
+	check(backend.reads["map_heightmap"] == 0 and backend.reads["map_heightmap_try"] >= 1,
+		"while the editor is held the top-down read never waits (%s)" % str(backend.reads))
+	check(editor.topdown_image.get_data() == ramp, "while the editor is held the picture stands")
+	backend.held_reads = []
+	await frames(2)
+	var hills: PackedByteArray = editor.topdown_image.get_data()
+	check(hills != ramp, "once the editor is free the new picture shows with no further input")
+	# A read that lands before the rebuild gets the old heightmap; a later read catches up.
+	backend.heights_stale = true
+	backend.heights_shape = "ramp"
+	backend._bump(["t"])
+	await frames(2)
+	check(editor.topdown_image.get_data() == hills, "a heightmap that trails t shows what it holds")
+	backend.heights_stale = false
+	await frames(2)
+	check(editor.topdown_image.get_data() == ramp, "the picture catches up once the rebuilt heightmap can be read")
+	editor.topdown_box.button_pressed = false
+	editor.show_tab("Life")
+	await frames(2)
+	var entry_rows := func(): return editor.entry_rows.get_children().filter(func(c): return c is BaseButton).size()
+	check(entry_rows.call() == 0, "a blank map lists no entries")
+	backend.held_reads = ["map_life_entries_try"]
+	backend._new_entry("plant", "springturf", [1, 2, 3])
+	backend._bump(["p"])
+	backend._sync_life()
+	reset_reads()
+	await frames(3)
+	check(backend.reads["map_life_entries"] == 0 and backend.reads["map_life_entries_try"] >= 1,
+		"while the editor is held the entries read never waits (%s)" % str(backend.reads))
+	check(entry_rows.call() == 0, "while the editor is held the rows shown stand")
+	backend.held_reads = []
+	await frames(2)
+	check(entry_rows.call() == 1, "once the editor is free the new entry shows with no further input")
 
 	# Finding 17: notices while folded.
 	editor.show_tab("Terrain")

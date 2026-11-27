@@ -1539,15 +1539,21 @@ func _refresh_entries(no_map: bool) -> void:
 	var key := "%s|%d|%d|%s|%s" % [no_map, p, entry_offset, kind, _current_map().get("name", "")]
 	if key == _entries_key:
 		return
+	var listed := {}
+	if not no_map and session.has_method("map_life_entries"):
+		# Never waits (as _read_session): while the sim's command point holds the editor the try
+		# gives nothing, the rows shown stand, and a later frame asks again.
+		var filter := {"kind": kind, "offset": entry_offset, "limit": LIFE_PAGE} if kind != "" \
+			else {"offset": entry_offset, "limit": LIFE_PAGE}
+		var got = session.map_life_entries_try(filter) if session.has_method("map_life_entries_try") \
+			else session.map_life_entries(filter)
+		if not got is Dictionary or got.is_empty():
+			return
+		listed = got
 	_entries_key = key
 	for row in entry_rows.get_children():
 		entry_rows.remove_child(row)
 		row.queue_free()
-	var listed := {}
-	if not no_map and session.has_method("map_life_entries"):
-		var got = session.map_life_entries({"kind": kind, "offset": entry_offset, "limit": LIFE_PAGE} if kind != ""
-			else {"offset": entry_offset, "limit": LIFE_PAGE})
-		listed = got if got is Dictionary else {}
 	entry_total = _int(listed.get("total", 0))
 	if entry_offset > 0 and entry_offset >= entry_total:
 		entry_offset = maxi(0, entry_total - LIFE_PAGE)
@@ -1628,7 +1634,10 @@ func _refresh_undo(working: bool, no_map: bool) -> void:
 
 
 ## The top-down picture (contract §6): fetched from map_heightmap() only while shown, only
-## when revisions.t moved, and at most every topdown_ms.
+## when revisions.t differs from the t of the heightmap shown, and at most every topdown_ms.
+## The read never waits: while the sim's command point holds the editor (rebuilding this
+## heightmap) it gives nothing and the picture stands. The picture is as new as the heightmap
+## it got, never the state's t, so one read before the rebuild is caught up by a later one.
 func _refresh_topdown(no_map: bool) -> void:
 	var shown := topdown_box.button_pressed and not no_map
 	topdown.visible = shown
@@ -1640,11 +1649,14 @@ func _refresh_topdown(no_map: bool) -> void:
 	var now := Time.get_ticks_msec()
 	if t == _topdown_t or now < _topdown_next_ms:
 		return
-	var hm = session.map_heightmap()
+	var hm = session.map_heightmap_try() if session.has_method("map_heightmap_try") else session.map_heightmap()
 	_topdown_next_ms = now + topdown_ms
 	if not hm is Dictionary or hm.is_empty():
 		return
-	_topdown_t = t
+	var got_t := _int(hm.get("t", t))
+	if got_t == _topdown_t:
+		return
+	_topdown_t = got_t
 	var w := _int(hm.get("width", 0))
 	var d := _int(hm.get("depth", 0))
 	var top: PackedByteArray = hm.get("top", PackedByteArray())
