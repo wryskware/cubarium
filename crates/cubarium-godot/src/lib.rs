@@ -362,6 +362,13 @@ impl CubariumSession {
         to_variant(&self.session.map_state()).to::<VarDictionary>()
     }
 
+    /// The editor's frame read of `map_state`: never waits. Empty while the sim's command
+    /// point (or a map worker) holds the editor; the caller keeps the state it last read.
+    #[func]
+    fn map_state_try(&self) -> VarDictionary {
+        self.session.map_state_try().map_or_else(VarDictionary::new, |v| to_variant(&v).to::<VarDictionary>())
+    }
+
     #[func]
     fn map_info(&self, dir: GString) -> VarDictionary {
         to_variant(&self.session.map_info(&PathBuf::from(dir.to_string()))).to::<VarDictionary>()
@@ -435,6 +442,12 @@ impl CubariumSession {
     #[func]
     fn map_checks(&self) -> VarDictionary {
         to_variant(&self.session.map_checks()).to::<VarDictionary>()
+    }
+
+    /// The editor's frame read of `map_checks`: never waits; empty while the editor is held.
+    #[func]
+    fn map_checks_try(&self) -> VarDictionary {
+        self.session.map_checks_try().map_or_else(VarDictionary::new, |v| to_variant(&v).to::<VarDictionary>())
     }
 
     // --- Map sculpt and undo ------------------------------------------------------------

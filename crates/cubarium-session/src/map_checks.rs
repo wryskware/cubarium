@@ -128,9 +128,15 @@ pub(crate) struct EditorChecks {
     pub(crate) quick: TierState,
     pub(crate) background: TierState,
     /// The tiers' rows.
-    pub(crate) rows: Vec<Tagged>,
-    /// The editor operations' rows (Populate, re-apply), replaced by the next of the same check.
-    pub(crate) op_rows: Vec<Tagged>,
+    rows: Vec<Tagged>,
+    /// The editor operations' rows (Populate, re-apply), replaced by the next of the same check
+    /// (changed elsewhere only through [`EditorChecks::op_rows_mut`]).
+    op_rows: Vec<Tagged>,
+    /// **What `map_checks()` reports moved** (its rows or a tier's state): a fresh number from
+    /// [`next_run`]'s counter at every change, so it never repeats across editor clears.
+    /// `map_state().checks.rev`: the editor fetches the rows only when it (or the revisions,
+    /// which set the rows' `current`) changes.
+    rev: u64,
     pub(crate) running: Option<Running>,
     /// "Run checks" waits for the run in flight: the single pending request, with the id its
     /// run will have.
@@ -150,6 +156,7 @@ impl Default for EditorChecks {
             background: TierState { state: "idle", ..TierState::default() },
             rows: Vec::new(),
             op_rows: Vec::new(),
+            rev: next_run(),
             running: None,
             manual: None,
             finished: Vec::new(),
@@ -167,7 +174,19 @@ impl Drop for EditorChecks {
 }
 
 impl EditorChecks {
+    /// Something `map_checks()` reports changed.
+    fn touch(&mut self) {
+        self.rev = next_run();
+    }
+
+    /// The operations' rows, to change: counts as a change of what `map_checks()` reports.
+    pub(crate) fn op_rows_mut(&mut self) -> &mut Vec<Tagged> {
+        self.touch();
+        &mut self.op_rows
+    }
+
     fn tier(&mut self, tier: Tier) -> &mut TierState {
+        self.touch();
         match tier {
             Tier::Quick => &mut self.quick,
             Tier::Background => &mut self.background,
@@ -229,6 +248,7 @@ impl EditorChecks {
             return;
         }
         row.message = checks::row_message(&row.message);
+        self.touch();
         let tier = row.tier;
         self.rows.retain(|t| t.row.tier != tier || t.run == run);
         let index = self.rows.iter().filter(|t| t.run == run && t.row.check == row.check).count();
@@ -276,6 +296,7 @@ impl EditorChecks {
         if !self.current(run) {
             return;
         }
+        self.touch();
         let t = &mut self.background;
         t.progress = k as f64 / of.max(1) as f64;
         t.phase = name.into();
@@ -284,6 +305,7 @@ impl EditorChecks {
 
     /// An editor operation's rows for `check` (Populate, re-apply), replacing its last ones.
     pub(crate) fn set_op_rows(&mut self, check: &str, rows: Vec<CheckRow>, revisions: Revisions, tick: u64) {
+        self.touch();
         self.op_rows.retain(|t| t.row.check != check);
         for (index, mut row) in rows.into_iter().enumerate() {
             row.message = checks::row_message(&row.message);
@@ -310,7 +332,7 @@ impl EditorChecks {
         let running = self.running.is_some();
         let b = &self.background;
         json!({"errors": count(Group::Errors), "expectations": count(Group::Expectations),
-            "removed": count(Group::Removed), "running": running,
+            "removed": count(Group::Removed), "running": running, "rev": self.rev,
             "progress": if b.state == "running" { b.progress } else { 0.0 }, "label": b.label})
     }
 
