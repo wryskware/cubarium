@@ -1761,5 +1761,7 @@ mod fine_style;
 
 // MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
 mod fine_shadow;
+// MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
+mod fine_shadow_independent;
 
 mod w5_independent;
