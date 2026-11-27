@@ -1370,6 +1370,72 @@ fn plan_view_cells(reply: Value) -> Vec<[u32; 3]> {
     cells
 }
 
+/// PLAN-VIEW review (finding 6): a blueprint placed with chosen dots has every Build order at
+/// those dots the moment it is placed (no follow-up edit, nothing for the plan view to keep);
+/// dots past the levels are held to them; none gives normal; a store (no cells to build, no
+/// orders) takes dots without leaving anything behind.
+#[test]
+fn plan_view_blueprint_dots_reach_its_build_orders_at_placement() {
+    let session = colony_session();
+    let colony = session.query("colony", &Value::Null).unwrap();
+    let levels = colony["orders"]["levels"].as_u64().unwrap();
+    let normal = colony["orders"]["normal"].as_u64().unwrap();
+    let chosen = if normal == levels { 1 } else { levels };
+    let place = |at: [u32; 3], kind: &str, priority: Option<u64>| {
+        let mut edit = json!({"op": "blueprint", "kind": kind, "at": at, "face": [0, 1, 0]});
+        if let Some(p) = priority {
+            edit["priority"] = json!(p);
+        }
+        let reply = colony_edit(&session, json!({"colony": edit}));
+        assert!(reply.ok, "{kind} at {at:?}: {reply:?}");
+        reply.id.unwrap()
+    };
+    let dots_of = |building: u64| -> Vec<u64> {
+        let listed = session.query("buildings", &Value::Null).unwrap();
+        let orders: Vec<Value> = listed["buildings"].as_array().unwrap().iter()
+            .find(|b| b["id"] == json!(building)).map_or_else(Vec::new, |b| b["orders"].as_array().unwrap().clone());
+        let colony = session.query("colony", &Value::Null).unwrap();
+        orders.iter().map(|o| colony["designations"].as_array().unwrap().iter()
+            .find(|d| d["id"] == *o).expect("a listed order")["priority"].as_u64().unwrap()).collect()
+    };
+    let chosen_shelter = place([12, 1, 2], "shelter", Some(chosen));
+    let dots = dots_of(chosen_shelter);
+    assert!(!dots.is_empty() && dots.iter().all(|&d| d == chosen), "chosen dots {chosen} on every Build order: {dots:?}");
+    let held = place([22, 1, 2], "shelter", Some(levels + 7));
+    let dots = dots_of(held);
+    assert!(!dots.is_empty() && dots.iter().all(|&d| d == levels), "dots past the levels are held to {levels}: {dots:?}");
+    let plain = place([2, 1, 8], "hunters_rack", None);
+    let dots = dots_of(plain);
+    assert!(!dots.is_empty() && dots.iter().all(|&d| d == normal), "no dots: normal {normal}: {dots:?}");
+    let store = place([26, 1, 8], "store", Some(chosen));
+    assert!(dots_of(store).is_empty(), "a store opens no Build orders");
+}
+
+/// PLAN-VIEW review (finding 3): the colony read's plan rows carry what the plan view's tags
+/// show (where, what it fills with, its dots), so the open view never fetches every cell.
+#[test]
+fn plan_view_piece_rows_carry_their_tag_aggregates() {
+    let session = colony_session();
+    let fill = colony_edit(&session, json!({"colony": {
+        "op": "plan", "cells": [[20, 2, 9], [21, 2, 9], [21, 3, 9], [22, 2, 9]], "target": "earth", "priority": 4
+    }}));
+    let dig = colony_edit(&session, json!({"colony": {"op": "plan", "cells": [[6, 1, 2], [6, 1, 3]], "target": "air", "priority": 2}}));
+    assert!(fill.ok && dig.ok, "{fill:?} {dig:?}");
+    let colony = session.query("colony", &Value::Null).unwrap();
+    let rows = colony["plan"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "two separate pieces: {rows:?}");
+    let by_x = |x: f64| rows.iter().find(|r| (r["centre"][0].as_f64().unwrap_or(-1.0) - x).abs() < 1e-9).unwrap_or_else(|| panic!("a piece centred at x {x}: {rows:?}"));
+    // Fill: mean x (20 + 21 + 21 + 22) / 4 = 21, centred; over its top cell (3); mean z 9.
+    let f = by_x(21.5);
+    assert_eq!(f["centre"], json!([21.5, 4.0, 9.5]));
+    assert_eq!(f["material"], "earth");
+    assert_eq!(f["priority"], 4);
+    let d = by_x(6.5);
+    assert_eq!(d["centre"], json!([6.5, 2.0, 3.0]));
+    assert!(d["material"].is_null(), "all dig: no material: {d}");
+    assert_eq!(d["priority"], 2);
+}
+
 #[test]
 fn independent_plan_preview_matches_edit_without_changing_colony() {
     let session = colony_session();
