@@ -136,8 +136,8 @@ pub(super) struct Feed {
     vine_fades: VineFades,
     plants: Option<plants::PlantTracker>,
     effects: crate::voxel::effects::Effects,
-    figure_models: FigureModels,
-    fine_animals: Vec<(u64, bool)>,
+    // Only the CPU-packed fallback transports its animal state here.
+    packed_animals: Option<(FigureModels, Vec<(u64, bool)>)>,
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: a fed pack's fine bloomcrowns as instances ([`Packer::fed_plants`]).
     fed_plants: Option<Vec<plants::PlantSlot>>,
@@ -1402,7 +1402,7 @@ impl PackSide {
         lap!("weather");
         let tick = view.tick;
         let core_terrain = packer.take_core_terrain();
-        let feed = packer.take_feed();
+        let feed = packer.take_feed(true);
         self.mirror.packed();
         self.prepared += 1;
         Prep::Ready(Box::new(Prepared {
@@ -1458,9 +1458,6 @@ impl PackSide {
         packer.effects.observe(&view, flora, fauna, world);
         lap!("effects");
         super::fine_bloomcrowns(flora, &mut packer.fine_bloomcrowns);
-        if self.figures {
-            super::fine_animals(fauna, packer.models.as_deref(), &mut packer.fine_animals);
-        }
         lap!("fine");
         let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
         let raining = view.is_raining() && !self.weather_preview;
@@ -1489,7 +1486,7 @@ impl PackSide {
             super::super::weather::weather_of(&wv, |x, z| super::super::weather::top_of(tops, p.width, x, z))
         });
         lap!("weather");
-        let mut feed = packer.take_feed();
+        let mut feed = packer.take_feed(false);
         feed.candle = self.encoder.as_deref().and_then(|e| e.candle());
         // The lit tier redraws on its clock while water may show: the GPU world holds the
         // water, so a fed world always may.
@@ -1536,15 +1533,14 @@ impl PackSide {
 
 impl Packer {
     /// What the presenter reads of this packer between packs, as of now ([`Feed`]).
-    pub(super) fn take_feed(&self) -> Feed {
+    fn take_feed(&self, packed_animals: bool) -> Feed {
         Feed {
             candle: self.candle,
             ease: self.ease.clone(),
             vine_fades: self.vine_fades.clone(),
             plants: self.plants.as_ref().map(|t| t.presenter_copy()),
             effects: self.effects.clone(),
-            figure_models: self.figure_models.clone(),
-            fine_animals: self.fine_animals.clone(),
+            packed_animals: packed_animals.then(|| (self.figure_models.clone(), self.fine_animals.clone())),
             fine_bloomcrowns: self.fine_bloomcrowns.clone(),
             fed_plants: self.fed_plants.clone(),
             style_overflow: self.style_overflow,
@@ -1569,7 +1565,7 @@ impl Packer {
             t.delta.master = self.delta.master.clone();
         }
         t.delta.full = false;
-        t.put_feed(self.take_feed());
+        t.put_feed(self.take_feed(!fed));
         if fed {
             t.plants = None;
             t.ease = None;
@@ -1596,8 +1592,10 @@ impl Packer {
         self.vine_fades = f.vine_fades;
         self.plants = f.plants;
         self.effects = f.effects;
-        self.figure_models = f.figure_models;
-        self.fine_animals = f.fine_animals;
+        if let Some((models, fine)) = f.packed_animals {
+            self.figure_models = models;
+            self.fine_animals = fine;
+        }
         self.fine_bloomcrowns = f.fine_bloomcrowns;
         self.fed_plants = f.fed_plants;
         self.style_overflow = f.style_overflow;
@@ -1725,22 +1723,6 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         split.lists_staged += 1;
         #[cfg(test)]
         split.feed_image.apply(&lists);
-        // RF-SWITCH 4a (plan §3): the figures ride the lists: the model cells the renderer
-        // lacks, then this version's poses on the track (`FigureTrack` unchanged).
-        let mut lists = lists;
-        if let Some(track) = self.figure_track.as_mut()
-            && let Some(models) = lists.figure_models.take()
-        {
-            // A whole list is a new encoder's: its models start again from the first cell.
-            let held = if lists.whole { 0 } else { self.feed_figures.as_ref().map_or(0, |f| f.1) };
-            let cells = models.voxels();
-            if cells.len() > held && !self.renderer.put_figure_models(held, &cells[held..]) {
-                eprintln!("cubarium voxel: the model pass is full; new animal models are not drawn");
-            }
-            track.push(lists.tick, &lists.figures, self.clock_s);
-            self.figure_tick = None;
-            self.feed_figures = Some((models, cells.len().max(held)));
-        }
         if let Some(feed) = self.feed_world.as_mut()
             && let Err(e) = feed.stage(lists)
         {
@@ -1819,9 +1801,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 eprintln!("cubarium voxel: restoring the sky after founding: {e:#}");
             }
         }
-        // RF-SWITCH 4a: with lists, the figures are the encoder's ([`Self::stage_lists`]).
-        if p.lists.is_none()
-            && let Some(track) = self.figure_track.as_mut()
+        // The CPU-packed fallback keeps its own figure path.
+        if p.figure_push.is_some() && let Some(track) = self.figure_track.as_mut()
         {
             if let Some((first, cells)) = p.figure_put.take()
                 && !self.renderer.put_figure_models(first, &cells)
@@ -1957,8 +1938,7 @@ impl Packer {
             vine_fades: VineFades::default(),
             plants: None,
             effects: Default::default(),
-            figure_models: FigureModels::default(),
-            fine_animals: Vec::new(),
+            packed_animals: None,
             fine_bloomcrowns: Vec::new(),
             fed_plants: None,
             style_overflow: 0,

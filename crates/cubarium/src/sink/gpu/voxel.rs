@@ -349,10 +349,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// composes the volume and owns the roof and sky planes; `None` for every other sink
     /// (the fixed renderer, the tools), which keep today's texel path.
     feed_world: Option<feed_world::FeedWorld>,
-    /// RF-SWITCH 4a: the figure models of the newest lists staged and how many of their
-    /// cells the renderer holds (a replacement renderer takes them all); `None` without
-    /// lists. The figure track draws with these, never the packer's.
-    feed_figures: Option<(crate::voxel::figure::FigureModels, usize)>,
+    /// Cumulative model library of the most recent independent pose and its uploaded prefix.
+    feed_figures: Option<(Arc<crate::voxel::figure::FigureModels>, usize)>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -1463,6 +1461,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// The weather eases on it (`cubarium_gpu::weather`); a preview
     /// ([`Self::set_weather_preview`]) sets the weather here, every frame, from its script.
     pub fn set_clock(&mut self, tick: u64, fraction: f64) {
+        self.set_clocks(tick, fraction, tick as f64 + fraction.clamp(0.0, 1.0));
+    }
+
+    fn set_clocks(&mut self, tick: u64, fraction: f64, pose_tick: f64) {
         self.clock_s = (tick as f64 + fraction) / f64::from(cubarium_voxel::TICK_HZ);
         if let Some((preview, start)) = &mut self.weather_preview {
             let hz = f64::from(cubarium_voxel::TICK_HZ);
@@ -1498,7 +1500,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // The world's clock; the presenter times its emitters on the fauna layer's.
         let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
-        self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
+        self.move_figures(pose_tick);
     }
 
     /// The figures at clock `t` (ticks) to the renderer, and to picking. The lit tier moves
@@ -1513,7 +1515,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             self.figure_tick = Some(tick);
         }
-        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m);
+        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m.as_ref());
         let (frame, figures) = track.frame(t, self.figure_highlight, models);
         // ANIMAL-PICK: the cells the figures name are in the models they were drawn with (a
         // fed world's come with the lists, not the packer's store).

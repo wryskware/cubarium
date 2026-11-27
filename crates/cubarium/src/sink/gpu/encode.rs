@@ -18,7 +18,6 @@
 //!   trunk over it (RENDER-UNDER).
 //! - **Colour rows** (§2.5): one per `ModelKey` index an instance can draw, filled on first
 //!   use with the colours `Stands::model_style` paints ([`crate::voxel::stand::model_colours`]).
-//! - **Figures** (§3): the figure track's poses, unchanged.
 //!
 //! **The contract with RF-LIFE.** [`Instance`], [`ShapeCell`], [`KeyLayout`] and the packing
 //! helpers mirror `crates/cubarium-gpu/src/wgpu_backend/life_feed.rs` at commit `520a5203`
@@ -49,7 +48,6 @@ use crate::voxel::animal::Animals;
 use crate::voxel::candle::Candle;
 use crate::voxel::colour_fade::VineFades;
 use crate::voxel::glow_ease::{self, Ease, GlowEase, Kind as EaseKind, Target as EaseTarget};
-use crate::voxel::figure::{self, AnimalDraw, FigureModels, RigDraw, Spec};
 use crate::voxel::model::{self, ModelCell, ModelLibrary, Tag};
 use crate::voxel::plant_motion::{GrowOrder, PlantConfig};
 use crate::voxel::stand::{self, ModelKey, Part, Stands};
@@ -450,8 +448,7 @@ pub trait WholeImages {
 pub struct MarkGlow {
     /// The world's width and height (texture index to voxel).
     pub dims: (u32, u32),
-    /// Steady sources, each a voxel and its emissive colour in linear light: the figures',
-    /// the carcasses', and without GLOW-EASE the marks' and the vines' own.
+    /// Steady sources, each a voxel and its emissive colour in linear light: the carcasses', and without GLOW-EASE the marks' and the vines' own.
     pub steady: Vec<([u32; 3], [f32; 3])>,
     /// GLOW-EASE: the mark emitters on their ramps (vine flowers, tiled and plain), by
     /// texture index.
@@ -523,18 +520,13 @@ pub struct Encoded {
     pub shapes: Vec<ShapeDef>,
     /// New colour rows: `(ModelKey index, row)`.
     pub rows: Vec<(u32, StyleKey)>,
-    /// The figures' poses this version (§3, unchanged), and the models they draw with
-    /// (RF-SWITCH 4a: the presenter puts the cells it lacks and draws the track with them,
-    /// independent of the packer).
-    pub figures: Vec<Spec>,
-    pub figure_models: Option<FigureModels>,
     /// The glow the instances do not carry, as of this version (`None`: unlit).
     pub glow: Option<Arc<MarkGlow>>,
     /// Stands with no baked model: not drawn as instances (dev-mode glyph stands).
     pub unmodelled: usize,
     /// Marks drawn with style slot 0 because the mark palette was full.
     pub style_overflow: u64,
-    /// Milliseconds of this version's encode: marks, instances, then shapes and figures.
+    /// Milliseconds of this version's encode: marks, instances, then shapes and glow.
     pub laps: [f64; 3],
     /// RF-SWITCH 4b: the mark walk's own laps, milliseconds: the stand and carcass rebuild,
     /// gathering the candidate cells, judging them (on the pool), applying the moved ones.
@@ -542,7 +534,7 @@ pub struct Encoded {
 }
 
 impl Encoded {
-    /// Whether it changes nothing a receiver holds (figures aside).
+    /// Whether it changes nothing a receiver holds.
     pub fn is_empty(&self) -> bool {
         !self.whole
             && self.material.is_empty()
@@ -639,10 +631,6 @@ impl Encoded {
         let mut rows: std::collections::BTreeMap<u32, StyleKey> = m.rows.drain(..).collect();
         rows.extend(newer.rows);
         m.rows = rows.into_iter().collect();
-        m.figures = newer.figures;
-        if newer.figure_models.is_some() {
-            m.figure_models = newer.figure_models;
-        }
         if newer.glow.is_some() {
             m.glow = newer.glow;
         }
@@ -843,7 +831,6 @@ pub struct Encoder {
     lit: bool,
     emission: bool,
     tiles: bool,
-    figures_on: bool,
     plants: PlantConfig,
     fade_s: f64,
     candle: Option<Candle>,
@@ -855,7 +842,6 @@ pub struct Encoder {
     /// The world shape `animals` is built for, and the config it is set up from (an
     /// `Animals` of another shape starts again and loses its settings).
     animal_dims: Option<(u32, u32, u32)>,
-    animal_cfg: VoxelConfig,
     palette: Palette,
     palette_sent: Option<u64>,
     style_overflow: u64,
@@ -883,15 +869,11 @@ pub struct Encoder {
     /// are all sent.
     rows_sent: Vec<u64>,
     rows_done: FxHashSet<(u32, u32)>,
-    /// Figures.
-    figure_models: FigureModels,
-    figure_specs: Vec<Spec>,
     /// RF-SWITCH 3: the mark emitters' ramps (GLOW-EASE, lit with emission), the vine
     /// cells' tile swaps, and each open flower's nectar fill this version.
     ease: Option<GlowEase>,
     vine_fades: VineFades,
     ease_fill: FxHashMap<u32, f32>,
-    figure_cells: FxHashMap<u64, Arc<Vec<ModelCell>>>,
     /// RF-SWITCH 4b: the last mark walk's laps ([`Encoded::mark_laps`]).
     mark_laps: [f64; MARK_LAPS],
     /// Versions encoded; the last tick; the clock's epoch for the film's `Instant`s.
@@ -914,8 +896,6 @@ impl Encoder {
         let lit = cfg.lighting == Lighting::Lit;
         let emission = lit && cfg.light.emission;
         let candle = Candle::of(&cfg.light);
-        let mut figure_models = FigureModels::default();
-        figure_models.set_rig_drawn(cfg.figures.rig != RigDraw::Off);
         let mut enc = Encoder {
             lib,
             shapes,
@@ -923,7 +903,6 @@ impl Encoder {
             lit,
             emission,
             tiles: false,
-            figures_on: cfg.figures.animals == AnimalDraw::Models,
             plants: cfg.plants.clone(),
             // RF-LIFE's `LifeTiming::window` of the same config: a change has landed on the GPU
             // once both fades are over, and only then is its slot removed or settled here.
@@ -934,7 +913,6 @@ impl Encoder {
             stands: Stands::empty(0, 0, 0),
             animals: Animals::empty(0, 0, 0),
             animal_dims: None,
-            animal_cfg: cfg.clone(),
             palette: Palette::marks(),
             palette_sent: None,
             style_overflow: 0,
@@ -952,12 +930,9 @@ impl Encoder {
             states: FxHashMap::default(),
             rows_sent: vec![0; ModelKey::COUNT.div_ceil(64)],
             rows_done: FxHashSet::default(),
-            figure_models,
-            figure_specs: Vec::new(),
             ease: emission.then(|| GlowEase::new(Ease::of(&cfg.light))),
             vine_fades: VineFades::new(if lit { cfg.light.colour_fade_s } else { 0.0 }),
             ease_fill: FxHashMap::default(),
-            figure_cells: FxHashMap::default(),
             mark_laps: [0.0; MARK_LAPS],
             version: 0,
             last_tick: None,
@@ -1080,10 +1055,6 @@ impl Encoder {
         self.rows_sent.fill(0);
         self.rows_done.clear();
         self.sent_shapes = 0;
-        // The receiver's model pass starts again: every figure model cell is sent.
-        let rig = self.figure_models.rig_drawn();
-        self.figure_models = FigureModels::default();
-        self.figure_models.set_rig_drawn(rig);
         self.settle_all = true;
         self.field_img = FieldDelta::default();
     }
@@ -1156,11 +1127,6 @@ impl Encoder {
         out.shapes_from = self.sent_shapes as u32;
         out.shapes.extend_from_slice(&self.shapes.shapes[self.sent_shapes..]);
         self.sent_shapes = self.shapes.shapes.len();
-        if self.figures_on {
-            figure::specs(&self.animals, view, fauna, Some(self.lib.as_ref()), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
-            out.figures.clone_from(&self.figure_specs);
-            out.figure_models = Some(self.figure_models.clone());
-        }
         if self.lit {
             out.glow = Some(Arc::new(self.mark_glow(view, flora, now)));
         }
@@ -1189,14 +1155,8 @@ impl Encoder {
             lap_at = t;
         };
         if self.animal_dims != Some((w, h, d)) {
-            let cfg = &self.animal_cfg;
-            let mut a = Animals::empty(w, h, d);
-            a.set_emission(self.emission);
-            a.set_hunker_s(cfg.hunker_s);
-            a.set_idle_actions(cfg.figures.idle.clone());
-            a.set_meal_flash(cfg.meal_flash);
-            a.set_condition_fade_s(cfg.light.colour_fade_s);
-            self.animals = a;
+            self.animals = Animals::empty(w, h, d);
+            self.animals.set_emission(self.emission);
             self.animal_dims = Some((w, h, d));
         }
         self.stands.set_film_now(Some(self.epoch + Duration::from_secs_f64(now.max(0.0))));
@@ -1204,7 +1164,7 @@ impl Encoder {
         self.vine_fades.begin(now);
         self.vine_fades.retire(now, |_| {});
         self.stands.rebuild_with(view, flora, &self.lib);
-        self.animals.rebuild_without_living(view, fauna);
+        self.animals.rebuild(view, None);
         self.animals.stamp_carcasses(view, &flora, fauna.config);
         lap(0);
         let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
@@ -1333,7 +1293,7 @@ impl Encoder {
 
     /// RF-SWITCH 3: **this version's [`MarkGlow`]** at frame-clock `now`: the packer's
     /// `glow_delta` and `ease_step` sources less the stands' (the instances carry those).
-    /// Steady: the carcasses' and the figures' emitters, and without GLOW-EASE every emitting
+    /// Steady: the carcasses' emitters, and without GLOW-EASE every emitting
     /// mark cell's and tiled vine cell's. With it, those mark and vine emitters are flowers
     /// on their ramps (each at its nectar fill), moved to this version's targets at `now`.
     fn mark_glow(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64) -> MarkGlow {
@@ -1346,10 +1306,6 @@ impl Encoder {
                 if let Some(rgb) = self.animals.emission(self.animals.at(i64::from(x), i64::from(y), z)) {
                     steady.push(([x, y, z], rgb));
                 }
-            }
-            if self.figures_on {
-                let figs = figure::emitters_in(&self.figure_models, &self.figure_specs, w, h, d, c.wrap().wrap_z);
-                steady.extend(figs.into_iter().map(|((x, y, z), rgb)| ([x, y, z], rgb)));
             }
         }
         match self.ease.as_mut() {
