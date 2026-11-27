@@ -99,6 +99,10 @@ fn mix(mut z: u64) -> u64 {
 }
 
 impl PlantRanges {
+    pub fn touch(&self, slot: u32, pages: &mut BTreeSet<u32>) {
+        if let Some(stand) = self.stands.get(&slot) { pages.extend(stand.footprint.keys().copied()); }
+    }
+
     pub fn range(&self, s: u32) -> Range {
         self.stands.get(&s).map_or(Range::default(), |s| s.range)
     }

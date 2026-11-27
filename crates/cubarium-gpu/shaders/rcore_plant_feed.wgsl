@@ -36,11 +36,28 @@ struct LifeDrawParams {
 // more cells than the list has room for, `life_cull::ALL_CELLS`).
 @group(1) @binding(7) var<storage, read> lifeCull: array<u32>;
 
+// Fenwick select over live counts. The indirect instance ordinal skips all range slack.
+fn liveCell(ordinal: u32, cap: u32) -> u32 {
+    var slot = 0u;
+    var left = ordinal;
+    for (var bit = cap; bit > 0u; bit >>= 1u) {
+        let next = slot + bit;
+        if (next <= cap) {
+            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            if (count <= left) {
+                slot = next;
+                left -= count;
+            }
+        }
+    }
+    return bitcast<u32>(tips[4u * cap + slot]) + left;
+}
+
 // The cell the visibility pass's instance `i` draws.
 fn lifeCellOf(i: u32) -> u32 {
-    if (pc.k.x < 0) { return i; }
+    if (pc.k.x < 0) { return liveCell(i, lifeDraw.slot_cap); }
     let head = lifeCull[u32(pc.k.x)];
-    if (head == 0xFFFFFFFFu) { return i; }
+    if (head == 0xFFFFFFFFu) { return liveCell(i, lifeDraw.slot_cap); }
     return lifeCull[head + i];
 }
 

@@ -93,10 +93,10 @@ fn hiddenSlot(plant: u32) -> bool {
     while (lo < hi) {
         let mid = (lo + hi) / 2u;
         let v = hidden[mid];
-        if (v == plant) { return true; }
+
         if (v < plant) { lo = mid + 1u; } else { hi = mid; }
     }
-    return false;
+    return lo < cp.hiddenN && hidden[lo] == plant;
 }
 
 // Whether cell `c` can draw on lap `j`.
@@ -136,10 +136,27 @@ fn inclusive(li: u32, v: u32) -> u32 {
     return r;
 }
 
+// Fenwick select over live counts. The indirect instance ordinal skips all range slack.
+fn liveCell(ordinal: u32, cap: u32) -> u32 {
+    var slot = 0u;
+    var left = ordinal;
+    for (var bit = cap; bit > 0u; bit >>= 1u) {
+        let next = slot + bit;
+        if (next <= cap) {
+            let count = bitcast<u32>(tips[5u * cap + next - 1u]);
+            if (count <= left) {
+                slot = next;
+                left -= count;
+            }
+        }
+    }
+    return bitcast<u32>(tips[4u * cap + slot]) + left;
+}
+
 fn cellOf(b: u32, li: u32, c: ptr<function, vec4<u32>>) -> bool {
     let i = b * 256u + li;
     if (i >= offsets[cp.slots]) { return false; }
-    *c = cells[i];
+    *c = cells[liveCell(i, cp.slotCap)];
     return true;
 }
 
@@ -168,7 +185,7 @@ fn cull_write(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_in
     for (var j = 0u; j < cp.nLaps; j++) {
         let v = u32(live && seen(c, j));
         let at = inclusive(li, v) - v;
-        if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = b * 256u + li; }
+        if (v != 0u && fits) { list[CULL_LAPS + counts[j * cp.blocks + b] + at] = liveCell(b * 256u + li, cp.slotCap); }
     }
     if (b == 0u && li < cp.nLaps) {
         let first = counts[li * cp.blocks];

@@ -16,7 +16,13 @@
 //! dropped encoder drops them too and [`LifeFeed::record_expand`] may be recorded any number
 //! of times per submit.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+#[path = "render_core/plant_ranges.rs"]
+mod ranges;
+#[path = "render_core/plant_dispatch.rs"]
+mod dispatch;
+pub use dispatch::PlantUpdate;
 
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -597,7 +603,10 @@ pub struct LifeRead {
 struct Pipelines {
     scatter: wgpu::ComputePipeline,
     dirty_or: wgpu::ComputePipeline,
-    count: wgpu::ComputePipeline,
+    finish_count: wgpu::ComputePipeline,
+    gather: wgpu::ComputePipeline,
+    reset_pages: wgpu::ComputePipeline,
+    rekey: wgpu::ComputePipeline,
     write: wgpu::ComputePipeline,
     claim: wgpu::ComputePipeline,
     crown_edges: wgpu::ComputePipeline,
@@ -611,11 +620,7 @@ struct Pipelines {
 
 struct Groups {
     scatter: wgpu::BindGroup,
-    count: wgpu::BindGroup,
-    write: wgpu::BindGroup,
-    claim: wgpu::BindGroup,
-    scan_slots: [wgpu::BindGroup; 3],
-    scan_bins: [wgpu::BindGroup; 3],
+
 }
 
 /// One scan's parameters and block sums.
@@ -663,8 +668,11 @@ pub struct LifeFeed {
     bins: wgpu::Buffer,
     brick_list: wgpu::Buffer,
     brick_cap: u32,
-    scan_slots: Scan,
-    scan_bins: Scan,
+    ranges: ranges::PlantRanges,
+    models: ShapeLib,
+    original: wgpu::Buffer,
+    update: PlantUpdate,
+    byte_pages: BTreeSet<u32>,
     pipelines: Pipelines,
     groups: Option<Groups>,
     dirty_group: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup)>,
@@ -860,15 +868,6 @@ impl LifeFeed {
             wgpu::BufferUsages::STORAGE,
         )?;
         let pipelines = Self::pipelines(gpu);
-        let scan = |label: &str, n: u32| Scan {
-            params: uniform(gpu, label, std::mem::size_of::<ScanParams>() as u64),
-            sums: storage(
-                gpu,
-                label,
-                (n.div_ceil(SCAN_BLOCK).max(1) * 4) as u64,
-                wgpu::BufferUsages::empty(),
-            ),
-        };
         Ok(LifeFeed {
             dims,
             wrap_z,
@@ -891,7 +890,7 @@ impl LifeFeed {
             upload: storage(gpu, "life upserts", 128, wgpu::BufferUsages::empty()),
             upload_cap: 1,
             params: uniform(gpu, "life params", std::mem::size_of::<Params>() as u64),
-            offsets: storage(gpu, "life slot offsets", 12, wgpu::BufferUsages::empty()),
+            offsets: storage(gpu, "life slot offsets", 20, wgpu::BufferUsages::empty()),
             cells: storage(gpu, "life cells", 16, wgpu::BufferUsages::VERTEX),
             cell_keys: storage(gpu, "life cell keys", 4, wgpu::BufferUsages::VERTEX),
             prev_keys: storage(gpu, "life cell prev keys", 4, wgpu::BufferUsages::VERTEX),
@@ -906,8 +905,11 @@ impl LifeFeed {
             ),
             brick_list: storage(gpu, "life dirty bricks", 4, wgpu::BufferUsages::empty()),
             brick_cap: 1,
-            scan_slots: scan("life slot scan", 1),
-            scan_bins: scan("life brick scan", bricks),
+            ranges: Default::default(),
+            models: lib.clone(),
+            original: storage(gpu, "plant original motion and model indices", 16, wgpu::BufferUsages::empty()),
+            update: Default::default(),
+            byte_pages: Default::default(),
             pipelines,
             groups: None,
             dirty_group: None,
@@ -961,7 +963,10 @@ impl LifeFeed {
         Pipelines {
             scatter: make(&expand, "scatter"),
             dirty_or: make(&expand, "dirty_or"),
-            count: make(&expand, "count"),
+            gather: make(&expand, "gather_page"),
+            reset_pages: make(&expand, "reset_pages"),
+            finish_count: make(&expand, "finish_count"),
+            rekey: make(&expand, "rekey"),
             write: make(&expand, "write"),
             claim: make(&expand, "claim_voxels"),
             crown_edges: make(&expand, "crown_edges"),
@@ -990,12 +995,12 @@ impl LifeFeed {
             words.push([0; 4]);
         }
         self.lib = filled(gpu, "life shapes", bytemuck::cast_slice(&words), wgpu::BufferUsages::STORAGE)?;
+        self.models = lib.clone();
         self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
         self.extents = lib.extents.clone();
         self.shapes = lib.heads.len() as u32;
         self.groups = None;
         self.dirty_group = None;
-        self.stale = true;
         Ok(())
     }
 
@@ -1177,13 +1182,6 @@ impl LifeFeed {
         self.bound -= self.cells_of(&old);
 
         self.bound += self.cells_of(&r);
-        // Wind and candle gains are sampled from the slot planes on the frame clock.
-        let geometry = GpuInstance { wind: old.wind, emit: old.emit, discs: old.discs, ..r } != old;
-        if geometry {
-            self.mark_boxes(&old);
-            self.mark_boxes(&r);
-            self.stale = true;
-        }
         if r.alive() && !settled(&r) {
             self.changing.insert(r.slot, r.t0);
         } else {
@@ -1259,7 +1257,7 @@ impl LifeFeed {
     fn ensure(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
         let mut moved = self.groups.is_none();
         if self.slots > self.slot_cap {
-            let cap = self.slots.max(self.slot_cap * 3 / 2).max(1024);
+            let cap = self.slots.next_power_of_two().max(1024);
             let instances = storage(
                 gpu,
                 "life instances",
@@ -1268,21 +1266,19 @@ impl LifeFeed {
             );
             encoder.copy_buffer_to_buffer(&self.instances, 0, &instances, 0, self.instances.size());
             self.instances = instances;
-            // Then each slot's captured region (`LifeOut`), written again below.
-            self.offsets = storage(
-                gpu,
-                "life slot offsets",
-                u64::from(2 * cap + 1) * 4,
-                wgpu::BufferUsages::empty(),
-            );
-            self.from_dirty
-                .extend(self.captures.iter().map(|(&slot, &(at, _))| (slot, at + 1)));
-            self.scan_slots.sums = storage(
-                gpu,
-                "life slot scan",
-                u64::from(cap.div_ceil(SCAN_BLOCK).max(1)) * 4,
-                wgpu::BufferUsages::empty(),
-            );
+            // Directory planes: base, captured row, live count, Fenwick subtree.
+            // When the power-of-two tree grows, every new ancestor inherits its old root.
+            let old = self.slot_cap;
+            let offsets = storage(gpu, "life slot offsets", u64::from(4 * cap + 1) * 4, wgpu::BufferUsages::empty());
+            for (src, dst) in [(0,0), (old+1,cap+1), (2*old+1,2*cap+1), (3*old+1,3*cap+1)] {
+                encoder.copy_buffer_to_buffer(&self.offsets, u64::from(src)*4, &offsets, u64::from(dst)*4, u64::from(old)*4);
+            }
+            let mut k = old * 2;
+            while k <= cap {
+                encoder.copy_buffer_to_buffer(&self.offsets, u64::from(4*old)*4, &offsets, u64::from(3*cap+k)*4, 4);
+                k *= 2;
+            }
+            self.offsets = offsets;
             self.slot_cap = cap;
             moved = true;
         }
@@ -1291,15 +1287,27 @@ impl LifeFeed {
             "{} expanded cells: the plant pass names {MAX_DRAWN_CELLS} at most (rcore_plant_id.wgsl)",
             self.bound
         );
-        if self.bound > self.cell_cap {
-            let cap = (self.bound + self.bound / 4).max(4096);
-            self.cells = storage(gpu, "life cells", cap * 16, wgpu::BufferUsages::VERTEX);
-            self.cell_keys = storage(gpu, "life cell keys", cap * 4, wgpu::BufferUsages::VERTEX);
-            self.prev_keys = storage(gpu, "life cell prev keys", cap * 4, wgpu::BufferUsages::VERTEX);
-            self.bin_cells = storage(gpu, "life bin cells", cap * 16, wgpu::BufferUsages::empty());
-            self.cell_edges = storage(gpu, "life cell edges", cap * 4, wgpu::BufferUsages::empty());
+        let need = u64::from(self.ranges.cells.top);
+        let grow = |buf: &mut wgpu::Buffer, label, bytes, usage, encoder: &mut wgpu::CommandEncoder| {
+            let next = storage(gpu, label, bytes, usage);
+            encoder.copy_buffer_to_buffer(buf, 0, &next, 0, buf.size());
+            *buf = next;
+        };
+        if need > self.cell_cap {
+            let cap = (need + need / 4).max(4096);
+            let vertex = wgpu::BufferUsages::VERTEX;
+            let storage = wgpu::BufferUsages::empty();
+            grow(&mut self.cells, "life cells", cap * 16, vertex, encoder);
+            grow(&mut self.original, "plant original motion and model indices", cap * 16, storage, encoder);
+            grow(&mut self.cell_keys, "life cell keys", cap * 4, vertex, encoder);
+            grow(&mut self.prev_keys, "life cell prev keys", cap * 4, vertex, encoder);
+            grow(&mut self.cell_edges, "life cell edges", cap * 4, storage, encoder);
             self.cell_cap = cap;
             moved = true;
+        }
+        let need = u64::from(self.ranges.bins.top);
+        if need * 16 > self.bin_cells.size() {
+            grow(&mut self.bin_cells, "life bin cells", (need + need / 4).max(4096) * 16, wgpu::BufferUsages::empty(), encoder);
         }
         let ups = self.pending.len() as u32;
         if ups > self.upload_cap {
@@ -1409,54 +1417,13 @@ impl LifeFeed {
                 })
             };
         let p = &self.pipelines;
-        // Count and write walk the same cells (`walk`), so they bind the same buffers.
-        let expand = [
-            (0, &self.params),
-            (1, &self.instances),
-            (3, &self.lib),
-            (4, &self.offsets),
-            (5, &self.cells),
-            (6, &self.cell_keys),
-            (7, &self.bins),
-            (8, &self.bin_cells),
-            (11, &self.prev_keys),
-            (19, &self.colours.rows_buf),
-        ];
-        let scan = |s: &Scan, data: &wgpu::Buffer, label: &str| {
-            [
-                group(
-                    &p.scan_blocks,
-                    label,
-                    &[(0, &s.params), (1, data), (2, &s.sums)],
-                ),
-                group(
-                    &p.scan_sums,
-                    label,
-                    &[(0, &s.params), (1, data), (2, &s.sums)],
-                ),
-                group(
-                    &p.scan_add,
-                    label,
-                    &[(0, &s.params), (1, data), (2, &s.sums)],
-                ),
-            ]
-        };
         Groups {
             scatter: group(
                 &p.scatter,
                 "life scatter",
                 &[(0, &self.params), (1, &self.instances), (2, &self.upload)],
             ),
-            count: group(&p.count, "life count", &expand),
-            write: group(&p.write, "life write", &expand),
-            claim: group(
-                &p.claim,
-                "life claim",
-                &[(0, &self.params), (5, &self.cells), (7, &self.bins), (8, &self.bin_cells)],
-            ),
 
-            scan_slots: scan(&self.scan_slots, &self.offsets, "life slot scan"),
-            scan_bins: scan(&self.scan_bins, &self.bins, "life brick scan"),
         }
     }
 
@@ -1470,6 +1437,7 @@ impl LifeFeed {
         encoder: &mut wgpu::CommandEncoder,
         dirty: Option<&wgpu::Buffer>,
     ) -> Result<LifeOut> {
+        self.update = PlantUpdate::default();
         let colours = self.colours.row_of_dirty.is_some() || self.colours.rows_dirty.is_some();
         if !self.stale
             && !colours
@@ -1479,7 +1447,11 @@ impl LifeFeed {
             self.dirty_bricks.clear();
             return Ok(self.out());
         }
+        let old = self.before.clone();
         let captures = self.plan_captures();
+        let work = self.plan_update(old, &captures);
+        anyhow::ensure!(u64::from(self.ranges.cells.top) <= MAX_DRAWN_CELLS, "plant ranges exceed the visibility index");
+
         self.ensure(gpu, encoder);
         let mut staging = Staging::default();
         self.flush_colours(&mut staging);
@@ -1515,20 +1487,6 @@ impl LifeFeed {
             _pad: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &self.params);
-        let bricks = self.bricks();
-        let scan_params = |n: u32| ScanParams {
-            n,
-            blocks: n.div_ceil(SCAN_BLOCK),
-            _pad: [0; 2],
-        };
-        staging.put(
-            bytemuck::bytes_of(&scan_params(self.slots)),
-            &self.scan_slots.params,
-        );
-        staging.put(
-            bytemuck::bytes_of(&scan_params(bricks)),
-            &self.scan_bins.params,
-        );
         staging.record(gpu, encoder)?;
         if !captures.is_empty() {
             let job_words: Vec<[u32; 4]> = captures.iter().map(|c| c.0).collect();
@@ -1592,51 +1550,8 @@ impl LifeFeed {
             let (x, y) = grid(listed, WG);
             pass.dispatch_workgroups(x, y, 1);
         }
-        if self.stale {
-            self.stale = false;
-            self.planes.bytes_stale = true;
-            encoder.clear_buffer(&self.bins, 0, None);
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("life expand"),
-                timestamp_writes: None,
-            });
-            let (x, y) = grid(self.slots, WG);
-            if self.slots > 0 {
-                pass.set_pipeline(&p.count);
-                pass.set_bind_group(0, &groups.count, &[]);
-                pass.dispatch_workgroups(x, y, 1);
-            }
-            for (n, g) in [
-                (self.slots, &groups.scan_slots),
-                (bricks, &groups.scan_bins),
-            ] {
-                let blocks = n.div_ceil(SCAN_BLOCK);
-                if blocks > 0 {
-                    pass.set_pipeline(&p.scan_blocks);
-                    pass.set_bind_group(0, &g[0], &[]);
-                    pass.dispatch_workgroups(blocks, 1, 1);
-                }
-                pass.set_pipeline(&p.scan_sums);
-                pass.set_bind_group(0, &g[1], &[]);
-                pass.dispatch_workgroups(1, 1, 1);
-                if blocks > 0 {
-                    pass.set_pipeline(&p.scan_add);
-                    pass.set_bind_group(0, &g[2], &[]);
-                    pass.dispatch_workgroups(blocks, 1, 1);
-                }
-            }
-            if self.slots > 0 {
-                pass.set_pipeline(&p.write);
-                pass.set_bind_group(0, &groups.write, &[]);
-                pass.dispatch_workgroups(x, y, 1);
-                // One stand a voxel (`life_expand.wgsl`'s `claim_voxels`): a workgroup a brick.
-                let (bx, by) = grid(bricks, 1);
-                pass.set_pipeline(&p.claim);
-                pass.set_bind_group(0, &groups.claim, &[]);
-                pass.dispatch_workgroups(bx, by, 1);
-                // The crown edges over the claimed world follow in `record_plant_bytes`.
-            }
-        }
+        self.dispatch_update(gpu, encoder, work)?;
+        self.stale = false;
         Ok(self.out())
     }
 
@@ -1796,28 +1711,38 @@ impl LifeFeed {
 
     /// The last expansion read back (tests and diagnostics; waits for the device).
     pub fn read(&self, gpu: &Gpu) -> Result<LifeRead> {
-        let offsets = read_words(gpu, &self.offsets, u64::from(self.slots + 1) * 4)?;
-        let total = u64::from(*offsets.last().unwrap_or(&0));
-        let bricks = self.bricks();
-        let bin_offsets = read_words(gpu, &self.bins, u64::from(bricks + 1) * 4)?;
-        let bin_total = u64::from(*bin_offsets.last().unwrap_or(&0));
-        let quads = |w: Vec<u32>| {
-            w.chunks_exact(4)
-                .map(|c| [c[0], c[1], c[2], c[3]])
-                .collect::<Vec<_>>()
-        };
-        Ok(LifeRead {
-            cells: quads(read_words(gpu, &self.cells, total.min(self.cell_cap) * 16)?),
-            keys: read_words(gpu, &self.cell_keys, total.min(self.cell_cap) * 4)?,
-            prev_keys: read_words(gpu, &self.prev_keys, total.min(self.cell_cap) * 4)?,
-            offsets,
-            bin_offsets,
-            bin_cells: quads(read_words(
-                gpu,
-                &self.bin_cells,
-                bin_total.min(self.cell_cap) * 16,
-            )?),
-        })
+        let directory = read_words(gpu, &self.offsets, self.offsets.size())?;
+        let cap = self.slot_cap as usize;
+        let physical = self.ranges.cells.top as usize;
+        let words = read_words(gpu,&self.cells,physical as u64 * 16)?;
+        let keys = read_words(gpu,&self.cell_keys,physical as u64 * 4)?;
+        let prev = read_words(gpu,&self.prev_keys,physical as u64 * 4)?;
+        let mut remap = vec![0;physical];
+        let mut out = LifeRead::default();
+        for slot in 0..self.slots as usize {
+            let first = directory[slot] as usize;
+            let n = directory[2*cap+1+slot] as usize;
+            out.offsets.push(out.cells.len() as u32);
+            for i in first..first+n {
+                remap[i] = out.cells.len() as u32;
+                out.cells.push(words[4*i..4*i+4].try_into().unwrap());
+                out.keys.push(keys[i]);
+                out.prev_keys.push(prev[i]);
+            }
+        }
+        out.offsets.push(out.cells.len() as u32);
+        let pages = read_words(gpu,&self.bins,u64::from(self.bricks()) * 8)?;
+        let bins = read_words(gpu,&self.bin_cells,u64::from(self.ranges.bins.top) * 16)?;
+        for page in pages.chunks_exact(2) {
+            out.bin_offsets.push(out.bin_cells.len() as u32);
+            for i in page[0] as usize..page[1] as usize {
+                let mut e: [u32;4] = bins[4*i..4*i+4].try_into().unwrap();
+                e[2] = remap[e[2] as usize];
+                out.bin_cells.push(e);
+            }
+        }
+        out.bin_offsets.push(out.bin_cells.len() as u32);
+        Ok(out)
     }
 }
 

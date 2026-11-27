@@ -163,7 +163,7 @@ impl LifeFeed {
         let d = self.draw.as_mut().expect("made above");
         if d.cap != out.slot_cap {
             d.cap = out.slot_cap;
-            d.planes = storage(gpu, "life slot planes", u64::from(4 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
+            d.planes = storage(gpu, "life slot planes", u64::from(6 * d.cap.max(1)) * 4, wgpu::BufferUsages::empty());
         }
         let params = DrawParams {
             base: out.row_base,
@@ -179,6 +179,9 @@ impl LifeFeed {
         staging.put(bytemuck::bytes_of(&params), &d.params);
         staging.record(gpu, encoder)?;
         encoder.copy_buffer_to_buffer(&out.offsets, u64::from(out.slots) * 4, &d.args, 4, 4);
+        let bytes = u64::from(d.cap) * 4;
+        encoder.copy_buffer_to_buffer(&out.offsets, 0, &d.planes, 4*bytes, bytes);
+        encoder.copy_buffer_to_buffer(&out.offsets, 3*bytes+4, &d.planes, 5*bytes, bytes);
         if out.slots > 0 {
             let group = bind(
                 gpu,
