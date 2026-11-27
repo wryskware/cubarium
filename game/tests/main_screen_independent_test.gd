@@ -94,7 +94,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var temp := OS.get_user_data_dir().path_join("main-screen-tests-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
-	var cases := [_test_continue, _test_recency_across_save_types, _test_no_loadable_save,
+	var cases := [_test_continue, _test_continue_opens_the_card, _test_recency_across_save_types, _test_no_loadable_save,
 		_test_save_management, _test_actions, _test_keyboard, _test_pause_hub, _test_failed_load, _test_layout]
 	var passed := 0
 	for test: Callable in cases:
@@ -139,6 +139,48 @@ func _test_continue() -> void:
 	_expect(button.is_visible_in_tree() and not button.disabled and button.has_focus(), "Continue should be enabled and focused")
 	_key(KEY_ENTER)
 	_expect_load(RECENT)
+
+
+## REV-TABS 18: Continue opens the save the card shows, never another found when pressed; a
+## save gone since the card was filled loads nothing and the card is filled again. A card
+## shown again on an unchanged picture keeps its texture (not decoded again).
+func _test_continue_opens_the_card() -> void:
+	_slot(OLDER, SAVED_AT - 300, 3, 2, Color.GOLD)
+	_slot(RECENT, SAVED_AT, 17, 6, Color.DARK_CYAN)
+	await _start()
+	_expect(_card_name() == RECENT, "the card shows %s; got %s" % [RECENT, _card_name()])
+	var picture: TextureRect = main.menu.main_screen._picture
+	var first: Texture2D = picture.texture
+	main.open_menu()
+	_expect(first != null and picture.texture == first, "the card shown again on the same picture keeps its texture")
+	# A newer save written after the card was filled: Continue still opens the card's.
+	_slot("Zed Hollow", SAVED_AT + 600, 40, 9, Color.PURPLE)
+	_key(KEY_ENTER)
+	_expect_load(RECENT)
+	main.free()
+
+	_slot(OLDER, SAVED_AT - 300, 3, 2, Color.GOLD)
+	_slot(RECENT, SAVED_AT, 17, 6, Color.DARK_CYAN)
+	Saves.remove_tree(scratch.path_join("saves").path_join("Zed Hollow"))
+	await _start()
+	_expect(_card_name() == RECENT, "the card shows %s again; got %s" % [RECENT, _card_name()])
+	# The card's save goes away: Continue loads nothing and the card shows what Continue opens now.
+	Saves.remove_tree(scratch.path_join("saves").path_join(RECENT))
+	_key(KEY_ENTER)
+	var requests: Array[String] = main.fixture_session.load_requests
+	_expect(requests.is_empty(), "a save gone since the card was filled loads nothing; requested %s" % [requests.map(func(path): return path.get_file())])
+	_expect(_showing_main() and _card_name() == OLDER, "the card is filled again with %s; got %s" % [OLDER, _card_name()])
+	# A changed picture is decoded again.
+	picture = main.menu.main_screen._picture
+	var before: Texture2D = picture.texture
+	var bigger := Image.create_empty(5, 4, false, Image.FORMAT_RGBA8)
+	bigger.fill(Color.WHITE)
+	bigger.save_png(scratch.path_join("saves").path_join(OLDER).path_join("thumb.png"))
+	main.open_menu()
+	_expect(picture.texture != before and picture.texture != null and picture.texture.get_image().get_data() == bigger.get_data(),
+		"a changed picture is read again")
+	_key(KEY_ENTER)
+	_expect_load(OLDER)
 
 
 func _test_recency_across_save_types() -> void:

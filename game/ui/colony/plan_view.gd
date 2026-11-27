@@ -60,8 +60,13 @@ const TagScene := preload("res://ui/colony/plan_tag.tscn")
 
 ## The tag over the pointer and the red refusal stay this long (s).
 const HINT_S := 2.5
-## The data reads while open (buildings, plan) every this many seconds.
+## The data read while open (the unbuilt blueprints) every this many seconds; the plan's
+## pieces come with the HUD's colony read.
 const READ_S := 0.5
+## A click waits at most this long (s) for the renderer's pick at its own picture pixel.
+const PICK_WAIT_S := 1.0
+## The detail frame keeps this far (px) off the screen's bottom; its order rows scroll to fit.
+const EDGE := 24.0
 ## The log's last lines shown.
 const LOG_LINES := 3
 ## Tags sit this far (px) up and left of their thing's point.
@@ -111,24 +116,35 @@ var drag_face := [0, 1, 0]
 ## What the white highlight shows now.
 var highlight: Array[Vector3i] = []
 var preview_error := ""
-## The data reads: unbuilt blueprints, the plan's cells by piece, the picked thing's cells.
+## The data reads: unbuilt blueprints, and the picked thing's cells (`_cells_of`'s: −1 until
+## they have come for the pick).
 var buildings: Array = []
-var pieces := {}
 var picked_cells: Array = []
+## How many times the frames' contents (order rows, tags) were rebuilt: they are rebuilt only
+## when a reply, the filter, the tab or the pick changes (published for the tests).
+var content_builds := 0
 
 var _preview_ticket := -1
 var _preview_asked := {}
 var _preview_want := {}
 var _buildings_ticket := -1
-var _plan_ticket := -1
 var _cells_ticket := -1
-var _cells_for := -1
+var _cells_of := -1
+## Plan piece edits waiting for that piece's own cells: {"ticket", "id", "op", "dots"}.
+var _piece_edits: Array = []
+## Clicks and drag ends waiting for the renderer's pick at their own picture pixel, oldest
+## first: {"pressed", "pixel": Vector2i, "left": s}.
+var _clicks: Array = []
 var _since := READ_S
 var _refusal_left := 0.0
-var _log_count := -1
-## Blueprints placed with dots other than normal: building id -> dots, set on their Build orders
-## once the buildings read lists them.
-var _blueprint_dots := {}
+var _log_size := -1
+var _log_last = null
+var _dirty := true
+var _reply_seen = null
+var _entries: Array = []
+var _tag_specs := {}
+var _camera_seen = null
+var _new_beacon_seen := []
 var _tags := {}
 var _order_rows: Array = []
 var _rows_key := ""
@@ -250,7 +266,8 @@ func open(p_tab := "") -> void:
 			view.set_plan_treatment(treatment)
 			view.set_plan_mode(true)
 		_since = READ_S
-		_log_count = -1
+		_log_size = -1
+		_dirty = true
 	set_tab(tab if p_tab == "" else p_tab)
 
 
@@ -264,11 +281,28 @@ func close() -> void:
 	drag_from = null
 	picked_beacon = -1
 	picked_order = {}
+	_drop_clicks()
+	_drop_cells()
 	_invalidate_preview()
 	_set_highlight([])
 	if view != null and view.has_method("set_plan_mode"):
 		view.set_plan_mode(false)
 	_sync_controls()
+
+
+## A new world (the HUD's `reset`): leave, and forget the old world's reads and the edits still
+## waiting for its replies.
+func forget() -> void:
+	close()
+	_piece_edits = []
+	_buildings_ticket = -1
+	_cells_ticket = -1
+	buildings = []
+	_reply_seen = null
+	_tag_specs = {}
+	_log_size = -1
+	_log_last = null
+	_dirty = true
 
 
 func set_tab(p_tab: String) -> void:
@@ -277,10 +311,13 @@ func set_tab(p_tab: String) -> void:
 		drag_from = null
 		picked_beacon = -1
 		picked_order = {}
+		_drop_clicks()
+		_drop_cells()
 		_invalidate_preview()
 		_set_highlight([])
 	tab = p_tab
 	_rows_key = ""
+	_dirty = true
 	_sync_controls()
 
 
@@ -297,7 +334,9 @@ func escape() -> bool:
 	if picked_beacon >= 0 or not picked_order.is_empty():
 		picked_beacon = -1
 		picked_order = {}
+		_drop_cells()
 		_set_highlight([])
+		_dirty = true
 		_sync_controls()
 		return true
 	return false
@@ -311,6 +350,9 @@ func arm(k: String) -> void:
 	drag_from = null
 	picked_beacon = -1
 	picked_order = {}
+	_drop_clicks()
+	_drop_cells()
+	_dirty = true
 	_invalidate_preview()
 	_set_highlight([])
 	if tool != "":
@@ -322,8 +364,10 @@ func arm(k: String) -> void:
 func set_filter(k: String) -> void:
 	filter = k
 	picked_order = {}
+	_drop_cells()
 	_set_highlight([])
 	_rows_key = ""
+	_dirty = true
 	_sync_controls()
 
 
@@ -353,7 +397,7 @@ func tool_input(event: InputEvent) -> bool:
 		pointer = hud._to_local(event.position) if hud != null else event.position
 		if tool != "":
 			_preview()
-		return drag_from != null
+		return drag_from != null or not _clicks.is_empty()
 	if not (event is InputEventMouseButton):
 		return false
 	var at: Vector2 = hud._to_local(event.position) if hud != null else event.position
@@ -373,11 +417,27 @@ func tool_input(event: InputEvent) -> bool:
 				pick_beacon(id)
 				return true
 		return false
-	var pick := _pick()
+	# The renderer's pick is a frame behind the pointer: a press or release waits for the pick
+	# at its own picture pixel (`_take_clicks`), so a quick move and click never lands on the
+	# cell the pointer was over before.
+	var pixel = _click_pixel(event.position)
+	if pixel == null:
+		_click(event.pressed, _pick())
+	else:
+		_clicks.append({"pressed": event.pressed, "pixel": pixel, "left": PICK_WAIT_S})
+		_take_clicks()
+	return true
+
+
+## A press (`pressed`) or release of the armed tool on `pick`: a building, pile, door or beacon
+## placed on the press, a plan piece dragged from the press to the release.
+func _click(pressed: bool, pick: Dictionary) -> void:
+	if tool == "":
+		return
 	if PIECES.has(tool) and tool != "door":
-		if event.pressed:
+		if pressed:
 			if pick.is_empty():
-				return true
+				return
 			drag_from = pick["cell"]
 			drag_face = pick["face"]
 			_preview()
@@ -385,19 +445,64 @@ func tool_input(event: InputEvent) -> bool:
 			var to: Array = pick["cell"] if not pick.is_empty() else drag_from
 			_place_piece(drag_from, to, drag_face)
 			drag_from = null
-		return true
-	if event.pressed:
-		if pick.is_empty():
-			return true
+		return
+	if pressed and not pick.is_empty():
 		place_at(pick["cell"], pick["face"])
-	return true
+
+
+## The picture pixel a click at view point `p` waits for, (−1, −1) off the picture, or null
+## when the view's picks carry no pixel (a view without one, or a double's): use the pick now.
+func _click_pixel(p: Vector2):
+	if view == null or not view.has_method("picture_at") or _pointer_outside_world:
+		return null
+	var now: Dictionary = view.free_pick()
+	if not now.is_empty() and not now.has("at"):
+		return null
+	var px: Vector2 = view.picture_at(p)
+	return Vector2i(px) if px.x >= 0.0 and px.y >= 0.0 else Vector2i(-1, -1)
+
+
+## Commit the waiting clicks, oldest first, each once the renderer's pick is the one at its
+## own pixel; the view's pick is held at the oldest's pixel meanwhile.
+func _take_clicks() -> void:
+	while not _clicks.is_empty():
+		var c: Dictionary = _clicks[0]
+		var p := {}
+		var pixel: Vector2i = c["pixel"]
+		if pixel.x >= 0:
+			if view == null:
+				_drop_clicks()
+				return
+			if view.has_method("hold_pick"):
+				view.hold_pick(Vector2(pixel))
+			p = view.free_pick()
+			if p.get("at") != pixel:
+				return
+		_clicks.pop_front()
+		_click(bool(c["pressed"]), _pick_of(p))
+	_release_pick()
+
+
+## Forget the waiting clicks (the tool, the tab or the world changed, or they waited too long).
+func _drop_clicks() -> void:
+	_clicks = []
+	_release_pick()
+
+
+func _release_pick() -> void:
+	if view != null and view.has_method("hold_pick"):
+		view.hold_pick(Vector2(-1, -1))
 
 
 ## The cell and face under the pointer ({} off the ground): {"cell": [x,y,z], "face": [n]}.
 func _pick() -> Dictionary:
 	if view == null or _pointer_outside_world:
 		return {}
-	var p: Dictionary = view.free_pick()
+	return _pick_of(view.free_pick())
+
+
+## Pick `p` (`free_pick`'s) as {"cell": [x,y,z], "face": [n]}; {} off the ground.
+static func _pick_of(p: Dictionary) -> Dictionary:
 	if p.get("cell") == null:
 		return {}
 	var c: Vector3i = p["cell"]
@@ -412,7 +517,9 @@ func place_at(cell: Array, face: Array) -> void:
 		var payload := Dev.blueprint_payload(KIND[tool], cell, face)
 		if tool == "shelter":
 			payload["colony"]["wall"] = materials["shelter"]
-		_send(payload, _placed_blueprint.bind(dots), _refused.bind(Words.PLAN_TOOLS[tool]))
+		# Its Build orders open at the chosen dots (nothing is left to set on them later).
+		payload["colony"]["priority"] = dots
+		_send(payload, func(_r): _since = READ_S, _refused.bind(Words.PLAN_TOOLS[tool]))
 	elif tool == "pile":
 		_send({"colony": {"op": "pile", "at": cell}}, Callable(), _refused.bind(Words.PLAN_TOOLS["pile"]))
 	elif tool == "door":
@@ -487,9 +594,10 @@ func piece_box(kind: String, a: Array, b: Array, face: Array) -> Dictionary:
 			y1 = out_a[1]
 			y0 = out_a[1]
 		"wall":
-			# One cell thick along the longer horizontal run, wall_rows tall from the press.
-			var dx := absi(int(out_b[0]) - int(out_a[0]))
-			var dz := absi(int(out_b[2]) - int(out_a[2]))
+			# One cell thick along the longer horizontal run (the short way round a wrapping
+			# axis), wall_rows tall from the press.
+			var dx := _run(int(out_b[0]) - int(out_a[0]), width, true)
+			var dz := _run(int(out_b[2]) - int(out_a[2]), depth, wrap_z)
 			if dx >= dz:
 				out_b = [out_b[0], out_b[1], out_a[2]]
 			else:
@@ -506,6 +614,14 @@ func piece_box(kind: String, a: Array, b: Array, face: Array) -> Dictionary:
 	return {"x": Dev._interval(int(out_a[0]), int(out_b[0]), width), "y": [maxi(y0, 0), y1], "z": z}
 
 
+## How far `d` cells along an axis `n` round goes: the short way round when it wraps.
+static func _run(d: int, n: int, wraps: bool) -> int:
+	if not wraps:
+		return absi(d)
+	var fwd := posmod(d, maxi(n, 1))
+	return mini(fwd, maxi(n, 1) - fwd)
+
+
 ## Every cell of `box` (x wrapped, z on a torus), at most `max_cells`.
 func box_cells(box: Dictionary, max_cells: int) -> Array[Vector3i]:
 	var width: int = hud.ring_width if hud != null else 512
@@ -518,13 +634,6 @@ func box_cells(box: Dictionary, max_cells: int) -> Array[Vector3i]:
 					return out
 				out.append(Vector3i(posmod(int(box["x"][0]) + dx, width), dy, posmod(int(box["z"][0]) + dz, depth)))
 	return out
-
-
-## A blueprint placed with other dots than normal: its Build orders get them once listed.
-func _placed_blueprint(r, want: int) -> void:
-	if r is Dictionary and want != int(_knobs().get("normal", 3)) and r.get("id") != null:
-		_blueprint_dots[int(r["id"])] = want
-		_since = READ_S
 
 
 ## The red tag at the pointer with the sim's words for a refused placement.
@@ -644,9 +753,13 @@ func _set_highlight(cells: Array) -> void:
 ## Pick beacon `id` (−1 none) to edit: the settings frame shows its terms; its cells go white.
 func pick_beacon(id: int) -> void:
 	tool = ""
+	_drop_clicks()
 	_invalidate_preview()
 	picked_beacon = id
 	picked_order = {}
+	_drop_cells()
+	_set_highlight([])
+	_dirty = true
 	var b := _beacon(id)
 	_picked_terms = {"radius": float(b.get("radius", 12.0)),
 		"crew": int(b.get("crew", 3)), "until": b.get("until")}
@@ -661,21 +774,29 @@ func pick_order(e: Dictionary) -> void:
 	picked_order = e
 	picked_beacon = -1
 	tool = ""
+	_drop_clicks()
 	_invalidate_preview()
+	# The last pick's cells are never this one's: they go until this one's come.
+	_drop_cells()
+	_set_highlight([])
 	if not e.is_empty():
 		dots = int(e.get("priority", 3))
 		_ask_cells(int(e["id"]))
-	else:
-		_set_highlight([])
 	_rows_key = ""
+	_dirty = true
 	_sync_controls()
 
 
 func _ask_cells(id: int) -> void:
 	if session == null:
 		return
-	_cells_for = id
 	_cells_ticket = session.query_send("order_cells", {"id": id})
+
+
+## No cells for the pick until its own reply lands.
+func _drop_cells() -> void:
+	picked_cells = []
+	_cells_of = -1
 
 
 func _take_cells() -> void:
@@ -692,6 +813,7 @@ func _take_cells() -> void:
 	if int(r.get("id", -2)) != picked_id:
 		return
 	picked_cells = r.get("cells", [])
+	_cells_of = picked_id
 	var cells: Array[Vector3i] = []
 	for c in picked_cells:
 		cells.append(Vector3i(int(c[0]), int(c[1]), int(c[2])))
@@ -717,8 +839,7 @@ func _order_priority(e: Dictionary, n: int) -> void:
 			for o in e.get("orders", []):
 				_send(Dev.priority_payload(int(o), n))
 		"piece":
-			if not picked_cells.is_empty():
-				_send({"colony": {"op": "plan_priority", "cells": picked_cells, "dots": n}})
+			_piece_edit(int(e["id"]), "plan_priority", n)
 		"beacon":
 			_send({"colony": {"op": "beacon_set", "id": int(e["id"]), "priority": n}})
 		_:
@@ -733,16 +854,46 @@ func _on_action() -> void:
 	elif not picked_order.is_empty():
 		var e := picked_order
 		if str(e.get("what", "")) == "piece":
-			if not picked_cells.is_empty():
-				_send({"colony": {"op": "plan_clear", "cells": picked_cells}})
+			_piece_edit(int(e["id"]), "plan_clear")
 		else:
 			if hud != null:
 				hud.cancelled[int(e["id"])] = true
 			_send(Dev.cancel_payload(int(e["id"])))
 		picked_order = {}
+	_drop_cells()
 	_set_highlight([])
 	_rows_key = ""
+	_dirty = true
 	_sync_controls()
+
+
+## Plan edit `op` ("plan_priority" at `n` dots, or "plan_clear") on plan piece `id`'s cells: at
+## once when they are the pick's and have come, else once that piece's own cells come (a read
+## of its own, so a pick that moves on meanwhile never redirects it). A new world drops it.
+func _piece_edit(id: int, op: String, n := 0) -> void:
+	if _cells_of == id and not picked_cells.is_empty():
+		_send_piece(op, picked_cells, n)
+	elif session != null:
+		_piece_edits.append({"ticket": session.query_send("order_cells", {"id": id}), "id": id, "op": op, "dots": n})
+
+
+func _send_piece(op: String, cells: Array, n: int) -> void:
+	var p := {"op": op, "cells": cells}
+	if op == "plan_priority":
+		p["dots"] = n
+	_send({"colony": p})
+
+
+func _take_piece_edits() -> void:
+	for a in _piece_edits.duplicate():
+		var t: Dictionary = _take(int(a["ticket"]))
+		if t["state"] == "pending":
+			continue
+		_piece_edits.erase(a)
+		if t["state"] == "ready" and t["reply"] is Dictionary and int(t["reply"].get("id", -2)) == int(a["id"]):
+			var cells: Array = t["reply"].get("cells", [])
+			if not cells.is_empty():
+				_send_piece(str(a["op"]), cells, int(a["dots"]))
 
 
 func _on_material(i: int) -> void:
@@ -800,11 +951,13 @@ func orders() -> Array:
 	for p in reply.get("plan", []):
 		if int(p.get("done", 0)) >= int(p.get("cells", 0)):
 			continue
-		var info: Dictionary = pieces.get(int(p["id"]), {})
+		# Its summary (the colony read's plan row) says where its tag goes, what it fills with
+		# and its dots; its cells are read only when it is picked.
 		var blocked: Dictionary = p.get("blocked", {})
 		var state := "impossible" if not blocked.is_empty() else ("working" if int(p.get("working", 0)) > 0 else "open")
-		out.append({"what": "piece", "id": int(p["id"]), "name": Words.PLAN["piece_dig"] if info.get("dig", false) else Words.PLAN["piece_fill"],
-			"state": state, "priority": int(info.get("priority", _knobs().get("normal", 3))), "row": p, "info": info})
+		var pri := int(p.get("priority", 0))
+		out.append({"what": "piece", "id": int(p["id"]), "name": Words.PLAN["piece_dig"] if p.get("material", "") == null else Words.PLAN["piece_fill"],
+			"state": state, "priority": pri if pri > 0 else int(_knobs().get("normal", 3)), "row": p})
 	for b in reply.get("beacons", []):
 		if str(b.get("state", "")) == "done":
 			continue
@@ -893,7 +1046,17 @@ func _knobs() -> Dictionary:
 # --- each frame ----------------------------------------------------------------------------
 
 func _process(delta: float) -> void:
+	# Plan edits waiting for their piece's cells land even after leaving the view.
+	_take_piece_edits()
 	if not is_open:
+		return
+	if not _clicks.is_empty():
+		_clicks[0]["left"] = float(_clicks[0]["left"]) - delta
+		if float(_clicks[0]["left"]) <= 0.0:
+			_drop_clicks()
+		_take_clicks()
+	# Behind another page (the HUD hidden) there is nothing to show: no reads, no frames.
+	if not is_visible_in_tree():
 		return
 	_since += delta
 	if _since >= READ_S:
@@ -907,11 +1070,22 @@ func _process(delta: float) -> void:
 	if _refusal_left > 0.0:
 		_refusal_left -= delta
 		$Refusal.visible = _refusal_left > 0.0
-	_sync_tags()
-	_sync_telemetry()
+	if hud != null and not is_same(hud.reply, _reply_seen):
+		_reply_seen = hud.reply
+		_dirty = true
+	var rebuild := _dirty
+	if _dirty:
+		# The contents follow a new reply, filter, tab or pick; frames without one only move
+		# the tags with the camera.
+		_dirty = false
+		content_builds += 1
+		_entries = orders()
+		_sync_orders()
+	_sync_telemetry(rebuild)
+	_sync_tags(rebuild)
 	_sync_log()
-	_sync_orders()
 	# Frames fit what they hold (fields come and go with the tab and the tool).
+	_fit_rows()
 	_fit($Detail, true)
 	_fit($Menu, false)
 	$Overlay.queue_redraw()
@@ -922,8 +1096,6 @@ func _ask_reads() -> void:
 		return
 	if _buildings_ticket < 0:
 		_buildings_ticket = session.query_send("buildings", null)
-	if _plan_ticket < 0:
-		_plan_ticket = session.query_send("plan", null)
 
 
 func _take_reads() -> void:
@@ -932,49 +1104,10 @@ func _take_reads() -> void:
 		if t["state"] != "pending":
 			_buildings_ticket = -1
 			if t["state"] == "ready" and t["reply"] is Dictionary:
-				buildings = t["reply"].get("buildings", [])
-				_apply_blueprint_dots()
-	if _plan_ticket >= 0:
-		var t: Dictionary = _take(_plan_ticket)
-		if t["state"] != "pending":
-			_plan_ticket = -1
-			if t["state"] == "ready" and t["reply"] is Dictionary:
-				pieces = plan_pieces(t["reply"])
-
-
-## Each plan piece's centre (cells), whether it is all dig, its material, its dots and its
-## cells, from `query("plan")`'s chunks.
-static func plan_pieces(reply: Dictionary) -> Dictionary:
-	var out := {}
-	for ch in reply.get("chunks", []):
-		for c in ch.get("cells", []):
-			var id := int(c.get("piece", -1))
-			var p: Dictionary = out.get(id, {"sum": Vector3.ZERO, "n": 0, "dig": true, "material": "", "priority": 0, "top": -1})
-			var cell: Array = c["cell"]
-			p["sum"] += Vector3(cell[0], cell[1], cell[2])
-			p["n"] += 1
-			p["top"] = maxi(int(p["top"]), int(cell[1]))
-			var target := str(c.get("target", "air"))
-			if target != "air":
-				p["dig"] = false
-				p["material"] = target
-			p["priority"] = maxi(int(p["priority"]), int(c.get("priority", 0)))
-			out[id] = p
-	for id in out:
-		var p: Dictionary = out[id]
-		var mid: Vector3 = p["sum"] / float(maxi(int(p["n"]), 1))
-		p["centre"] = Vector3(mid.x + 0.5, float(p["top"]) + 1.0, mid.z + 0.5)
-	return out
-
-
-## Blueprints placed with other dots: their Build orders get them once listed.
-func _apply_blueprint_dots() -> void:
-	for b in buildings:
-		var id := int(b.get("id", -1))
-		if _blueprint_dots.has(id):
-			for o in b.get("orders", []):
-				_send(Dev.priority_payload(int(o), int(_blueprint_dots[id])))
-			_blueprint_dots.erase(id)
+				var now: Array = t["reply"].get("buildings", [])
+				if now != buildings:
+					buildings = now
+					_dirty = true
 
 
 func _take(ticket: int) -> Dictionary:
@@ -1014,7 +1147,7 @@ func _sync_controls() -> void:
 		get_node("Detail/Margin/List/" + f).visible = beacon_terms_shown
 	if beacon_terms_shown:
 		_sync_beacon_terms()
-	$Detail/Margin/List/Rows.visible = tab == "orders"
+	$Detail/Margin/List/RowsFade.visible = tab == "orders"
 	$Detail/Margin/List/Priority.visible = _dots_shown()
 	var action := ""
 	if picked_beacon >= 0:
@@ -1138,12 +1271,12 @@ func beacon_line(b: Dictionary) -> String:
 func _sync_orders() -> void:
 	if tab != "orders":
 		return
-	var entries := filtered(orders())
+	var entries := filtered(_entries)
 	var key := JSON.stringify(entries.map(func(e): return [e["what"], e["id"], e["state"], e["priority"]])) + str(picked_order.get("id", -1))
 	if key == _rows_key:
 		return
 	_rows_key = key
-	var list := $Detail/Margin/List/Rows
+	var list := $Detail/Margin/List/RowsFade/RowsScroll/Rows
 	for c in list.get_children():
 		c.queue_free()
 	_order_rows = []
@@ -1174,10 +1307,30 @@ func _sync_orders() -> void:
 		row.pressed.connect(func(): pick_order({} if int(picked_order.get("id", -1)) == int(e["id"]) else e))
 		list.add_child(row)
 		_order_rows.append(row)
+	_fit_rows()
 	_sync_detail_visible()
 
 
-func _sync_telemetry() -> void:
+## The order rows' list: as tall as its rows, but no taller than leaves the detail frame's other
+## fields (its priority and Cancel) on screen; past that the rows scroll under the fade.
+func _fit_rows() -> void:
+	var fade: Control = $Detail/Margin/List/RowsFade
+	if not fade.visible:
+		return
+	var want: Vector2 = ($Detail/Margin/List/RowsFade/RowsScroll/Rows as Control).get_combined_minimum_size()
+	var others: float = ($Detail as Control).get_combined_minimum_size().y - fade.custom_minimum_size.y
+	var room: float = size.y - ($Detail as Control).offset_top - EDGE - others
+	var row_h: float = _order_rows[0].get_combined_minimum_size().y if not _order_rows.is_empty() else 0.0
+	var h: float = minf(want.y, maxf(room, row_h))
+	if not fade.custom_minimum_size.is_equal_approx(Vector2(want.x, h)):
+		fade.custom_minimum_size = Vector2(want.x, h)
+
+
+## The telemetry's counts (`counts`: on a new reply) and its clock line (each frame).
+func _sync_telemetry(counts: bool) -> void:
+	_sync_clock_line()
+	if not counts:
+		return
 	var reply: Dictionary = hud.reply if hud != null else {}
 	var out := 0
 	for d in reply.get("designations", []) + reply.get("beacons", []):
@@ -1190,6 +1343,9 @@ func _sync_telemetry() -> void:
 		if int(p.get("done", 0)) < int(p.get("cells", 0)):
 			pending += 1
 	($Telemetry/Margin/Rows/Plan/Value as Label).text = Words.PLAN["plan_pending_one"] if pending == 1 else Words.PLAN["plan_pending"].format({"n": pending})
+
+
+func _sync_clock_line() -> void:
 	var time_row := $Telemetry/Margin/Rows/Time
 	var clock_text: String = hud._clock_text if hud != null else ""
 	time_row.visible = clock_text != ""
@@ -1202,9 +1358,15 @@ func _sync_telemetry() -> void:
 
 
 func _sync_log() -> void:
-	if hud == null or hud.entries.size() == _log_count:
+	if hud == null:
 		return
-	_log_count = hud.entries.size()
+	# The HUD's log is capped (its oldest entry goes as a new one comes): a new last entry, not
+	# only a new size, means new lines.
+	var newest = hud.entries.back() if not hud.entries.is_empty() else null
+	if hud.entries.size() == _log_size and is_same(newest, _log_last):
+		return
+	_log_size = hud.entries.size()
+	_log_last = newest
 	var lines := $Log/Margin/List/Lines
 	for c in lines.get_children():
 		c.queue_free()
@@ -1224,26 +1386,104 @@ func _sync_log() -> void:
 
 ## One tag per unbuilt blueprint, plan piece with work left, beacon, and refused or impossible
 ## order, at its place; amber pending, cyan a working beacon, red blocked, white the picked.
-func _sync_tags() -> void:
-	var want := {}
+## Their words are set when the contents change (`rebuild`); otherwise they only move, and only
+## when the shown camera has moved.
+func _sync_tags(rebuild: bool) -> void:
 	var levels := int(_knobs().get("levels", 5))
+	if rebuild:
+		var was := _tag_specs
+		_tag_specs = _tag_contents()
+		for k in _tags.keys():
+			if not _tag_specs.has(k) and k != "new_beacon":
+				_tags[k].queue_free()
+				_tags.erase(k)
+		for k in _tag_specs:
+			var w: Array = _tag_specs[k]
+			# Only a tag whose words changed is set again (each setting lays the tag out).
+			var old: Array = was.get(k, [])
+			if not _tags.has(k) or old.slice(0, 4) != w.slice(0, 4):
+				_tag(k).set_tag(w[0], w[1], w[2], w[3], levels)
+	var camera = view.shown_camera_key() if view != null and view.has_method("shown_camera_key") else null
+	if rebuild or camera == null or camera != _camera_seen:
+		_camera_seen = camera
+		for k in _tag_specs:
+			_place_tag(_tags[k], _tag_screen(_tag_specs[k][4]))
+	# The beacon about to be placed: its terms on a pending tag at its ring's lower left.
+	if BEACON_JOBS.has(tool) and not pointer_pick.is_empty():
+		var c: Array = pointer_pick["cell"]
+		var r := float(radius_stops[radius_index])
+		var at: Vector2 = hud._world_local(Vector3(c[0] + 0.5 - r, c[1] + 1.0, c[2] + 0.5 + r))
+		var u = _until(tool, until_index)
+		var names: Array = Words.UNTIL.get(tool, ["wood", "felled"])
+		var until_words := ""
+		if u != null:
+			until_words = Words.PLAN["until_tag"].format({"until": "%d %s" % [until_stored, names[0]] if until_index == 1 else "%d %s" % [until_done, names[1]]})
+		var w := ["pend", Words.PLAN["beacon"].format({"kind": Words.PLAN_TOOLS[tool]}),
+			Words.PLAN["tag_beacon"].format({"radius": int(r), "crew": int(crew_stops[crew_index]), "until": until_words}), dots]
+		var tag = _tag("new_beacon")
+		if w != _new_beacon_seen:
+			_new_beacon_seen = w
+			tag.set_tag(w[0], w[1], w[2], w[3], levels)
+		_place_tag(tag, at - TAG_LIFT + Vector2(0, 12 + 60) if at.x >= 0.0 else at)
+	elif _tags.has("new_beacon"):
+		_tags["new_beacon"].queue_free()
+		_tags.erase("new_beacon")
+		_new_beacon_seen = []
+
+
+## The tag node for key `k`, made on first use.
+func _tag(k: String):
+	var tag = _tags.get(k)
+	if tag == null:
+		tag = TagScene.instantiate()
+		tag.name = "Tag_" + k
+		$Tags.add_child(tag)
+		_tags[k] = tag
+	return tag
+
+
+## Tag `tag` with its point at `at` (HUD pixels; hidden when x < 0: not on screen).
+func _place_tag(tag: Control, at: Vector2) -> void:
+	tag.visible = at.x >= 0.0
+	if tag.visible:
+		var tag_size: Vector2 = tag.get_combined_minimum_size()
+		tag.position = (at + TAG_LIFT - Vector2(0, tag_size.y)).round()
+
+
+## Where a tag's thing is on screen now, from its spec's anchor: ["metres", [x, y, z]],
+## ["voxels", Vector3] or ["beacon", row].
+func _tag_screen(anchor: Array) -> Vector2:
+	match str(anchor[0]):
+		"metres":
+			return hud._metres_local(anchor[1])
+		"voxels":
+			return hud._world_local(anchor[1])
+		"beacon":
+			var p := _beacon_screen(anchor[1])
+			return p + Vector2(0, -96) if p.x >= 0.0 else p
+	return Vector2(-1, -1)
+
+
+## Every tag's contents: key -> [state, title, line, dots, anchor].
+func _tag_contents() -> Dictionary:
+	var want := {}
 	var picked_id := picked_beacon if picked_beacon >= 0 else int(picked_order.get("id", -1))
-	for e in orders():
-		var at := Vector2(-1, -1)
+	for e in _entries:
+		var anchor := []
 		var state := "pend"
 		var title := str(e["name"])
 		var line := ""
 		match str(e["what"]):
 			"blueprint":
 				if e.get("at") is Array:
-					at = hud._metres_local(e["at"])
+					anchor = ["metres", e["at"]]
 				line = Words.PLAN["planned"] if int(e["built"]) == 0 else Words.PLAN["building"].format({"built": e["built"], "cells": e["cells"]})
 			"piece":
-				var info: Dictionary = e.get("info", {})
-				if info.has("centre"):
-					at = hud._world_local(info["centre"])
 				var row: Dictionary = e["row"]
-				var mat: String = "" if info.get("dig", true) else Words.MATERIALS.get(str(info.get("material", "")), "") + " · "
+				var centre = row.get("centre")
+				if centre is Array and centre.size() == 3:
+					anchor = ["voxels", Vector3(centre[0], centre[1], centre[2])]
+				var mat: String = "" if row.get("material") == null else Words.MATERIALS.get(str(row["material"]), "") + " · "
 				line = Words.PLAN["piece_line"].format({"material": mat, "cells": int(row.get("cells", 0)), "done": int(row.get("done", 0))})
 				var blocked: Dictionary = row.get("blocked", {})
 				if not blocked.is_empty():
@@ -1252,14 +1492,14 @@ func _sync_tags() -> void:
 					title = Words.PLAN["blocked"]
 			"beacon":
 				var b: Dictionary = e["row"]
-				at = _beacon_screen(b) + Vector2(0, -96)
+				anchor = ["beacon", b]
 				state = "ok" if e["state"] == "working" else "pend"
 				line = beacon_line(b)
 			"order":
 				var d: Dictionary = e["row"]
 				if not (e["state"] in ["impossible", "refused"]) or not (d.get("at") is Array):
 					continue
-				at = hud._metres_local(d["at"])
+				anchor = ["metres", d["at"]]
 				state = "bad"
 				if e["state"] == "refused":
 					var r: Dictionary = d["refused"][0]
@@ -1273,39 +1513,10 @@ func _sync_tags() -> void:
 			state = "bad"
 		if int(e["id"]) == picked_id:
 			state = "hi"
-		if at.x < 0.0:
+		if anchor.is_empty():
 			continue
-		var k := "%s%d" % [e["what"], e["id"]]
-		want[k] = [state, title, line, int(e["priority"]), at]
-	# The beacon about to be placed: its terms on a pending tag at its ring's lower left.
-	if BEACON_JOBS.has(tool) and not pointer_pick.is_empty():
-		var c: Array = pointer_pick["cell"]
-		var r := float(radius_stops[radius_index])
-		var at: Vector2 = hud._world_local(Vector3(c[0] + 0.5 - r, c[1] + 1.0, c[2] + 0.5 + r))
-		if at.x >= 0.0:
-			var u = _until(tool, until_index)
-			var names: Array = Words.UNTIL.get(tool, ["wood", "felled"])
-			var until_words := ""
-			if u != null:
-				until_words = Words.PLAN["until_tag"].format({"until": "%d %s" % [until_stored, names[0]] if until_index == 1 else "%d %s" % [until_done, names[1]]})
-			want["new_beacon"] = ["pend", Words.PLAN["beacon"].format({"kind": Words.PLAN_TOOLS[tool]}),
-				Words.PLAN["tag_beacon"].format({"radius": int(r), "crew": int(crew_stops[crew_index]), "until": until_words}), dots,
-				at - TAG_LIFT + Vector2(0, 12 + 60)]
-	for k in _tags.keys():
-		if not want.has(k):
-			_tags[k].queue_free()
-			_tags.erase(k)
-	for k in want:
-		var tag = _tags.get(k)
-		if tag == null:
-			tag = TagScene.instantiate()
-			tag.name = "Tag_" + k
-			$Tags.add_child(tag)
-			_tags[k] = tag
-		var w: Array = want[k]
-		tag.set_tag(w[0], w[1], w[2], w[3], levels)
-		var tag_size: Vector2 = tag.get_combined_minimum_size()
-		tag.position = (w[4] + TAG_LIFT - Vector2(0, tag_size.y)).round()
+		want["%s%d" % [e["what"], e["id"]]] = [state, title, line, int(e["priority"]), anchor]
+	return want
 
 
 func _draw_overlay() -> void:

@@ -43,6 +43,10 @@ var reply := {}
 
 var _rows := {}  # colonist id -> row
 var _ticket := -1
+## Opened with no row to focus (the roster still on its way): the focus the page found then,
+## by instance id (0: none). The first rows take the focus unless it has moved since.
+var _focus_wanted := false
+var _focus_found := 0
 var _refresh_left := 0.0
 
 @onready var _count: Label = $Columns/Table/Stack/TitleMargin/Title/Count
@@ -84,6 +88,9 @@ func open() -> void:
 		selected = _ids()[0]
 	select(selected)
 	focus_selected()
+	var owner := get_viewport().gui_get_focus_owner()
+	_focus_wanted = owner == null or not is_ancestor_of(owner)
+	_focus_found = owner.get_instance_id() if owner != null else 0
 
 
 ## Show the page on colonist `id` (-1: none picked): the HUD's shortcut.
@@ -94,6 +101,7 @@ func open_on(id: int) -> void:
 
 func close() -> void:
 	visible = false
+	_focus_wanted = false
 
 
 ## Focus the picked colonist's row, else the first row, else Follow.
@@ -146,6 +154,12 @@ func apply(r) -> void:
 	if not (r is Dictionary) or r.has("error"):
 		return
 	reply = r
+	# The pick first, so the rows show it as they are filled.
+	var ids := _ids()
+	if selected >= 0 and not ids.has(selected):
+		selected = -1
+	elif selected == UNSET and not ids.is_empty():
+		selected = ids[0]
 	var orders := _orders()
 	var seen := {}
 	var order := 0
@@ -169,11 +183,13 @@ func apply(r) -> void:
 			_rows[id].queue_free()
 			_rows.erase(id)
 	_count.text = PageWords.colonist_count(_rows.size())
-	if selected >= 0 and not seen.has(selected):
-		selected = -1
-	elif selected == UNSET and not seen.is_empty():
-		selected = _ids()[0]
 	_fill_detail()
+	if _focus_wanted and visible and not _rows.is_empty():
+		_focus_wanted = false
+		var owner := get_viewport().gui_get_focus_owner()
+		var moved := owner != null and owner.get_instance_id() != _focus_found and owner.is_visible_in_tree()
+		if not moved:
+			focus_selected()
 
 
 func _ids() -> Array:

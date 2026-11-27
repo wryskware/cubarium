@@ -1079,19 +1079,34 @@ pub(crate) fn state_values(e: &Editor) -> (Value, Value) {
 }
 
 impl Session {
-    /// **`map_heightmap()`** (contract §2.2): the top solid row per column; never waits.
-    /// `None` before an editor map's heightmap is made.
+    /// **`map_heightmap()`** (contract §2.2): the top solid row per column, as last made. It
+    /// never waits for a rebuild that has not run yet (its `t` can be older than
+    /// `revisions.t`), but it takes the editor lock, so it **waits** while a command point holds
+    /// the editor (rebuilding this very heightmap over every column, or applying a chunk of an
+    /// undo). A frame uses [`Session::map_heightmap_try`]. `None` before an editor map's
+    /// heightmap is made.
     pub fn map_heightmap(&self) -> Option<Heightmap> {
-        let e = lock(&self.editor);
-        let h = &e.heights;
-        let t = h.t?;
-        e.current.as_ref()?;
-        let mut top = Vec::with_capacity(h.top.len() * 2);
-        for v in &h.top {
-            top.extend_from_slice(&v.to_le_bytes());
-        }
-        Some(Heightmap { t, width: h.width, depth: h.depth, height: h.height, top })
+        heightmap_value(&lock(&self.editor))
     }
+
+    /// **The frame's read of [`Session::map_heightmap`]: it never waits.** `None` while another
+    /// holder has the editor; `Some(None)` before a heightmap is made. The caller keeps the
+    /// picture it has and asks again later; the heightmap's own `t` says how new it is.
+    pub fn map_heightmap_try(&self) -> Option<Option<Heightmap>> {
+        super::try_lock(&self.editor).map(|e| heightmap_value(&e))
+    }
+}
+
+/// `map_heightmap()`'s value, read under the editor lock the caller holds.
+fn heightmap_value(e: &Editor) -> Option<Heightmap> {
+    let h = &e.heights;
+    let t = h.t?;
+    e.current.as_ref()?;
+    let mut top = Vec::with_capacity(h.top.len() * 2);
+    for v in &h.top {
+        top.extend_from_slice(&v.to_le_bytes());
+    }
+    Some(Heightmap { t, width: h.width, depth: h.depth, height: h.height, top })
 }
 
 #[cfg(test)]

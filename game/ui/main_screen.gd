@@ -20,6 +20,9 @@ const ITEMS := [["resume", "Continue"], ["load", "Load"], ["new", "NewWorld"], [
 var buttons := {}
 ## The slot the card shows ({} none): the saves list's entry (name, meta, thumb).
 var save := {}
+## The picture shown's file and revision (path, modified time, length): a card shown again on
+## the same picture keeps its texture rather than decoding it again.
+var _thumb_key := []
 
 @onready var _items: Control = $Center/Page/Menu/Margin/Items
 @onready var _card: Control = $Center/Page/Card
@@ -46,13 +49,22 @@ func show_save(slot: Dictionary) -> void:
 	if slot.is_empty():
 		return
 	_name.text = str(slot.get("name", ""))
-	_picture.texture = null
-	if str(slot.get("thumb", "")) != "":
-		var img := Image.load_from_file(slot["thumb"])
-		if img != null and not img.is_empty():
-			_picture.texture = ImageTexture.create_from_image(img)
+	var thumb := str(slot.get("thumb", ""))
+	var key := [thumb, FileAccess.get_modified_time(thumb), _length_of(thumb)] if thumb != "" else []
+	if key != _thumb_key:
+		_thumb_key = key
+		_picture.texture = null
+		if thumb != "":
+			var img := Image.load_from_file(thumb)
+			if img != null and not img.is_empty():
+				_picture.texture = ImageTexture.create_from_image(img)
 	var meta = slot.get("meta")
 	_details.text = details(meta) if meta is Dictionary else "No details."
+
+
+static func _length_of(path: String) -> int:
+	var f := FileAccess.open(path, FileAccess.READ)
+	return f.get_length() if f != null else -1
 
 
 ## "Day 11, 22:15 · 6 colonists · saved 22:40": the day and time of day, the colonists when

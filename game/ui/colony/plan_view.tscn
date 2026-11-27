@@ -11,6 +11,7 @@
 [ext_resource type="StyleBox" path="res://ui/colony/styles/plan_head.tres" id="9_tagbox"]
 
 [ext_resource type="PackedScene" path="res://ui/colony/plan_tag.tscn" id="10_tag"]
+[ext_resource type="Script" path="res://ui/neon/neon_fade_mask.gd" id="11_fade"]
 
 [sub_resource type="ButtonGroup" id="ButtonGroup_tabs"]
 
@@ -577,8 +578,27 @@ script = ExtResource("8_slider")
 stops = PackedStringArray("1", "2", "3", "4", "6")
 index = 2
 
-[node name="Rows" type="VBoxContainer" parent="Detail/Margin/List"]
+[node name="RowsFade" type="Control" parent="Detail/Margin/List"]
 layout_mode = 2
+mouse_filter = 2
+script = ExtResource("11_fade")
+fade = 30
+fade_top = 30
+follow_scroll = true
+
+[node name="RowsScroll" type="ScrollContainer" parent="Detail/Margin/List/RowsFade"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+horizontal_scroll_mode = 0
+vertical_scroll_mode = 3
+
+[node name="Rows" type="VBoxContainer" parent="Detail/Margin/List/RowsFade/RowsScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
 mouse_filter = 2
 theme_override_constants/separation = 2
 

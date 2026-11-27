@@ -454,20 +454,22 @@ impl CubariumSession {
     // Map editor checkpoint 3 (`design/handoffs/map-editor-3-contract-2026-10-24.md` §2.2):
     // the brushes, `stroke_end`, `undo`, `redo` and `brush_water` travel through `map_edit`.
 
-    /// The editor map's heightmap, never waiting: `{t, width, depth, height, top}`, `top` the
-    /// top solid row per column as a little-endian `u16` in column order `z·width + x`
-    /// (`0xFFFF`: no solid). `{}` before an editor map's first heightmap.
+    /// The editor map's heightmap as last made: `{t, width, depth, height, top}`, `t` the
+    /// terrain revision it was made at (it can trail `revisions.t` until the sim's command
+    /// point rebuilds it), `top` the top solid row per column as a little-endian `u16` in
+    /// column order `z·width + x` (`0xFFFF`: no solid). `{}` before an editor map's first
+    /// heightmap. It takes the editor lock, so it waits while the command point holds the
+    /// editor (that rebuild, a chunk of an undo); a frame uses `map_heightmap_try`.
     #[func]
     fn map_heightmap(&self) -> VarDictionary {
-        let mut d = VarDictionary::new();
-        if let Some(h) = self.session.map_heightmap() {
-            put(&mut d, "t", h.t as i64);
-            put(&mut d, "width", i64::from(h.width));
-            put(&mut d, "depth", i64::from(h.depth));
-            put(&mut d, "height", i64::from(h.height));
-            put(&mut d, "top", PackedByteArray::from(h.top.as_slice()));
-        }
-        d
+        heightmap_dict(self.session.map_heightmap().map(|h| (h.t, h.width, h.depth, h.height, h.top)))
+    }
+
+    /// The editor's frame read of `map_heightmap`: never waits. `{}` while the editor is held
+    /// (or before the first heightmap); the caller keeps its picture and asks again later.
+    #[func]
+    fn map_heightmap_try(&self) -> VarDictionary {
+        heightmap_dict(self.session.map_heightmap_try().flatten().map(|h| (h.t, h.width, h.depth, h.height, h.top)))
     }
 
     // --- Map hand life ---------------------------------------------------------------
@@ -478,6 +480,13 @@ impl CubariumSession {
     #[func]
     fn map_life_entries(&self, filter: VarDictionary) -> VarDictionary {
         to_variant(&self.session.map_life_entries(&to_json(&filter.to_variant()))).to::<VarDictionary>()
+    }
+    /// The editor's frame read of `map_life_entries`: never waits; `{}` while the editor is held.
+    #[func]
+    fn map_life_entries_try(&self, filter: VarDictionary) -> VarDictionary {
+        self.session
+            .map_life_entries_try(&to_json(&filter.to_variant()))
+            .map_or_else(VarDictionary::new, |v| to_variant(&v).to::<VarDictionary>())
     }
     #[func]
     fn map_life_pick(&self, pick: VarDictionary) -> VarDictionary {
@@ -595,6 +604,19 @@ fn query_args(args: &Variant) -> Value {
         args["seed"] = Value::from(n);
     }
     args
+}
+
+/// `map_heightmap`'s dictionary from `(t, width, depth, height, top)`; `{}` for none.
+fn heightmap_dict(h: Option<(u64, u32, u32, u32, Vec<u8>)>) -> VarDictionary {
+    let mut d = VarDictionary::new();
+    if let Some((t, width, depth, height, top)) = h {
+        put(&mut d, "t", t as i64);
+        put(&mut d, "width", i64::from(width));
+        put(&mut d, "depth", i64::from(depth));
+        put(&mut d, "height", i64::from(height));
+        put(&mut d, "top", PackedByteArray::from(top.as_slice()));
+    }
+    d
 }
 
 /// `d[key] = v`, whatever `v` passes as.

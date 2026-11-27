@@ -25,12 +25,17 @@ extends Control
 ## - eaten by: `query("guide")` (the running world's config): the hunters that take an animal,
 ##   the animals whose diet takes a plant.
 ## It asks the session about once a second, only while shown; none of those reads waits on the
-## sim.
+## sim. The count series is read in pages of a game day (the ten days are 2880 samples), one a
+## frame until it has caught up, and kept while the page is closed: reopening the page on the
+## same world reads only what is new. Each chart is drawn again only when its span or the series
+## has changed.
 
 const FieldGuide := preload("res://ui/field_guide/field_guide.gd")
 const ROW := preload("res://ui/populations/population_row.tscn")
 const NOTES := "res://data/field_guide.md"
 const REFRESH_S := 1.0
+## Samples asked for in one read of the count series: a game day's (REV-TABS 11).
+const COUNTS_PAGE := 288
 ## The spans, as fractions of a game day, and their words.
 const SPANS := [0.25, 1.0, 10.0]
 const SPAN_WORDS := ["6 h", "1 day", "10 days"]
@@ -59,7 +64,16 @@ var _populations := {}
 var _guide := {}  # species id -> the guide query's entry
 var _index := {}  # species id -> index in a count sample
 var _species: Array = []  # the newest counts reply's species, in sample order
-var _samples: Array = []
+var _samples: Array = []  # the series shown, oldest first
+## Reading the whole series again (a new world, a kind joined it, or it started again), in
+## pages into _incoming; the charts show _samples until it is in.
+var _loading := false
+var _incoming: Array = []
+var _incoming_species: Array = []
+## Each chart and change start drawn, by species and bars: {key, bars, start}.
+var _charts := {}
+## Charts drawn afresh (not from _charts): a refresh with nothing new draws none.
+var charts_drawn := 0
 var _extra: Array = []  # notes made for census kinds the field guide has no entry for
 var _group := ButtonGroup.new()
 var _today := {}
@@ -181,7 +195,6 @@ func row(id: String) -> BaseButton:
 ## Show the page on the picked species (the first, the first time), its row focused.
 func open() -> void:
 	visible = true
-	_generation = -1
 	_refresh()
 	if selected == "" and not notes.is_empty():
 		selected = notes[0].get("id", "")
@@ -225,20 +238,31 @@ func _refresh() -> void:
 	if gen != _generation:
 		_generation = gen
 		_samples = []
+		_species = []
+		_index.clear()
+		_charts.clear()
 		_guide.clear()
+		_read_again()
 	if _guide.is_empty():
 		_load_guide(s)
 	var pops = s.query("populations", null)
 	_populations = pops if pops is Dictionary else {}
 	_add_census_rows()
-	var c = s.query("counts", {"since": int(_samples[-1]["tick"])} if not _samples.is_empty() else null)
-	if c is Dictionary and not _samples.is_empty() and c.get("species", []) != _species:
-		# A kind joined the series: the samples held are in the old order, so read them again.
-		_samples = []
-		c = s.query("counts", null)
-	take_counts(c)
+	var into: Array = _incoming if _loading else _samples
+	var args := {"limit": COUNTS_PAGE}
+	if not into.is_empty():
+		args["after_s"] = float(into[-1].get("sim_s", 0.0))
+	take_counts(s.query("counts", args), args.get("after_s"))
 	_show_rows()
 	_show_detail()
+
+
+## Read the whole series again, in pages, from the next read.
+func _read_again() -> void:
+	_loading = true
+	_incoming = []
+	_incoming_species = []
+	_refresh_left = 0.0
 
 
 func _load_guide(s) -> void:
@@ -248,28 +272,56 @@ func _load_guide(s) -> void:
 			_guide[e["name"]] = e
 
 
-## A `counts` reply: its new samples join the series (ten game days of them kept), and its
-## today replaces the last.
-func take_counts(c) -> void:
+## A `counts` reply to a read after simulated second `after` (null: from the start): its new
+## samples join the series (ten game days of them kept), and its today replaces the last. A
+## reply with `more` asks for the next page on the next frame; a series that started again
+## (its newest before `after`), or one a kind joined (in a new order), is read again.
+func take_counts(c, after = null) -> void:
 	if not (c is Dictionary):
 		return
 	_day_length = float(c.get("day_length_s", 86400.0))
+	var t = c.get("today")
+	_today = t if t is Dictionary else {}
 	var species: Array = c.get("species", [])
-	_species = species
-	_index.clear()
-	for i in species.size():
-		_index[str(species[i])] = i
 	var fresh: Array = c.get("samples", [])
-	if not fresh.is_empty() and not _samples.is_empty() and float(fresh[0].get("sim_s", 0.0)) < float(_samples[-1].get("sim_s", 0.0)):
+	var newest = c.get("newest_s")
+	if after != null and (newest == null or float(newest) < float(after)):
+		# Started again (time went back): what is held is no longer this world's.
 		_samples = []
-	_samples.append_array(fresh)
+		_read_again()
+		return
+	var into: Array = _incoming if _loading else _samples
+	if not into.is_empty() and species != (_incoming_species if _loading else _species):
+		# A kind joined the series: the samples held are in the old order, so read them again.
+		_read_again()
+		return
+	if _loading:
+		_incoming_species = species
+		_incoming.append_array(fresh)
+		if not c.get("more", false):
+			_loading = false
+			_samples = _incoming
+			_incoming = []
+			_set_species(species)
+	else:
+		_set_species(species)
+		_samples.append_array(fresh)
+	if c.get("more", false):
+		_refresh_left = 0.0
 	var keep := _day_length * float(SPANS[-1]) + 600.0
 	if not _samples.is_empty():
 		var now := float(_samples[-1].get("sim_s", 0.0))
 		while not _samples.is_empty() and float(_samples[0].get("sim_s", 0.0)) < now - keep:
 			_samples.pop_front()
-	var t = c.get("today")
-	_today = t if t is Dictionary else {}
+
+
+func _set_species(species: Array) -> void:
+	if species == _species and not _index.is_empty():
+		return
+	_species = species
+	_index.clear()
+	for i in species.size():
+		_index[str(species[i])] = i
 
 
 ## The live count of species `id`: {count, sub}, as the field guide counts it.
@@ -308,7 +360,8 @@ static func _plural(n: int, word: String) -> String:
 
 ## Species `id`'s count over the span in `n` bars, oldest first: each bar the count at the end of
 ## its slice of the span, a slice with no sample carrying the one before; -1 (drawn empty) where
-## the series doesn't reach (before the world was opened, or a species it doesn't count).
+## the series doesn't reach (before the world was opened, or a species it doesn't count). Reads
+## the newest sample of each slice (found by halving), not every sample.
 func bar_values(id: String, n: int) -> PackedFloat32Array:
 	var out := PackedFloat32Array()
 	out.resize(n)
@@ -319,15 +372,23 @@ func bar_values(id: String, n: int) -> PackedFloat32Array:
 	var window := _day_length * float(SPANS[span])
 	var now := float(_samples[-1].get("sim_s", 0.0))
 	var step := window / n
-	for smp in _samples:
+	var j := _samples.size() - 1
+	while j >= 0:
+		var smp: Dictionary = _samples[j]
 		var age := now - float(smp.get("sim_s", 0.0))
-		if age < 0.0 or age >= window:
-			continue
-		var v = _count_in(smp, i)
-		if v == null:
-			continue
-		# samples come oldest first: the newest in a slice wins
-		out[n - 1 - int(floorf(age / step))] = float(v)
+		if age >= window:
+			break
+		var slot := n - 1 - int(floorf(age / step))
+		if age >= 0.0 and out[slot] < 0.0:
+			# newest first: the newest counted sample in a slice wins
+			var v = _count_in(smp, i)
+			if v != null:
+				out[slot] = float(v)
+		if age >= 0.0 and out[slot] >= 0.0:
+			# On to the newest sample of the slice before.
+			j = mini(j - 1, _at_or_before(now - float(n - slot) * step + step * 1e-6))
+		else:
+			j -= 1
 	var seen := false
 	for b in n:
 		if out[b] >= 0.0:
@@ -337,19 +398,54 @@ func bar_values(id: String, n: int) -> PackedFloat32Array:
 	return out
 
 
+## The index of the newest sample at or before simulated second `t`; -1 when none is.
+func _at_or_before(t: float) -> int:
+	var lo := 0
+	var hi := _samples.size()
+	while lo < hi:
+		var mid := (lo + hi) >> 1
+		if float(_samples[mid].get("sim_s", 0.0)) <= t:
+			lo = mid + 1
+		else:
+			hi = mid
+	return lo - 1
+
+
 ## The change over the span: the count now less the oldest count the span holds; null without
 ## a series.
 func change(id: String):
+	var start = _chart(id, ROW_BARS)["start"]
+	return int(live(id)["count"]) - int(start) if start != null else null
+
+
+## The oldest count of species `id` the span holds; null without one.
+func _span_start(id: String):
 	var i: int = _index.get(id, -1)
 	if _samples.is_empty() or i < 0:
 		return null
 	var window := _day_length * float(SPANS[span])
 	var now := float(_samples[-1].get("sim_s", 0.0))
-	for smp in _samples:
+	for j in range(maxi(_at_or_before(now - window) - 1, 0), _samples.size()):
+		var smp: Dictionary = _samples[j]
 		var v = _count_in(smp, i)
 		if v != null and now - float(smp.get("sim_s", 0.0)) <= window:
-			return int(live(id)["count"]) - int(v)
+			return v
 	return null
+
+
+## Species `id`'s chart in `n` bars and its span's oldest count, drawn again only when the span
+## or the series (its newest and oldest sample, its order) has changed since last drawn.
+func _chart(id: String, n: int) -> Dictionary:
+	var key := [span, _samples.size(), _index.get(id, -1), _day_length,
+		float(_samples[-1].get("sim_s", 0.0)) if not _samples.is_empty() else -1.0,
+		float(_samples[0].get("sim_s", 0.0)) if not _samples.is_empty() else -1.0]
+	var k := "%s/%d" % [id, n]
+	var c: Dictionary = _charts.get(k, {})
+	if c.get("key") != key:
+		charts_drawn += 1
+		c = {"key": key, "bars": bar_values(id, n), "start": _span_start(id)}
+		_charts[k] = c
+	return c
 
 
 ## Sample `smp`'s count at index `i`; null where the census didn't report the kind then.
@@ -367,7 +463,10 @@ func _show_rows() -> void:
 		var d = change(id)
 		r.has_change = d != null
 		r.change = int(d) if d != null else 0
-		r.set_series(bar_values(id, ROW_BARS))
+		var bars: PackedFloat32Array = _chart(id, ROW_BARS)["bars"]
+		if not r.has_meta(&"bars") or r.get_meta(&"bars") != bars:
+			r.set_meta(&"bars", bars)
+			r.set_series(bars)
 
 
 # --- The detail -----------------------------------------------------------------------------
@@ -396,7 +495,7 @@ func _show_detail() -> void:
 	var l := live(selected)
 	_detail.get_node("Head/Live/Count").text = str(l["count"])
 	_detail.get_node("Head/Live/Stages").text = l["sub"]
-	var vals := bar_values(selected, DETAIL_BARS)
+	var vals: PackedFloat32Array = _chart(selected, DETAIL_BARS)["bars"]
 	var top := 0.0
 	for v in vals:
 		top = maxf(top, v)

@@ -1375,8 +1375,9 @@ impl Session {
     /// **A query** over the latest published snapshot, as a serde value:
     /// `summary`, `clock`, `environment`, `populations`, `run`, `snapshot`, `animals`,
     /// `animal` (`{"id": N}`: the body and its life history), `history`
-    /// (`{"since": tick}` optional), `counts` (`{"since": tick}` optional: every species'
-    /// count over ten game days and today's births and deaths, [`crate::counts`]), `species`, `status`, `candidates`, `founding`, `saves`
+    /// (`{"since": tick}` optional), `counts` (`{"since": tick, "after_s": s, "limit": n}`
+    /// optional: every species' count over ten game days, in pages, and today's births and
+    /// deaths, [`crate::counts`]), `species`, `status`, `candidates`, `founding`, `saves`
     /// (`{"dir": path}`: the save slots under it, read without loading any), `presets`
     /// (the landform and climate presets a [`WorldSpec`] can name), `vitals`
     /// (`{"since": minute}` optional: the study recorder's per-minute rows, [`VitalsRing`]),
@@ -1447,7 +1448,11 @@ impl Session {
                 return Ok(json!({ "config": h.history.config(), "samples": to(&samples) }));
             }
             "vitals" => return Ok(h.vitals.query(args.get("since").and_then(Value::as_f64))),
-            "counts" => return Ok(h.counts.query(args.get("since").and_then(Value::as_u64))),
+            "counts" => {
+                let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                let page = h.counts.page(args.get("since").and_then(Value::as_u64), args.get("after_s").and_then(Value::as_f64), limit);
+                return Ok(page);
+            }
             "guide" => return h.guide.clone().ok_or_else(|| "no world is running".to_string()),
             "animal" => {
                 let id = args.get("id").and_then(Value::as_u64).ok_or("`animal` wants {\"id\": N}")?;
@@ -2136,8 +2141,7 @@ impl Loop {
             }
             ToSim::PlanQuery(chunks, reply) => {
                 let out = self.run.as_ref().ok_or_else(|| "no world is running".to_string()).map(|r| {
-                    let state = colony::state(r.sim.fauna());
-                    to(&colony_plan(&r.sim, &state, true, chunks.as_deref()))
+                    to(&colony_plan(&r.sim, &colony_state_ref(r.sim.fauna()), true, chunks.as_deref()))
                 });
                 let _ = reply.send(out);
             }
@@ -2436,6 +2440,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
                 h.dims = [0; 3];
                 h.chunk_dims = [0; 3];
                 h.vitals.clear();
+                h.counts = crate::counts::CountSeries::new();
                 if let Ok(mut t) = shared.text.lock() {
                     t.0.clear();
                 }
@@ -2958,9 +2963,9 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
         ColonyEdit::Summon { ages } => sim
             .summon_with(ages.unwrap_or(cubarium_voxel_fauna::ArrivalAge::Young))
             .map(|(_, first, count)| (first, count, Vec::new())),
-        ColonyEdit::Blueprint { kind, at, face, wall } => {
+        ColonyEdit::Blueprint { kind, at, face, wall, priority } => {
             let bp = colony_blueprint(sim, kind, at, face, wall)?;
-            let id = colony::blueprints::place(sim.fauna_mut(), bp)?;
+            let id = colony::blueprints::place_at_dots(sim.fauna_mut(), bp, priority)?;
             Ok((Some(id), 1, Vec::new()))
         }
         ColonyEdit::Unlock { what: _ } => {
@@ -3049,22 +3054,34 @@ fn colony_blueprint(sim: &Sim, kind: colony::BuildingKind, at: [i64; 3], face: [
 /// **PLAN-VIEW: the plan view's reads** ([`PlanViewRead`]).
 fn colony_plan_view(sim: &Sim, read: PlanViewRead) -> Result<Value, String> {
     use colony::DesignationKind as K;
-    let state = colony::state(sim.fauna());
     let xyz = |c: [u32; 3]| json!([c[0], c[1], c[2]]);
-    match read {
-        PlanViewRead::BlueprintPreview { kind, at, face, wall } => Ok(match colony_blueprint(sim, kind, at, face, wall) {
+    // A preview reads the world, not the colony: the colony is borrowed only by the reads
+    // that use it, never cloned (PLAN-VIEW review, 2026-11-26).
+    if let PlanViewRead::BlueprintPreview { kind, at, face, wall } = read {
+        return Ok(match colony_blueprint(sim, kind, at, face, wall) {
             Ok(bp) => json!({"cells": bp.cells.iter().map(|c| xyz(c.cell)).collect::<Vec<_>>(), "error": null}),
             Err(e) => json!({"cells": [], "error": e}),
-        }),
+        });
+    }
+    let state = colony_state_ref(sim.fauna());
+    match read {
+        PlanViewRead::BlueprintPreview { .. } => unreachable!("answered above"),
         PlanViewRead::Buildings => {
             let voxel_m = sim.world().config().voxel_m;
+            // Each building's Build orders, indexed once (not a scan of every order per building).
+            let mut orders_of: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+            for d in &state.designations.list {
+                if let K::Build { blueprint } = d.kind {
+                    orders_of.entry(blueprint).or_default().push(d.id);
+                }
+            }
             let rows: Vec<Value> = state
                 .buildings
                 .0
                 .iter()
                 .filter(|b| !b.complete && !matches!(b.kind, colony::BuildingKind::Plan | colony::BuildingKind::DirtPile))
                 .map(|b| {
-                    let orders: Vec<u64> = state.designations.list.iter().filter(|d| matches!(d.kind, K::Build { blueprint } if blueprint == b.id)).map(|d| d.id).collect();
+                    let orders = orders_of.get(&b.id).map_or(&[][..], Vec::as_slice);
                     json!({"id": b.id, "kind": b.kind.name(), "origin": xyz(b.origin), "at": b.at(voxel_m),
                         "cells": b.cells.len(), "built": b.cells.iter().filter(|c| c.built).count(), "orders": orders})
                 })
@@ -3289,7 +3306,7 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
     use colony::DesignationKind as K;
     use colony::query::{Backlog, ColonyReply, DesignationRow, StoreRow};
     let fauna = sim.fauna();
-    let state = colony::state(fauna);
+    let state = colony_state_ref(fauna);
     if let Some(id) = id {
         return colony_worker(fauna, &state, id, sim.world().config().wrap()).map(|r| to(&r));
     }
@@ -3375,6 +3392,12 @@ fn colony_query(sim: &Sim, id: Option<u64>) -> Result<Value, String> {
         // DIRT-PILE: each pile's footprint and how full it is.
         piles: colony::pile::rows(&state, sim.world().config().voxel_m, sim.world().config().width),
     }))
+}
+
+/// The colony's state, borrowed (an empty one, owned, with no colony layer): reads that only
+/// look never clone it.
+fn colony_state_ref(fauna: &cubarium_voxel_fauna::Fauna) -> std::borrow::Cow<'_, colony::ColonyState> {
+    fauna.ecs().get_resource::<colony::ColonyState>().map_or_else(|| std::borrow::Cow::Owned(colony::ColonyState::default()), std::borrow::Cow::Borrowed)
 }
 
 /// PLAN-LAYER: the plan's rows against the running world (`colony::query::plan_rows`).
@@ -3987,6 +4010,10 @@ mod watch_session_tests {
 #[cfg(test)]
 #[path = "watch_reset_tests.rs"]
 mod watch_reset_tests;
+
+#[cfg(test)]
+#[path = "counts_close_tests.rs"]
+mod counts_close_tests;
 
 #[cfg(test)]
 #[path = "wrap_app_tests.rs"]

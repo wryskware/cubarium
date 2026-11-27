@@ -42,6 +42,8 @@ class FakeSession:
 	var replies := {}
 	var generation := 1
 	var asked := {}
+	## Every `counts` read's arguments, oldest first, and the samples each reply carried.
+	var counts_reads: Array = []
 	var _next := 0
 	var _answers := {}
 	func status() -> Dictionary:
@@ -49,11 +51,21 @@ class FakeSession:
 	func query(name: String, args) -> Variant:
 		asked[name] = int(asked.get(name, 0)) + 1
 		if name == "counts":
+			# As the session answers it: after tick `since` and simulated second `after_s`, the
+			# oldest `limit`, `more` when some were left, `newest_s` the newest sample's time.
 			var all: Dictionary = replies["counts"].duplicate(true)
-			if args is Dictionary and args.has("since"):
-				all["samples"] = all["samples"].filter(func(s): return int(s["tick"]) > int(args["since"]))
+			var held: Array = all["samples"]
+			var a: Dictionary = args if args is Dictionary else {}
+			var after: Array = held.filter(func(s): return _after(s, a))
+			var limit: int = int(a.get("limit", after.size()))
+			all["samples"] = after.slice(0, limit)
+			all["more"] = after.size() > limit
+			all["newest_s"] = float(held[-1]["sim_s"]) if not held.is_empty() else null
+			counts_reads.append({"args": a.duplicate(), "samples": all["samples"].size()})
 			return all
 		return replies.get(name, {"error": "unknown"})
+	static func _after(s: Dictionary, a: Dictionary) -> bool:
+		return (not a.has("since") or int(s["tick"]) > int(a["since"])) and (not a.has("after_s") or float(s["sim_s"]) > float(a["after_s"]))
 	func query_send(name: String, args) -> int:
 		_next += 1
 		_answers[_next] = {"state": "ready", "reply": query(name, args)}
