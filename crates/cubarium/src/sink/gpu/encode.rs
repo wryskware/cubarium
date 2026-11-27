@@ -59,8 +59,14 @@ use cubarium_gpu::wgpu_backend::mesh_core::mesher::{ChunkMesh, class_of};
 
 use super::feed::{FieldDelta, Lane, MaterialFeed, merge_by_cell, src_of};
 use super::snapshot::PackSnapshot;
+use super::snapshot::flora_changes::{FloraReader, FloraSince, FloraStamp, StandChanges};
 use super::super::palette::{Palette, StyleKey, key_bits};
 use super::{emit_key, role_of};
+
+/// STEP3-ENCODE: the sparse walk from a snapshot's flora description.
+#[path = "encode_changes.rs"]
+mod changes;
+pub use changes::Visits;
 
 // --- the RF-LIFE contract (life_feed.rs at 520a5203) -------------------------------------
 
@@ -531,6 +537,89 @@ pub struct Encoded {
     /// RF-SWITCH 4b: the mark walk's own laps, milliseconds: the stand and carcass rebuild,
     /// gathering the candidate cells, judging them (on the pool), applying the moved ones.
     pub mark_laps: [f64; MARK_LAPS],
+    /// STEP3-ENCODE: **what moved in each upserted slot** (one entry a slot, by slot
+    /// ascending; [`change`]'s bits and the record's boxes before and after), for a receiver
+    /// that rebuilds only what moved. The removals are the tombstones. Empty with
+    /// `instances_whole` (everything is new).
+    pub changes: Vec<SlotChange>,
+    /// STEP3-ENCODE: the flora fills these instances are encoded from (`None`: encoded from
+    /// a live view, or merged with such a packet).
+    pub flora: Option<FloraTag>,
+    /// STEP3-ENCODE: whether the instances came from the sparse walk, and its counts (the
+    /// full walk counts every stand as listed).
+    pub sparse: bool,
+    pub visits: Visits,
+}
+
+/// STEP3-ENCODE: the bits of a [`SlotChange`].
+pub mod change {
+    /// The cells it draws may differ: a new record (a new slot, a stand drawn again), its
+    /// shape, anchor or turn, or a fill or the fruit crossing a cell's threshold.
+    pub const GEOMETRY: u8 = 1;
+    /// Its colour state or accent fill moved (the cells did not).
+    pub const APPEARANCE: u8 = 2;
+    /// Its canopy discs (column transmission) or emission curve moved.
+    pub const LIGHT: u8 = 4;
+    /// Its site or wind moved (sway only).
+    pub const MOTION: u8 = 8;
+    /// Its fade ended: previous := current (the previous-only cells are gone).
+    pub const SETTLED: u8 = 16;
+    /// It began leaving (its stand gone or drawn as nothing); removed after the fade.
+    pub const LEAVING: u8 = 32;
+    /// A slot taken this version.
+    pub const NEW: u8 = 64;
+    /// The clock's epoch moved under a fading record: its `t0` only.
+    pub const EPOCH: u8 = 128;
+}
+
+/// A box of world cells, inclusive (`x` counted from the anchor, not wrapped round the ring).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellBounds {
+    pub lo: [i32; 3],
+    pub hi: [i32; 3],
+}
+
+impl CellBounds {
+    pub fn union(&self, o: &CellBounds) -> CellBounds {
+        CellBounds { lo: std::array::from_fn(|k| self.lo[k].min(o.lo[k])), hi: std::array::from_fn(|k| self.hi[k].max(o.hi[k])) }
+    }
+}
+
+/// STEP3-ENCODE: **what moved in one slot** ([`Encoded::changes`]): [`change`]'s bits, and the
+/// boxes its record could draw in before and after (its shape and previous shape, turned).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotChange {
+    pub slot: u32,
+    pub bits: u8,
+    pub was: Option<CellBounds>,
+    pub now: Option<CellBounds>,
+}
+
+/// STEP3-ENCODE: the flora fills a packet's instances follow, as in the snapshot's description:
+/// the install, the fill they are relative to (`None`: drawn whole) and the fill they are of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloraTag {
+    pub generation: u64,
+    pub base: Option<FloraStamp>,
+    pub end: FloraStamp,
+}
+
+/// `a`'s changes then `b`'s, by slot: the bits together, the box before from `a`, after from
+/// `b`; a slot `b` removes drops out.
+fn merge_changes(a: Vec<SlotChange>, b: Vec<SlotChange>, removed: &[u32]) -> Vec<SlotChange> {
+    let mut m: std::collections::BTreeMap<u32, SlotChange> = a.into_iter().map(|c| (c.slot, c)).collect();
+    for c in b {
+        m.entry(c.slot)
+            .and_modify(|o| {
+                o.bits |= c.bits;
+                o.now = c.now;
+            })
+            .or_insert(c);
+    }
+    for s in removed {
+        m.remove(s);
+    }
+    m.into_values().collect()
 }
 
 impl Encoded {
@@ -600,12 +689,24 @@ impl Encoded {
         if newer.styles.is_some() {
             m.styles = newer.styles;
         }
+        m.flora = match (m.flora, newer.flora) {
+            (Some(a), Some(b)) if a.generation == b.generation => Some(FloraTag { base: a.base, ..b }),
+            _ => None,
+        };
+        m.sparse = m.sparse && newer.sparse;
+        m.visits = Visits {
+            listed: m.visits.listed + newer.visits.listed,
+            dependants: m.visits.dependants + newer.visits.dependants,
+            due: m.visits.due + newer.visits.due,
+        };
         if newer.instances_whole {
             m.upserts = newer.upserts;
             m.removes = newer.removes;
             m.slots = newer.slots;
+            m.changes = newer.changes;
             m.instances_whole = true;
         } else {
+            m.changes = merge_changes(std::mem::take(&mut m.changes), newer.changes, &newer.removes);
             let mut ops: std::collections::BTreeMap<u32, Option<Instance>> = std::collections::BTreeMap::new();
             ops.extend(m.upserts.drain(..).map(|r| (r.slot, Some(r))));
             ops.extend(m.removes.drain(..).map(|s| (s, None)));
@@ -669,6 +770,7 @@ impl Encoded {
             self.upserts = all;
             self.removes.clear();
             self.slots = slots;
+            self.changes.clear();
             self.instances_whole = true;
             n += 1;
         }
@@ -885,6 +987,17 @@ pub struct Encoder {
     /// The water and pore lanes as the receiver holds them (whole lanes; not whole until a
     /// whole field delta passed): the image a field list past the cap goes whole from.
     field_img: FieldDelta,
+    /// STEP3-ENCODE: its place among the snapshots' flora descriptions; what the sparse walk
+    /// keeps ([`changes::Track`]) and the vine tiles' mirror of the cover; whether the sparse
+    /// walk may run (a tool's and a test's switch: off, every version walks whole); this
+    /// version's counts, slot changes and the shapes' boxes.
+    reader: FloraReader,
+    track: changes::Track,
+    vine_mirror: changes::VineMirror,
+    sparse: bool,
+    visits: Visits,
+    changes: Vec<SlotChange>,
+    shape_boxes: Vec<Option<([i32; 3], [i32; 3])>>,
 }
 
 impl Encoder {
@@ -939,6 +1052,13 @@ impl Encoder {
             epoch: Instant::now(),
             settle_all: true,
             field_img: FieldDelta::default(),
+            reader: FloraReader::default(),
+            track: changes::Track::default(),
+            vine_mirror: changes::VineMirror::default(),
+            sparse: true,
+            visits: Visits::default(),
+            changes: Vec::new(),
+            shape_boxes: Vec::new(),
         };
         enc.fresh_stands();
         Ok(enc)
@@ -948,7 +1068,21 @@ impl Encoder {
     /// effect at the next [`Encoder::whole`].
     pub fn set_vine_tiles(&mut self, on: bool) {
         self.tiles = on;
+        self.vine_mirror.clear();
         self.fresh_stands();
+    }
+
+    /// STEP3-ENCODE: whether a version may take the sparse walk when its snapshot's flora
+    /// description allows (on by default; off, every version walks every stand and redraws the
+    /// vine tiles whole when they moved, as before: the check the sparse walk is held to).
+    pub fn set_sparse(&mut self, on: bool) {
+        self.sparse = on;
+    }
+
+    /// STEP3-ENCODE: **the fine pass's bloomcrowns** as of the last version, in stand-list
+    /// order (kept by the walk; `voxel::fine_bloomcrowns`'s rule).
+    pub fn fine_bloomcrowns(&self) -> &[u64] {
+        &self.track.fine_ids
     }
 
     /// The species face slots each colour row carries ([`SpeciesFaces`]). Takes effect for
@@ -1057,6 +1191,9 @@ impl Encoder {
         self.sent_shapes = 0;
         self.settle_all = true;
         self.field_img = FieldDelta::default();
+        self.reader.forget();
+        self.track.clear();
+        self.vine_mirror.clear();
     }
 
     /// **One version's changes** (§1.2). `view` needs the terrain only (material and config;
@@ -1066,17 +1203,50 @@ impl Encoder {
     pub fn encode(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, fields: FieldDelta, now: f64) -> Encoded {
         let mut material = Lane::default();
         self.material.fill(view, &mut material);
-        self.encode_lists(view, flora, fauna, material, fields, now)
+        // A live view has no description: the next snapshot's is read whole too.
+        self.reader.forget();
+        self.encode_lists(view, flora, fauna, material, fields, now, None, None)
     }
 
     /// **One version from a snapshot** (§1.2): the material and field records the session
     /// posted with it ([`PackSnapshot::take_feed`], filled by
     /// [`super::snapshot::SnapshotCopier::fill_scene`]) and its scene parts. Taken, so a
     /// refill before the next encode starts the snapshot's lists afresh.
+    /// STEP3-ENCODE: its flora is followed from the snapshot's description when this encoder
+    /// read the fill it is relative to ([`Encoder::encode_parts`]).
     pub fn encode_snapshot(&mut self, snap: &mut PackSnapshot, now: f64) -> Encoded {
         let (material, fields) = snap.take_feed();
+        self.encode_parts(snap, material, fields, now)
+    }
+
+    /// **[`Encoder::encode_snapshot`] with the records taken** (`material` and `fields`, the
+    /// snapshot's [`PackSnapshot::take_feed`]): a tool encoding one snapshot twice gives each
+    /// encoder its own copy. STEP3-ENCODE: the snapshot's flora description read
+    /// ([`FloraReader::read`]): followed when it is relative to the fill this encoder read
+    /// last and [`Encoder::set_sparse`] allows, else every stand walked.
+    pub fn encode_parts(&mut self, snap: &PackSnapshot, material: Lane, fields: FieldDelta, now: f64) -> Encoded {
+        let d = snap.flora_changes();
+        let since = match &d {
+            Some(d) => self.reader.read(d),
+            None => {
+                self.reader.forget();
+                FloraSince::Whole
+            }
+        };
+        let tag = d.map(|d| FloraTag { generation: d.generation, base: d.base, end: d.end });
         let (view, flora, fauna) = snap.scene_views();
-        self.encode_lists(&view, flora, fauna, material, fields, now)
+        let same;
+        let changes = match since {
+            FloraSince::Whole => None,
+            FloraSince::Same => {
+                let n = flora.stands.len() as u32;
+                same = StandChanges { old_len: n, new_len: n, ..StandChanges::default() };
+                Some(&same)
+            }
+            FloraSince::Changes(c) => Some(c),
+        };
+        let tag = tag.map(|t| if changes.is_some() { t } else { FloraTag { base: None, ..t } });
+        self.encode_lists(&view, flora, fauna, material, fields, now, changes, tag)
     }
 
     /// [`Encoder::whole`] from a snapshot: material whole from its terrain; its field
@@ -1085,7 +1255,13 @@ impl Encoder {
         let (_, fields) = snap.take_feed();
         debug_assert!(fields.water.whole && fields.pore.whole, "a whole packet's fields are whole");
         let (view, flora, fauna) = snap.scene_views();
-        self.whole(&view, flora, fauna, fields, now)
+        let mut out = self.whole(&view, flora, fauna, fields, now);
+        // STEP3-ENCODE: the next snapshot's description follows from this one's fill.
+        if let Some(d) = snap.flora_changes() {
+            self.reader.read(&d);
+            out.flora = Some(FloraTag { generation: d.generation, base: None, end: d.end });
+        }
+        out
     }
 
     /// **The images a list past the cap goes whole from** ([`Encoded::cap`]), at the last
@@ -1094,7 +1270,18 @@ impl Encoder {
         EncoderImages { enc: self, view }
     }
 
-    fn encode_lists(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: Lane, fields: FieldDelta, now: f64) -> Encoded {
+    #[allow(clippy::too_many_arguments)]
+    fn encode_lists(
+        &mut self,
+        view: &VoxelView<'_>,
+        flora: FloraView<'_>,
+        fauna: FaunaView<'_>,
+        material: Lane,
+        fields: FieldDelta,
+        now: f64,
+        since: Option<&StandChanges>,
+        tag: Option<FloraTag>,
+    ) -> Encoded {
         self.version += 1;
         let tick = view.tick;
         let jump = self.last_tick.is_some_and(|t| tick.abs_diff(t) > SETTLE_GAP);
@@ -1113,7 +1300,8 @@ impl Encoder {
             laps[i] = (t - lap).as_secs_f64() * 1e3;
             lap = t;
         };
-        self.encode_marks(view, flora, fauna, &out.material, now, &mut out.marks);
+        out.flora = tag;
+        self.encode_marks(view, flora, fauna, &out.material, now, since, &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {
@@ -1121,7 +1309,7 @@ impl Encoder {
             out.styles = Some((0..cubarium_gpu::voxel::MAX_STYLES).map(|s| self.palette.key(s as u8).copied()).collect());
         }
         out.style_overflow = self.style_overflow;
-        self.encode_instances(view, flora, now, settle, &mut out);
+        self.encode_instances(view, flora, now, settle, since, &mut out);
         out.epoch = self.epoch_s;
         next(1);
         out.shapes_from = self.sent_shapes as u32;
@@ -1137,7 +1325,8 @@ impl Encoder {
 
     // --- marks ---------------------------------------------------------------------------
 
-    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, out: &mut MarkList) {
+    #[allow(clippy::too_many_arguments)]
+    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, since: Option<&StandChanges>, out: &mut MarkList) {
         let c = view.config;
         let (w, h, d) = (c.width, c.height, c.depth);
         // The terrain the mark pass stamps against moved where the material records say.
@@ -1188,9 +1377,15 @@ impl Encoder {
         cand.extend_from_slice(&self.carcass_cells);
         cand.extend_from_slice(&carcass);
         self.carcass_cells = carcass;
-        if self.tiles {
+        // STEP3-ENCODE: the faces the description lists, moved locally.
+        let local = self.tiles && !all && self.sparse && since.is_some_and(|c| self.vines_local(view, flora, c, now, &mut cand));
+        if local {
+            // The key no longer names what the tiles were drawn from.
+            self.vine_key = None;
+        } else if self.tiles {
             let root = |id| flora.cover.vine(id).map(|v| v.root);
             let key = stand::vine_key(flora.cover.face_draws(), root);
+            self.vine_mirror.rebuild(flora);
             if all || self.vine_key != Some(key) {
                 let old = std::mem::take(&mut self.vine_cells);
                 cand.extend(old.keys().copied());
@@ -1411,9 +1606,60 @@ impl Encoder {
 
     // --- instances -----------------------------------------------------------------------
 
-    fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, out: &mut Encoded) {
+    /// STEP3-ENCODE: from `since` (the flora's changes since the last version) when the
+    /// sparse walk can follow it ([`changes`]), else every stand walked.
+    fn encode_instances(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, settle: bool, since: Option<&StandChanges>, out: &mut Encoded) {
         let rebased = self.rebase(now);
         let t0 = (now - self.epoch_s) as f32;
+        self.changes.clear();
+        let material = std::mem::take(&mut out.material);
+        let sparse = match since {
+            Some(c) if self.sparse && !settle => self.instances_sparse(view, flora, c, &material, now, t0, out),
+            _ => false,
+        };
+        out.material = material;
+        if !sparse {
+            self.instances_full(view, flora, now, t0, settle, out);
+        }
+        out.sparse = sparse;
+        out.visits = self.visits;
+        out.unmodelled = self.track.unmodelled.len();
+        // A new epoch: every record still fading goes again with its `t0` from it.
+        for slot in rebased {
+            if let Some(l) = self.live.get(&slot) {
+                out.upserts.push(l.rec);
+                self.changes.push(SlotChange { slot, bits: change::EPOCH, was: None, now: None });
+            }
+        }
+        out.upserts.sort_by_key(|r| r.slot);
+        out.upserts.dedup_by_key(|r| r.slot);
+        // One change a slot, its bits together (a box before from the first, after from the
+        // last; an epoch's re-send carries none of its own).
+        let mut ch = std::mem::take(&mut self.changes);
+        ch.sort_by_key(|c| c.slot);
+        let mut merged: Vec<SlotChange> = Vec::with_capacity(ch.len());
+        for c in ch.drain(..) {
+            match merged.last_mut() {
+                Some(m) if m.slot == c.slot => {
+                    m.bits |= c.bits;
+                    if c.now.is_some() {
+                        m.now = c.now;
+                    }
+                    if m.was.is_none() {
+                        m.was = c.was;
+                    }
+                }
+                _ => merged.push(c),
+            }
+        }
+        merged.retain(|c| out.removes.binary_search(&c.slot).is_err());
+        self.changes = ch;
+        out.changes = merged;
+    }
+
+    /// **Every stand walked** (the full compare): each stand's answer from the parallel
+    /// compare taken in, in stand order; then every live slot no stand claimed.
+    fn instances_full(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, now: f64, t0: f32, settle: bool, out: &mut Encoded) {
         // RF-SWITCH: the compare runs read-only in parallel chunks on the pool (serial, it
         // was 43-45 ms of World 5's encode over 149k stands); its answers are applied here in
         // stand order, so slots, rows and records come out as the serial compare made them.
@@ -1430,70 +1676,16 @@ impl Encoder {
             }
         }
         self.seen.clear();
+        self.track.unmodelled.clear();
         for (stand, p) in flora.stands.iter().zip(pre.drain(..)) {
-            let (want, judged) = match p {
-                Pre::Hidden(unmodelled) => {
-                    out.unmodelled += usize::from(unmodelled);
-                    continue;
-                }
-                // A shape made on first use: asked again, now able to make it.
-                Pre::Serial => match self.want(view, flora, stand) {
-                    Some(w) => {
-                        let j = self.judge(now, settle).judged(stand, &w);
-                        (w, j)
-                    }
-                    None => {
-                        out.unmodelled += usize::from(lib_has(&self.lib, stand.species).is_none());
-                        continue;
-                    }
-                },
-                Pre::Drawn(w, state, j) => {
-                    if let Some((id, s)) = state {
-                        self.states.insert(id, s);
-                    }
-                    (w, j)
-                }
-            };
-            self.apply(flora, stand, &want, judged, now, t0, settle, out);
+            self.walk_one(view, flora, stand, p, now, t0, settle, out);
         }
         self.pre = pre;
         // Stands gone: leaving, then removed once their fade has passed.
-        let mut gone = Vec::new();
-        for (&slot, l) in self.live.iter_mut() {
-            if self.seen.contains(&slot) {
-                continue;
-            }
-            if l.rec.leaving() {
-                if settle || l.fade_end.is_none_or(|e| now >= e) {
-                    gone.push(slot);
-                }
-                continue;
-            }
-            if settle {
-                gone.push(slot);
-                continue;
-            }
-            settle_record(&mut l.rec);
-            l.rec.bits = (l.rec.bits | BIT_LEAVING) & !BIT_SETTLED;
-            l.rec.t0 = t0;
-            l.fade_end = Some(now + self.fade_s);
-            out.upserts.push(l.rec);
-        }
-        gone.sort_unstable();
-        for slot in gone {
-            let l = self.live.remove(&slot).expect("listed");
-            self.states.remove(&l.rec.stand_id());
-            self.slots.free(slot);
-            out.removes.push(slot);
-        }
-        // A new epoch: every record still fading goes again with its `t0` from it.
-        for slot in rebased {
-            if let Some(l) = self.live.get(&slot) {
-                out.upserts.push(l.rec);
-            }
-        }
-        out.upserts.sort_by_key(|r| r.slot);
-        out.upserts.dedup_by_key(|r| r.slot);
+        let mut unseen: Vec<u32> = self.live.keys().copied().filter(|s| !self.seen.contains(s)).collect();
+        unseen.sort_unstable();
+        self.leave_unseen(&unseen, now, t0, settle, out);
+        self.track_full(view, flora);
     }
 
     /// **The f32 clock's epoch** (RF-LIFE's `t0` and frame clock are f32 seconds from it).
@@ -1545,19 +1737,30 @@ impl Encoder {
                     return;
                 }
                 let l = self.live.get_mut(&slot).expect("held");
+                let was = l.rec;
                 l.stand = *stand;
+                let mut bits = 0;
                 if ended {
                     // The fade window has passed: previous := current.
                     settle_record(&mut l.rec);
                     l.fade_end = None;
+                    bits |= change::SETTLED;
                 }
                 if quiet {
+                    if l.rec.site != want.site || l.rec.wind != want.wind {
+                        bits |= change::MOTION;
+                    }
+                    if l.rec.discs != want.discs {
+                        bits |= change::LIGHT;
+                    }
                     l.rec.site = want.site;
                     l.rec.wind = want.wind;
                     l.rec.discs = want.discs;
                     l.discs = want.discs;
                 }
-                out.upserts.push(l.rec);
+                let rec = l.rec;
+                out.upserts.push(rec);
+                self.note(slot, bits, Some(&was), Some(&rec));
             }
             Judged::Changed { slot, bands, fruit_band } => {
                 let slot = match slot {
@@ -1569,14 +1772,41 @@ impl Encoder {
                     }
                 };
                 self.seen.insert(slot);
-                let prev = self.live.get(&slot).map(|l| l.rec);
+                let held = self.live.get(&slot);
+                let prev = held.map(|l| l.rec);
                 let rec = self.record(slot, stand.id, want, prev, t0, settle);
-                self.live.insert(
-                    slot,
-                    Live { rec, bands, fruit_band, key: key_of(want), stand: *stand, discs: want.discs, fade_end: (!settle).then_some(now + self.fade_s) },
-                );
+                // STEP3-ENCODE: what moved, for a receiver that rebuilds only that.
+                let bits = match held {
+                    None => change::GEOMETRY | change::NEW,
+                    Some(l) if l.rec.leaving() => change::GEOMETRY,
+                    Some(l) => {
+                        let (k, nk) = (l.key, key_of(want));
+                        let crossed = (want.thinned && !l.bands.iter().zip(&want.fills).all(|(b, &f)| b.holds(effective(f))))
+                            || (want.fruit && !l.fruit_band.holds(effective(want.ripe)));
+                        let mut b = 0;
+                        if (k.0, k.1, k.2, k.4) != (nk.0, nk.1, nk.2, nk.4) || crossed {
+                            b |= change::GEOMETRY;
+                        }
+                        if k.3 != nk.3 || l.rec.accent != rec.accent {
+                            b |= change::APPEARANCE;
+                        }
+                        if k.5 != nk.5 || l.rec.discs != rec.discs {
+                            b |= change::LIGHT;
+                        }
+                        if l.rec.site != rec.site || l.rec.wind != rec.wind {
+                            b |= change::MOTION;
+                        }
+                        b
+                    }
+                };
+                let fade_end = (!settle).then_some(now + self.fade_s);
+                self.live.insert(slot, Live { rec, bands, fruit_band, key: key_of(want), stand: *stand, discs: want.discs, fade_end });
+                if let Some(end) = fade_end {
+                    self.track.due(end, slot);
+                }
                 self.rows_for(flora, want.shape, want.look, stand.species, &mut out.rows);
                 out.upserts.push(rec);
+                self.note(slot, bits, prev.as_ref(), Some(&rec));
             }
         }
     }

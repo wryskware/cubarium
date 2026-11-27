@@ -1119,6 +1119,11 @@ impl PackSide {
         let (Some(enc), Some(lists)) = (self.encoder.as_deref(), p.lists.as_deref()) else { return };
         let (view, _, _) = snap.scene_views();
         if self.fed() {
+            // STEP3-ENCODE: the fine bloomcrowns as the encoder keeps them (by the stands each
+            // version moved), not a scan of every stand.
+            self.packer.fine_bloomcrowns.clear();
+            self.packer.fine_bloomcrowns.extend_from_slice(enc.fine_bloomcrowns());
+            p.feed.fine_bloomcrowns.clone_from(&self.packer.fine_bloomcrowns);
             p.feed.fed_plants = Some(enc.fine_plants(&self.packer.fine_bloomcrowns));
             if ctx.sunvis_wants_world {
                 let (stands, animals) = enc.grids();
@@ -1457,7 +1462,11 @@ impl PackSide {
         let packer = &mut self.packer;
         packer.effects.observe(&view, flora, fauna, world);
         lap!("effects");
-        super::fine_bloomcrowns(flora, &mut packer.fine_bloomcrowns);
+        // STEP3-ENCODE: with an encoder its walk keeps the fine bloomcrowns
+        // ([`Self::feed_meshes`]); a scan of every stand only before it is installed.
+        if self.encoder.is_none() {
+            super::fine_bloomcrowns(flora, &mut packer.fine_bloomcrowns);
+        }
         lap!("fine");
         let atmosphere = if p.sky_gradient && view.atmosphere_m3 > 0.0 { (view.atmosphere_m3 as f32 / 1.5).clamp(0.1, 1.0) } else { 0.0 };
         let raining = view.is_raining() && !self.weather_preview;
