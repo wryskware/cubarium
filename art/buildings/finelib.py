@@ -337,7 +337,7 @@ class Fine:
             back = np.broadcast_to(((stone >> np.uint32(9)) % np.uint32(4)) == 0, shape)
             v[is_src & back & surface & ~gaps] = 0
 
-    def weave(self, x0, y0, z0, x1, y1, z1, run, stake=9, withy=3, mats=("wattle", "wattle_b"), dark="wattle_dark", only=None):
+    def weave(self, x0, y0, z0, x1, y1, z1, run, stake=9, withy=3, mats=("wattle", "wattle", "wattle_b"), dark="wattle_dark", only=None):
         """Wattle on the voxels already in the box: withies `withy` voxels high running along
         `run`, passing in front of and behind upright stakes every `stake` voxels (light where
         a withy passes in front, dark where it goes behind)."""
@@ -345,7 +345,9 @@ class Fine:
         R = (X - min(x0, x1)) if run == "x" else (Z - min(z0, z1))
         row = (Y - min(y0, y1)) // withy
         bay = R // stake
-        front = ((row + bay) % 2) == 0
+        # a withy shows over two thirds of its run (so the weave's light tone leads when the
+        # levels are downsampled), and dips behind a stake for the rest
+        front = (((row + bay) % 2) == 0) | ((R % stake) < stake * 0.3)
         v = self.g[sl]
         mask = (v != 0) if only is None else np.isin(v, ids(only))
         light = np.broadcast_to(ids(mats)[row % len(mats)] + 0 * bay, v.shape)

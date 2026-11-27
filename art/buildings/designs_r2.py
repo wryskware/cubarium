@@ -651,22 +651,22 @@ def latrine_wood():
           "a woven-withy screen on bark stakes round three sides of the pit, open in front, boards round the pit, a "
           "heap of cover soil with a wooden scoop and a bundle of leaves on a peg; assumes privacy, not shelter",
           "latrine", "wood", "a", "round 1 latrine A (wattle screen)")
-    x0, x1, z0, z1, H, T = -2 * C, 3 * C, -C, 2 * C + 8, 106, 4
+    x0, x1, z0, z1, H, T = -2 * C, 3 * C, -C, 2 * C + 8, 106, 6
     walls = (("x", x0, z1 - T, x1, z1), ("z", x0, z0, x0 + T, z1), ("z", x1 - T, z0, x1, z1))
     for (run, a0, b0, a1, b1) in walls:
         m.box(a0, 3, b0, a1, H, b1, "wattle")
         m.weave(a0, 3, b0, a1, H, b1, run=run, stake=10, withy=3)
     # the stakes stand proud of the weave and above it
-    for x in range(x0 + 2, x1, 20):
-        pole(m, x, z1 - T / 2, 0, H + 8 + (x * 7) % 5, r=2.7, seed=x)
-    for z in range(z0 + 2, z1 - 6, 20):
+    for x in range(x0 + 3, x1, 19):
+        pole(m, x, z1 - T / 2, 0, H + 6 + (x * 7) % 5, r=2.6, seed=x)
+    for z in range(z0 + 3, z1 - 8, 19):
         for x in (x0 + T / 2, x1 - T / 2):
-            pole(m, x, z, 0, H + 8 + (z * 5) % 5, r=2.7, seed=z)
+            pole(m, x, z, 0, H + 6 + (z * 5) % 5, r=2.6, seed=z)
     # a ragged top: a few withy ends poking out
     for k in range(10):
         h = (k * 2654435761) & 0xFFFF
         x = x0 + 4 + h % (x1 - x0 - 8)
-        m.box(x, H, z1 - 3, x + 2, H + 1 + (h >> 5) % 3, z1 - 1, "wattle_b")
+        m.box(x, H, z1 - 4, x + 2, H + 1 + (h >> 5) % 3, z1 - 2, "wattle_b")
     pit_rim(m)
     # the cover soil and its scoop, outside the right wall
     soil_heap(m, x1 + 20, 10, 17, 20, seed=1)

@@ -166,7 +166,7 @@ def main():
     lod_dir = os.path.join(cap, "lod")
     if os.path.isdir(lod_dir):
         subjects = sorted({f.rsplit("-true-", 1)[0] for f in os.listdir(lod_dir) if "-true-" in f},
-                          key=lambda n: ["store", "bench", "rack", "latri", "beaco", "marks"].index(n[:5]))
+                          key=lambda n: ["store", "bench", "rack", "latrine", "beacon", "marks"].index(n.split("-")[0]))
         rows = []
         for n in subjects:
             levels = sorted(int(f.rsplit("-", 1)[1][:-4]) for f in os.listdir(lod_dir) if f.startswith(n + "-true-"))
