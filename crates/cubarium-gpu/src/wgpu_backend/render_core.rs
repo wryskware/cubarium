@@ -1715,6 +1715,19 @@ impl RenderCore {
     /// frame reads nothing back. What changed since the bricks last did ([`Self::update_tiles`]'s
     /// tiles, or everything after [`Self::rebuild_bricks`]) is classed afresh from `cells` and
     /// the chunks it touches remeshed. Returns that remesh (`None`: the meshes were built).
+    /// **MODELS-WORLD: world cells the meshes draw as open** (the cells a building model stands
+    /// in for: a hunter's rack's or a latrine's timber), from now on; the same list again does
+    /// nothing. The volume, its light, its bricks and the march's shadows keep the cells; only
+    /// the meshes of the chunks touching a changed cell are made again (queued). Nothing before
+    /// the meshes exist, and meshes made afresh start with none: call it each frame, after the
+    /// meshes are synced and before the frame is drawn.
+    pub fn set_hidden_cells(&mut self, gpu: &Gpu, cells: &[[u32; 3]]) -> Result<()> {
+        if let Some(mesh) = &mut self.mesh {
+            mesh.set_hidden(gpu, cells)?;
+        }
+        Ok(())
+    }
+
     pub fn sync_meshes(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, cells: &[crate::voxel::VoxelTexel]) -> Result<Option<super::mesh_core::Remesh>> {
         self.sync_meshes_with(gpu, renderer, cells, true)
     }
@@ -2120,6 +2133,27 @@ impl RenderCore {
     pub fn set_fine(&mut self, gpu: &Gpu, renderer: &VoxelRenderer, scene: Option<FineScene>) -> Result<()> {
         self.fine = scene.map(|s| fine::FinePass::new(gpu, renderer, s)).transpose()?;
         Ok(())
+    }
+
+    /// MODELS-WORLD: the fine pass's models replaced by `models` (uploaded afresh; the pipeline,
+    /// the instances and every key's level and fades kept). Nothing without a fine pass.
+    pub fn set_fine_models(&mut self, gpu: &Gpu, models: Vec<crate::fine::Model>) -> Result<()> {
+        match &mut self.fine {
+            Some(f) => f.set_models(gpu, models),
+            None => Ok(()),
+        }
+    }
+
+    /// The fine pass's models (`None`: no fine pass).
+    pub fn fine_models(&self) -> Option<&[crate::fine::Model]> {
+        self.fine.as_ref().map(|f| f.models())
+    }
+
+    /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen.
+    pub fn set_fine_appear(&mut self, seconds: f32) {
+        if let Some(f) = &mut self.fine {
+            f.set_appear(seconds);
+        }
     }
 
     /// FINE-VOXEL trial: the instances (and their look, or one level for all) the next frames

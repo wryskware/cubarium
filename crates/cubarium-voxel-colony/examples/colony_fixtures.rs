@@ -255,6 +255,7 @@ fn main() -> anyhow::Result<()> {
         items: vec![ItemMark { id: 64, item: Item::Spoil, at: [63.875, 9.0, 0.125], items: 0.375 }],
         stores: vec![BuildingMark { id: 11, kind: BuildingKind::Store, origin: [140, 41, 96], complete: true, held_items: 7.0, capacity: 40.0 }],
         workbenches: Vec::new(),
+        standing: Vec::new(),
     };
     write(&dir, "marks.json", &marks)?;
     Ok(())

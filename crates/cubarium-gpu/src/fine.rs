@@ -525,6 +525,71 @@ impl LodBook {
     }
 }
 
+// --- a change of model and a first appearance (MODELS-WORLD) --------------------------------
+
+/// **One instance's model over time**, so a switch of model never pops (MODELS-WORLD: a
+/// building's candidate switched live): the model it shows and, while a switch cross-fades
+/// (over the levels' `fade_s`, through the figure layers as a change of level does), the one it
+/// leaves. A switch waits for a level fade in progress to end, and while it fades the level
+/// holds; a second switch waits for the first to end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelSwap {
+    shown: usize,
+    from: Option<usize>,
+    since: f64,
+}
+
+impl ModelSwap {
+    /// First sight: model `model` at once.
+    pub fn new(model: usize) -> ModelSwap {
+        ModelSwap { shown: model, from: None, since: f64::NEG_INFINITY }
+    }
+
+    /// The model it shows (the one a switch heads to).
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
+
+    /// Whether a switch is still fading at `now`.
+    pub fn fading(&self, now: f64, look: &LodLook) -> bool {
+        self.from.is_some() && now >= self.since && now - self.since < f64::from(look.fade_s)
+    }
+
+    /// Move toward `want` at `now`: a switch starts only when none fades and the instance's
+    /// level is not fading (`level_fading`).
+    pub fn update(&mut self, want: usize, level_fading: bool, now: f64, look: &LodLook) {
+        if self.from.is_some() && !self.fading(now, look) {
+            self.from = None;
+        }
+        if self.from.is_none() && !level_fading && want != self.shown {
+            self.from = Some(self.shown);
+            self.shown = want;
+            self.since = now;
+            if look.fade_s <= 0.0 {
+                self.from = None;
+            }
+        }
+    }
+
+    /// What to draw at `now`: the model leaving (or the only one) and, while a switch fades, the
+    /// model arriving with its weight (0 -> 1).
+    pub fn draw(&self, now: f64, look: &LodLook) -> (usize, Option<(usize, f32)>) {
+        match self.from {
+            Some(from) if self.fading(now, look) => (from, Some((self.shown, ease((now - self.since) / f64::from(look.fade_s.max(1e-6)))))),
+            _ => (self.shown, None),
+        }
+    }
+}
+
+/// **How far an instance has eased in**, 0 → 1 over `ease_s` from `since` (the frame clock
+/// when it first appeared), by the levels' hermite ease; 1 at once for `ease_s` 0 or less.
+pub fn appear(since: f64, now: f64, ease_s: f32) -> f32 {
+    if ease_s <= 0.0 {
+        return 1.0;
+    }
+    ease((now - since) / f64::from(ease_s))
+}
+
 // --- the rigged animals' drawing style ------------------------------------------------------
 
 /// How a rigged fine animal is drawn (FINE-RIG, Wrysk 2026-10-24: both kept, switchable):
@@ -885,5 +950,35 @@ mod tests {
         assert_eq!(s.draw(0.2, &l).1.map(|b| b.0), Some(FineStyle::Live));
         s.update(FineStyle::Skin, false, 0.6, &l);
         assert_eq!(s.draw(0.6, &l), (FineStyle::Live, Some((FineStyle::Skin, 0.0))));
+    }
+
+    #[test]
+    fn a_model_switch_waits_for_a_level_fade_cross_fades_and_lands_on_the_new_model() {
+        let l = LodLook { target_px: 2.0, hysteresis: 0.25, fade_s: 0.5 };
+        let mut s = ModelSwap::new(3);
+        s.update(7, true, 1.0, &l);
+        assert_eq!(s.draw(1.0, &l), (3, None), "a level fading holds the switch");
+        s.update(7, false, 2.0, &l);
+        assert_eq!(s.draw(2.0, &l), (3, Some((7, 0.0))));
+        let (_, mid) = s.draw(2.25, &l);
+        assert!(mid.is_some_and(|(m, w)| m == 7 && w > 0.0 && w < 1.0), "{mid:?}");
+        assert_eq!(s.draw(2.5, &l), (7, None));
+        // Asked back mid-fade: the first runs out, then the second starts from weight 0.
+        let mut s = ModelSwap::new(0);
+        s.update(1, false, 0.0, &l);
+        s.update(0, false, 0.2, &l);
+        assert_eq!(s.shown(), 1);
+        s.update(0, false, 0.6, &l);
+        assert_eq!(s.draw(0.6, &l), (1, Some((0, 0.0))));
+    }
+
+    #[test]
+    fn appearing_eases_from_nothing_to_whole() {
+        assert_eq!(appear(1.0, 1.0, 0.5), 0.0);
+        let mid = appear(1.0, 1.25, 0.5);
+        assert!(mid > 0.0 && mid < 1.0);
+        assert_eq!(appear(1.0, 1.5, 0.5), 1.0);
+        assert_eq!(appear(1.0, 0.0, 0.5), 0.0, "before it appeared");
+        assert_eq!(appear(1.0, 1.0, 0.0), 1.0, "no ease");
     }
 }

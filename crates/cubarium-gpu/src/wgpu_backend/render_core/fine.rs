@@ -45,7 +45,7 @@ use super::super::voxel::VoxelRenderer;
 use super::CoreView;
 use super::camera::transform;
 use super::life;
-use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, StyleFade, ideal_level};
+use crate::fine::{FineStyle, LodBook, LodLook, LodState, Model, ModelSwap, StyleFade, appear, ideal_level};
 use crate::figures;
 use crate::frig::Rig;
 
@@ -74,6 +74,9 @@ pub enum FinePlace {
     Plant { root: [f32; 3], quarter: u8, plant: Option<u32>, exponent: f32, top: f32 },
     /// Anchor (world voxels) and heading (radians from +z toward +x), upright.
     Free { pos: [f32; 3], heading: f32 },
+    /// MODELS-WORLD: a building or beacon, placed as `Free`, that eases in over the pass's
+    /// appear time ([`FinePass::set_appear`]) when its key is first seen.
+    Building { pos: [f32; 3], heading: f32 },
     /// As `Free`, posed by its own skinning rows: `count` bones from row `first` of the pass's
     /// pose list ([`FinePass::set_poses`]), model frame (world voxels). A skinned model's
     /// voxels follow them; a model without skin moves each voxel by its face's bone, rigidly.
@@ -317,6 +320,62 @@ pub(super) struct FinePass {
     /// ([`Self::set_live_arm`]; `false`, the default until something hands or promises one:
     /// the first frame asking for LIVE builds it itself, as before).
     live_handed: bool,
+    /// MODELS-WORLD: each key's model over time (a switch of model cross-fades), when each key
+    /// was first seen (a building eases in from then), and how long that ease takes.
+    swaps: HashMap<u64, ModelSwap>,
+    appeared: HashMap<u64, f64>,
+    appear_s: f32,
+    /// The levels were forgotten: keys first seen on the next frame appear whole.
+    forgot: bool,
+}
+
+/// The device buffers of a list of models: faces, palette, skin, each model's table and the
+/// bytes they take.
+struct Uploaded {
+    faces: wgpu::Buffer,
+    palette: wgpu::Buffer,
+    skin: wgpu::Buffer,
+    models: Vec<ModelGpu>,
+    bytes: u64,
+}
+
+fn upload(gpu: &Gpu, scene_models: &[Model]) -> Result<Uploaded> {
+    let mut faces = Vec::new();
+    let mut skin: Vec<[u32; 4]> = Vec::new();
+    let mut palette: Vec<[f32; 8]> = Vec::new();
+    let mut models = Vec::new();
+    for m in scene_models {
+        let mut levels = Vec::new();
+        for l in &m.levels {
+            ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
+            let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
+            levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
+            faces.extend_from_slice(&l.faces);
+            skin.extend_from_slice(&l.skin);
+        }
+        models.push(ModelGpu { levels, palette: palette.len() as u32 });
+        palette.extend(m.palette.iter().map(|c| {
+            let e = c.emit.unwrap_or([0.0; 3]);
+            [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
+        }));
+    }
+    ensure!(palette.len() < (1 << 20), "too many fine palette entries");
+    let face_bytes = (faces.len() * 8) as u64;
+    let pal_bytes = (palette.len() * 32) as u64;
+    let faces_buf = storage(gpu, "core fine faces", face_bytes);
+    let palette_buf = storage(gpu, "core fine palette", pal_bytes);
+    let skin_bytes = (skin.len() * 16) as u64;
+    let skin_buf = storage(gpu, "core fine skin", skin_bytes);
+    if !skin.is_empty() {
+        gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
+    }
+    if !faces.is_empty() {
+        gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
+    }
+    if !palette.is_empty() {
+        gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
+    }
+    Ok(Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: face_bytes + pal_bytes + skin_bytes })
 }
 
 /// SKIN voxel centres are affine blends of the uploaded bone transforms. The screen
@@ -405,41 +464,7 @@ impl FinePass {
                 life::FIG_SAMPLES,
             ))
         })?;
-        let mut faces = Vec::new();
-        let mut skin: Vec<[u32; 4]> = Vec::new();
-        let mut palette: Vec<[f32; 8]> = Vec::new();
-        let mut models = Vec::new();
-        for m in &scene.models {
-            let mut levels = Vec::new();
-            for l in &m.levels {
-                ensure!(l.skin.is_empty() || l.skin.len() == l.faces.len(), "{}: {} skin records for {} faces", m.name, l.skin.len(), l.faces.len());
-                let first_skin = if l.skin.is_empty() { -1 } else { skin.len() as i32 };
-                levels.push((faces.len() as u32, l.faces.len() as u32, first_skin));
-                faces.extend_from_slice(&l.faces);
-                skin.extend_from_slice(&l.skin);
-            }
-            models.push(ModelGpu { levels, palette: palette.len() as u32 });
-            palette.extend(m.palette.iter().map(|c| {
-                let e = c.emit.unwrap_or([0.0; 3]);
-                [c.base[0], c.base[1], c.base[2], if c.emit.is_some() { 1.0 } else { 0.0 }, e[0], e[1], e[2], 0.0]
-            }));
-        }
-        ensure!(palette.len() < (1 << 20), "too many fine palette entries");
-        let face_bytes = (faces.len() * 8) as u64;
-        let pal_bytes = (palette.len() * 32) as u64;
-        let faces_buf = storage(gpu, "core fine faces", face_bytes);
-        let palette_buf = storage(gpu, "core fine palette", pal_bytes);
-        let skin_bytes = (skin.len() * 16) as u64;
-        let skin_buf = storage(gpu, "core fine skin", skin_bytes);
-        if !skin.is_empty() {
-            gpu.queue.write_buffer(&skin_buf, 0, bytemuck::cast_slice(&skin));
-        }
-        if !faces.is_empty() {
-            gpu.queue.write_buffer(&faces_buf, 0, bytemuck::cast_slice(&faces));
-        }
-        if !palette.is_empty() {
-            gpu.queue.write_buffer(&palette_buf, 0, bytemuck::cast_slice(&palette));
-        }
+        let Uploaded { faces: faces_buf, palette: palette_buf, skin: skin_buf, models, bytes: model_bytes } = upload(gpu, &scene.models)?;
         let entries = storage(gpu, "core fine entries", MAX_ENTRIES as u64 * ENTRY_BYTES);
         let bones = storage(gpu, "core fine bones", MAX_FINE_BONES as u64 * 48);
         let still_tips = storage(gpu, "core fine still tips", 16);
@@ -469,13 +494,41 @@ impl FinePass {
             book: LodBook::default(),
             now: 0.0,
             debug_levels: false,
-            stats: FineStats { model_bytes: face_bytes + pal_bytes + skin_bytes, ..FineStats::default() },
+            stats: FineStats { model_bytes, ..FineStats::default() },
             cpu: FineCpu::default(),
             live: None,
             style: FineStyle::Skin,
             styles: HashMap::new(),
             live_handed: false,
+            swaps: HashMap::new(),
+            appeared: HashMap::new(),
+            appear_s: 0.0,
+            forgot: false,
         })
+    }
+
+    /// **MODELS-WORLD: a new list of models** in place of the scene's, uploaded afresh, keeping
+    /// the pipeline, the instances and every key's level, style and model over time (instances
+    /// name models by index, so a list that keeps the old ones first keeps their pictures).
+    pub(super) fn set_models(&mut self, gpu: &Gpu, models: Vec<Model>) -> Result<()> {
+        let up = upload(gpu, &models)?;
+        self.faces = up.faces;
+        self.palette = up.palette;
+        self.skin = up.skin;
+        self.models = up.models;
+        self.stats.model_bytes = up.bytes;
+        self.scene.models = models;
+        Ok(())
+    }
+
+    /// The models drawn.
+    pub(super) fn models(&self) -> &[Model] {
+        &self.scene.models
+    }
+
+    /// MODELS-WORLD: seconds a [`FinePlace::Building`] eases in over when first seen (0: at once).
+    pub(super) fn set_appear(&mut self, seconds: f32) {
+        self.appear_s = seconds;
     }
 
     /// Draw faces as indexed quads (the default) or six unindexed vertices each.
@@ -556,6 +609,9 @@ impl FinePass {
     pub(super) fn forget_levels(&mut self) {
         self.book.clear();
         self.styles.clear();
+        self.swaps.clear();
+        self.appeared.clear();
+        self.forgot = true;
     }
 
     /// Pick, cull and upload this frame's entries for `view`.
@@ -603,13 +659,25 @@ impl FinePass {
         let keys: std::collections::HashSet<u64> = self.scene.instances.iter().map(|i| i.key).collect();
         self.styles.retain(|k, _| keys.contains(k));
         self.book.retain(|k| keys.contains(&k));
+        self.swaps.retain(|k, _| keys.contains(k));
+        self.appeared.retain(|k, _| keys.contains(k));
+        let forgot = std::mem::take(&mut self.forgot);
         let mut b_spheres: Vec<([f32; 3], f32)> = Vec::new();
         let mut a_spheres: Vec<([f32; 3], f32)> = Vec::new();
         for inst in &self.scene.instances {
-            let Some(model) = self.scene.models.get(inst.model) else { continue };
-            let gpu_model = &self.models[inst.model];
+            if self.scene.models.get(inst.model).is_none() {
+                continue;
+            }
+            // MODELS-WORLD: the model it shows over time (a switch of model cross-fades).
+            let mut swap = self.swaps.get(&inst.key).copied().unwrap_or_else(|| ModelSwap::new(inst.model));
+            if self.scene.models.get(swap.shown()).is_none() {
+                swap = ModelSwap::new(inst.model);
+            }
+            let shown = swap.shown();
+            let model = &self.scene.models[shown];
             let levels = model.levels.len().min(255) as u8;
             let mut posed: Option<(u32, u32)> = None;
+            let mut building = false;
             let (pos, axes, bone_span, alpha, highlight, frame_index, sway) = match inst.place {
                 FinePlace::Figure { id, pose } => {
                     posed = pose;
@@ -644,7 +712,8 @@ impl FinePass {
                     let pos = [root[0] + 0.5, root[1], root[2] + 0.5];
                     (pos, [ax, [0.0, 1.0, 0.0], az], None, 1.0, 0.0, -1, sway)
                 }
-                FinePlace::Free { pos, heading } => {
+                FinePlace::Free { pos, heading } | FinePlace::Building { pos, heading } => {
+                    building = matches!(inst.place, FinePlace::Building { .. });
                     let fwd = [heading.sin(), 0.0, heading.cos()];
                     let up = [0.0, 1.0, 0.0];
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
@@ -656,6 +725,14 @@ impl FinePass {
                     (pos, [fwd, up, cross(fwd, up)], None, 1.0, 0.0, -1, [0.0; 4])
                 }
             };
+            // MODELS-WORLD: a building eases in from the frame its key is first seen.
+            let appear_w = if building {
+                let since = *self.appeared.entry(inst.key).or_insert(if forgot { f64::NEG_INFINITY } else { now });
+                appear(since, now, self.appear_s)
+            } else {
+                1.0
+            };
+            let alpha = alpha * appear_w;
             if figs.len() >= room {
                 stats.dropped += 1;
                 continue;
@@ -664,20 +741,24 @@ impl FinePass {
             let rig_instance = live_model == Some(inst.model) && matches!(inst.place, FinePlace::Figure { .. } | FinePlace::Posed { .. });
             let mut style = rig_instance.then(|| self.styles.get(&inst.key).copied().unwrap_or_else(|| StyleFade::new(asked)));
             let style_fading = style.is_some_and(|s| s.fading(now, &look));
+            let swap_fading = swap.fading(now, &look);
             // The level, from the voxel the instance's anchor sees; held while a switch fades.
             let ideal = ideal_level(px_per_voxel(view, size, pos), model.finest, look.target_px);
             let (a, b) = match self.scene.level {
                 Some(l) => (l.min(levels.saturating_sub(1)), None),
-                None if style_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
+                None if style_fading || swap_fading => (self.book.get(inst.key).unwrap_or_else(|| LodState::new(ideal, levels)).level(), None),
                 None => {
                     let s: LodState = self.book.step(inst.key, ideal, levels, now, &look);
                     s.draw(now, &look)
                 }
             };
-            // Its sphere, round the ring's laps in view.
-            let c = model.centre;
-            let centre = [0, 1, 2].map(|k| pos[k] + axes[0][k] * c[0] + axes[1][k] * c[1] + axes[2][k] * c[2]);
-            let r = model.radius + CULL_MARGIN;
+            // Its sphere, round the ring's laps in view: round both models while one switches.
+            let world_of = |m: &Model| [0, 1, 2].map(|k| pos[k] + axes[0][k] * m.centre[0] + axes[1][k] * m.centre[1] + axes[2][k] * m.centre[2]);
+            let centre = world_of(model);
+            let arriving = &self.scene.models[inst.model];
+            let to = world_of(arriving);
+            let apart = ((to[0] - centre[0]).powi(2) + (to[1] - centre[1]).powi(2) + (to[2] - centre[2]).powi(2)).sqrt();
+            let r = model.radius.max(apart + arriving.radius) + CULL_MARGIN;
             let base_x = pos[0] - wf * (pos[0] / wf).floor();
             let shift0 = base_x - pos[0];
             let shift_z = if p.wrap_z { -(pos[2] / d as f32).floor() * d as f32 } else { 0.0 };
@@ -689,44 +770,56 @@ impl FinePass {
                     super::super::mesh_core::in_view(&view.view_proj, [x - r, centre[1] - r, z - r], [x + r, centre[1] + r, z + r])
                 }).collect();
             if in_laps.is_empty() {
-                // Out of sight it takes the style asked for at once.
+                // Out of sight it takes the style and the model asked for at once.
                 if let Some(mut s) = style {
                     s.snap(asked);
                     self.styles.insert(inst.key, s);
                 }
+                self.swaps.insert(inst.key, ModelSwap::new(inst.model));
                 continue;
             }
             if let Some(s) = &mut style {
                 s.update(asked, b.is_some(), now, &look);
                 self.styles.insert(inst.key, *s);
             }
-            // Each layer's level and style: a switch draws the style it leaves into layer A and
-            // the one it reaches into B, at the held level; else a change of level, in the style
+            if !style.is_some_and(|s| s.fading(now, &look)) {
+                swap.update(inst.model, b.is_some(), now, &look);
+            }
+            self.swaps.insert(inst.key, swap);
+            // Each layer's model, level and style: a switch of style draws the style it leaves
+            // into layer A and the one it reaches into B, at the held level; a switch of model,
+            // the model it leaves and the one it reaches; else a change of level, in the style
             // shown. A LIVE layer needs the arm (built above whenever one can be asked for).
             let (style_a, style_b) = style.map_or((FineStyle::Skin, None), |s| s.draw(now, &look));
-            let mut layers: Vec<(u8, bool, FineStyle)> = vec![(a, false, style_a)];
-            let weight_b = match (style_b, b) {
-                (Some((sb, w)), _) => {
-                    layers.push((a, true, sb));
+            let (model_a, model_b) = swap.draw(now, &look);
+            let clamp = |m: usize, l: u8| l.min((self.scene.models[m].levels.len().min(255) as u8).saturating_sub(1));
+            let mut layers: Vec<(usize, u8, bool, FineStyle)> = vec![(model_a, clamp(model_a, a), false, style_a)];
+            let weight_b = match (style_b, model_b, b) {
+                (Some((sb, w)), _, _) => {
+                    layers.push((model_a, clamp(model_a, a), true, sb));
                     w
                 }
-                (None, Some((lb, w))) => {
-                    layers.push((lb, true, style_a));
+                (None, Some((mb, w)), _) => {
+                    layers.push((mb, clamp(mb, a), true, style_a));
                     w
                 }
-                (None, None) => 0.0,
+                (None, None, Some((lb, w))) => {
+                    layers.push((model_a, clamp(model_a, lb), true, style_a));
+                    w
+                }
+                (None, None, None) => 0.0,
             };
             if live_batch.is_none() {
                 for l in &mut layers {
-                    l.2 = FineStyle::Skin;
+                    l.3 = FineStyle::Skin;
                 }
             }
-            let drawn_skin = layers.iter().any(|l| l.2 == FineStyle::Skin);
-            let drawn_live = layers.iter().any(|l| l.2 == FineStyle::Live);
+            let drawn_skin = layers.iter().any(|l| l.3 == FineStyle::Skin);
+            let drawn_live = layers.iter().any(|l| l.3 == FineStyle::Live);
             if frame_index >= 0 { hidden[frame_index as usize] = true; }
             stats.instances += 1;
-            stats.per_level[(layers.last().map_or(a, |l| l.0) as usize).min(7)] += 1;
-            stats.fading += u32::from(layers.len() > 1);
+            stats.per_level[(layers.last().map_or(a, |l| l.1) as usize).min(7)] += 1;
+            stats.fading += u32::from(layers.len() > 1 || appear_w < 1.0);
             stats.style_fading += u32::from(style_b.is_some());
             stats.live += u32::from(drawn_live);
             let local = figs.len() as i32;
@@ -744,9 +837,10 @@ impl FinePass {
                 0,
                 0,
             ]);
+            let rigged = self.scene.models[model_a].rigged;
             let bone_base = match bone_span {
                 _ if !drawn_skin => -1,
-                Some((first, n)) if posed.is_none() && model.rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
+                Some((first, n)) if posed.is_none() && rigged && bones.len() + n as usize <= MAX_FINE_BONES => {
                     let (first, n) = (first as usize, n as usize);
                     match frame.bones.get(first..first + n) {
                         Some(rows) => {
@@ -782,9 +876,9 @@ impl FinePass {
                     }
                     let mask = in_laps.iter().filter(|l| l.0 < 31).fold(0u32, |m, l| m | 1 << l.0);
                     let place = crate::fine_live::Place { pos: [pos[0] + shift0, pos[1], pos[2] + shift_z], axes };
-                    for &(level, layer_b, st) in &layers {
+                    for &(m, level, layer_b, st) in &layers {
                         if st == FineStyle::Live {
-                            if lp.job(batch, first, &place, model.levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
+                            if lp.job(batch, first, &place, self.scene.models[m].levels[level as usize].size, layer_b, mask, local as u32) && !layer_b {
                                 // The lattice bounds every face LIVE can emit, after posing
                                 // and rounding. Its origin already includes the base lap.
                                 let job = batch.jobs.last().unwrap();
@@ -803,8 +897,9 @@ impl FinePass {
             let v = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
             // A's SKIN bounds follow the actual uploaded pose, including skinned faces'
             // maximum widening; swaying plants use the full-screen fallback.
-            if let Some(edge) = layers.iter().filter(|l| !l.1 && l.2 == FineStyle::Skin)
-                .map(|l| model.levels[l.0 as usize].size).reduce(f32::max)
+            let ma = &self.scene.models[model_a];
+            if let Some(edge) = layers.iter().filter(|l| !l.2 && l.3 == FineStyle::Skin)
+                .map(|l| ma.levels[l.1 as usize].size).reduce(f32::max)
             {
                 let rows = bones.get(bone_base as usize..).unwrap_or(&[]);
                 for &(_, dx, dz) in &in_laps {
@@ -812,27 +907,31 @@ impl FinePass {
                     if sway[2] > 0.5 {
                         a_spheres.push((base, f32::INFINITY));
                     } else {
-                        skin_spheres(model.centre, model.radius, axes, base, rows, edge,
+                        skin_spheres(ma.centre, ma.radius, axes, base, rows, edge,
                             |c, r| a_spheres.push((c, r)));
                     }
                 }
             }
-            if layers.iter().any(|l| l.1) {
-                b_spheres.extend(in_laps.iter().map(|&(_, dx, dz)| ([centre[0] + dx, centre[1], centre[2] + dz], r)));
+            if let Some(&(mb, _, _, _)) = layers.iter().find(|l| l.2) {
+                let m = &self.scene.models[mb];
+                let c = world_of(m);
+                let rb = m.radius + CULL_MARGIN;
+                b_spheres.extend(in_laps.iter().map(|&(_, dx, dz)| ([c[0] + dx, c[1], c[2] + dz], rb)));
             }
             for (_, dx, dz) in in_laps {
-                for &(level, layer_b, _) in layers.iter().filter(|l| l.2 == FineStyle::Skin) {
-                    let lv = &model.levels[level as usize];
+                for &(m, level, layer_b, _) in layers.iter().filter(|l| l.3 == FineStyle::Skin) {
+                    let lm = &self.scene.models[m];
+                    let lv = &lm.levels[level as usize];
                     keyed.push((
-                        (inst.model, level, layer_b),
+                        (m, level, layer_b),
                         EntryGpu {
                             pos: v([pos[0] + dx, pos[1], pos[2] + dz], lv.size),
                             ax: v(axes[0], 0.0),
                             ay: v(axes[1], 0.0),
                             az: v(axes[2], 0.0),
-                            origin: v(lv.origin, model.top),
+                            origin: v(lv.origin, lm.top),
                             sway,
-                            k: [bone_base, local, gpu_model.palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
+                            k: [bone_base, local, self.models[m].palette as i32, if self.debug_levels { i32::from(level) + 1 } else { 0 }],
                         },
                     ));
                 }
