@@ -8,7 +8,9 @@
   "local_only": true,
   "timeout_h": 0.5,
   "cwd": ".",
-  "prebuild": ["cargo", "build", "--release", "-p", "cubarium", "--example", "render_feed_encode"],
-  "argv": ["scripts/studies/step3-encode/run.sh", "{out}"],
-  "done_marker": "DONE"
+  "argv": [
+    "bash",
+    "-c",
+    "cargo build --release -p cubarium --example render_feed_encode && scripts/studies/step3-encode/run.sh {out}"
+  ]
 }
