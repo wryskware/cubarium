@@ -24,6 +24,9 @@ mod ranges;
 mod plant_shader;
 #[path = "render_core/plant_meter.rs"]
 mod plant_meter;
+#[path = "render_core/plant_occupancy.rs"]
+mod plant_occupancy;
+pub use plant_occupancy::PlantOccupancy;
 #[path = "render_core/plant_dispatch.rs"]
 mod dispatch;
 #[path = "render_core/plant_revision.rs"]

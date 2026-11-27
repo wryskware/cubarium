@@ -565,6 +565,9 @@ impl LifeFeed {
             }
         }
         if columns.is_empty() { return Ok(()); }
+        self.update.dirty_pages.extend(&pages);
+        self.update.dirty_pages.sort_unstable();
+        self.update.dirty_pages.dedup();
         let colour = self.colour_params(0.0, 0.0, &[]);
         let pl = &self.planes;
         let mut staging = Staging::default();

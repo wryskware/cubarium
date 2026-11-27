@@ -1,0 +1,129 @@
+//! Sparse light pages belonging to one feed world. Only the published life front
+//! is read. Queue order retires old atlas views with their submitted draws.
+use super::*;
+use std::collections::{BTreeSet, HashSet};
+
+pub struct PlantOccupancy {
+    dims: (u32, u32, u32),
+    atlas: wgpu::Texture,
+    pipe: wgpu::ComputePipeline,
+    pages: BTreeMap<u32, u32>,
+    slots: Spans,
+    canopy_marks: HashMap<u32, HashSet<u32>>,
+    changed: BTreeSet<u32>,
+}
+
+fn texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
+    gpu.texture("plant light pages", wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        wgpu::TextureDimension::D2, wgpu::TextureFormat::R32Uint,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST)
+}
+
+impl PlantOccupancy {
+    pub fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Self {
+        let module = gpu.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("plant light occupancy"), source: wgpu::ShaderSource::Wgsl(include_str!("../../../shaders/plant_occupancy.wgsl").into()),
+        });
+        let pipe = crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
+            label: Some("publish plant light pages"), layout: None, module: &module, entry_point: Some("publish"),
+            compilation_options: Default::default(), cache: gpu.disk_pipeline_cache(),
+        });
+        Self { dims, atlas: texture(gpu, 1, 1), pipe, pages: Default::default(), slots: Default::default(),
+            canopy_marks: Default::default(), changed: Default::default() }
+    }
+
+    pub fn texture(&self) -> &wgpu::Texture { &self.atlas }
+
+    /// A mark can mask a winner, or take its shade from the live canopy even on
+    /// a page with no stands. Track only those latter marks for page residency.
+    pub fn marks(&mut self, whole: bool, cells: &[u32], words: &[u32]) {
+        if whole {
+            self.changed.extend(self.pages.keys());
+            self.canopy_marks.clear();
+        }
+        let (w,h,_) = self.dims;
+        for (&cell, &word) in cells.iter().zip(words) {
+            let b = crate::voxel::brick_of(w,h,cell % w,(cell / w) % h,cell / (w*h));
+            self.changed.insert(b);
+            if word & (5 << 24) == 5 << 24 {
+                self.canopy_marks.entry(b).or_default().insert(cell);
+            } else if let Some(marks) = self.canopy_marks.get_mut(&b) {
+                marks.remove(&cell);
+                if marks.is_empty() { self.canopy_marks.remove(&b); }
+            }
+        }
+    }
+
+    /// Publish after canopy/plant bytes. Geometry, appearances, and terrain
+    /// changes affecting crown counts all reach the same page set here.
+    pub fn record(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, feed: &LifeFeed,
+        marks: &wgpu::Buffer) -> Result<usize> {
+        let update = feed.last_plant_update();
+        let mut dirty = std::mem::take(&mut self.changed);
+        dirty.extend(&update.dirty_pages);
+        if dirty.is_empty() { return Ok(0); }
+        let (bw,bh,bd) = feed.brick_grid;
+        let (cw,ch,cd) = (bw.div_ceil(2), bh.div_ceil(2), bd.div_ceil(2));
+        let bricks = bw * bh * bd;
+        let data = (bricks + cw * ch * cd).next_multiple_of(512);
+        let meter = plant_meter::Sample::begin(gpu, encoder, "occupancy");
+        let mut parents = BTreeSet::new();
+        let mut jobs = Vec::new();
+        for b in dirty {
+            let resident = feed.ranges.pages.contains_key(&b) || self.canopy_marks.contains_key(&b);
+            let address = if resident {
+                let slot = self.pages.entry(b).or_insert_with(|| self.slots.alloc(1));
+                data + *slot * 512
+            } else if let Some(slot) = self.pages.remove(&b) {
+                self.slots.release(slot, 1);
+                0
+            } else { continue };
+            jobs.push([b, address, 0, 0]);
+            parents.insert((b % bw / 2, (b / bw % bh) / 2, b / (bw*bh) / 2));
+        }
+        if jobs.is_empty() { return Ok(0); }
+        let count = jobs.len();
+        for (x,y,z) in parents {
+            let mut present = false;
+            for dz in 2*z..(2*z+2).min(bd) {
+                for dy in 2*y..(2*y+2).min(bh) {
+                    present |= (2*x..(2*x+2).min(bw)).any(|dx| self.pages.contains_key(&(dx + bw*(dy + bh*dz))));
+                }
+            }
+            jobs.push([bricks + x + cw * (y + ch*z), u32::from(present), 1, 0]);
+        }
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let width = limit.min(4096);
+        let rows = (data + 512 * self.slots.top).div_ceil(width);
+        if self.atlas.width() != width || rows > self.atlas.height() {
+            anyhow::ensure!(rows <= limit, "plant light atlas needs {rows} rows, limit {limit}");
+            let new = texture(gpu, width, rows.saturating_add(rows / 4).min(limit));
+            if self.atlas.width() == width {
+                encoder.copy_texture_to_texture(self.atlas.as_image_copy(), new.as_image_copy(), self.atlas.size());
+            }
+            self.atlas = new;
+        }
+        let (w,h,d) = self.dims;
+        let dims = filled(gpu,"plant light dimensions",bytemuck::cast_slice(&[w,h,d,0]),wgpu::BufferUsages::UNIFORM)?;
+        let view = self.atlas.create_view(&Default::default());
+        for chunk in jobs.chunks(gpu.device.limits().max_compute_workgroups_per_dimension as usize) {
+            let list = filled(gpu,"plant light page updates",bytemuck::cast_slice(chunk),wgpu::BufferUsages::STORAGE)?;
+            let buffers = [&dims, &list, &feed.bins, &feed.bin_cells, marks];
+            let mut entries: Vec<_> = buffers.iter().enumerate().map(|(i,b)| wgpu::BindGroupEntry {
+                binding: i as u32, resource: b.as_entire_binding(),
+            }).collect();
+            entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&view) });
+            let group = gpu.bind_group(&wgpu::BindGroupDescriptor { label: Some("plant light pages"),
+                layout: &self.pipe.get_bind_group_layout(0), entries: &entries });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("publish plant light pages"), timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipe);
+            pass.set_bind_group(0,&group,&[]);
+            pass.dispatch_workgroups(chunk.len() as u32,1,1);
+        }
+        if let Some(m) = meter { m.finish(gpu, encoder, count); }
+        Ok(count)
+    }
+}
