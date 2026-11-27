@@ -300,3 +300,71 @@ fn a_plant_only_edit_lights_receivers_without_terrain_writes_or_mesh_work() {
     assert_eq!(before,sink.renderer.upload_totals());
     eprintln!("plant edit: {pages} dirty life pages, {changed} darker receiver pixels, {} dirty terrain bricks, {} composed, {} remeshed chunks, 0 terrain upload bytes",work.seen,work.composed,edit.chunks);
 }
+
+/// STEP3-LIGHT-TESTS: **a plant-only move and removal touch no terrain work, and no stale
+/// light page survives them** (independent of the insertion test above). A stand darkens
+/// its receivers, moves along x (the old receivers lighten, other pixels darken) and is
+/// removed (the picture returns to the bare world's, every pixel). Each plant frame
+/// composes no terrain brick, leaves the hosted volume byte-identical, remeshes nothing,
+/// uploads no terrain bytes and publishes light pages.
+#[test]
+fn a_plant_move_and_removal_update_light_without_terrain_work_or_stale_pages() {
+    use super::super::encode::{self, Encoded, Instance, ShapeCell, ShapeDef};
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore};
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 24, ..config(Topology::Ring) });
+    let Some(mut sink) = loaded(&mut r) else { return };
+    let size = (96, 80);
+    let view = CoreCamera::orthographic([24., 3., 12.], 0., 85., 16.).view(size);
+    let look = CoreLook { stamped: false, life: false, water: false, ..Default::default() };
+    assert!(sink.stage_fed(&r.world.view()));
+    sink.free_frame(&view, look, size, true).expect("upload the first world uniforms");
+    let bare = sink.render_core(&view, look, size, None).unwrap().0;
+    let raw = feed(&sink).world().read_volume(&sink.gpu, sink.renderer.volume_texture()).unwrap();
+    let scrubbed = feed(&sink).world().read_counters(&sink.gpu).unwrap().scrub_fixed_texels;
+    let (core, _) = sink.core.as_mut().unwrap();
+    core.sync_meshes(&sink.gpu, &sink.renderer, &raw).unwrap();
+    let uploads = sink.renderer.upload_totals();
+    let shape = feed(&sink).shapes_held();
+    let mut parts = Vec::new();
+    for x in 0..3 {
+        for y in 0..6 {
+            for z in 0..3 {
+                parts.push(ShapeCell { offset: [x, y, z], material: 1, ..Default::default() });
+            }
+        }
+    }
+    let at = |x: u32| Instance {
+        slot: 9, id: [321, 0], shape, prev_shape: shape, anchor: encode::pack_anchor(x, 3, 10),
+        bits: encode::BIT_ALIVE, fill: [encode::FULL; 4], prev_fill: [encode::FULL; 4], ..Default::default()
+    };
+    let darker = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| a[i].saturating_sub(b[i]) > 2)).count();
+    let plant_frame = |sink: &mut VoxelGpuSink<Offscreen>, e: Encoded, what: &str| -> Vec<u8> {
+        sink.stage_lists(Box::new(e));
+        sink.feed_frame(true).unwrap();
+        let f = feed(sink);
+        let work = f.world().read_counters(&sink.gpu).unwrap();
+        assert_eq!((work.seen, work.composed, work.deferred), (0, 0, 0), "{what}: terrain bricks composed");
+        assert_eq!(work.scrub_fixed_texels, scrubbed, "{what}: the scrub found plant texels to fix");
+        assert!(raw == f.world().read_volume(&sink.gpu, sink.renderer.volume_texture()).unwrap(), "{what}: the hosted volume moved");
+        assert!(!f.life().last_plant_update().dirty_pages.is_empty(), "{what}: no light page refreshed");
+        let (core, _) = sink.core.as_mut().unwrap();
+        let edit = RenderCore::sync_meshes(core, &sink.gpu, &sink.renderer, &raw).unwrap();
+        assert!(edit.is_none_or(|e| (e.chunks, e.quads) == (0, 0)), "{what}: terrain remeshed");
+        assert_eq!(uploads, sink.renderer.upload_totals(), "{what}: terrain bytes uploaded");
+        sink.render_core(&view, look, size, None).unwrap().0
+    };
+    let first = plant_frame(&mut sink, Encoded {
+        tick: 1, shapes_from: shape, shapes: vec![ShapeDef { cells: parts, top: 6, fruit: None }],
+        upserts: vec![at(19)], slots: vec![(9, 321)], ..Default::default()
+    }, "birth");
+    assert!(darker(&bare, &first) > 0, "the stand casts no shade");
+    let moved = plant_frame(&mut sink, Encoded { tick: 2, upserts: vec![at(27)], ..Default::default() }, "move");
+    assert!(darker(&first, &moved) > 0 && darker(&moved, &first) > 0,
+        "a move both lightens the old receivers and darkens new ones: {} and {} pixels",
+        darker(&moved, &first), darker(&first, &moved));
+    let gone = plant_frame(&mut sink, Encoded { tick: 3, removes: vec![9], ..Default::default() }, "removal");
+    let stale = bare.chunks_exact(4).zip(gone.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count();
+    assert_eq!(stale, 0, "after the last stand left, {stale} pixels differ from the bare world");
+}
