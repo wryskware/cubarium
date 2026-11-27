@@ -571,6 +571,11 @@ ambient piece stays a mode.
   ("they cant be disjoint voxels moving anymore"). SKIN over live re-voxelising ("the skin one looks
   better tbh"). Detail is a setting in 1080-reference pixels; app default ON (2026-10-25, "turn it
   on now").
+- **Fine models for more organisms** (2026-11-27, leaning): "we could also work on LoD models for some of
+  the other organisms"; asked which first: "capgnawer and littershredder by the frondgrazer route" (the
+  accepted artbook image → a local image-to-mesh model → fine voxels coloured from the art → rig → skinned in
+  the fine pass). Which mesh of each is used is Wrysk's pick from candidates
+  (`art/gen/runs/org-fine-2026-11-27/`).
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a

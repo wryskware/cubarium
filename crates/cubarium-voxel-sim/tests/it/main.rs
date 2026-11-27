@@ -38,6 +38,7 @@ mod colony_landing_indep;
 mod colony_lifecycle;
 mod colony_plan;
 mod colony_plan_indep;
+mod colony_plan_orders_indep;
 mod colony_no_wild_carrion_indep;
 mod colony_load_validation;
 mod colony_orders;

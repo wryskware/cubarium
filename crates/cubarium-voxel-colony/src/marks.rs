@@ -266,11 +266,10 @@ pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks 
         ecs.get::<crate::Job>(entity)?.blocked
     };
     let mut blocked_cells = Vec::new();
+    let orders = crate::plan::PlanOrders::of(state);
     for piece in &state.plan.pieces {
-        let orders: Vec<_> = state.designations.list.iter()
-            .filter(|d| d.plan == Some(piece.id) && d.status != Status::Done).collect();
         for pc in &piece.cells {
-            if crate::plan::state_with_orders(state, world, piece, pc, spoil, &blocked_job, orders.iter().copied()).0 == "blocked" {
+            if crate::plan::cell_state(state, world, &orders, piece, pc, spoil, &blocked_job).0 == "blocked" {
                 blocked_cells.push(pc.cell);
             }
         }

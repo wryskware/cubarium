@@ -78,7 +78,8 @@ func run(opened: bool) -> void:
 		main.picker._seed.text = "5"
 		main.picker.generate(1)
 		if await until(func(): return main.picker.ready_count() == 1, 120.0):
-			main.picker._cards[0]["pick"].pressed.emit()
+			# The card is its own button (its Pick button went with the neon picker).
+			main.picker._cards[0]["root"].pressed.emit()
 	var running := await until(func(): return main.has_world() and main.busy() == "", 200.0)
 	check(running, "a world runs (%d s)" % elapsed())
 	if not running:

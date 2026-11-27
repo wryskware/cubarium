@@ -283,8 +283,9 @@ fn a_hose_stroke_undoes_by_its_net_within_short() {
 }
 
 /// The heightmap at the editor's current revision: the command point rebuilds it after it
-/// answers a message (`map_sculpt_poll`), so a reply can arrive first; `map_heightmap` never
-/// waits, so this does, bounded by the test ticket's 60 s.
+/// answers a message (`map_sculpt_poll`), so a reply can arrive first. `map_heightmap` never
+/// waits for that rebuild (it waits only on the editor lock; the non-waiting read is
+/// `map_heightmap_try`), so this does, bounded by the test ticket's 60 s.
 fn heights_now(s: &Session) -> super::Heightmap {
     let want = s.map_state()["revisions"]["t"].as_u64().unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
