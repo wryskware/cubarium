@@ -131,9 +131,11 @@ def main():
             for make, label in makes:
                 if make not in names:
                     row.append(spec(Image.new("RGB", (960, 720), BG), 960, "", []))
+                    crow.append(spec(Image.new("RGB", (1280, 960), BG), 1280, "", []))
+                    brow.append(spec(Image.new("RGB", (1280, 960), BG), 1280, "", [], big_size=36))
                     continue
                 i = info[names[make]]
-                row.append(spec(pic("panels", f"{i['name']}.png"), 960, f"{label}  {'ABCDEF'[r]}", [i["title"] + ". " + i["idea"] + ".", dims(i), "From: " + i["parent"] + "."],
+                row.append(spec(pic("panels", f"{i['name']}.png"), 960, f"{label}  {'ABCDEF'[r]}", [i["title"] + ": " + i["idea"] + ".", dims(i), "From: " + i["parent"] + "."],
                                 pre=None))
                 if have("close", f"{i['name']}.png"):
                     crow.append(spec(pic("close", f"{i['name']}.png"), 1280, f"{label}  {'ABCDEF'[r]}", [i["title"] + ", front"]))

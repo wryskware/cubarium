@@ -5,8 +5,8 @@
 writes OUT_DIR/<name>.fvx (FVX1, the fine path's file), OUT_DIR/palette.json (each material
 name's sRGB and whether it glows), OUT_DIR/models.json (the names, the capture's model list) and
 OUT_DIR/info.json (each model's subject, make, idea, round 1 parent, size and voxel count, and
-the sheets' layout). With NAMEs, only those models are rebuilt (the rest keep their files; their
-entries in info.json are kept).
+the sheets' layout). With NAMEs, only those models are rebuilt (the rest keep their files and their
+entries in info.json; a model with no entry yet is built).
 """
 
 import json
@@ -41,7 +41,7 @@ def main():
 
     def want(maker, names):
         """Build a maker's models unless none of its names is asked for (then keep the old)."""
-        if only and not (only & set(names)):
+        if only and not (only & set(names)) and all(n in old for n in names):
             for n in names:
                 infos.append(old[n])
             return

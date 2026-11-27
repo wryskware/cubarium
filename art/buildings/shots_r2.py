@@ -31,7 +31,7 @@ def cells(i):
     return [v / C for v in i["lo"]], [v / C for v in i["hi"]]
 
 
-def lineup(infos, cx=48.0, cz=48.0, gap=3.0, figure=True, bar=True):
+def lineup(infos, cx=80.0, cz=80.0, gap=3.0, figure=True, bar=True):
     """Models left to right, the bar at the left and the figure at the right; returns the
     instances and every instance's box (lo, hi) in world voxels."""
     widths = [cells(i)[1][0] - cells(i)[0][0] for i in infos]
@@ -105,9 +105,9 @@ def camp(layout, info, make, k):
     marks = layout["marks"][k]
     inst = [
         {"model": row["store"], "pos": [40, 0, 35]},
-        {"model": row["bench"], "pos": [56, 0, 37]},
+        {"model": row["bench"], "pos": [60, 0, 27]},
         {"model": row["rack"], "pos": [70, 0, 40]},
-        {"model": row["latrine"], "pos": [83, 0, 32]},
+        {"model": row["latrine"], "pos": [86, 0, 18]},
         {"model": layout["beacons"][k], "pos": [45, 0, 53]},
         {"model": marks[0], "pos": [60, 0, 49]},
         # "fell this": the ring lies round the umbrellafrond's trunk, a stake or a token stands by it
@@ -115,7 +115,7 @@ def camp(layout, info, make, k):
         {"model": marks[2], "pos": [50, 0, 58]},
         {"model": "ruler", "pos": [37, 0, 33]},
         # three colonists: one at the bench's end, one on the rack's stand face, one walking out
-        {"model": "figure", "pos": [53.6, 0, 38.6], "heading": 90},
+        {"model": "figure", "pos": [57.6, 0, 28.6], "heading": 90},
         {"model": "figure", "pos": [70.5, 0, 40.5], "heading": 160},
         {"model": "figure", "pos": [67.5, 0, 50.5], "heading": 125},
     ]
@@ -177,19 +177,19 @@ def main():
     if "camps" in groups:
         for k, (make, _) in enumerate(layout["makes"]):
             inst, boxes = camp(layout, info, make, k)
-            shot = framed(f"camp/camp-{make}.png", inst, boxes, (2560, 1440), level=None, margin=1.1, pitch=38)
+            shot = framed(f"camp/camp-{make}.png", inst, boxes, (2560, 1440), level=None, margin=1.0, pitch=38)
             shot["target_px"] = NORMAL_PX_1080 * 1440 / 1080
             camps.append(shot)
     if "film" in groups:
         inst, boxes = camp(layout, info, "wood", 1)
         wide = framed("", inst, boxes, (1920, 1080), margin=1.25, pitch=34)
         # the focus rests on the workbench's top; only the distance moves
-        camps.append({"name": "camp-wood-zoom.mp4", "size": [1920, 1080], "focus": [59.5, 3.5, 38.5], "yaw": 30, "pitch": 34, "fov": FOV, "fps": 60,
+        camps.append({"name": "camp-wood-zoom.mp4", "size": [1920, 1080], "focus": [63.5, 3.5, 28.5], "yaw": 30, "pitch": 34, "fov": FOV, "fps": 60,
                       "keys": [[0, wide["across"]], [1.0, wide["across"]], [5.5, 15], [7.0, 15], [11.5, wide["across"]], [12.0, wide["across"]]],
                       "level": None, "target_px": NORMAL_PX_1080, "instances": inst})
     stages = []
     if flat:
-        stages.append({"world": [96, 32, 96], "plants": [], "shots": flat})
+        stages.append({"world": [160, 32, 160], "plants": [], "shots": flat})
     if camps:
         stages.append({"world": [128, 48, 112], "plants": PLANTS, "shots": camps})
     with open(out, "w") as f:

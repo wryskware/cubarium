@@ -34,3 +34,50 @@ target/release/examples/voxel_export --lib $R/models/125 --coats $R/models/coats
 
 To edit a design, change its function in `designs.py` (or a part's colour in `voxlib.py`
 `PARTS`) and rerun the lines above.
+
+## Round 2 (BUILD-MODELS-2, 2026-11-26): fine models with levels, in three makes
+
+Round 1 picked nothing. Wrysk: "we could do higher fidelity and LoD, the way we started for the
+frondgrazers", and "we might use various models depending on material it was built with"
+(`design/direction.md`, Colony). Round 2 is the same subjects as **fine voxel models with a level
+chain**, each building in three makes (ship tech, wood, stone), plus the beacon and the marker
+families. Still candidates: none is picked, every colour and size is an option.
+
+- `finelib.py`: the fine grid, the palette (material name, sRGB, glows), the drawing helpers
+  (boxes, chamfered boxes, cylinders, poles, planks, dry-stone, wattle) and the `.fvx` writer.
+- `designs_r2.py`: every model, one function each, with its idea, what it assumes and its
+  round 1 parent. `BUILDINGS` lays out the sheets (rows of makes).
+- `build_r2.py OUT [NAME ...]`: writes `OUT/<name>.fvx`, `palette.json`, `models.json`, `info.json`.
+- `shots_r2.py MODELS SHOTS [GROUP ...]`: the capture's shot list (panels, close, lod, camps, film).
+- `sheets_r2.py MODELS CAPTURE OUT`: the labelled sheets.
+- `run_r2.sh [GROUP ...]`: all of the above, the capture and the `.glb` export.
+- `crates/cubarium/examples/build_models_r2_capture.rs`: draws the shot list headless through
+  the render core's fine pass. `crates/cubarium/examples/fine_voxel_export.rs`: a model's finest
+  level as `.glb`.
+
+Fidelity: the fine voxel is the world's 0.125 m cell / 16 = 7.8125 mm, the fine bloomcrown's
+and the fine colonist's (the fine frondgrazer's is 125 / 32 = 3.9 mm). A level's box is at most
+256 voxels an axis (`cubarium_gpu::fine::MAX_DIM`), so 7.8 mm allows 2.0 m an axis and 3.9 mm only
+1.0 m, less than most of these. The chain is 5 levels (7.8, 15.6, 31.25, 62.5, 125 mm) made by
+the fine path's own downsampling and ball rule; the last is on the world's grid.
+
+The file is the fine path's FVX1 unchanged, static (kind 0, no bones). Its material names are
+`finelib.PALETTE`'s; a building's colours are in `palette.json` beside it, not in a species coat.
+
+Frame: as round 1 (the anchor is the low corner of the air cell over the origin face, +y up, the
+front faces -z). Coordinates in `designs_r2.py` are fine voxels; `C` = 16 is one world cell.
+
+Two rules of the chain that the designs follow (`cubarium_gpu::fine::Grid::downsample`): a
+coarser voxel takes the colour covering most of its eight children, level by level, and a tie
+goes to the material listed first in the file. So a colour meant to lead must lead in small
+blocks too (thin dark lines, never dark patches), or the coarse levels drift to the wrong tone.
+
+Rebuild and draw everything (headless; GPU on the RTX 5090; about half a minute):
+
+```sh
+cargo build --release -p cubarium --example build_models_r2_capture --example fine_voxel_export
+art/buildings/run_r2.sh panels close lod camps film   # writes to art/gen/runs/build-models-r2-2026-11-26
+```
+
+To edit one model, change its function in `designs_r2.py` (or a colour in `finelib.PALETTE`) and
+rerun the line above; `python3 art/buildings/build_r2.py OUT NAME` rebuilds one file alone.

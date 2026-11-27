@@ -205,7 +205,7 @@ def store_wood():
     # on the shelf: a basket of fruit, two jars, folded hides
     bx, bz = 28, D - 20
     m.cyl("y", bx, bz, 65, 74, 9, "wattle")
-    m.weave(bx - 9, 65, bz - 9, bx + 9, 74, bz + 9, run="x", stake=4, withy=2)
+    m.weave(bx - 9, 65, bz - 9, bx + 9, 74, bz + 9, run="x", stake=4, withy=3)
     m.cyl("y", bx, bz, 67, 75, 7, "air")
     for (dx, dz, dy) in ((-3, -2, 0), (3, 1, 0), (0, 3, 1), (-1, -1, 4), (3, -4, 1)):
         m.ball((bx + dx, 72 + dy, bz + dz), 3.6, "fruit")
@@ -655,13 +655,11 @@ def latrine_wood():
     walls = (("x", x0, z1 - T, x1, z1), ("z", x0, z0, x0 + T, z1), ("z", x1 - T, z0, x1, z1))
     for (run, a0, b0, a1, b1) in walls:
         m.box(a0, 3, b0, a1, H, b1, "wattle")
-        m.weave(a0, 3, b0, a1, H, b1, run=run, stake=10, withy=3)
-    # the stakes stand proud of the weave and above it
-    for x in range(x0 + 3, x1, 19):
-        pole(m, x, z1 - T / 2, 0, H + 6 + (x * 7) % 5, r=2.6, seed=x)
-    for z in range(z0 + 3, z1 - 8, 19):
-        for x in (x0 + T / 2, x1 - T / 2):
-            pole(m, x, z, 0, H + 6 + (z * 5) % 5, r=2.6, seed=z)
+        m.weave(a0, 3, b0, a1, H, b1, run=run, stake=10, relief=True)
+    # bark stakes at the corners, the wall ends and the middle of each wall, a little over the weave
+    for (x, z) in ((x0 + 3, z1 - 3), (x1 - 3, z1 - 3), (x0 + 3, z0 + 3), (x1 - 3, z0 + 3), ((x0 + x1) / 2, z1 - 3),
+                   (x0 + 3, (z0 + z1) / 2), (x1 - 3, (z0 + z1) / 2)):
+        pole(m, x, z, 0, H + 4, r=2.6, seed=int(x + z))
     # a ragged top: a few withy ends poking out
     for k in range(10):
         h = (k * 2654435761) & 0xFFFF
@@ -1006,7 +1004,7 @@ def marks_c():
     out.append(fell)
     gather = M("marks-c-gather", "Tokens", idea, "marks", "tech", "c", "round 1 markers C (tokens)")
     gather.where(c - 17, 0, c - 17, c + 17, 30, c + 17, lambda X, Y, Z: np.hypot(X - c, Z - c) < 11 + Y * 0.16, "wattle")
-    gather.weave(c - 17, 0, c - 17, c + 17, 30, c + 17, run="x", stake=5, withy=3)
+    gather.weave(c - 17, 0, c - 17, c + 17, 30, c + 17, run="x", stake=5, withy=4)
     gather.where(c - 17, 3, c - 17, c + 17, 31, c + 17, lambda X, Y, Z: np.hypot(X - c, Z - c) < 8.5 + Y * 0.16, "air")
     gather.cyl("y", c, c, 28, 31, 16.6, "rope", r_in=13)
     gather.tone(c - 18, 28, c - 18, c + 18, 31, c + 18, "rope", ["rope_dark"], cell=(2, 1, 2), seed=5, share=0.4)
