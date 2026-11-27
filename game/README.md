@@ -234,9 +234,9 @@ brush-water mode as dev text.
 | `map_checks_run() -> int`, `map_checks_cancel()`, `map_checks()` | `{ok, run}`; —; `{revisions, quick, background, rows}` |
 | `map_edit(cmd) -> int` (checkpoint 3) | `sculpt` `{kind, stroke, samples, radius, strength?, falloff?, dt_s, target_y?, end?}`, `paint` `{material, depth, stroke, samples, radius, end?}`, `stroke_end` `{stroke}`, `undo`, `redo`, `brush_water` `{mode}`, `life_place` `{kind, code, at: {face} \| {aloft}, stage?, heading_rad?, fullness?, pack?}`, `life_remove` `{id}`, `life_move` `{id, at}`, `life_den` `{code, face}` \| `{pack, face}`, `life_cover` `{stroke, samples, radius, code, amount, clear?, end?}` |
 | `map_populate({fill?, replace?, …}) -> int` | with entries and neither flag: `map_populated`; `fill` keeps the entries and fills round them |
-| `map_heightmap()` | `{t, width, depth, height, top}`: `top` is u16 LE per column (`z·width + x`), `0xFFFF` no solid; never waits |
+| `map_heightmap()` | `{t, width, depth, height, top}` as last made (`t` its own revision): `top` is u16 LE per column (`z·width + x`), `0xFFFF` no solid; waits while the sim's command point holds the editor. `map_heightmap_try()` never waits: `{}` while it is held |
 | `map_life_catalog()` | `{lineages: [{code, display, stages, pack, flyer}], species: [{code, display, stages}]}` |
-| `map_life_entries({kind?, offset?, limit?})` | `{total, entries: [{id, kind, code, display, face, stage, pack, placed, refused}]}` |
+| `map_life_entries({kind?, offset?, limit?})` | `{total, entries: [{id, kind, code, display, face, stage, pack, placed, refused}]}`; `map_life_entries_try(filter)` never waits: `{}` while the editor is held |
 | `map_life_pick(free_pick())` | `{id, kind, code, display, face}` or `{}` |
 | `map_state()` additions | `sculpt {brush_water, carry_life, stroke, faded_m3, limits}`, `undo {can_undo, can_redo, undo_label, redo_label, depth, redo_depth, bytes, budget_bytes, trimmed, working}`, `heights_t`, `water.stale_why`, `life.{dens, fill_ready, route_cache}` |
 
