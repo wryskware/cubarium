@@ -74,6 +74,13 @@ struct Scene {
 
 impl Scene {
     fn new(tag: &str) -> Option<Scene> {
+        Scene::with(models_dir(tag), |_| {}, CoreCamera::orthographic([8.0, 2.0, 6.0], 0.0, 90.0, 11.0), |_| {}, true)
+    }
+
+    /// MODELS-WORLD-TESTS: a scene over models folder `dir`, the soil floor edited by `edit`,
+    /// seen by `cam`, `before` run on the presenter before its world is installed, and the
+    /// install waiting for the building models to load (`wait`) or not (the app's way).
+    fn with(dir: std::path::PathBuf, edit: impl FnOnce(&mut World), cam: CoreCamera, before: impl FnOnce(&mut Hosted), wait: bool) -> Option<Scene> {
         let gpu = match warm::shared_gpu() {
             Ok(gpu) => gpu,
             Err(error) => {
@@ -94,6 +101,7 @@ impl Scene {
                 world.apply(Command::SetMaterial { x, y: 0, z, material: Material::Soil });
             }
         }
+        edit(&mut world);
         let manifest = crate::manifest_dir();
         let mut host = Hosted::new(HostedOptions {
             config: manifest.join("voxel.example.toml"),
@@ -118,8 +126,9 @@ impl Scene {
         shared.cfg.figures.animals = AnimalDraw::Stamped;
         shared.cfg.figures.plants = PlantDraw::Stamped;
         shared.cfg.light.volumetric = false;
-        shared.cfg.render.buildings = BuildingsConfig { models_dir: models_dir(tag), ease_s: 0.6, ..BuildingsConfig::default() };
+        shared.cfg.render.buildings = BuildingsConfig { models_dir: dir, ease_s: 0.6, ..BuildingsConfig::default() };
         shared.controls.get_mut().unwrap().plan = PlanView::new(&shared.cfg.plan);
+        before(&mut host);
         let hook = LiveHook {
             shared: host.shared.clone(),
             proj: None,
@@ -135,18 +144,18 @@ impl Scene {
             flora: Flora::new(FloraConfig::default()),
             fauna: Fauna::new(FaunaConfig::default()),
             hook,
-            cam: CoreCamera::orthographic([8.0, 2.0, 6.0], 0.0, 90.0, 11.0),
+            cam,
             clock: std::cell::Cell::new(Instant::now()),
         };
         scene.host.set_core_only(true);
         scene.host.free_set_sync(true);
         // The life passes on: the fine pass draws inside them.
         scene.host.free_set_look(CoreLook { aa: Antialias::None, life: true, haze: false, water: false, ..CoreLook::default() });
-        scene.install();
+        scene.install_with(wait);
         Some(scene)
     }
 
-    fn install(&mut self) {
+    fn install_with(&mut self, wait: bool) {
         let shared = &self.host.shared;
         let cfg = &shared.cfg;
         let proj = Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, self.world.config()).expect("test projection");
@@ -154,7 +163,9 @@ impl Scene {
             .expect("offscreen sink");
         assert!(sink.stage_world(&self.world, &self.flora, &self.fauna), "stage test terrain");
         sink.set_presenter_clock(Some(self.clock.get()));
-        assert!(sink.wait_buildings(Duration::from_secs(30)), "the test's building models load");
+        if wait {
+            assert!(sink.wait_buildings(Duration::from_secs(30)), "the test's building models load");
+        }
         self.hook.generation = shared.install(sink, proj, true, shared.warm_progress.begin()).expect("install test world");
         let mut controls = shared.controls.lock().unwrap();
         let free = controls.free.as_mut().unwrap();
@@ -311,3 +322,7 @@ fn buildings_and_switches_leave_the_terrain_feed_alone() {
     scene.settled();
     assert_eq!(scene.terrain_uploads(), uploads, "a candidate switch dirtied the terrain feed");
 }
+
+/// MODELS-WORLD-TESTS: the independent pass's tests, on this harness.
+#[path = "models_world_independent_tests.rs"]
+mod independent;

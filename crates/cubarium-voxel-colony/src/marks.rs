@@ -333,4 +333,59 @@ mod tests {
         assert_ne!(before.plan_version, 0);
         assert_eq!(after.plan_version, before.plan_version);
     }
+
+    /// MODELS-WORLD-TESTS (independent): what the renderer is told stands. A store, a
+    /// workbench, a hunter's rack, a latrine and a beacon are drawn as models; a shelter is
+    /// not. A building is built when complete and a beacon when its delivery arrived; a
+    /// building's `cells` are only the cells it has built (the ones a model stands in for).
+    /// Completing a building or a beacon arriving publishes new marks even when nothing else
+    /// changed.
+    #[test]
+    fn standing_marks_say_what_stands_and_follow_it_being_built() {
+        let world = World::empty(Config { width: 16, height: 8, depth: 16, ..Default::default() });
+        let mut fauna = Fauna::new(Default::default());
+        crate::install(&mut fauna).unwrap();
+        fauna.ecs_mut().insert_resource(Geometry::new(world.config()));
+        let timber = |cell, built| SiteCell { built, ..SiteCell::new(cell, Material::TimberWall, None) };
+        let rack = crate::place_building(&mut fauna, BuildingKind::HuntersRack, [5, 0, 5], vec![timber([5, 1, 5], true), timber([5, 2, 5], false)], 0.).unwrap();
+        let shelter = crate::place_building(&mut fauna, BuildingKind::Shelter, [9, 0, 9], vec![timber([9, 1, 9], true)], 0.).unwrap();
+        crate::place_store(&mut fauna, [1.5 * world.config().voxel_m, world.config().voxel_m, 2.5 * world.config().voxel_m], world.config().voxel_m, 10.).unwrap();
+        let terms = crate::beacons::Terms { kind: crate::query::BrushKind::Gather, at: [12, 0, 3], radius: 2.0, crew: None, until: None, dots: None };
+        let beacon = crate::beacons::place(&mut fauna, terms, true).unwrap();
+        publish(fauna.ecs_mut(), &world.view());
+        let first = crate::marks(&fauna);
+        let of = |m: &ColonyMarks, id: u64| m.standing.iter().find(|s| s.id == id).cloned();
+        assert!(of(&first, shelter).is_none(), "a shelter is not drawn as a model");
+        let r = of(&first, rack).expect("the rack stands");
+        assert_eq!((r.kind, r.origin, r.built), (StandingKind::HuntersRack, [5, 0, 5], false), "{r:?}");
+        assert_eq!(r.cells, vec![[5, 1, 5]], "only the rack's built cells are the model's to stand in for");
+        let store = first.standing.iter().find(|s| s.kind == StandingKind::Store).expect("the store stands");
+        assert_eq!((store.origin, store.built), ([1, 1, 2], true), "a dev-placed store has nothing to build");
+        let b = of(&first, beacon).expect("the beacon stands");
+        assert_eq!((b.kind, b.origin, b.built), (StandingKind::Beacon, [12, 0, 3], false), "not arrived yet: {b:?}");
+        let ids: Vec<u64> = first.standing.iter().map(|s| s.id).collect();
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "one standing mark per id: {ids:?}");
+
+        {
+            let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+            let b = state.buildings.get_mut(rack).unwrap();
+            b.cell_mut([5, 2, 5]).unwrap().built = true;
+            b.complete = true;
+        }
+        publish(fauna.ecs_mut(), &world.view());
+        let built = crate::marks(&fauna);
+        assert!(built.version > first.version, "the rack completing published nothing new");
+        let r = of(&built, rack).unwrap();
+        assert!(r.built, "a complete rack is built");
+        assert_eq!(r.cells, vec![[5, 1, 5], [5, 2, 5]]);
+
+        {
+            let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+            state.beacons.0.iter_mut().find(|b| b.id == beacon).unwrap().arrived = Some(1);
+        }
+        publish(fauna.ecs_mut(), &world.view());
+        let arrived = crate::marks(&fauna);
+        assert!(arrived.version > built.version, "the beacon arriving published nothing new");
+        assert!(of(&arrived, beacon).unwrap().built, "an arrived beacon is built");
+    }
 }
