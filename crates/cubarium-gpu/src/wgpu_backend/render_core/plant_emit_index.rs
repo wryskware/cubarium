@@ -13,7 +13,7 @@
 //! What a slot's part depends on, and where each changes: its record and whether it is
 //! changing (`set_slot`), whether it carries a moving capture (`plan_captures`), its halo
 //! (`PlantRanges::update`, called from `plan_update`), its model and cell count
-//! (`set_shapes`: everything is counted again). Every one of those calls
+//! (`set_shapes`, for the slots whose shapes arrive). Every one of those calls
 //! [`LifeFeed::emit_touch`] first.
 use super::*;
 use std::sync::Arc;
@@ -119,11 +119,6 @@ impl LifeFeed {
         }
     }
 
-    /// Everything is counted again at the next table (a new shape library).
-    pub(super) fn emit_recount(&mut self) {
-        self.emit.whole = true;
-    }
-
     /// Count one slot's part.
     fn emit_count(&mut self, slot: u32) {
         if !self.emit_listed(slot) {
@@ -140,7 +135,7 @@ impl LifeFeed {
         ix.halo_moved |= moved;
     }
 
-    /// **The changed slots counted again** (all of them after [`Self::emit_recount`]). The
+    /// **The changed slots counted again** (all of them once the index is made). The
     /// table does it first; a dense revision's back copy does it after each batch, so the
     /// revision's slots are counted over its batches, not all on its publish's frame.
     pub(super) fn emit_settle(&mut self) {

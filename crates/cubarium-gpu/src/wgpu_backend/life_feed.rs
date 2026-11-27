@@ -1047,7 +1047,11 @@ impl LifeFeed {
         for id in self.shapes..lib.len() as u32 {
             if let Some(slots) = self.unknown_shapes.remove(&id) { arriving.extend(slots); }
         }
-        for &slot in &arriving { self.bound -= self.cells_of(&self.record(slot)); }
+        for &slot in &arriving {
+            self.bound -= self.cells_of(&self.record(slot));
+            // APP-STALL-2: only these slots' cells and motion change with the new shapes.
+            self.emit_touch(slot);
+        }
         self.models = std::sync::Arc::new(lib.clone());
         self.shape_cells = lib.heads.iter().map(|h| h[1]).collect();
         self.shapes = lib.heads.len() as u32;
@@ -1060,7 +1064,6 @@ impl LifeFeed {
         }
         self.groups = None;
         self.dirty_group = None;
-        self.emit_recount();
         Ok(())
     }
 
