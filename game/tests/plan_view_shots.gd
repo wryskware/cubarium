@@ -178,7 +178,9 @@ func _colony() -> Dictionary:
 		"done": 14, "withdrawn": 0, "open": [71], "taken": [70, 72], "placed_tick": 60000, "arrived_tick": 60400,
 		"finished_tick": null}],
 		"plan": [{"id": 60, "tile": [0, 0], "chunk": 0, "cells": 18, "dig": 18, "fill": 0, "working": 0, "done": 0,
-			"blocked": {}, "orders": [61], "building": null}]}
+			"blocked": {}, "orders": [61], "building": null,
+			# The piece's tag aggregates, as the session's plan rows carry them.
+			"centre": cell(Vector2(860, 930), 6), "material": null, "priority": 4}]}
 
 
 func _log_lines() -> void:
