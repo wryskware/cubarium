@@ -5,8 +5,8 @@ extends RefCounted
 const DESIGN_SIZE := Vector2(1920, 1080)
 
 
-static func apply(canvas: Control, screen: Vector2, design_size := DESIGN_SIZE) -> float:
-	var fit := maxf(0.001, minf(1.0, minf(screen.x / design_size.x, screen.y / design_size.y)))
+static func apply(canvas: Control, screen: Vector2) -> float:
+	var fit := maxf(0.001, minf(1.0, minf(screen.x / DESIGN_SIZE.x, screen.y / DESIGN_SIZE.y)))
 	var rescaled := not canvas.scale.is_equal_approx(Vector2.ONE * fit)
 	canvas.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	canvas.position = Vector2.ZERO

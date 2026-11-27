@@ -7,6 +7,11 @@ const Fake := preload("res://tests/map_session_fake.gd")
 const Kit := preload("res://ui/colony/colony_kit.gd")
 const DESKTOP := Vector2i(1920, 1080)
 const SMALL := Vector2i(1000, 760)
+const WIDE := Vector2i(2560, 720)
+## Under the window fit a scroll lands on whole logical pixels, so allow one screen pixel.
+const PIXEL := 1.0
+const THEME := preload("res://ui/theme.tres")
+const WindowFit := preload("res://ui/window_fit.gd")
 
 class ViewStub extends RefCounted:
 	var tool
@@ -457,42 +462,57 @@ func brush_size() -> void:
 func layout_reachability() -> void:
 	install_water()
 	set_stale()
+	# Host the editor the way main.gd does: inside `ui`, which WindowFit shrinks as a whole.
+	var host := Control.new()
+	host.theme = THEME
+	host.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(host)
+	editor.reparent(host, false)
 	var canvas: Control = editor.canvas
 	var pieces := [canvas.get_node("Pieces/StageFrame"), canvas.get_node("Pieces/BrushFrame"),
 		canvas.get_node("FoldFrame")]
-	for resolution in [DESKTOP, SMALL]:
+	for resolution in [DESKTOP, Vector2i(1280, 720), SMALL, WIDE]:
 		root.size = resolution
+		WindowFit.apply(host, root.get_visible_rect().size)
 		await settle_layout()
-		var bounds := root.get_visible_rect()
-		expect(bounds.size == Vector2(resolution), "viewport should actually measure %s, got %s" % [resolution, bounds.size])
+		var screen := root.get_visible_rect()
+		expect(screen.size == Vector2(resolution), "viewport should actually measure %s, got %s" % [resolution, screen.size])
+		var bounds := canvas.get_global_rect()
+		expect(bounds.grow(0.5).encloses(screen) and screen.grow(0.5).encloses(bounds),
+			"%s fitted canvas should cover the window, got %s" % [resolution, bounds])
 		for title in editor.tabs:
-			# Select even when the small layout obscures a tab so each page can be measured.
 			editor.tabs[title].pressed.emit()
 			editor.refresh()
 			await settle_layout()
 			var page: Control = editor.pages[title]
 			expect(page.is_visible_in_tree(), "%s page should be visible on selection" % title)
 			check_pieces(bounds, pieces + [editor.panel], "%s %s open" % [resolution, title])
-			if resolution == SMALL:
-				if title == "Water":
-					await check_water_scroll(page, bounds)
-				var missed := await unreachable_content(page, bounds)
-				expect(missed.is_empty(), "%s %s cannot fully reveal %d controls, first: %s" % [
-					resolution, title, missed.size(), missed.front() if not missed.is_empty() else "none"])
+			if title == "Water":
+				await check_water_scroll(page, bounds)
+			var missed := await unreachable_content(page, bounds)
+			expect(missed.is_empty(), "%s %s cannot fully reveal %d controls, first: %s" % [
+				resolution, title, missed.size(), missed.front() if not missed.is_empty() else "none"])
 			key(KEY_TAB)
 			await settle_layout()
 			expect(not editor.panel.is_visible_in_tree(), "%s %s should fold" % [resolution, title])
 			check_pieces(bounds, pieces, "%s %s folded" % [resolution, title])
 			key(KEY_TAB)
 			await settle_layout()
+	editor.reparent(root, false)
+	host.free()
 
 
+## Where the Water page is taller than its room, the mouse wheel reveals the rest.
 func check_water_scroll(page: Control, bounds: Rect2) -> void:
 	var scrolls := page.find_children("*", "ScrollContainer", true, false)
-	expect(not scrolls.is_empty(), "the small Water page should have a scrollable area")
+	expect(not scrolls.is_empty(), "the Water page should have a scrollable area")
 	if scrolls.is_empty():
 		return
 	var scroll: ScrollContainer = scrolls[0]
+	var content: Control = scroll.get_child(0)
+	if content.size.y <= scroll.size.y + 0.5:
+		return
 	scroll.scroll_vertical = 0
 	await process_frame
 	var wheel := InputEventMouseButton.new()
@@ -502,7 +522,7 @@ func check_water_scroll(page: Control, bounds: Rect2) -> void:
 	wheel.global_position = wheel.position
 	root.push_input(wheel, true)
 	await process_frame
-	expect(scroll.scroll_vertical > 0, "the mouse wheel should reveal more of the small Water page")
+	expect(scroll.scroll_vertical > 0, "the mouse wheel should reveal more of the Water page")
 
 
 func check_pieces(bounds: Rect2, pieces: Array, case: String) -> void:
@@ -532,13 +552,13 @@ func unreachable_content(page: Control, bounds: Rect2) -> Array[String]:
 				clips.append(ancestor)
 			ancestor = ancestor.get_parent() as Control
 		for clip in clips:
-			if clip is ScrollContainer and not clip.get_global_rect().grow(0.01).encloses(item.get_global_rect()):
+			if clip is ScrollContainer and not clip.get_global_rect().grow(PIXEL).encloses(item.get_global_rect()):
 				clip.ensure_control_visible(item)
 				await process_frame
 		var visible_area := bounds
 		for clip in clips:
 			visible_area = visible_area.intersection(clip.get_global_rect())
-		if not visible_area.grow(0.01).encloses(item.get_global_rect()):
+		if not visible_area.grow(PIXEL).encloses(item.get_global_rect()):
 			missed.append("%s %s clipped by %s" % [
 				item.name, item.get_global_rect(), visible_area])
 	return missed

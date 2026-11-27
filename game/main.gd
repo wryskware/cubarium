@@ -388,9 +388,7 @@ func _build_ui() -> void:
 
 
 func _fit_ui() -> void:
-	var screen := get_viewport().get_visible_rect().size
-	var fit := WindowFit.apply(ui, screen)
-	map_editor.fit_to_window(screen, fit)
+	WindowFit.apply(ui, get_viewport().get_visible_rect().size)
 	WindowFit.fit_inspector(inspect, ui)
 	_place_inspect()
 

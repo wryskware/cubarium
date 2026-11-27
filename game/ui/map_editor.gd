@@ -15,7 +15,6 @@ const NewWorld := preload("res://ui/new_world.gd")
 const Fake := preload("res://tests/map_session_fake.gd")
 const Brush := preload("res://ui/map_brush.gd")
 const Bindings := preload("res://ui/colony/colony_bindings.gd")
-const WindowFit := preload("res://ui/window_fit.gd")
 const METHODS := ["map_blank", "map_generate", "map_save", "map_load", "map_state", "map_info", "map_list", "take_reply",
 	"cancel", "map_add_water", "map_rebuild_water", "map_edit", "map_populate", "map_life_apply", "map_checks_run",
 	"map_checks_cancel", "map_checks", "map_heightmap", "map_life_catalog", "map_life_entries", "map_life_pick"]
@@ -57,7 +56,6 @@ const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["remov
 ## Check and lake rows wrap their text at this width (px) inside the panel.
 const ROW_TEXT_WIDTH := 510
 const THUMB := Vector2i(320, 180)
-const COMPACT_SIZE := Vector2(1000, 760)
 const FRAME_GAP := 34.0
 const PAGE_HEIGHTS := {"Terrain": 560.0, "Water": 366.0, "Life": 560.0}
 ## The top-down view's largest picture (px) and its fetch interval floor (contract §6: a few a second).
@@ -114,7 +112,7 @@ var state := {}
 var _previous_frame = null
 var _message := ""
 @onready var panel: PanelContainer = %Panel
-@onready var pieces: Control = %Pieces
+@onready var pieces: HBoxContainer = %Pieces
 @onready var stage_frame: PanelContainer = %StageFrame
 @onready var brush_frame: PanelContainer = %BrushFrame
 @onready var fold_frame: PanelContainer = %FoldFrame
@@ -245,25 +243,11 @@ var check_rows: VBoxContainer
 
 func _ready() -> void:
 	_build()
-	resized.connect(_fit_canvas)
 	canvas.resized.connect(_queue_layout)
-	fold_frame.resized.connect(_queue_layout)
-	for frame in [stage_frame, brush_frame, %PanelStack]:
-		frame.minimum_size_changed.connect(_queue_layout)
-	_fit_canvas()
+	for frame in [pieces, fold_frame]:
+		frame.resized.connect(_queue_layout)
+	%PanelStack.minimum_size_changed.connect(_queue_layout)
 	visible = false
-
-
-## The editor fits its canvas independently of the shell's 1920×1080 design.
-func fit_to_window(screen: Vector2, shell_scale: float) -> void:
-	set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-	scale = Vector2.ONE / shell_scale
-	size = screen
-
-
-func _fit_canvas() -> void:
-	# Keep the authored frames readable while allowing room for the compact stack.
-	WindowFit.apply(canvas, size, COMPACT_SIZE)
 
 
 func setup(p_session, p_view) -> void:
@@ -1980,31 +1964,6 @@ func _queue_layout() -> void:
 
 func _fit_layout() -> void:
 	_layout_queued = false
-	stage_frame.reset_size()
-	brush_frame.reset_size()
-	var stage_size := stage_frame.size
-	var brush_size := brush_frame.size
-	var width := stage_size.x + FRAME_GAP + brush_size.x
-	var height := maxf(stage_size.y, brush_size.y)
-	var room := fold_frame.position.x - pieces.position.x - FRAME_GAP
-	var stacked := width > room
-	var frame_scale := 1.0
-	if stacked:
-		# Keep the floating frames in a column clear of the warning box.
-		frame_scale = clampf(room / maxf(stage_size.x, brush_size.x), 0.001, 1.0)
-		stage_size *= frame_scale
-		brush_size *= frame_scale
-		width = maxf(stage_size.x, brush_size.x)
-		height = brush_size.y + FRAME_GAP + stage_size.y
-	if stage_frame.scale.x != frame_scale:
-		for frame in [stage_frame, brush_frame]:
-			frame.scale = Vector2.ONE * frame_scale
-			frame.propagate_call(&"queue_redraw")
-	pieces.offset_top = pieces.offset_bottom - height
-	pieces.size = Vector2(width, height)
-	stage_frame.position = Vector2(0, height - stage_size.y)
-	brush_frame.position = Vector2.ZERO if stacked else Vector2(stage_size.x + FRAME_GAP, height - brush_size.y)
-
 	if not panel.is_visible_in_tree():
 		return
 	var fade: Control = _page_fades[tab]
@@ -2019,7 +1978,7 @@ func _fit_layout() -> void:
 	# Only frames below the panel's horizontal span limit the page's height.
 	for frame in [stage_frame, brush_frame, fold_frame]:
 		var origin: Vector2 = frame.position if frame == fold_frame else pieces.position + frame.position
-		if origin.x + frame.size.x * frame.scale.x + FRAME_GAP > left:
+		if origin.x + frame.size.x + FRAME_GAP > left:
 			bottom = minf(bottom, origin.y - FRAME_GAP)
 	var chrome := panel.get_combined_minimum_size().y - fade.get_combined_minimum_size().y
 	var preferred: float = PAGE_HEIGHTS.get(tab, content.get_combined_minimum_size().y)
