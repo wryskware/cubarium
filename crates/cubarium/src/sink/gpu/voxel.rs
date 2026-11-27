@@ -349,10 +349,8 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// composes the volume and owns the roof and sky planes; `None` for every other sink
     /// (the fixed renderer, the tools), which keep today's texel path.
     feed_world: Option<feed_world::FeedWorld>,
-    /// RF-SWITCH 4a: the figure models of the newest lists staged and how many of their
-    /// cells the renderer holds (a replacement renderer takes them all); `None` without
-    /// lists. The figure track draws with these, never the packer's.
-    feed_figures: Option<(crate::voxel::figure::FigureModels, usize)>,
+    /// Cumulative model library of the most recent independent pose and its uploaded prefix.
+    feed_figures: Option<(Arc<crate::voxel::figure::FigureModels>, usize)>,
 }
 
 /// The run loop's pack beside the step ([`VoxelGpuSink::pack_beside`]): the copier, the
@@ -729,7 +727,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// first pack carries nothing of it (taken as whole: the GPU world's volume counts as up).
     /// What the first frame reads beside it is set here: the glyph plane (this sink's own,
     /// of its projection), the style plane and emit curves (the GPU world's mark table, from
-    /// [`Self::feed_styles`]), no poses or plant list (figures and plants ride the lists), the
+    /// [`Self::feed_styles`]), no poses or plant list (animals publish separately, plants ride the lists), the
     /// weather, the fog floor and the column tops the pack side patches from. The roof, sky,
     /// canopy and glow are the GPU world's ([`Self::feeds_all`]) and never go up from the
     /// store. False when the renderer had no staging buffer (never at an install).
@@ -1463,6 +1461,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// The weather eases on it (`cubarium_gpu::weather`); a preview
     /// ([`Self::set_weather_preview`]) sets the weather here, every frame, from its script.
     pub fn set_clock(&mut self, tick: u64, fraction: f64) {
+        self.set_clocks(tick, fraction, tick as f64 + fraction.clamp(0.0, 1.0));
+    }
+
+    fn set_clocks(&mut self, tick: u64, fraction: f64, pose_tick: f64) -> u64 {
         self.clock_s = (tick as f64 + fraction) / f64::from(cubarium_voxel::TICK_HZ);
         if let Some((preview, start)) = &mut self.weather_preview {
             let hz = f64::from(cubarium_voxel::TICK_HZ);
@@ -1498,7 +1500,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // The world's clock; the presenter times its emitters on the fauna layer's.
         let frame = self.packer.effects.frame_world(self.clock_s);
         self.renderer.set_particles(&frame.packet());
-        self.move_figures(tick as f64 + fraction.clamp(0.0, 1.0));
+        let before_figures = self.renderer.content_version();
+        self.move_figures(pose_tick);
+        before_figures
     }
 
     /// The figures at clock `t` (ticks) to the renderer, and to picking. The lit tier moves
@@ -1513,10 +1517,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             }
             self.figure_tick = Some(tick);
         }
-        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m);
+        let models = self.feed_figures.as_ref().map_or(&self.packer.figure_models, |(m, _)| m.as_ref());
         let (frame, figures) = track.frame(t, self.figure_highlight, models);
-        // ANIMAL-PICK: the cells the figures name are in the models they were drawn with (a
-        // fed world's come with the lists, not the packer's store).
+        // Frame-tagged picks retain the same model cells the frame drew.
         let voxels = models.voxels();
         self.fine_seen.clear();
         if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
@@ -2208,7 +2211,7 @@ impl Stager<'_> {
                 eprintln!("cubarium voxel: restoring the sky after founding: {e:#}");
             }
         }
-        if let Some(track) = self.figure_track.as_mut() {
+        if !self.packer.published_poses && let Some(track) = self.figure_track.as_mut() {
             let (first, cells) = self.packer.figure_models.pending();
             if !cells.is_empty() {
                 if !self.renderer.put_figure_models(first, cells) {
@@ -2333,6 +2336,7 @@ struct Packer {
     /// Animals drawn as models by the model pass (H2) rather than stamped here: the grid
     /// then holds carcasses and specimens alone, and the animals become `figure_specs`.
     figures: bool,
+    published_poses: bool,
     figure_models: FigureModels,
     figure_specs: Vec<Spec>,
     /// FINE-VOXEL trial: the adult frondgrazers drawn fine, and whether each is eating.
@@ -2954,6 +2958,7 @@ impl Packer {
             animals,
             models,
             figures: false,
+            published_poses: false,
             figure_models: FigureModels::default(),
             figure_specs: Vec::new(),
             fine_animals: Vec::new(),
@@ -3259,25 +3264,26 @@ impl Packer {
         if self.stands_from_nothing {
             self.stands.reset_incremental();
         }
+        let stamped_fauna = (!self.published_poses).then_some(fauna);
         match self.models.as_deref() {
             Some(lib) => {
                 self.stands.rebuild_with(view, flora, lib);
                 lap!("stands");
                 // RB-PACK-2: the stand styles held, against the strip's 65,535 cap.
                 count!("#stand styles", self.stands.style_count());
-                if self.figures {
+                if self.figures && !self.published_poses {
                     self.animals.rebuild_without_living(view, fauna);
                 } else {
-                    self.animals.rebuild_with(view, Some(fauna), lib);
+                    self.animals.rebuild_with(view, stamped_fauna, lib);
                 }
                 self.animals.stamp_specimens(view, lib, &self.specimens);
             }
             None => {
                 self.stands.rebuild(view, flora);
-                if self.figures {
+                if self.figures && !self.published_poses {
                     self.animals.rebuild_without_living(view, fauna);
                 } else {
-                    self.animals.rebuild(view, Some(fauna));
+                    self.animals.rebuild(view, stamped_fauna);
                 }
             }
         }
@@ -3291,7 +3297,7 @@ impl Packer {
             lap!("plant changes");
         }
         fine_bloomcrowns(flora, &mut self.fine_bloomcrowns);
-        if self.figures {
+        if self.figures && !self.published_poses {
             fine_animals(fauna, self.models.as_deref(), &mut self.fine_animals);
             figure::specs(&self.animals, view, fauna, self.models.as_deref(), &self.figure_cells, &mut self.figure_models, &mut self.figure_specs);
             self.figure_emitters.clear();
