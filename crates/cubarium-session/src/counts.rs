@@ -330,3 +330,7 @@ mod tests {
         assert_eq!(q["today"]["born"]["lanternjaw"], 1);
     }
 }
+
+#[cfg(test)]
+#[path = "counts_contract_tests.rs"]
+mod contract_tests;
