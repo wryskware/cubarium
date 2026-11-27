@@ -142,12 +142,27 @@ func _test_continue() -> void:
 
 
 func _test_recency_across_save_types() -> void:
-	_slot("Alder Camp (autosave)", SAVED_AT - 900, 5, 3, Color.GOLD)
+	var attached := "Alder Camp (autosave)"
+	var newer_auto := "Fern Camp (autosave)"
+	_slot(attached, SAVED_AT - 900, 5, 3, Color.GOLD)
+	_slot(newer_auto, SAVED_AT - 300, 11, 4, Color.GREEN)
 	_slot(RECENT, SAVED_AT, 17, 6, Color.DARK_CYAN)
+	_slot(INCOMPATIBLE + " (autosave)", SAVED_AT + 300, 29, 12, Color.PURPLE, false)
 	await _start()
-	_expect(_card_name() == RECENT, "a newer loadable snapshot should be shown ahead of an older autosave; got %s" % _card_name())
+	_expect(_card_name() == newer_auto, "with no last-played world the card should show the first loadable autosave, %s; got %s" % [newer_auto, _card_name()])
 	_key(KEY_ENTER)
-	_expect_load(RECENT)
+	_expect_load(newer_auto)
+	main.free()
+
+	var saves := Saves.new(scratch.path_join("saves"))
+	_expect(saves.write_home(saves.path_of(RECENT), attached) == "", "fixture should attach the manual snapshot to its autosave")
+	var settings := ConfigFile.new()
+	settings.set_value("shell", "last_slot", RECENT)
+	_expect(settings.save(scratch.path_join("shell.cfg")) == OK, "fixture should remember the last-played world")
+	await _start()
+	_expect(_card_name() == attached, "the card should show the last-played world's attached autosave, %s; got %s" % [attached, _card_name()])
+	_key(KEY_ENTER)
+	_expect_load(attached)
 
 
 func _test_no_loadable_save() -> void:

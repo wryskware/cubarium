@@ -33,6 +33,7 @@ func _ready() -> void:
 		var b: BaseButton = _items.get_node(String(item[1]))
 		b.pressed.connect(chosen.emit.bind(item[0]))
 		buttons[item[0]] = b
+	_update_button_focus()
 
 
 ## Fill the screen for `slot`, the saves list's entry Continue opens ({} for none): with none
@@ -40,6 +41,7 @@ func _ready() -> void:
 func show_save(slot: Dictionary) -> void:
 	save = slot
 	buttons["resume"].disabled = slot.is_empty()
+	_update_button_focus()
 	_card.visible = not slot.is_empty()
 	if slot.is_empty():
 		return
@@ -89,9 +91,26 @@ static func saved_at(saved_unix_s: int, now_unix_s := -1) -> String:
 	return at.left(16)
 
 
+func _update_button_focus() -> void:
+	var enabled: Array[BaseButton] = []
+	for item in ITEMS:
+		var button: BaseButton = buttons[item[0]]
+		var can_focus := button.visible and not button.disabled
+		button.focus_mode = Control.FOCUS_ALL if can_focus else Control.FOCUS_NONE
+		if can_focus:
+			enabled.append(button)
+	# Point the ends at themselves so directional focus stays in the menu.
+	for i in enabled.size():
+		var button := enabled[i]
+		button.focus_neighbor_top = button.get_path_to(enabled[maxi(i - 1, 0)])
+		button.focus_neighbor_bottom = button.get_path_to(enabled[mini(i + 1, enabled.size() - 1)])
+		button.focus_neighbor_left = NodePath(".")
+		button.focus_neighbor_right = NodePath(".")
+
+
 func focus_first() -> void:
 	for item in ITEMS:
 		var b: BaseButton = buttons[item[0]]
-		if b.visible and not b.disabled:
+		if b.is_visible_in_tree() and not b.disabled:
 			b.grab_focus()
 			return
