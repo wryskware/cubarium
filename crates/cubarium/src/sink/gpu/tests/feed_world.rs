@@ -370,3 +370,106 @@ fn a_plant_move_and_removal_update_light_without_terrain_work_or_stale_pages() {
         darker(&bare, &first), darker(&moved, &first), darker(&first, &moved));
     assert_eq!(stale, 0, "after the last stand left, {stale} pixels differ from the bare world");
 }
+
+/// STEP3-LIGHT-TESTS-2: one run of the loading case. Two stands are born in one revision;
+/// with `in_flight` the life feed publishes it in batches of one stand, so it is still
+/// being staged when a whole reload of the same world and the same two stands starts, and
+/// it publishes during the load's first frames (lanes going up in small slices). Without
+/// `in_flight` it publishes in the flip that carries it, before the reload. Returns the
+/// bare picture, the picture once the reload has ended, and the load's frame count.
+fn plant_revision_across_a_load(in_flight: bool) -> Option<(Vec<u8>, Vec<u8>, u32)> {
+    use super::super::encode::{self, Encoded, Instance, ShapeCell, ShapeDef};
+    use super::TEST_LOAD_SLICE;
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
+    use std::sync::atomic::Ordering;
+    TEST_LOAD_SLICE.store(0, Ordering::Relaxed);
+    let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 24, ..config(Topology::Ring) });
+    let mut sink = loaded(&mut r)?;
+    let size = (96, 80);
+    let view = CoreCamera::orthographic([24., 3., 12.], 0., 85., 16.).view(size);
+    let look = CoreLook { stamped: false, life: false, water: false, ..Default::default() };
+    assert!(sink.stage_fed(&r.world.view()));
+    sink.free_frame(&view, look, size, true).expect("upload the first world uniforms");
+    let bare = sink.render_core(&view, look, size, None).unwrap().0;
+    let shape = feed(&sink).shapes_held();
+    let mut cells = Vec::new();
+    for x in 0..3 {
+        for y in 0..6 {
+            for z in 0..3 {
+                cells.push(ShapeCell { offset: [x, y, z], material: 1, ..Default::default() });
+            }
+        }
+    }
+    let def = ShapeDef { cells, top: 6, fruit: None };
+    let stand = |slot: u32, id: u32, x: u32, shape: u32| Instance {
+        slot, id: [id, 0], shape, prev_shape: shape, anchor: encode::pack_anchor(x, 3, 10),
+        bits: encode::BIT_ALIVE, fill: [encode::FULL; 4], prev_fill: [encode::FULL; 4], ..Default::default()
+    };
+    let (sa, sb, sc) = (900, 901, 902);
+    // A first stand, published whole as an installation's (a feed with no published stand
+    // publishes whatever its size), so the next revision can be dense.
+    sink.stage_lists(Box::new(Encoded {
+        tick: 1, shapes_from: shape, shapes: vec![def.clone()],
+        upserts: vec![stand(sc, 323, 4, shape)], slots: vec![(sc, 323)], ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    assert!(!feed(&sink).life().staging_revision());
+    if in_flight {
+        sink.feed_world.as_mut().unwrap().life.set_revision_budget(1);
+    }
+    sink.stage_lists(Box::new(Encoded {
+        tick: 2, shapes_from: shape + 1,
+        upserts: vec![stand(sa, 321, 17, shape), stand(sb, 322, 29, shape)], slots: vec![(sa, 321), (sb, 322)],
+        ..Default::default()
+    }));
+    sink.feed_frame(true).unwrap();
+    assert_eq!(feed(&sink).life().staging_revision(), in_flight, "fixture: the birth revision is staged only in flight");
+    // The reload: the world's whole packet with the same shape and the same two stands.
+    let mut w = r.whole();
+    assert_eq!(w.shapes.len() as u32, shape, "fixture: the reload gives the stands' shape the same id");
+    w.shapes.push(def);
+    w.upserts.extend([stand(sa, 321, 17, shape), stand(sb, 322, 29, shape), stand(sc, 323, 4, shape)]);
+    w.slots.extend([(sa, 321), (sb, 322), (sc, 323)]);
+    TEST_LOAD_SLICE.store(1024, Ordering::Relaxed);
+    sink.stage_lists(Box::new(w));
+    sink.feed_frame(false).unwrap();
+    assert!(sink.feed_withholds(), "fixture: the load is still going after its first frame");
+    assert!(!feed(&sink).life().staging_revision(), "fixture: the birth revision published during the load");
+    let mut frames = 1;
+    while sink.feed_withholds() {
+        sink.feed_frame(false).expect("a load frame");
+        frames += 1;
+        assert!(frames < 512, "the reload does not end");
+    }
+    TEST_LOAD_SLICE.store(0, Ordering::Relaxed);
+    while feed(&sink).owed_compose() {
+        sink.feed_frame(false).expect("a compose frame");
+    }
+    assert!(sink.stage_fed(&r.world.view()));
+    sink.free_frame(&view, look, size, true).expect("upload the reloaded world uniforms");
+    let after = sink.render_core(&view, look, size, None).unwrap().0;
+    Some((bare, after, frames))
+}
+
+/// STEP3-LIGHT-TESTS-2: **a plant revision published while the world is still loading
+/// still reaches its light pages.** While a load's lanes go up the frame publishes the
+/// life feed's revision but not its light pages (feed_world.rs, `lanes_up`). A revision in
+/// flight when the load started must still shade its receivers once the load ends: the
+/// picture is the one reached when the same revision published before the load, every
+/// pixel within a small tolerance, and the stands visibly darken the bare world. Rejects
+/// light pages refreshed from the newest frame's dirty list alone, which loses a revision
+/// published on a frame that records no pages.
+#[test]
+fn a_plant_revision_published_during_a_load_still_shades_once_it_ends() {
+    let Some((bare, want, _)) = plant_revision_across_a_load(false) else { return };
+    let Some((_, got, frames)) = plant_revision_across_a_load(true) else { return };
+    let darker = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| a[i].saturating_sub(b[i]) > 2)).count();
+    let shaded = darker(&bare, &want);
+    assert!(shaded > 0, "fixture: the two stands shade nothing when published before the load");
+    let differ = want.chunks_exact(4).zip(got.chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 2)).count();
+    eprintln!("load of {frames} frames: {shaded} pixels shaded by the stands published before it, {} by the stands published during it, {differ} pixels differ",
+        darker(&bare, &got));
+    assert_eq!(differ, 0, "a revision published during the load: {differ} pixels differ from the same revision published before it");
+}
