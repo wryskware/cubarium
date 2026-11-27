@@ -36,3 +36,15 @@ event carries its phases, and summary.json has each window's `pack_phases_ms_p50
 added `world_versions_s` (packets the presenter adopted a second: world states shown) and
 `installed_chunks` (chunks installed from packets; `remeshed_chunks` counts presenter remeshes,
 always 0 since the split).
+
+STEP3-MEASURE (2026-11-27). `step3-measure-world5.py` (specs `step3-measure-world5.json`, and
+`-short.json` with every window at a tenth and 640x360) builds main before render step 3
+(5204b0cf7) and after it (e8c59e2d0) from `git archive` into the job's own trees, applies the
+same three hooks to both (a `free_frame`, `vram` and `tick` RENDER_METER event, printed only
+under CUBARIUM_FRAME_LOG), runs this driver against each tree (`--root`) and then hosted_vram
+for each; `paired.json` sets them side by side. A counter a revision lacks is null and named in
+`counters_absent`. `display_frame_ms_*` is the Godot loop on the hidden Xvfb display, which at
+4K ran about 7 frames a second in every app run so far: camera pictures are the presenter's
+frames, not the hidden display's. `step3-film.py` (spec `step3-film.json`) is the far-zoom A/B
+(`[light] shade_cap_plants_under_px` in a private config copy) and the films, through
+`crates/cubarium/examples/step3_film.rs` on the hosted path.
