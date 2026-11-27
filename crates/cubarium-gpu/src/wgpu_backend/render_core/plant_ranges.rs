@@ -58,7 +58,9 @@ pub(super) struct Page {
 /// a copy that expands reads them, so the frozen copy hands them to its back copy whole
 /// ([`Self::hand_rows_to`]).
 pub(super) struct PlantRanges {
-    stands: HashMap<u32, Arc<Stand>>,
+    /// APP-STALL-2: dense by slot in shared chunks (`plant_cow.rs`): a back copy shares the
+    /// table itself, not only its entries.
+    stands: super::cow::CowSlots<Arc<Stand>>,
     pub pages: BTreeMap<u32, Arc<Page>>,
     pub cells: Spans,
     pub bins: Spans,
@@ -240,8 +242,7 @@ impl PlantRanges {
     /// All current stands are rewritten together on the exceptional compaction.
     pub fn compact(&mut self) {
         self.cells = Spans::default();
-        let mut slots: Vec<_> = self.stands.keys().copied().collect();
-        slots.sort_unstable();
+        let slots: Vec<_> = self.stands.keys().collect();
         for slot in slots {
             let range = &mut Arc::make_mut(self.stands.get_mut(&slot).expect("live range")).range;
             range.start = self.cells.alloc(range.capacity);

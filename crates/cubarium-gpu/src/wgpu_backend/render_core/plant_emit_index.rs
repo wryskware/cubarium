@@ -23,18 +23,18 @@ const CHUNK: usize = 4096;
 /// Per brick, how many listed slots' halos hold it: dense, in chunks behind `Arc`s so a
 /// revision's back copy shares them until it writes one.
 #[derive(Clone, Default)]
-struct Counts {
+pub(super) struct Counts {
     chunks: Vec<Arc<Vec<u32>>>,
 }
 
 impl Counts {
-    fn get(&self, b: u32) -> u32 {
+    pub(super) fn get(&self, b: u32) -> u32 {
         let b = b as usize;
         self.chunks.get(b / CHUNK).map_or(0, |c| c[b % CHUNK])
     }
 
     /// Count one more; whether the brick was not held before.
-    fn add(&mut self, b: u32) -> bool {
+    pub(super) fn add(&mut self, b: u32) -> bool {
         let b = b as usize;
         if self.chunks.len() <= b / CHUNK {
             self.chunks.resize_with(b / CHUNK + 1, || Arc::new(vec![0; CHUNK]));
@@ -45,10 +45,10 @@ impl Counts {
     }
 
     /// Count one fewer; whether the brick is now held by none.
-    fn remove(&mut self, b: u32) -> bool {
+    pub(super) fn remove(&mut self, b: u32) -> bool {
         let b = b as usize;
         let n = &mut Arc::make_mut(&mut self.chunks[b / CHUNK])[b % CHUNK];
-        debug_assert!(*n > 0, "a halo brick counted out more than in");
+        debug_assert!(*n > 0, "a brick or column counted out more than in");
         *n -= 1;
         *n == 0
     }
@@ -140,9 +140,10 @@ impl LifeFeed {
         ix.halo_moved |= moved;
     }
 
-    /// **The emitter table's lists**: the changed slots counted again, and the job and edge
-    /// lists (and their buffers) made again where they changed.
-    pub(super) fn emit_lists(&mut self, gpu: &Gpu) -> Result<EmitLists> {
+    /// **The changed slots counted again** (all of them after [`Self::emit_recount`]). The
+    /// table does it first; a dense revision's back copy does it after each batch, so the
+    /// revision's slots are counted over its batches, not all on its publish's frame.
+    pub(super) fn emit_settle(&mut self) {
         if std::mem::take(&mut self.emit.whole) {
             let mut slots: Vec<u32> = self.changing.keys().copied().collect();
             slots.sort_unstable();
@@ -155,6 +156,12 @@ impl LifeFeed {
                 self.emit_count(slot);
             }
         }
+    }
+
+    /// **The emitter table's lists**: the changed slots counted again, and the job and edge
+    /// lists (and their buffers) made again where they changed.
+    pub(super) fn emit_lists(&mut self, gpu: &Gpu) -> Result<EmitLists> {
+        self.emit_settle();
         let epoch = self.ranges.page_epoch();
         let ix = &mut self.emit;
         if std::mem::take(&mut ix.jobs_moved) {

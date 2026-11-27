@@ -35,6 +35,8 @@ mod dispatch;
 mod revision;
 #[path = "render_core/plant_emit_index.rs"]
 mod emit_index;
+#[path = "render_core/plant_cow.rs"]
+mod cow;
 pub use dispatch::PlantUpdate;
 pub use ranges::PlantPickMap;
 
@@ -667,8 +669,9 @@ pub struct LifeFeed {
     shape_cells: Vec<u32>,
     lib: wgpu::Buffer,
     shapes: u32,
-    /// Each slot's last record (not alive: empty).
-    records: Vec<GpuInstance>,
+    /// Each slot's last record (not alive: empty). APP-STALL-2: in shared chunks, so a
+    /// revision's back copy shares them (`plant_cow.rs`).
+    records: cow::CowVec<GpuInstance>,
     /// Slots whose record is changing (not settled), by `t0`: [`LifeFeed::expire`]'s list.
     changing: HashMap<u32, f32>,
     /// One past the highest slot ever written.
@@ -917,7 +920,7 @@ impl LifeFeed {
             shape_cells: lib.heads.iter().map(|h| h[1]).collect(),
             lib: lib_buffer,
             shapes: lib.heads.len() as u32,
-            records: Vec::new(),
+            records: Default::default(),
             changing: HashMap::new(),
             slots: 0,
             bound: 0,
@@ -1093,6 +1096,7 @@ impl LifeFeed {
         if timing != self.timing {
             self.timing = timing;
             self.stale = true;
+            self.fade_recount();
         }
     }
 
@@ -1270,14 +1274,12 @@ impl LifeFeed {
 
     fn set_slot(&mut self, r: GpuInstance) {
         let i = r.slot as usize;
-        if self.records.len() <= i {
-            self.records.resize(i + 1, GpuInstance::default());
-        }
-        let old = self.records[i];
+        let old = self.records.get(i).copied().unwrap_or_default();
         if old == r {
             return;
         }
         self.emit_touch(r.slot);
+        self.fade_touch(r.slot);
         for id in [old.shape, old.prev_shape] {
             if id >= self.shapes && let Some(users) = self.unknown_shapes.get_mut(&id) {
                 users.remove(&r.slot);
@@ -1298,7 +1300,7 @@ impl LifeFeed {
         } else {
             self.changing.remove(&r.slot);
         }
-        self.records[i] = r;
+        self.records.set(i, r);
         self.slots = self.slots.max(r.slot + 1);
     }
 

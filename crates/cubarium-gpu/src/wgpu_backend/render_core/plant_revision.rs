@@ -148,6 +148,11 @@ impl LifeFeed {
         back.record_canopy(gpu, enc, clock, None)?;
         back.record_plant_bytes(gpu, enc)?;
         drop(_q);
+        {
+            // APP-STALL-2: the batch's slots into the back's emitter lists now (CPU only).
+            let _p = plant_meter::part("stage_emit_settle");
+            back.emit_settle();
+        }
         let update = &back.update;
         stage.geometry += update.geometry_slots;
         stage.appearance += update.appearance_slots;
