@@ -192,6 +192,9 @@ var tool = null
 var plan_mode := false
 var plan_treatment := ""
 var plan_highlight: Array[Vector3i] = []
+## SHADE-LIVE: the solid treatment's share of the volumetric shading asked for this session
+## (`set_plan_solid_shading`, the dev menu), −1 none (the config's or the preset's).
+var plan_solid_share := -1.0
 ## The free camera is asked for (it draws once the renderer's free frames arrive), and the
 ## latest frame shown is one of its frames.
 var free_camera := false
@@ -834,9 +837,31 @@ func set_plan_highlight(cells: Array[Vector3i]) -> void:
 		renderer.set_plan_highlight(cells)
 
 
+## SHADE-LIVE: the solid treatment's share (0 to 1, clamped) of the volumetric shading, for this
+## session (not saved: the lasting value is `[plan.solid] volumetric_shading` or the preset);
+## kept and applied when the renderer starts. An extension without it ignores it.
+func set_plan_solid_shading(share: float) -> void:
+	plan_solid_share = clampf(share, 0.0, 1.0)
+	if renderer != null and renderer.has_method("set_plan_solid_shading"):
+		renderer.set_plan_solid_shading(plan_solid_share)
+
+
+## The share the renderer is drawing with (set, configured or the preset's); before the
+## renderer starts, the one asked for (−1 none); −1 with an extension without it.
+func plan_solid_shading() -> float:
+	if renderer == null:
+		return plan_solid_share
+	if not renderer.has_method("get_plan_solid_shading"):
+		return -1.0
+	var share: float = renderer.get_plan_solid_shading()
+	return share if share >= 0.0 else plan_solid_share
+
+
 func _apply_plan() -> void:
 	if not renderer.has_method("set_plan_mode"):
 		return
+	if plan_solid_share >= 0.0 and renderer.has_method("set_plan_solid_shading"):
+		renderer.set_plan_solid_shading(plan_solid_share)
 	if plan_treatment != "":
 		renderer.set_plan_treatment(plan_treatment)
 	renderer.set_plan_highlight(plan_highlight)

@@ -214,6 +214,10 @@ const HUD := {
 	"dev_box_off": "Box off",
 	"dev_spawn": "Spawn 6 colonists here",
 	"dev_instant": "Instant delivery",
+	"dev_shading": "Plan shading",
+	"dev_shading_value": "{pct} %",
+	"dev_shading_none": "–",
+	"dev_shading_hint": "The solid plan view's share of the volumetric shading, for this session only; the lasting value is in the config ([plan.solid] volumetric_shading).",
 }
 
 ## PLAN-VIEW: the plan view's words (round 5 option C's, design/ui/round5/index.html `cyC`).
