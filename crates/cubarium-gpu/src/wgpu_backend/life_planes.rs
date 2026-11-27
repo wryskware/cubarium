@@ -220,7 +220,9 @@ pub(super) struct Planes {
     copy_canopy: bool,
     /// The frame clock of the last canopy build (`f32::NEG_INFINITY`: none yet).
     canopy_clock: f32,
-    layers: std::collections::HashMap<u32, Vec<u32>>,
+    /// APP-STALL: each column's list behind its own `Arc` (as `PlantRanges`' entries): a
+    /// revision's back copy shares them and copies only the columns it changes.
+    layers: std::collections::HashMap<u32, std::sync::Arc<Vec<u32>>>,
     changed_columns: std::collections::BTreeSet<u32>,
     canopy_params: wgpu::Buffer,
     canopy: wgpu::Buffer,
@@ -352,13 +354,14 @@ impl Planes {
         if (old.alive(),old.site,old.discs) != (new.alive(),new.site,new.discs) {
             disc_columns(old,self.dims,wrap,|col,layer| {
                 if let Some(v) = self.layers.get_mut(&col) {
+                    let v = std::sync::Arc::make_mut(v);
                     v.retain(|&s| s != layer);
                     if v.is_empty() { self.layers.remove(&col); }
                 }
                 self.changed_columns.insert(col);
             });
             disc_columns(new,self.dims,wrap,|col,layer| {
-                self.layers.entry(col).or_default().push(layer);
+                std::sync::Arc::make_mut(self.layers.entry(col).or_default()).push(layer);
                 self.changed_columns.insert(col);
             });
         } else if (old.bits ^ new.bits) & BIT_LEAVING != 0 || (new.bits & BIT_LEAVING != 0 && old.t0 != new.t0) {
@@ -921,8 +924,12 @@ impl LifeFeed {
         let changing: u64 = jobs.iter().map(|&s| self.cells_of(&self.record(s))).sum();
         // Claim losers can be settled slots beside a changing winner. Examine the
         // residents of those pages rather than the world's entire cell capacity.
-        let mut touched = std::collections::BTreeSet::new();
-        for &s in &jobs { self.ranges.touch(s,&mut touched); }
+        // APP-STALL: gathered, sorted and deduplicated once (the halos overlap heavily; a set
+        // insert per halo brick of every changing stand cost milliseconds a frame).
+        let mut touched = Vec::new();
+        for &s in &jobs { self.ranges.halo_into(s, &mut touched); }
+        touched.sort_unstable();
+        touched.dedup();
         let mut edge_chunks = Vec::new();
         for b in touched {
             if let Some(page) = self.ranges.pages.get(&b) {

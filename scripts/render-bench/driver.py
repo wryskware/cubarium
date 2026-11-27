@@ -379,7 +379,8 @@ def main():
         # RF-VRAM: RENDER_BENCH_ARGS, more arguments for the app (e.g. --print-world-fps).
         extra = os.environ.get('RENDER_BENCH_ARGS', '').split()
         with (out / 'game.log').open('w') as log:
-            subprocess.run(['timeout', '--kill-after=10', '600', 'scripts/run-study.py', '--slot', '0', '--',
+            # RENDER_BENCH_TIMEOUT: a shorter bound for a hand-run proof (seconds; 600 by default).
+            subprocess.run(['timeout', '--kill-after=10', os.environ.get('RENDER_BENCH_TIMEOUT', '600'), 'scripts/run-study.py', '--slot', '0', '--',
                             'scripts/hidden.sh', 'scripts/run-game.sh', '--resolution', size,
                             '--script', 'res://tests/render_meter.gd', *extra], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         summary(out)

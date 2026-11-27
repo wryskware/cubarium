@@ -2,6 +2,7 @@
 //! thinned or clipped by the shader. The GPU alone decides which fade orphans still show.
 use super::*;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 type Footprint = BTreeMap<u32, u32>;
 
@@ -48,9 +49,17 @@ pub(super) struct Page {
 }
 
 #[derive(Clone, Default)]
+///
+/// APP-STALL: every stand and page sits behind its own `Arc`, so cloning the whole (a dense
+/// revision's back copy, `plant_revision.rs`'s `freeze`) and dropping the copy it replaces
+/// cost one count per entry, not a copy of every set; a write copies only the entry it
+/// changes, and only while the other copy still shares it (`Arc::make_mut`). The row users
+/// are not shared: a few rows hold most stands (each changed stand would copy them), and only
+/// a copy that expands reads them, so the frozen copy hands them to its back copy whole
+/// ([`Self::hand_rows_to`]).
 pub(super) struct PlantRanges {
-    stands: HashMap<u32, Stand>,
-    pub pages: BTreeMap<u32, Page>,
+    stands: HashMap<u32, Arc<Stand>>,
+    pub pages: BTreeMap<u32, Arc<Page>>,
     pub cells: Spans,
     pub bins: Spans,
     users_of_row: HashMap<u32, BTreeSet<u32>>,
@@ -192,6 +201,12 @@ fn mix(mut z: u64) -> u64 {
 }
 
 impl PlantRanges {
+    /// APP-STALL: the row users, moved to `to` (this copy keeps none). For a frozen front
+    /// whose back copy `to` takes over every row change (`plant_revision.rs`'s `freeze`).
+    pub(super) fn hand_rows_to(&mut self, to: &mut PlantRanges) {
+        to.users_of_row = std::mem::take(&mut self.users_of_row);
+    }
+
     pub fn touch_row(&self, key: u32, pages: &mut BTreeSet<u32>) {
         if let Some(slots) = self.users_of_row.get(&key) {
             for &slot in slots { self.touch(slot, pages); }
@@ -200,6 +215,7 @@ impl PlantRanges {
 
     pub fn refresh_rows(&mut self, lib: &ShapeLib, r: &GpuInstance, capture: bool, captured: bool) {
         let Some(stand) = self.stands.get_mut(&r.slot) else { return };
+        let stand = Arc::make_mut(stand);
         let old = std::mem::take(&mut stand.row_keys);
         if !captured { stand.orphan_keys.clear(); }
         if captured && capture { stand.orphan_keys.extend(&old); }
@@ -224,12 +240,17 @@ impl PlantRanges {
         let mut slots: Vec<_> = self.stands.keys().copied().collect();
         slots.sort_unstable();
         for slot in slots {
-            let range = &mut self.stands.get_mut(&slot).expect("live range").range;
+            let range = &mut Arc::make_mut(self.stands.get_mut(&slot).expect("live range")).range;
             range.start = self.cells.alloc(range.capacity);
         }
     }
 
     pub fn touch(&self, slot: u32, pages: &mut BTreeSet<u32>) {
+        if let Some(stand) = self.stands.get(&slot) { pages.extend(&stand.halo); }
+    }
+
+    /// [`Self::touch`] into a list (unsorted, with repeats).
+    pub fn halo_into(&self, slot: u32, pages: &mut Vec<u32>) {
         if let Some(stand) = self.stands.get(&slot) { pages.extend(&stand.halo); }
     }
 
@@ -240,9 +261,9 @@ impl PlantRanges {
     pub fn update(&mut self, lib: &ShapeLib, old: GpuInstance, r: GpuInstance,
         dims: (u32,u32,u32), wrap: bool, capture: bool, captured: bool, bound: u32,
         dirty: &mut BTreeSet<u32>) {
-        let mut stand = self.stands.remove(&r.slot).unwrap_or_default();
+        let mut stand = self.stands.remove(&r.slot).map(Arc::unwrap_or_clone).unwrap_or_default();
         for (&b,&n) in &stand.footprint {
-            let page = self.pages.get_mut(&b).expect("resident page");
+            let page = Arc::make_mut(self.pages.get_mut(&b).expect("resident page"));
             page.stands.remove(&r.slot);
             page.bound -= n;
             dirty.insert(b);
@@ -275,12 +296,12 @@ impl PlantRanges {
             }
             dirty.extend(&stand.halo);
             for (&b,&n) in &stand.footprint {
-                let p = self.pages.entry(b).or_default();
+                let p = Arc::make_mut(self.pages.entry(b).or_default());
                 p.stands.insert(r.slot);
                 p.bound += n;
                 dirty.insert(b);
             }
-            self.stands.insert(r.slot, stand);
+            self.stands.insert(r.slot, Arc::new(stand));
         } else {
             for key in stand.row_keys {
                 if let Some(users) = self.users_of_row.get_mut(&key) {
@@ -294,7 +315,11 @@ impl PlantRanges {
     pub fn reserve_pages(&mut self, dirty: &BTreeSet<u32>) {
         for b in dirty {
             let Some(p) = self.pages.get_mut(b) else { continue };
-            p.range.reserve(&mut self.bins, p.bound);
+            // Unchanged capacity is a no-op (`Range::reserve`): no copy of a shared page.
+            if p.range.capacity != p.bound {
+                let p = Arc::make_mut(p);
+                p.range.reserve(&mut self.bins, p.bound);
+            }
             if p.stands.is_empty() {
                 self.pages.remove(b);
             }
@@ -354,5 +379,85 @@ impl PlantPickMap {
         } else {
             p.live[i/64] &= !bit;
         }
+    }
+}
+
+#[cfg(test)]
+mod cow_tests {
+    //! APP-STALL: a copy of the ranges (a dense revision's back copy) shares every stand and
+    //! page until one copy writes it; a write never shows in the other copy.
+    use super::*;
+
+    const DIMS: (u32, u32, u32) = (64, 32, 64);
+
+    fn lib() -> ShapeLib {
+        let keys = KeyLayout { materials: 4, bands: 2, wilt_levels: 1, warm: 0, lip_material: 0 };
+        let mut lib = ShapeLib::new(keys);
+        lib.push(&[ShapeCell { offset: [0, 0, 0], tag: 0, material: 1, rank: 0 }], 0, None).unwrap();
+        lib
+    }
+
+    fn stand(slot: u32, x: u32) -> GpuInstance {
+        GpuInstance { slot, bits: BIT_ALIVE | BIT_SETTLED, anchor: pack_anchor(x, 4, 4), id: [slot, 0], ..Default::default() }
+    }
+
+    fn put(r: &mut PlantRanges, lib: &ShapeLib, old: GpuInstance, new: GpuInstance, bound: u32) {
+        let mut dirty = BTreeSet::new();
+        r.update(lib, old, new, DIMS, false, false, false, bound, &mut dirty);
+        r.refresh_rows(lib, &new, false, false);
+    }
+
+    fn halo(r: &PlantRanges, slot: u32) -> BTreeSet<u32> {
+        let mut pages = BTreeSet::new();
+        r.touch(slot, &mut pages);
+        pages
+    }
+
+    #[test]
+    fn a_copy_shares_until_written_and_a_write_stays_in_its_copy() {
+        let lib = lib();
+        let mut back = PlantRanges::default();
+        let (a, b) = (stand(1, 4), stand(2, 40));
+        put(&mut back, &lib, GpuInstance::default(), a, 4);
+        put(&mut back, &lib, GpuInstance::default(), b, 4);
+        let front = back.clone();
+        assert!(Arc::ptr_eq(&front.stands[&1], &back.stands[&1]), "a copy shares its stands");
+        let page_a = *front.pages.keys().find(|p| front.pages[p].stands.contains(&1)).unwrap();
+        assert!(Arc::ptr_eq(&front.pages[&page_a], &back.pages[&page_a]), "a copy shares its pages");
+        let (front_halo, front_range) = (halo(&front, 1), front.range(1));
+
+        // The back moves stand 1 far along x and grows its reservation.
+        let moved = stand(1, 20);
+        put(&mut back, &lib, a, moved, 9);
+        assert_eq!(back.range(1).capacity, 9);
+        assert_eq!(front.range(1).capacity, front_range.capacity, "the front keeps its reservation");
+        assert_eq!(front.range(1).start, front_range.start);
+        assert_eq!(halo(&front, 1), front_halo, "the front keeps stand 1's halo");
+        assert_ne!(halo(&back, 1), front_halo, "the back has the moved halo");
+        assert!(front.pages[&page_a].stands.contains(&1), "the front's page still lists stand 1");
+        assert!(back.pages.get(&page_a).is_none_or(|p| !p.stands.contains(&1)), "the back's page no longer does");
+        // The stand the back never wrote is still one shared value.
+        assert!(Arc::ptr_eq(&front.stands[&2], &back.stands[&2]));
+    }
+
+    #[test]
+    fn handing_rows_over_moves_every_user_and_leaves_none() {
+        let lib = lib();
+        let mut front = PlantRanges::default();
+        put(&mut front, &lib, GpuInstance::default(), stand(1, 4), 4);
+        put(&mut front, &lib, GpuInstance::default(), stand(2, 40), 4);
+        let keys: Vec<u32> = front.users_of_row.keys().copied().collect();
+        assert!(!keys.is_empty(), "the stands use a row");
+        let mut back = front.clone();
+        back.users_of_row.clear();
+        front.hand_rows_to(&mut back);
+        assert!(front.users_of_row.is_empty());
+        let mut touched = BTreeSet::new();
+        for key in keys {
+            back.touch_row(key, &mut touched);
+        }
+        let mut both = halo(&back, 1);
+        both.extend(halo(&back, 2));
+        assert_eq!(touched, both, "the receiver reaches every user of the rows it took");
     }
 }

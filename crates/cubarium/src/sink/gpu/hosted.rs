@@ -2182,6 +2182,8 @@ impl Shared {
         for (meta, buf, times, latency, handoff) in done {
             if let Ok(mut s) = self.stats.lock() {
                 s.free_frames += 1;
+                // A finished camera frame: its GPU core and resolve ms, and its ms from submit.
+                meter_event("free_frame", times.as_ref().map_or(-1.0, |t| t.core() + t.resolve), latency);
                 s.frames += 1;
                 s.free_latency_ms += latency;
                 if let Some(t) = times {
@@ -2374,6 +2376,14 @@ impl Shared {
             st.free_flight.set_probe(probe);
             let bytes_before = st.sink.renderer.upload_totals().0;
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
+            // APP-STALL: the submit's CPU parts (its uploads include the GPU world's frame).
+            if meter_on() {
+                let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                let c = &sub.cpu;
+                eprintln!("RENDER_METER {}", serde_json::json!({"event":"free_submit","wall_s":wall_s,"ms":sub.wall_ms,
+                    "uploads_ms":c.uploads_ms,"prepare_fine_ms":c.prepare_fine_ms,"record_ms":c.record_ms,"submit_ms":c.submit_ms,
+                    "submitted":sub.submitted,"uploaded":sub.uploaded,"withheld":sub.withheld,"owed":sub.upload_owed,"waits":st.sink.gpu.waits()}));
+            }
             // RF-SWITCH 4b: the GPU world's last timed frame, and now and then the VRAM.
             let feed_times = st.sink.feed_times();
             if let Ok(mut s) = self.stats.lock() {

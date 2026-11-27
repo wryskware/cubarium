@@ -72,9 +72,16 @@ impl LifeFeed {
         self.before.clear();
         records.sort_unstable_by_key(|r| r.slot);
 
+        // APP-STALL: the row users go to the back copy, not copied: only an expansion and a
+        // colour change read them, and while this revision stages, both act on the back
+        // (`record_expand` expands it; `colour_rows`, like every input, queues for it). The
+        // rest of the CPU state is shared entry by entry (`PlantRanges`, the canopy layers).
+        let mut rows = ranges::PlantRanges::default();
+        self.ranges.hand_rows_to(&mut rows);
         // Most buffers are read-only here or frame-local. Duplicate just the state
         // written by expansion, captures, claims and the back revision's plant bytes.
         let mut back = self.clone();
+        rows.hand_rows_to(&mut back.ranges);
         for (buf, label) in [
             (&mut back.instances, "plant staging slots"),
             (&mut back.offsets, "plant staging directory"),
