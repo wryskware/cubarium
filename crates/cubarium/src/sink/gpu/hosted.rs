@@ -686,6 +686,12 @@ pub struct HostedFrame {
     /// is the picture the app asked for, shown one to one; the raster fields above are the
     /// overview's.
     pub free: bool,
+    /// The viewer's animal controls this frame was drawn with ([`Hosted::set_highlight`],
+    /// and the motion [`Hosted::figure_motion`] reports drawn): frames are handed over
+    /// asynchronously, so one in flight when a control changes arrives after the change,
+    /// drawn with the controls before it.
+    pub highlight: Option<u64>,
+    pub motion: Option<FigureMotion>,
     /// FRAME-HANDOFF: the shared slot the picture is in, finished on the GPU (`rgba` is then
     /// empty unless the handoff verifies); dropping the frame unshown gives the slot back.
     pub handoff: Option<Arc<cubarium_gpu::handoff::SlotTicket>>,
@@ -2013,7 +2019,7 @@ impl Shared {
         if due && st.ready && st.ring.as_ref().is_some_and(|ring| ring.can_submit_source(&st.sink.renderer)) {
             let view_x = self.controls.lock().map_or(0, |c| c.view_x);
             let figures = st.sink.figures_on();
-            let (highlight, _) = self.apply_figure_controls(st);
+            let (highlight, motion) = self.apply_figure_controls(st);
             let t = self.draw_clocks(st);
             if figures && let Ok(mut f) = self.figures.lock() {
                 *f = Some(st.sink.figure_pick());
@@ -2060,7 +2066,7 @@ impl Shared {
                         ring_width: u32::from(st.overview.raster_w), full_height: u32::from(st.overview.raster_h),
                         lighting_ready: lit,
                         settled: lit || st.gave_up,
-                        tick: t.floor() as u64, generation: st.generation, ..Default::default()
+                        tick: t.floor() as u64, generation: st.generation, highlight, motion, ..Default::default()
                     }));
                     // RB-UNTANGLE-3: a whole volume still going up in slices draws again next
                     // pass (its frames carry the slices; the last one flips it).
@@ -2358,6 +2364,8 @@ impl Shared {
                     tick: t.floor() as u64,
                     generation: st.generation,
                     free: true,
+                    highlight: figure_controls.0,
+                    motion: figure_controls.1,
                     ..Default::default()
                 },
                 cam,
