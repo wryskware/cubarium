@@ -205,6 +205,8 @@ func set_active(on: bool) -> void:
 ## A new world (load or founding): forget the old one's orders and log.
 func reset() -> void:
 	set_plan_open(false)
+	if plan != null:
+		plan.forget()
 	reply = {}
 	entries = []
 	cancelled = {}
@@ -330,15 +332,14 @@ func tool_key(event: InputEventKey) -> bool:
 	if Bindings.is_key("plan_view", event):
 		set_plan_open(not plan_open())
 		return true
+	# Inside the plan view only its keys run: the HUD's (a priority key on the order last hovered
+	# under it, say) stay out until it is left.
 	if plan_open():
-		if plan.tool_key(event):
-			return true
-	elif Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
+		return plan.tool_key(event)
+	if Bindings.is_key("build", event) or Bindings.is_key("beacon", event):
 		set_plan_open(true, "build" if Bindings.is_key("build", event) else "beacons")
 		return true
 	if Bindings.is_key("arm", event):
-		if plan_open():
-			return false
 		_toggle_brush()
 		return true
 	if Bindings.is_key("log", event):
@@ -387,6 +388,9 @@ func set_plan_open(on: bool, tab := "") -> void:
 		brush.disarm()
 		dev_box = ""
 		pinned = -1
+		# The HUD's hover stays behind: nothing under the plan view may act on it.
+		hovered = {}
+		tip.visible = false
 		dev_menu.visible = false
 		plan.open(tab)
 	else:

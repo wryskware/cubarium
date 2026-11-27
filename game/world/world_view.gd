@@ -203,6 +203,8 @@ var _orbiting := false
 ## ORBIT-PIVOT: the picture pixel an orbit drag was pressed at; the pick stays there while it
 ## drags, so the renderer can read the surface it turns about.
 var _orbit_at := Vector2(-1, -1)
+## PLAN-VIEW: the picture pixel the pick is held at while a click waits for it ((−1, −1): none).
+var _pick_hold := Vector2(-1, -1)
 ## The animals' live settings asked for, [movement, subpixel, startup]; [] for the config's.
 var motion := []
 var highlighted := -1
@@ -996,6 +998,9 @@ func _process(delta: float) -> void:
 		var inside := _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting
 		# ORBIT-PIVOT: an orbit drag keeps the pick at its press pixel (the surface it turns about).
 		var at := _orbit_at if _orbiting else (_screen_to_picture(_mouse) if inside else Vector2(-1, -1))
+		# PLAN-VIEW: a click waiting for its own pixel's pick keeps the pick there.
+		if _pick_hold.x >= 0.0:
+			at = _pick_hold
 		renderer.free_set_pointer(at, PICK_MIN_PX * 0.5)
 	if _mouse.x >= 0.0 and input_enabled and not _dragging and not _orbiting:
 		_hover(_mouse)
@@ -1702,6 +1707,34 @@ func animal_screen(id: int) -> Vector2:
 		return Vector2(-1, -1) if q.x < 0.0 or raster_size.x <= 0 else Vector2(q.x * size.x / raster_size.x, q.y * size.y / raster_size.y)
 	var at: Vector2 = renderer.animal_at(id)
 	return Vector2(-1, -1) if at.x < 0.0 else raster_to_screen(at)
+
+
+## A view point as the free camera's picture pixel, the pixel a pick there reports as `at`;
+## (−1, −1) off the picture.
+func picture_at(p: Vector2) -> Vector2:
+	return _screen_to_picture(p)
+
+
+## PLAN-VIEW: keep the free camera's pick at picture pixel `at` whatever the pointer does, so
+## a click can wait for the pick of the pixel it was made at; (−1, −1) lets it follow the
+## pointer again.
+func hold_pick(at: Vector2) -> void:
+	if at == _pick_hold:
+		return
+	_pick_hold = at
+	if at.x >= 0.0 and free_camera and renderer != null:
+		renderer.free_set_pointer(at, PICK_MIN_PX * 0.5)
+
+
+## What the newest free frame was drawn from (its camera, and the view's and picture's sizes):
+## equal while nothing on screen has moved; null when not known.
+func shown_camera_key() -> Variant:
+	if renderer == null or not frame_free or not renderer.has_method("free_camera"):
+		return null
+	var c: Dictionary = renderer.free_camera()
+	if not c.has("drawn_focus"):
+		return null
+	return [c.get("drawn_zoom"), c.get("drawn_yaw"), c.get("drawn_pitch"), c.get("drawn_focus"), c.get("perspective"), size, raster_size]
 
 
 ## The free camera's newest pick under the cursor (`WorldRenderer.free_pick`); {} when the

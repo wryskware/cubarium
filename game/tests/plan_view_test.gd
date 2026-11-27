@@ -272,7 +272,7 @@ func test_orders() -> void:
 	check(hud.plan.filtered(entries).is_empty(), "orders: Beacons drops it")
 	hud.plan.set_filter("all")
 	await process_frame
-	var rows: Array = hud.plan.get_node("Detail/Margin/List/Rows").get_children()
+	var rows: Array = hud.plan.get_node("Detail/Margin/List/RowsFade/RowsScroll/Rows").get_children()
 	check(rows.size() == 1, "orders: one row")
 	rows[0].pressed.emit()
 	hud.plan._take_cells()

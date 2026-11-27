@@ -409,7 +409,10 @@ func test_order_priority(f: Fixture) -> void:
 	dots.choose(4)
 	f.pick(GROUND)
 	click(f)
-	check(f.session.edits.size() == 1, "before the orders are listed, only the placement is sent")
+	# REV-PLAN (review finding 6): the chosen dots go with the placement itself, so its Build
+	# orders open at them; no later edit is sent once the orders are listed.
+	check(f.session.edits.size() == 1 and f.session.edits.front().get("priority") == 5,
+		"the placement carries the chosen dots: %s" % [f.session.edits])
 	f.session.edits.clear()
 	f.session.buildings = [
 		{"id": BLUEPRINT_ID + 1, "orders": [393]},
@@ -417,10 +420,8 @@ func test_order_priority(f: Fixture) -> void:
 	]
 	f.plan._process(0)
 	f.plan._process(f.plan.READ_S)
-	var changes: Array[Dictionary] = [
-		{"op": "priority", "id": 391, "dots": 5}, {"op": "priority", "id": 392, "dots": 5}]
-	check(same_items(f.session.edits, changes),
-		"chosen dots reach each Build order once, without changing another building: %s" % [f.session.edits])
+	check(f.session.edits.is_empty(),
+		"listing the orders sends no later priority change to them or another building: %s" % [f.session.edits])
 
 	f.session.buildings = []
 	f.session.snapshot.designations = [{"id": 831, "kind": "dig", "priority": 2, "status": "open"}]
@@ -481,7 +482,7 @@ func test_beacon_terms(f: Fixture) -> void:
 
 
 func order_rows(f: Fixture) -> Array:
-	return f.action("Rows").get_children().filter(func(row): return not row.is_queued_for_deletion())
+	return f.action("RowsFade/RowsScroll/Rows").get_children().filter(func(row): return not row.is_queued_for_deletion())
 
 
 func order_row(f: Fixture, title: String) -> BaseButton:
