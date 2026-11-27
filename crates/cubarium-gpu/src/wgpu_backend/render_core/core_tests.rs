@@ -1759,4 +1759,7 @@ mod torus_haze;
 // LIVE-TESTS: the fine pass's style switch (SKIN <-> LIVE) on the device.
 mod fine_style;
 
+// MODELS-SHADOW: the fine models' sun map and the hidden cells on the device.
+mod fine_shadow;
+
 mod w5_independent;
