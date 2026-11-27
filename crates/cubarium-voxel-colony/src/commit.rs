@@ -227,7 +227,7 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
         pass.backlog = state.pending.queue.len() as u32;
         ecs.insert_resource(state);
         ecs.insert_resource(pass);
-        crate::marks::publish(ecs, world.config().voxel_m);
+        crate::marks::publish(ecs, &world.view());
         return;
     }
     let config = *ecs.resource::<FaunaCore>().config();
@@ -271,7 +271,7 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
     pass.backlog = state.pending.queue.len() as u32;
     ecs.insert_resource(state);
     ecs.insert_resource(pass);
-    crate::marks::publish(ecs, world.config().voxel_m);
+    crate::marks::publish(ecs, &world.view());
 }
 
 /// The roster's bodies, after the barrier: positions and boxes.

@@ -56,6 +56,9 @@ pub(super) fn instances(marks: &ColonyMarks, highlight: &[[u32; 3]]) -> Arc<[Pla
             *old = (*old).max(state);
         }
     }
+    for &cell in &marks.blocked_cells {
+        cells.insert(cell, PlanMarkCell::BLOCKED);
+    }
     for &cell in highlight {
         cells.insert(cell, PlanMarkCell::HIGHLIGHTED);
     }
@@ -81,6 +84,34 @@ mod tests {
             ([1; 3], PlanMarkCell::PENDING), ([2; 3], PlanMarkCell::BLOCKED),
             ([3; 3], PlanMarkCell::HIGHLIGHTED), ([5; 3], PlanMarkCell::HIGHLIGHTED), ([6; 3], PlanMarkCell::BLOCKED),
         ]);
+    }
+
+    #[test]
+    fn plan_cells_publish_unsupported_fills_and_the_digs_they_hold() {
+        use cubarium_voxel::{Command, Config, Material, World};
+        use cubarium_voxel_fauna::{Fauna, FaunaConfig};
+        use cubarium_voxel_flora::{Flora, FloraConfig};
+        use cubarium_voxel_sim::{Sim, SimConfig, colony};
+        use serde_json::json;
+
+        let mut world = World::empty(Config { width: 16, height: 8, depth: 16, ..Default::default() });
+        let support = [4, 2, 4];
+        world.apply(Command::SetMaterial { x: 4, y: 2, z: 4, material: Material::Rock });
+        let mut sim = Sim::new(world, Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()),
+            SimConfig { threads: 1, ..Default::default() }, None);
+        let floating = [7, 5, 7];
+        for (target, cells) in [("soil", vec![floating, [4, 3, 4]]), ("air", vec![support])] {
+            let reply = cubarium_session::colony_edit_value(&mut sim, &json!({"colony": {
+                "op": "plan", "target": target, "cells": cells
+            }}));
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        let published = colony::marks(sim.fauna());
+        let drawn = instances(&published, &[]);
+        for cell in [floating, support] {
+            assert_eq!(drawn.iter().find(|mark| mark.cell == cell).map(|mark| mark.state),
+                Some(PlanMarkCell::BLOCKED), "blocked cell {cell:?}");
+        }
     }
 
     #[test]

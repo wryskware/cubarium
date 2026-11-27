@@ -247,6 +247,7 @@ fn main() -> anyhow::Result<()> {
     // The marks.
     let marks = ColonyMarks {
         version: 7,
+        blocked_cells: Vec::new(),
         designations: vec![DesignationMark { id: 57, kind: "dig".into(), status: "claimed".into(), cells: vec![[509, 40, 100], [510, 40, 100], [0, 40, 100]], blocked: None, refused: false }],
         ghosts: vec![GhostMark { building: 11, cell: [140, 41, 96], material: "stone_wall".into(), supplied: false }],
         pending: vec![PendingMark { op: 70, cell: [511, 40, 101], kind: "dig".into() }],

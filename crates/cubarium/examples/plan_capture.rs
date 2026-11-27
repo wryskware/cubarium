@@ -141,7 +141,7 @@ fn colony_scene(sim: &mut Sim, at: [u32; 3]) -> Result<(colony::ColonyMarks, [u3
         sim.edit(|e| e.place_animal(Founder::Colonist, At::Column { x: i64::from(x + dx), z: z - dz }, Default::default()))
             .map_err(anyhow::Error::msg)?;
     }
-    let marks = colony::marks::of(&colony::state(sim.fauna()), &sim.fauna().config().settlement.units, sim.world().config().voxel_m);
+    let marks = colony::marks::of(sim.fauna().ecs(), &sim.world().view());
     ensure!(!marks.ghosts.is_empty() && !marks.designations.is_empty(), "missing colony marks");
     eprintln!("shelter at {at:?}, {} built cells, {} ghosts, two colonists, highlighted dig {highlight:?}", foundation.len(), marks.ghosts.len());
     Ok((marks, highlight, [x as f32 + 4.0, y as f32 + 4.0, z as f32]))

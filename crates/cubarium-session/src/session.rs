@@ -2875,7 +2875,7 @@ fn colony_jobs_at(sim: &mut Sim, args: JobsAtArgs) -> colony::query::JobsAtReply
 
 fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec<u64>), String> {
     use colony::query::DesignateKind;
-    use colony::{ColonyState, DesignationKind as K};
+    use colony::DesignationKind as K;
     let result = match edit {
         ColonyEdit::Designate {
             kind,
@@ -3005,17 +3005,7 @@ fn colony_edit(sim: &mut Sim, edit: ColonyEdit) -> Result<(Option<u64>, u32, Vec
     };
     if result.is_ok() {
         // Publish commands while paused too, without advancing the simulation or committing jobs.
-        let units = sim.fauna().config().settlement.units;
-        let voxel_m = sim.world().config().voxel_m;
-        let ecs = sim.ecs();
-        let fresh = colony::marks::of(ecs.resource::<ColonyState>(), &units, voxel_m);
-        let mut published = ecs.resource_mut::<colony::marks::PublishedMarks>();
-        if !published.0.same_content(&fresh) {
-            published.0 = Arc::new(colony::ColonyMarks {
-                version: published.0.version.wrapping_add(1),
-                ..fresh
-            });
-        }
+        sim.with_layers_mut(|world, _, fauna| colony::marks::publish(fauna.ecs_mut(), &world.view()));
     }
     result
 }

@@ -82,6 +82,9 @@ pub struct ColonyMarks {
     pub designations: Vec<DesignationMark>,
     pub ghosts: Vec<GhostMark>,
     pub pending: Vec<PendingMark>,
+    /// Planned work blocked at this cell, including digs held out of the job queue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_cells: Vec<Cell>,
     pub items: Vec<ItemMark>,
     pub stores: Vec<BuildingMark>,
     pub workbenches: Vec<BuildingMark>,
@@ -90,7 +93,7 @@ pub struct ColonyMarks {
 impl ColonyMarks {
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
-        self.designations.is_empty() && self.ghosts.is_empty() && self.pending.is_empty() && self.items.is_empty() && self.stores.is_empty() && self.workbenches.is_empty()
+        self.blocked_cells.is_empty() && self.designations.is_empty() && self.ghosts.is_empty() && self.pending.is_empty() && self.items.is_empty() && self.stores.is_empty() && self.workbenches.is_empty()
     }
 
     /// Equal content, whatever the versions.
@@ -103,9 +106,10 @@ impl ColonyMarks {
 #[derive(Resource, Clone, Debug, Default)]
 pub struct PublishedMarks(pub Arc<ColonyMarks>);
 
-/// **The marks of `state`** (no version), at `voxel_m`.
-pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m: f64) -> ColonyMarks {
-    let _ = voxel_m;
+/// Current marks before assigning their publication version.
+pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks {
+    let state = ecs.resource::<ColonyState>();
+    let units = &ecs.resource::<cubarium_voxel_fauna::FaunaCore>().config().settlement.units;
     let site_cell = |s: &cubarium_voxel_flora::Site| [s.x, s.y, s.z];
     let mut designations: Vec<DesignationMark> = state
         .designations
@@ -117,7 +121,7 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
                 K::Fell { site, .. } | K::Butcher { site } => vec![site_cell(site)],
                 K::Gather { sites } => sites.iter().map(site_cell).collect(),
                 K::Dig { cells } | K::Dump { cells } => cells.clone(),
-                K::Build { blueprint } => state.buildings.get(*blueprint).map(|b| vec![b.origin]).unwrap_or_default(),
+                K::Build { blueprint } => state.buildings.get(*blueprint).map(|b| b.cells.iter().filter(|c| !c.built).map(|c| c.cell).collect()).unwrap_or_default(),
                 K::Hunt { .. } | K::Haul { .. } => Vec::new(),
             };
             let status = match d.status {
@@ -179,14 +183,28 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
         .iter()
         .map(|i| ItemMark { id: i.stock.id, item: i.stock.stock.item(), at: i.at, items: i.stock.stock.items(units) })
         .collect();
-    ColonyMarks { version: 0, designations, ghosts, pending, items, stores, workbenches }
+    let spoil = crate::plan::spoil_coming(state, world);
+    let blocked_job = |id| {
+        let entity = ecs.resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(id)?;
+        ecs.get::<crate::Job>(entity)?.blocked
+    };
+    let mut blocked_cells = Vec::new();
+    for piece in &state.plan.pieces {
+        let orders: Vec<_> = state.designations.list.iter()
+            .filter(|d| d.plan == Some(piece.id) && d.status != Status::Done).collect();
+        for pc in &piece.cells {
+            if crate::plan::state_with_orders(state, world, piece, pc, spoil, &blocked_job, orders.iter().copied()).0 == "blocked" {
+                blocked_cells.push(pc.cell);
+            }
+        }
+    }
+    ColonyMarks { version: 0, designations, ghosts, pending, items, stores, workbenches, blocked_cells }
 }
 
 /// **Publish** after a Commit: the state's marks, a new version only when they changed.
-pub(crate) fn publish(ecs: &mut EcsWorld, voxel_m: f64) {
-    let Some(state) = ecs.get_resource::<ColonyState>() else { return };
-    let units = ecs.resource::<cubarium_voxel_fauna::FaunaCore>().config().settlement.units;
-    let fresh = of(state, &units, voxel_m);
+pub fn publish(ecs: &mut EcsWorld, world: &cubarium_voxel::VoxelView<'_>) {
+    if !ecs.contains_resource::<ColonyState>() { return; }
+    let fresh = of(ecs, world);
     let last = ecs.get_resource::<PublishedMarks>().map(|m| m.0.clone()).unwrap_or_default();
     if fresh.same_content(&last) && (last.version > 0 || fresh.is_empty()) {
         return;
