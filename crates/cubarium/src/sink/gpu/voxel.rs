@@ -991,6 +991,11 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.core.as_ref().and_then(|(core, _)| core.fine_stats())
     }
 
+    /// The fine pass's device bytes (its models, entries and bone rows; `None`: no fine pass).
+    pub fn fine_buffer_bytes(&self) -> Option<u64> {
+        self.core.as_ref().and_then(|(core, _)| core.fine_buffer_bytes())
+    }
+
     /// The fine trial's settings in force.
     pub fn fine_config(&self) -> &crate::voxel::FineConfig {
         &self.fine_config
