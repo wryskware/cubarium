@@ -87,7 +87,6 @@ pub mod hosted;
 
 #[path = "plan_cells.rs"]
 mod plan_cells;
-use cubarium_gpu::wgpu_backend::render_core::plan_marks::PlanMarkCell;
 
 /// Shader pipelines compiled in the background ahead of need.
 #[path = "warm.rs"]
@@ -226,7 +225,7 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// beside the walk: built on the first [`Self::render_core`] call, and the content
     /// version its bricks were built from.
     core: Option<(cubarium_gpu::wgpu_backend::render_core::RenderCore, Option<u64>)>,
-    plan_cells: Arc<[PlanMarkCell]>,
+    plan_cells: plan_cells::PresenterPlan,
     /// Turns a tick's world into texels.
     packer: Packer,
     capture: Option<PathBuf>,
@@ -501,7 +500,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             renderer,
             target,
             core: None,
-            plan_cells: Arc::default(),
+            plan_cells: Default::default(),
             packer,
             capture: options.capture,
             water_hz: cfg.light.water_hz,
@@ -838,10 +837,15 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// Replace the colony plan and its highlighted cells beside the volume, including
     /// before the first frame creates its render core.
     pub fn set_colony_plan_marks(&mut self, marks: &cubarium_voxel_sim::colony::ColonyMarks, highlight: &[[u32; 3]]) {
-        self.plan_cells = plan_cells::instances(marks, highlight);
-        if let Some((core, _)) = self.core.as_mut() {
-            core.set_plan_marks(self.plan_cells.clone());
+        self.update_plan_marks(Arc::new(marks.clone()), Arc::from(highlight));
+    }
+
+    fn update_plan_marks(&mut self, marks: Arc<cubarium_voxel_sim::colony::ColonyMarks>, highlight: Arc<[[u32; 3]]>) -> bool {
+        let changed = self.plan_cells.update(marks, highlight);
+        if changed && let Some((core, _)) = self.core.as_mut() {
+            self.plan_cells.apply(core);
         }
+        changed
     }
 
     /// The render path switch's free-camera side: the newest finished frame's world drawn
@@ -871,7 +875,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 if let Some(f) = self.feed_world.as_ref() {
                     core.set_life_draw(f.life_draw());
                 }
-                core.set_plan_marks(self.plan_cells.clone());
+                self.plan_cells.apply(&mut core);
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {

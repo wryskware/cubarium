@@ -79,23 +79,44 @@ pub struct BuildingMark {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ColonyMarks {
     pub version: u64,
+    /// Latest publication that changed drawable cells. Zero for unversioned inputs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub plan_version: u64,
     pub designations: Vec<DesignationMark>,
     pub ghosts: Vec<GhostMark>,
     pub pending: Vec<PendingMark>,
+    /// Planned work blocked at this cell, including digs held out of the job queue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_cells: Vec<Cell>,
     pub items: Vec<ItemMark>,
     pub stores: Vec<BuildingMark>,
     pub workbenches: Vec<BuildingMark>,
 }
 
+fn is_zero(version: &u64) -> bool { *version == 0 }
+
 impl ColonyMarks {
+    /// Drawable cells and their blocked flag. Multiple sources may cover the same cell.
+    pub fn plan_cells(&self) -> impl Iterator<Item = (Cell, bool)> + '_ {
+        let pending = self.ghosts.iter().map(|g| g.cell).chain(self.pending.iter().map(|p| p.cell))
+            .map(|cell| (cell, false));
+        let orders = self.designations.iter().filter(|m| m.status != "done").flat_map(|m| {
+            let blocked = m.blocked.is_some() || m.refused;
+            m.cells.iter().map(move |&cell| (cell, blocked))
+        });
+        pending.chain(orders).chain(self.blocked_cells.iter().map(|&cell| (cell, true)))
+    }
+
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
-        self.designations.is_empty() && self.ghosts.is_empty() && self.pending.is_empty() && self.items.is_empty() && self.stores.is_empty() && self.workbenches.is_empty()
+        self.blocked_cells.is_empty() && self.designations.is_empty() && self.ghosts.is_empty() && self.pending.is_empty() && self.items.is_empty() && self.stores.is_empty() && self.workbenches.is_empty()
     }
 
     /// Equal content, whatever the versions.
     pub fn same_content(&self, other: &ColonyMarks) -> bool {
-        ColonyMarks { version: 0, ..self.clone() } == ColonyMarks { version: 0, ..other.clone() }
+        self.designations == other.designations && self.ghosts == other.ghosts
+            && self.blocked_cells == other.blocked_cells && self.pending == other.pending
+            && self.items == other.items && self.stores == other.stores && self.workbenches == other.workbenches
     }
 }
 
@@ -103,9 +124,10 @@ impl ColonyMarks {
 #[derive(Resource, Clone, Debug, Default)]
 pub struct PublishedMarks(pub Arc<ColonyMarks>);
 
-/// **The marks of `state`** (no version), at `voxel_m`.
-pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m: f64) -> ColonyMarks {
-    let _ = voxel_m;
+/// Current marks before assigning their publication version.
+pub fn of(ecs: &EcsWorld, world: &cubarium_voxel::VoxelView<'_>) -> ColonyMarks {
+    let state = ecs.resource::<ColonyState>();
+    let units = &ecs.resource::<cubarium_voxel_fauna::FaunaCore>().config().settlement.units;
     let site_cell = |s: &cubarium_voxel_flora::Site| [s.x, s.y, s.z];
     let mut designations: Vec<DesignationMark> = state
         .designations
@@ -117,7 +139,7 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
                 K::Fell { site, .. } | K::Butcher { site } => vec![site_cell(site)],
                 K::Gather { sites } => sites.iter().map(site_cell).collect(),
                 K::Dig { cells } | K::Dump { cells } => cells.clone(),
-                K::Build { blueprint } => state.buildings.get(*blueprint).map(|b| vec![b.origin]).unwrap_or_default(),
+                K::Build { blueprint } => state.buildings.get(*blueprint).map(|b| b.cells.iter().filter(|c| !c.built).map(|c| c.cell).collect()).unwrap_or_default(),
                 K::Hunt { .. } | K::Haul { .. } => Vec::new(),
             };
             let status = match d.status {
@@ -179,18 +201,77 @@ pub fn of(state: &ColonyState, units: &cubarium_voxel_fauna::ItemUnits, voxel_m:
         .iter()
         .map(|i| ItemMark { id: i.stock.id, item: i.stock.stock.item(), at: i.at, items: i.stock.stock.items(units) })
         .collect();
-    ColonyMarks { version: 0, designations, ghosts, pending, items, stores, workbenches }
+    let spoil = crate::plan::spoil_coming(state, world);
+    let blocked_job = |id| {
+        let entity = ecs.resource::<cubarium_voxel_fauna::ecs::IdIndex>().get(id)?;
+        ecs.get::<crate::Job>(entity)?.blocked
+    };
+    let mut blocked_cells = Vec::new();
+    for piece in &state.plan.pieces {
+        let orders: Vec<_> = state.designations.list.iter()
+            .filter(|d| d.plan == Some(piece.id) && d.status != Status::Done).collect();
+        for pc in &piece.cells {
+            if crate::plan::state_with_orders(state, world, piece, pc, spoil, &blocked_job, orders.iter().copied()).0 == "blocked" {
+                blocked_cells.push(pc.cell);
+            }
+        }
+    }
+    ColonyMarks { version: 0, plan_version: 0, designations, ghosts, pending, items, stores, workbenches, blocked_cells }
 }
 
 /// **Publish** after a Commit: the state's marks, a new version only when they changed.
-pub(crate) fn publish(ecs: &mut EcsWorld, voxel_m: f64) {
-    let Some(state) = ecs.get_resource::<ColonyState>() else { return };
-    let units = ecs.resource::<cubarium_voxel_fauna::FaunaCore>().config().settlement.units;
-    let fresh = of(state, &units, voxel_m);
+pub fn publish(ecs: &mut EcsWorld, world: &cubarium_voxel::VoxelView<'_>) {
+    if !ecs.contains_resource::<ColonyState>() { return; }
+    let fresh = of(ecs, world);
     let last = ecs.get_resource::<PublishedMarks>().map(|m| m.0.clone()).unwrap_or_default();
     if fresh.same_content(&last) && (last.version > 0 || fresh.is_empty()) {
         return;
     }
     let version = last.version + 1;
-    ecs.insert_resource(PublishedMarks(Arc::new(ColonyMarks { version, ..fresh })));
+    let plan_version = if last.plan_version != 0 && fresh.plan_cells().eq(last.plan_cells()) {
+        last.plan_version
+    } else { version };
+    ecs.insert_resource(PublishedMarks(Arc::new(ColonyMarks { version, plan_version, ..fresh })));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Delivery, Designation, DesignationKind, Geometry, SiteCell};
+    use cubarium_voxel::{Config, Material, World};
+    use cubarium_voxel_fauna::Fauna;
+
+    #[test]
+    fn stock_publishes_without_revising_the_blocked_build_footprint() {
+        let world = World::empty(Config { width: 16, height: 8, depth: 16, ..Default::default() });
+        let mut fauna = Fauna::new(Default::default());
+        crate::install(&mut fauna).unwrap();
+        fauna.ecs_mut().insert_resource(Geometry::new(world.config()));
+        let footprint = [[2, 2, 3], [3, 2, 3]];
+        let mut sites: Vec<_> = footprint.iter().map(|&c| SiteCell::new(c, Material::Soil, None)).collect();
+        sites.push(SiteCell { built: true, ..SiteCell::new([4, 2, 3], Material::Soil, None) });
+        let id = crate::place_building(&mut fauna, BuildingKind::Shelter, [2, 1, 3], sites, 0.).unwrap();
+        {
+            let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+            let mut order = Designation::new(state.ids.take(), DesignationKind::Build { blueprint: id }, 0, 1, Delivery::Instant);
+            order.blocked = Some(crate::Blocked::Unreachable);
+            state.designations.push(order);
+        }
+        let store = crate::place_store(&mut fauna, [0.; 3], world.config().voxel_m, 10.).unwrap();
+        publish(fauna.ecs_mut(), &world.view());
+        let before = crate::marks(&fauna);
+        let blocked: Vec<_> = before.plan_cells().filter(|(_, blocked)| *blocked).map(|(cell, _)| cell).collect();
+        assert_eq!(blocked, footprint);
+
+        {
+            let mut state = fauna.ecs_mut().resource_mut::<ColonyState>();
+            let lot = crate::Held { id: state.ids.take(), stock: crate::Stock::cells(Material::Rock, 1) };
+            state.stores.get_mut(store).unwrap().lots.push(lot);
+        }
+        publish(fauna.ecs_mut(), &world.view());
+        let after = crate::marks(&fauna);
+        assert!(after.version > before.version);
+        assert_ne!(before.plan_version, 0);
+        assert_eq!(after.plan_version, before.plan_version);
+    }
 }

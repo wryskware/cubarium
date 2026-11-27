@@ -1125,7 +1125,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         if let Some(f) = self.feed_world.as_ref() {
             core.set_life_draw(f.life_draw());
         }
-        core.set_plan_marks(self.plan_cells.clone());
+        self.plan_cells.apply(&mut core);
         self.core = Some((core, Some(self.renderer.content_version())));
         Ok(())
     }
