@@ -10,8 +10,8 @@
 //! - **their dependants**, stands whose picture reads another's without a write to their own:
 //!   a fungus drawn beside the plant on its face, or beside a neighbour's (it reads the plant
 //!   and the support on its own and the four faces round it, `stand::drawn_site`), a plant
-//!   beneath read through the top plant's shape (RENDER-UNDER), a glowcap through its face's
-//!   dead wood (`stand::model_inputs_of`); found by **reverse site lookup** ([`Track`]'s
+//!   beneath read through the top plant's shape (RENDER-UNDER), a glowcap through the dead wood
+//!   of the face it is drawn on (`stand::model_inputs_of`); found by **reverse site lookup** ([`Track`]'s
 //!   `watch` and `glow`) from the changed plants, the listed ground sites (all of them after
 //!   a spread step, `ground_all`) and the material records (terrain under a fungus's
 //!   neighbours);
@@ -159,8 +159,15 @@ fn count(watch: &mut FxHashMap<Site, u32>, glow: &mut FxHashMap<Site, u32>, p: &
         FaceLayer::Under => bump(watch, p.site, up),
         FaceLayer::Plant => {}
     }
+    // A glowcap reads the dead wood of the face it is drawn on: its own or, beside a plant,
+    // a neighbour's (`stand::model_inputs_of` of the stand as drawn).
     if p.glowcap {
         bump(glow, p.site, up);
+        if p.place == FaceLayer::Fungus {
+            for n in beside(p.site, w, d) {
+                bump(glow, n, up);
+            }
+        }
     }
 }
 
@@ -237,10 +244,11 @@ impl Encoder {
                 continue;
             }
             let id = l.rec.stand_id();
-            match stands.binary_search_by(|s| (s.site, s.place).cmp(&(l.stand.site, l.stand.place))) {
-                Ok(i) if stands[i].id == id => due_at.push(i as u32),
-                _ if c.removed.binary_search(&id).is_ok() => {}
-                _ => {
+            // By its site (a stand that moved place, beneath to top, is still on it).
+            match on_site(stands, l.stand.site).find(|&i| stands[i].id == id) {
+                Some(i) => due_at.push(i as u32),
+                None if c.removed.binary_search(&id).is_ok() => {}
+                None => {
                     for p in popped {
                         self.track.due.push(Reverse(p));
                     }
@@ -305,7 +313,9 @@ impl Encoder {
         };
         glow.sort_unstable();
         for &g in &glow {
-            visit.extend(on_site(stands, g).filter(|&i| stands[i].species == Species::Glowcap).map(|i| i as u32));
+            for q in std::iter::once(g).chain(beside(g, w, d)) {
+                visit.extend(on_site(stands, q).filter(|&i| stands[i].species == Species::Glowcap).map(|i| i as u32));
+            }
         }
         let dependants = visit.len() - before;
         visit.extend_from_slice(&due_at);
@@ -662,6 +672,7 @@ impl Encoder {
         voxels.sort_unstable();
         voxels.dedup();
         crate::sink::gpu::pack_timer::count!("#vine voxels", voxels.len());
+        self.vine_voxels = Some(voxels.len());
         let (w, h) = (world.width, world.height);
         let root = |id: VineId| cover.vine(id).map(|v| v.root);
         let covered = |f: Face| cover.face(f).is_some();

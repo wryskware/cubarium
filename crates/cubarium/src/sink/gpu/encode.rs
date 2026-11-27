@@ -549,6 +549,9 @@ pub struct Encoded {
     /// full walk counts every stand as listed).
     pub sparse: bool,
     pub visits: Visits,
+    /// STEP3-ENCODE: the air voxels the vine tiles were judged again at when they moved
+    /// locally (`None`: redrawn whole, unmoved, or no tile layer).
+    pub vine_voxels: Option<usize>,
 }
 
 /// STEP3-ENCODE: the bits of a [`SlotChange`].
@@ -998,6 +1001,7 @@ pub struct Encoder {
     visits: Visits,
     changes: Vec<SlotChange>,
     shape_boxes: Vec<Option<([i32; 3], [i32; 3])>>,
+    vine_voxels: Option<usize>,
 }
 
 impl Encoder {
@@ -1059,6 +1063,7 @@ impl Encoder {
             visits: Visits::default(),
             changes: Vec::new(),
             shape_boxes: Vec::new(),
+            vine_voxels: None,
         };
         enc.fresh_stands();
         Ok(enc)
@@ -1249,6 +1254,16 @@ impl Encoder {
         self.encode_lists(&view, flora, fauna, material, fields, now, changes, tag)
     }
 
+    /// STEP3-ENCODE tests: one version from a live view as [`Encoder::encode`] makes it, but
+    /// with `since` as the flora's changes since the last version (a hand-written
+    /// description).
+    #[cfg(test)]
+    pub(crate) fn encode_since(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, now: f64, since: Option<&StandChanges>) -> Encoded {
+        let mut material = Lane::default();
+        self.material.fill(view, &mut material);
+        self.encode_lists(view, flora, fauna, material, FieldDelta::default(), now, since, None)
+    }
+
     /// [`Encoder::whole`] from a snapshot: material whole from its terrain; its field
     /// records, which must be whole (the session's [`super::feed::FieldFeed::reset_from`]).
     pub fn whole_snapshot(&mut self, snap: &mut PackSnapshot, now: f64) -> Encoded {
@@ -1378,6 +1393,7 @@ impl Encoder {
         cand.extend_from_slice(&carcass);
         self.carcass_cells = carcass;
         // STEP3-ENCODE: the faces the description lists, moved locally.
+        self.vine_voxels = None;
         let local = self.tiles && !all && self.sparse && since.is_some_and(|c| self.vines_local(view, flora, c, now, &mut cand));
         if local {
             // The key no longer names what the tiles were drawn from.
@@ -1623,6 +1639,7 @@ impl Encoder {
         }
         out.sparse = sparse;
         out.visits = self.visits;
+        out.vine_voxels = self.vine_voxels;
         out.unmodelled = self.track.unmodelled.len();
         // A new epoch: every record still fading goes again with its `t0` from it.
         for slot in rebased {
@@ -2586,3 +2603,8 @@ impl FeedImage {
 #[cfg(test)]
 #[path = "tests/encode.rs"]
 pub(super) mod tests;
+
+/// STEP3-ENCODE: the sparse walk held to the full one.
+#[cfg(test)]
+#[path = "tests/encode_changes.rs"]
+mod changes_tests;
