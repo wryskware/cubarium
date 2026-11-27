@@ -594,7 +594,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 /// the plants of the world before or misses its own.
 #[test]
 fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
-    use super::super::encode::{self, Encoded, Instance, ShapeCell, ShapeDef};
+    use super::super::encode::{self, Encoded, Instance, ShapeDef};
     use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook, RenderCore};
     let mut r = Rig::new(&cubarium_voxel::Config { width: 48, depth: 24, ..config(Topology::Ring) });
     let Some(mut sink) = loaded(&mut r) else { return };
@@ -615,25 +615,41 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
     let look = CoreLook { stamped: false, life: false, water: false, ..Default::default() };
     assert!(sink.stage_fed(&r.world.view()));
     sink.free_frame(&view, look, size, true).expect("upload the first world uniforms");
-    let shape = feed(&sink).shapes_held();
-    let mut cells = Vec::new();
-    for x in 0..3 {
-        for y in 0..6 {
-            for z in 0..3 {
-                cells.push(ShapeCell { offset: [x, y, z], material: 1, ..Default::default() });
+    // The hand-made stands draw a shape the rig's own encoder already sent (the app's one
+    // encoder owns the library, so a later whole packet's library grows from the feed's):
+    // the smallest with enough cells whose box stays inside its 12-cell x lane and at
+    // z in [8, 20), clear of the script's digs, water and seeds (z <= 7 or z = 23).
+    let held = feed(&sink).shapes_held();
+    assert_eq!(r.image().shapes.len() as u32, held, "fixture: the feed holds the rig's library");
+    let bounds = |s: &ShapeDef| {
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for c in &s.cells {
+            for k in 0..3 {
+                lo[k] = lo[k].min(c.offset[k]);
+                hi[k] = hi[k].max(c.offset[k]);
             }
         }
-    }
+        (lo, hi)
+    };
+    let (shape, (lo, hi)) = r.image().shapes.iter().enumerate()
+        .filter(|(_, s)| s.cells.len() >= 8)
+        .map(|(i, s)| (i as u32, bounds(s)))
+        .filter(|(_, (lo, hi))| lo[0] >= -5 && hi[0] <= 5 && lo[1] >= 0 && hi[1] <= 20 && lo[2] >= -2 && hi[2] <= 9)
+        .min_by_key(|(_, (lo, hi))| (0..3).map(|k| hi[k] - lo[k]).max())
+        .expect("fixture: a shape of the rig's library fits a stand's lane");
     let stand = |slot: u32, id: u32, x: u32| Instance {
         slot, id: [id, 0], shape, prev_shape: shape, anchor: encode::pack_anchor(x, 3, 10),
         bits: encode::BIT_ALIVE, fill: [encode::FULL; 4], prev_fill: [encode::FULL; 4], ..Default::default()
     };
-    // Each hand-made stand's box: its 3x6x3 cells from its anchor.
-    let footprint = |x: u32| [x, x + 3, 3, 9, 10, 13];
+    // Each hand-made stand's box: its shape's cells from its anchor.
+    let footprint = |x: u32| {
+        let at = |base: u32, o: i32| (base as i32 + o) as u32;
+        [at(x, lo[0]), at(x, hi[0] + 1), at(3, lo[1]), at(3, hi[1] + 1), at(10, lo[2]), at(10, hi[2] + 1)]
+    };
     let (a, b, c) = ((910u32, 411u32, 17u32), (911u32, 412u32, 29u32), (912u32, 413u32, 5u32));
     let boxes = [footprint(a.2), footprint(b.2), footprint(c.2)];
     sink.stage_lists(Box::new(Encoded {
-        tick: 1, shapes_from: shape, shapes: vec![ShapeDef { cells, top: 6, fruit: None }],
+        tick: 1, shapes_from: held,
         upserts: vec![stand(a.0, a.1, a.2), stand(b.0, b.1, b.2)], slots: vec![(a.0, a.1.into()), (b.0, b.1.into())], ..Default::default()
     }));
     sink.feed_frame(true).unwrap();
@@ -662,7 +678,7 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
     let fade_s = r.cfg().foliage_fade_s;
     assert!(fade_s > 0.0, "fixture: the config fades foliage over {fade_s} s");
     sink.stage_lists(Box::new(Encoded {
-        tick: 2, shapes_from: shape + 1,
+        tick: 2, shapes_from: held,
         upserts: vec![Instance { bits: encode::BIT_ALIVE | encode::BIT_LEAVING, ..stand(a.0, a.1, a.2) }],
         ..Default::default()
     }));
@@ -695,7 +711,7 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
     let next = sink.projected_renderer(&cfg, proj).expect("a zoomed renderer");
     sink.replace_renderer(next);
     sink.stage_lists(Box::new(Encoded {
-        tick: 3, shapes_from: shape + 1, upserts: vec![stand(c.0, c.1, c.2)], slots: vec![(c.0, c.1.into())],
+        tick: 3, shapes_from: held, upserts: vec![stand(c.0, c.1, c.2)], slots: vec![(c.0, c.1.into())],
         removes: vec![b.0], ..Default::default()
     }));
     sink.feed_frame(true).unwrap();
