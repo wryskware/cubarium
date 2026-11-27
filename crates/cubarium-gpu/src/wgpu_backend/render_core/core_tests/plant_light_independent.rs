@@ -777,7 +777,7 @@ fn plant_light_pages_read_like_the_stamped_volume_after_random_edits() {
 /// STEP3-LIGHT-TESTS-3: **a one-brick terrain compose budget never shows a wrong light
 /// frame.** One 16-cube block (x 48..63, y 0..15, z 16..31: on the ring's x seam, and the
 /// torus's z seam) holds a tall canopy stand T alone in its four pages, a canopy-shaded mark
-/// in the page below T, a stand S whose crown is raised into, and a stand U whose trunk
+/// in the page below T (alone there), a stand S whose crown is raised into, and a stand U whose trunk
 /// starts buried. Terrain edits in five bricks (a crown cell made solid, U's buried trunk
 /// freed, a T trunk cell made solid, plain air, another block's ground) go up one brick a
 /// frame. While they are owed: T leaves (its pages are evicted, the mark's canopy shade
@@ -818,7 +818,7 @@ fn a_one_brick_terrain_budget_never_shows_a_wrong_light_frame() {
     let stands = [
         record(&shapes, t, tall, true),
         record(&shapes, s, Stand { kind: 0, at: (50, 3, 18) }, false),
-        record(&shapes, u, Stand { kind: 0, at: (61, 1, 29) }, false),
+        record(&shapes, u, Stand { kind: 0, at: (53, 1, 29) }, false),
         record(&shapes, v, Stand { kind: 4, at: (10, 3, 8) }, true),
     ];
     let budget = 1;
@@ -838,13 +838,20 @@ fn a_one_brick_terrain_budget_never_shows_a_wrong_light_frame() {
         };
         let before = step(&mut twin, &[
             ((51, 6, 19), 2),
-            ((61, 1, 29), 0),
-            ((61, 2, 29), 0),
+            ((53, 1, 29), 0),
+            ((53, 2, 29), 0),
             ((56, 10, 24), 2),
             ((52, 13, 30), 2),
             ((20, 2, 5), 0),
         ], "terrain in five bricks");
         assert!(twin.owed.len() >= 3, "fixture: {} edits owed after the first budget frame", twin.owed.len());
+        // STEP3-LIGHT-TESTS-4: the mark's 8-cell page holds no stand cell and no terrain
+        // edit, so nothing but its canopy dependence can bring it into a resolve when T's
+        // canopy leaves (with U's crown in it, U's page and brick refreshed it by chance).
+        let page = |c: u32| ((c % w) / 8, (c / w % h) / 8, (c / (w * h)) / 8);
+        assert!(before.stamp.iter().enumerate().all(|(i, t)| page(i as u32) != page(mark_cell)
+            || t.0[0] & 3 != 0 || u32::from(t.0[3]) < PLANT_ROLE_BASE), "fixture: a stand draws into the canopy mark's page");
+        assert!(twin.owed.keys().all(|&c| page(c) != page(mark_cell)), "fixture: a terrain edit lies in the canopy mark's page");
         twin.life.remove(&[t]);
         let removed = step(&mut twin, &[], "T leaves");
         assert!(removed.jobs > 0, "T's removal published no page");
