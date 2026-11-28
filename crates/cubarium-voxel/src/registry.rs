@@ -1148,7 +1148,9 @@ impl FineRig {
     /// The littershredder's entry (SHREDDER-RIG, seed A; reading A under the plain clip names
     /// is a placeholder, not a pick). Its rig is centred on the body in x and z; today's adult
     /// cells span x -2.5..1.5 world voxels round the anchor (z -1.5..1.5), so it sits half a
-    /// voxel back. Its rest pose stands on its feeler tips with its feet up: at rest it holds
+    /// voxel back; and 2 mm up: its clips plant each claw 1.5 to 3.1 mm into the ground (the
+    /// cropping clip's first frame), so raised, the claws' lowest points stand at -1 to 0 mm,
+    /// within a fine voxel (1.95 mm). Its rest pose stands on its feeler tips with its feet up: at rest it holds
     /// the cropping clip's first frame (every foot planted). Its walk clip carries the body
     /// 0.044 m/s (a 0.5 s cycle) while the sim walks it at 0.27 to 0.37 m/s (SHREDDER-APP,
     /// 600 s of 48 adults: median 0.32, about 7 times the clip's): matched, the stub legs
@@ -1160,7 +1162,7 @@ impl FineRig {
             dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
             per_world: 64,
             levels: 7,
-            offset: [-0.5, 0.0, 0.0],
+            offset: [-0.5, 0.016, 0.0],
             walk_clip: "walk".into(),
             eat_clip: "cropping".into(),
             rest_clip: "cropping".into(),
