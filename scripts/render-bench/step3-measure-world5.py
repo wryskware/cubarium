@@ -72,9 +72,10 @@ def hook(tree):
     for name, old, new in HOOKS:
         path = tree / name
         source = path.read_text()
-        # APP-STALL-2: a revision that already prints the event (app-stall's `free_frame`) is
-        # left as it is, so no event prints twice.
-        if source.count(new) == 1:
+        # APP-STALL-2: a revision that already prints the hook's lines (app-stall prints
+        # `free_frame` itself) is left as it is, so no event prints twice.
+        added = new[len(old):] if new.startswith(old) else new
+        if all(line.strip() in source for line in added.splitlines() if line.strip()):
             continue
         if source.count(old) != 1:
             raise RuntimeError(f"measurement hook anchor occurs {source.count(old)} times in {path}")
