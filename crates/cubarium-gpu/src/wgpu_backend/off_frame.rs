@@ -19,13 +19,18 @@
 //! - **The close** drops the sender (the thread frees what is queued, then its loop ends) and
 //!   waits for the thread's end for at most [`CLOSE_BOUND`]; past that it says so on stderr and
 //!   leaves the thread (the old behaviour). Called on the thread itself (an item whose drop let
-//!   the owner go), it cannot wait for itself: it returns at once and the thread, once that
-//!   drop returns, frees the rest of the queue and ends.
+//!   the owner go), it cannot wait for itself: it shuts the queue, returns at once and the
+//!   thread, once that drop returns, frees the rest of the queue and ends. The thread's end is
+//!   kept ([`State::Draining`]), so a later close from another thread still waits for it.
+//! - **The closing turn** makes closes from other threads take turns: a second close waits for
+//!   the first and then finds everything freed, instead of returning while the first still
+//!   waits. A hand-over never takes it, and neither does a close on the freeing thread (which
+//!   would otherwise wait for a closer that waits for it).
 #![forbid(unsafe_code)]
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 use std::time::Duration;
 
 /// Items waiting for the thread (beside the one it frees).
@@ -50,12 +55,20 @@ enum State {
     /// No hand-over yet: no thread.
     Idle,
     Open(Lane),
+    /// The queue was shut by a close on the freeing thread, which could not wait for its own
+    /// end: hand-overs free in place, and the next close from another thread waits for it.
+    Draining(Tail),
     /// Closed, or the thread could not start: everything is freed in place.
     Closed,
 }
 
 struct Lane {
     tx: SyncSender<Item>,
+    tail: Tail,
+}
+
+/// The thread's end, for a close to wait on.
+struct Tail {
     /// Disconnected once the thread's loop has ended (returned or unwound).
     done: Receiver<()>,
     thread: JoinHandle<()>,
@@ -64,6 +77,10 @@ struct Lane {
 /// Frees what a frame thread hands over on a thread of its own ([module](self)).
 pub(crate) struct OffFrame {
     state: Mutex<State>,
+    /// Held by a close from another thread for as long as it waits.
+    closing: Mutex<()>,
+    /// The freeing thread, once it has started.
+    freer: OnceLock<ThreadId>,
     depth: usize,
     bound: Duration,
 }
@@ -76,7 +93,7 @@ impl Default for OffFrame {
 
 impl OffFrame {
     pub(crate) fn new(depth: usize, bound: Duration) -> Self {
-        OffFrame { state: Mutex::new(State::Idle), depth, bound }
+        OffFrame { state: Mutex::new(State::Idle), closing: Mutex::new(()), freer: OnceLock::new(), depth, bound }
     }
 
     /// Free `item` off this thread. Never waits for the freeing thread.
@@ -85,7 +102,10 @@ impl OffFrame {
         let refused = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(*state, State::Idle) {
-                *state = spawn(self.depth).map_or(State::Closed, State::Open);
+                *state = spawn(self.depth).map_or(State::Closed, |lane| {
+                    let _ = self.freer.set(lane.tail.thread.thread().id());
+                    State::Open(lane)
+                });
             }
             match &*state {
                 State::Open(lane) => match lane.tx.try_send(item) {
@@ -101,14 +121,28 @@ impl OffFrame {
     }
 
     /// Close the queue and wait (at most the bound) for the thread to free what it holds.
-    /// Later hand-overs free in place. Idempotent.
+    /// Later hand-overs free in place. Idempotent; on the freeing thread it only shuts the queue.
     pub(crate) fn close(&self) {
-        let state = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), State::Closed);
-        let State::Open(Lane { tx, done, thread }) = state else { return };
+        let on_freer = self.freer.get() == Some(&std::thread::current().id());
+        // Closes from other threads take turns, so none returns while another still waits.
+        let _turn = (!on_freer).then(|| self.closing.lock().unwrap_or_else(|e| e.into_inner()));
+        let (tx, tail) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (tx, tail) = match std::mem::replace(&mut *state, State::Closed) {
+                State::Open(Lane { tx, tail }) => (Some(tx), tail),
+                State::Draining(tail) => (None, tail),
+                State::Idle | State::Closed => return,
+            };
+            if on_freer {
+                // It cannot wait for itself: keep its end for the next close.
+                *state = State::Draining(tail);
+                (tx, None)
+            } else {
+                (tx, Some(tail))
+            }
+        };
         drop(tx);
-        if thread.thread().id() == std::thread::current().id() {
-            return;
-        }
+        let Some(Tail { done, thread }) = tail else { return };
         match done.recv_timeout(self.bound) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 let _ = thread.join();
@@ -139,7 +173,7 @@ fn spawn(depth: usize) -> Option<Lane> {
             }
         })
         .ok()?;
-    Some(Lane { tx, done, thread })
+    Some(Lane { tx, tail: Tail { done, thread } })
 }
 
 #[cfg(test)]

@@ -152,3 +152,30 @@ fn a_dropped_device_has_freed_what_its_frames_handed_off() {
     assert_eq!(Arc::strong_count(&held), 1, "the device went before the item handed to it was freed");
     let _ = releaser.join();
 }
+
+/// Two closes from two threads: neither returns while the thread still holds an item, so a
+/// second owner never sees "closed" while the first close is still waiting.
+#[test]
+fn two_closes_from_other_threads_both_wait_for_what_the_thread_holds() {
+    let off = OffFrame::new(2, WAIT);
+    let release = plug(&off);
+    let held = Arc::new(());
+    assert_eq!(off.hand(held.clone()), Freed::Queued);
+    let (closed_tx, closed) = channel();
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            let closed_tx = closed_tx.clone();
+            let (off, held) = (&off, &held);
+            s.spawn(move || {
+                off.close();
+                closed_tx.send(Arc::strong_count(held)).unwrap();
+            });
+        }
+        assert!(closed.recv_timeout(Duration::from_millis(100)).is_err(), "a close returned while the thread held the plug");
+        release.send(()).unwrap();
+        for _ in 0..2 {
+            let left = closed.recv_timeout(WAIT).expect("both closes return once the plug went");
+            assert_eq!(left, 1, "a close returned before the queued item was freed");
+        }
+    });
+}
