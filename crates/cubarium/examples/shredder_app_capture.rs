@@ -528,7 +528,8 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, n: usize, smoke: bool) -> Result<()> {
     let mut table = format!(
         "SHREDDER-APP one-pass timing: the app's free-camera frame (sink.free_frame, the app look), {}x{}, {} adult littershredders and {} frondgrazers on the patch; yaw {YAW}, pitch {PITCH}. \
          GPU ms, median of 9 after 60. figures+fine is the figure pass with the fine models in it. alloc: the device's allocated MiB.\n\
-         framing        | arm                     | frame ms | figures+fine | over off | fine instances | faces    | bone rows | by level (0 finest)     | alloc MiB\n",
+         fine cpu ms: the fine pass's prepare on the CPU (poses included).\n\
+         framing        | arm                     | frame ms | figures+fine | over off | fine cpu ms | fine instances | faces    | bone rows | by level (0 finest)     | alloc MiB\n",
         size.0, size.1, f.shredders.len(), f.grazers.len()
     );
     let warm_n = if smoke { 2 } else { 60 };
@@ -541,13 +542,18 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, n: usize, smoke: bool) -> Result<()> {
             let mut last = None;
             let clock = Instant::now();
             let mut times: Vec<CoreTimes> = Vec::new();
+            let mut cpu = Vec::new();
             for i in 0..warm_n + 9 {
                 let t = f64::from(i as u32) / f64::from(FPS);
                 let fr = frame(&mut sink, &f, &ticks, &mut last, clock, t.min(0.35), &view, size)?;
+                if i >= warm_n {
+                    cpu.push(fr.cpu.fine.as_ref().map_or(0.0, |c| c.prepare_ms));
+                }
                 if let (true, Some(t)) = (i >= warm_n, fr.times) {
                     times.push(t);
                 }
             }
+            let cpu = median(cpu);
             ensure!(!times.is_empty(), "no GPU timestamps");
             let ms = median(times.iter().map(CoreTimes::frame).collect());
             let fig = median(times.iter().map(|t| t.figures).collect());
@@ -556,7 +562,7 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, n: usize, smoke: bool) -> Result<()> {
             }
             let st = if on { sink.fine_stats().unwrap_or_default() } else { Default::default() };
             table.push_str(&format!(
-                "{framing:14} | {arm:23} | {ms:8.2} | {fig:12.2} | {:+8.2} | {:14} | {:8} | {:9} | {:23} | {:9}\n",
+                "{framing:14} | {arm:23} | {ms:8.2} | {fig:12.2} | {:+8.2} | {cpu:11.2} | {:14} | {:8} | {:9} | {:23} | {:9}\n",
                 ms - off, st.instances, st.faces, st.bones, format!("{:?}", st.per_level), vram(&sink) >> 20
             ));
         }
