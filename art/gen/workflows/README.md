@@ -2,7 +2,8 @@
 
 API-format graphs for the Stage 2 art pass, validated and run on the local ComfyUI
 (`127.0.0.1:8188`, ComfyUI 0.37.0, RTX 5090). **Qwen-Image 2.1 only** — Wrysk,
-2026-09-21: no Flux, Z-Image, HiDream or other checkpoint is worth using here.
+2026-09-21: no Flux, Z-Image, HiDream or other checkpoint is worth using here (Wrysk asked for FLUX 3 Klein for the
+capgnawer reference views on 2026-11-27; see the FLUX 3 Klein section).
 
 Run one with the helper rather than editing a file per render:
 
@@ -34,6 +35,14 @@ renamed because the older FLUX.2 VAE of that name differs). All four match the r
 | --- | --- | --- |
 | `flux3-klein-distilled-t2i.json` | fast t2i | 16 steps, cfg 1 (fixed; distilled ignores more), 1024x1024. Prompt node 4 `text`, seed node 8, size nodes 6 + 7 (`width`/`height` on both). RTX 5090: 2.0 s per image warm, 18 s with a cold model load. |
 | `flux3-klein-base-t2i.json` | full model | 50 steps, cfg 4, otherwise the same. RTX 5090: 12 s per image including model load. |
+| `flux3-klein-distilled-ref.json` | reference-anchored (added 2026-11-27) | From ComfyUI's own template `image_flux3_klein_distilled_image_edit` without its prompt-upsampler and layout-box branch: core node `ReferenceMultiLatent` (node 17; resize refs to 1 MP) VAE-encodes the references onto the positive and the negative; negative is `ConditioningZeroOut` (node 5). 16 steps, cfg 1, euler/simple, no `ModelSamplingFlux` (as the template). Prompt node 4 names the refs `<ref_image_0>`, `<ref_image_1>`, ...; `comfy_run.py --ref a.png --ref b.png` uploads them to LoadImage 480, 481, ... Output size from `EmptyFlux2LatentImage` node 6, seed node 8. RTX 5090: 25 s for a batch of 4 at 2560x768, 28 s for 6 at 1536x1024. |
+| `flux3-klein-base-ref.json` | reference-anchored, full model | Same graph on the base model: 50 steps, cfg 3.5 (the template note's value), empty negative text (node 5). 119 s for a batch of 4 at 2560x768, 136 s for 4 at 1536x896 with two refs. |
+
+A single view asked for at the reference's own framing mostly copies the reference; wording it as "Shift the
+camera viewpoint 180 degrees ... to a strict rear view" turns it. One turnaround sheet in a 2560x768 frame
+gives four consistent views at once. Evidence: `runs/capgnawer-art-2026-11-27/`. (`Flux3ImageNode` in the
+node list is BFL's paid API node; not used.) Cut views to alpha with `tools/cut_views.py`; lay sets out with
+`tools/views_sheet.py`.
 
     python3 art/gen/tools/comfy_run.py art/gen/workflows/flux3-klein-distilled-t2i.json --out DIR/0001.png \
         --set 4.inputs.text=@prompt.txt --set 8.inputs.seed=201
