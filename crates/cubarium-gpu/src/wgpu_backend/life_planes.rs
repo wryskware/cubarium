@@ -165,6 +165,139 @@ fn disc_columns(r: &GpuInstance, dims: (u32,u32,u32), wrap: bool, mut visit: imp
     }
 }
 
+/// APP-STALL-2: **each column's disc layers**, dense by column in chunks behind `Arc`s (as
+/// `PlantRanges`' entries): a revision's back copy shares every chunk and copies one (its
+/// column lists' counts, not the lists) only when it writes there. A hash map of 260k
+/// columns cost 5 ms to copy at each dense revision's freeze and a lookup per column per
+/// canopy job.
+#[derive(Clone, Default)]
+struct ColumnLayers {
+    chunks: Vec<std::sync::Arc<Vec<Option<std::sync::Arc<Vec<u32>>>>>>,
+}
+
+const LAYER_CHUNK: usize = 1024;
+
+impl ColumnLayers {
+    fn get(&self, col: u32) -> Option<&[u32]> {
+        let c = col as usize;
+        self.chunks.get(c / LAYER_CHUNK)?[c % LAYER_CHUNK].as_deref().map(Vec::as_slice)
+    }
+
+    /// Edit column `col`'s list (made empty when it has none); a list left empty is removed.
+    fn edit(&mut self, col: u32, f: impl FnOnce(&mut Vec<u32>)) {
+        let c = col as usize;
+        if self.chunks.len() <= c / LAYER_CHUNK {
+            self.chunks.resize_with(c / LAYER_CHUNK + 1, || std::sync::Arc::new(vec![None; LAYER_CHUNK]));
+        }
+        let entry = &mut std::sync::Arc::make_mut(&mut self.chunks[c / LAYER_CHUNK])[c % LAYER_CHUNK];
+        let list = std::sync::Arc::make_mut(entry.get_or_insert_with(Default::default));
+        f(list);
+        if list.is_empty() {
+            *entry = None;
+        }
+    }
+
+    /// Every column with a list, ascending.
+    fn columns(&self) -> impl Iterator<Item = u32> + '_ {
+        self.chunks.iter().enumerate().flat_map(|(k, chunk)| {
+            chunk.iter().enumerate().filter(|(_, e)| e.is_some()).map(move |(i, _)| (k * LAYER_CHUNK + i) as u32)
+        })
+    }
+}
+
+/// APP-STALL-2: **a set of columns** as a bit per column and the list of those set: an
+/// insert is a bit test (a B-tree set insert per disc column of every fading stand cost the
+/// presenter 15 ms a frame in a flood), and [`Self::take`] hands them over ascending, as the
+/// B-tree set did.
+#[derive(Clone, Default)]
+struct ColumnSet {
+    bits: Vec<u64>,
+    list: Vec<u32>,
+}
+
+impl ColumnSet {
+    fn insert(&mut self, col: u32) {
+        let (w, b) = (col as usize / 64, 1u64 << (col % 64));
+        if self.bits.len() <= w {
+            self.bits.resize(w + 1, 0);
+        }
+        if self.bits[w] & b == 0 {
+            self.bits[w] |= b;
+            self.list.push(col);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The columns, ascending; the set is left empty.
+    fn take(&mut self) -> Vec<u32> {
+        let mut list = std::mem::take(&mut self.list);
+        for &c in &list {
+            self.bits[c as usize / 64] = 0;
+        }
+        list.sort_unstable();
+        list
+    }
+}
+
+/// APP-STALL-2: **the columns under fading shade**, kept as stands change. While a
+/// leaving stand's shade eases out (`LifeTiming::fade_s` from its `t0`), the canopy resolves
+/// its disc columns every frame on the frame clock. Gathering them from every changing stand
+/// each frame cost 4.4 ms a frame in a flood (15k changing). Here a leaving stand with discs
+/// is counted into its columns once (`counted`), taken out just before its record changes
+/// ([`LifeFeed::fade_touch`] from `set_slot`) or once its fade is over at a build
+/// (`by_end`), and the canopy resolves the columns held (`held`) with the changed ones,
+/// ascending, as the whole gather gave them.
+#[derive(Clone, Default)]
+pub(super) struct FadeIndex {
+    /// Each counted slot and the frame clock its fade ends at (`t0 + fade`).
+    counted: std::collections::HashMap<u32, f32>,
+    /// The counted slots by when their fade ends.
+    by_end: std::collections::BTreeSet<(u32, u32)>,
+    columns: super::emit_index::Counts,
+    /// A bit per column held by a counted slot.
+    held: Vec<u64>,
+    /// Slots not counted since they changed.
+    dirty: std::collections::BTreeSet<u32>,
+    /// Everything is counted again (made, or a new fade length).
+    whole: bool,
+    /// A dense revision's back copy: its batches leave the fading columns to the front,
+    /// which resolves them every frame anyway, and owe them at its publish (`owed`).
+    deferred: bool,
+    /// The columns the first build after a publish resolves besides the held ones: those
+    /// held when the revision froze, and those of stands whose shorter fade began and ended
+    /// while it staged. Their shade in the back's plane is the fork's until then.
+    owed: Option<Vec<u64>>,
+}
+
+/// A frame clock as a key that sorts as the clock does (`f32::total_cmp`).
+fn clock_key(t: f32) -> u32 {
+    let b = t.to_bits();
+    if b >> 31 != 0 { !b } else { b | 1 << 31 }
+}
+
+impl FadeIndex {
+    fn new() -> FadeIndex {
+        FadeIndex { whole: true, ..FadeIndex::default() }
+    }
+
+    fn hold(&mut self, col: u32) {
+        if self.columns.add(col) {
+            let w = col as usize / 64;
+            if self.held.len() <= w { self.held.resize(w + 1, 0); }
+            self.held[w] |= 1 << (col % 64);
+        }
+    }
+
+    fn release(&mut self, col: u32) {
+        if self.columns.remove(col) {
+            self.held[col as usize / 64] &= !(1 << (col % 64));
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Pipes {
     canopy_resolve: wgpu::ComputePipeline,
@@ -222,8 +355,9 @@ pub(super) struct Planes {
     canopy_clock: f32,
     /// APP-STALL: each column's list behind its own `Arc` (as `PlantRanges`' entries): a
     /// revision's back copy shares them and copies only the columns it changes.
-    layers: std::collections::HashMap<u32, std::sync::Arc<Vec<u32>>>,
-    changed_columns: std::collections::BTreeSet<u32>,
+    layers: ColumnLayers,
+    changed_columns: ColumnSet,
+    fade: FadeIndex,
     canopy_params: wgpu::Buffer,
     canopy: wgpu::Buffer,
     no_dirty: wgpu::Buffer,
@@ -268,6 +402,8 @@ impl Planes {
         self.extras_vines = front.extras_vines;
         self.terrain_pending = front.terrain_pending.take();
         self.lane.clone_from(&front.lane);
+        // APP-STALL-2: the new front resolves the fading columns again, with those owed.
+        self.fade.deferred = false;
     }
 
     pub(super) fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Planes {
@@ -307,6 +443,7 @@ impl Planes {
             canopy_clock: f32::NEG_INFINITY,
             layers: Default::default(),
             changed_columns: Default::default(),
+            fade: FadeIndex::new(),
             canopy_params: uniform(gpu, "canopy params", std::mem::size_of::<CanopyParams>() as u64),
             canopy: storage(gpu, "canopy plane", u64::from(9 * cols).max(1) * 4, none),
             no_dirty: storage(gpu, "canopy no dirty bits", 4, none),
@@ -353,15 +490,13 @@ impl Planes {
     pub(super) fn record_moved(&mut self, old: &GpuInstance, new: &GpuInstance, wrap: bool) {
         if (old.alive(),old.site,old.discs) != (new.alive(),new.site,new.discs) {
             disc_columns(old,self.dims,wrap,|col,layer| {
-                if let Some(v) = self.layers.get_mut(&col) {
-                    let v = std::sync::Arc::make_mut(v);
-                    v.retain(|&s| s != layer);
-                    if v.is_empty() { self.layers.remove(&col); }
+                if self.layers.get(col).is_some() {
+                    self.layers.edit(col, |v| v.retain(|&s| s != layer));
                 }
                 self.changed_columns.insert(col);
             });
             disc_columns(new,self.dims,wrap,|col,layer| {
-                std::sync::Arc::make_mut(self.layers.entry(col).or_default()).push(layer);
+                self.layers.edit(col, |v| v.push(layer));
                 self.changed_columns.insert(col);
             });
         } else if (old.bits ^ new.bits) & BIT_LEAVING != 0 || (new.bits & BIT_LEAVING != 0 && old.t0 != new.t0) {
@@ -475,6 +610,119 @@ impl LifeFeed {
     /// shade under a dying tree fades over `LifeTiming::fade_s` and is gone at its end);
     /// else the last one is returned as it is. A column whose bytes moved ORs its bricks into
     /// `dirty` (RF-WORLD's bits, `None`: not marked).
+    /// APP-STALL-2: **before slot `slot`'s record changes**: its fading shade, when counted,
+    /// is taken out of the held columns, and it is counted again at the next canopy.
+    pub(super) fn fade_touch(&mut self, slot: u32) {
+        let fx = &mut self.planes.fade;
+        if fx.whole || !fx.dirty.insert(slot) {
+            return;
+        }
+        if let Some(end) = fx.counted.remove(&slot) {
+            fx.by_end.remove(&(clock_key(end), slot));
+            let r = self.records.get(slot as usize).copied().unwrap_or_default();
+            disc_columns(&r, self.dims, self.wrap_z, |c, _| fx.release(c));
+        }
+    }
+
+    /// Debug builds: the held columns equal the whole gather from every changing stand (what
+    /// the canopy did each frame before APP-STALL-2).
+    #[cfg(debug_assertions)]
+    fn fade_check_whole(&self, built: f32, fade: f32) {
+        let mut whole = ColumnSet::default();
+        for (&slot, &t0) in &self.changing {
+            let r = self.records.get(slot as usize).copied().unwrap_or_default();
+            if r.bits & BIT_LEAVING != 0 && has_discs(&r) && t0 + fade >= built {
+                disc_columns(&r, self.dims, self.wrap_z, |c, _| whole.insert(c));
+            }
+        }
+        let whole = whole.take();
+        let mut held = Vec::new();
+        for (w, &bits) in self.planes.fade.held.iter().enumerate() {
+            for i in 0..64 {
+                if bits >> i & 1 != 0 { held.push(w as u32 * 64 + i); }
+            }
+        }
+        assert!(held == whole, "the held fading columns differ from the whole gather");
+    }
+
+    /// The columns the fading index holds, ascending (tests).
+    #[cfg(test)]
+    pub(super) fn fade_held_columns(&self) -> Vec<u32> {
+        let mut held = Vec::new();
+        for (w, &bits) in self.planes.fade.held.iter().enumerate() {
+            for i in 0..64 {
+                if bits >> i & 1 != 0 { held.push(w as u32 * 64 + i); }
+            }
+        }
+        held
+    }
+
+    /// Everything counted again at the next canopy (the fade's length changed).
+    pub(super) fn fade_recount(&mut self) {
+        self.planes.fade.whole = true;
+    }
+
+    /// APP-STALL-2: **a dense revision's back copy** leaves its fading columns to the front
+    /// until it publishes: the front resolves them every frame on the frame clock, and the
+    /// back's batches doing the same was a second whole fading canopy each frame while the
+    /// revision staged (11-17 ms a frame in a flood). The columns held now are owed to the
+    /// first build after the publish, which resolves them with the frame's clock.
+    pub(super) fn fade_defer(&mut self) {
+        let fx = &mut self.planes.fade;
+        fx.deferred = true;
+        let mut owed = fx.owed.take().unwrap_or_default();
+        if owed.len() < fx.held.len() { owed.resize(fx.held.len(), 0); }
+        for (o, h) in owed.iter_mut().zip(&fx.held) { *o |= h; }
+        fx.owed = Some(owed);
+    }
+
+    /// The fading index brought up to a build after `built` (the last build's clock): the
+    /// changed slots counted, and every counted slot whose fade ended before `built` taken
+    /// out (the whole gather took a leaving stand while `t0 + fade >= built`).
+    fn fade_settle(&mut self, built: f32) {
+        let fade = self.timing.fade_s.max(0.0);
+        let slots: Vec<u32> = if std::mem::take(&mut self.planes.fade.whole) {
+            self.planes.fade = FadeIndex { whole: false, ..FadeIndex::default() };
+            let mut all: Vec<u32> = self.changing.keys().copied().collect();
+            all.sort_unstable();
+            all
+        } else {
+            std::mem::take(&mut self.planes.fade.dirty).into_iter().collect()
+        };
+        for slot in slots {
+            let Some(&t0) = self.changing.get(&slot) else { continue };
+            let r = self.records.get(slot as usize).copied().unwrap_or_default();
+            if r.bits & BIT_LEAVING == 0 || !has_discs(&r) {
+                continue;
+            }
+            let fx = &mut self.planes.fade;
+            if t0 + fade < built {
+                // A fade that began and ended while a revision staged: owed once.
+                if let Some(owed) = fx.owed.as_mut() {
+                    disc_columns(&r, self.dims, self.wrap_z, |c, _| {
+                        let w = c as usize / 64;
+                        if owed.len() <= w { owed.resize(w + 1, 0); }
+                        owed[w] |= 1 << (c % 64);
+                    });
+                }
+                continue;
+            }
+            fx.counted.insert(slot, t0 + fade);
+            fx.by_end.insert((clock_key(t0 + fade), slot));
+            disc_columns(&r, self.dims, self.wrap_z, |c, _| fx.hold(c));
+        }
+        let fx = &mut self.planes.fade;
+        while let Some(&(key, slot)) = fx.by_end.first() {
+            if key >= clock_key(built) {
+                break;
+            }
+            fx.by_end.pop_first();
+            fx.counted.remove(&slot);
+            let r = self.records.get(slot as usize).copied().unwrap_or_default();
+            disc_columns(&r, self.dims, self.wrap_z, |c, _| fx.release(c));
+        }
+    }
+
     pub fn record_canopy(
         &mut self,
         gpu: &Gpu,
@@ -482,40 +730,87 @@ impl LifeFeed {
         clock: f32,
         dirty: Option<&wgpu::Buffer>,
     ) -> Result<CanopyOut> {
+        let _p = super::plant_meter::part("canopy_cpu");
         let fade = self.timing.fade_s.max(0.0);
         let built = self.planes.canopy_clock;
-        let pl = &mut self.planes;
-        if clock != built {
-            for (&slot,&t0) in &self.changing {
-                let r = &self.records[slot as usize];
-                if r.bits & BIT_LEAVING != 0 && has_discs(r) && t0 + fade >= built {
-                    disc_columns(r,self.dims,self.wrap_z,|c,_| { pl.changed_columns.insert(c); });
-                }
-            }
+        // APP-STALL-2: the fading columns are kept as stands change (`FadeIndex`); a staging
+        // back copy leaves them to the front (`fade_defer`), and owes them at its publish.
+        let deferred = self.planes.fade.deferred;
+        if !deferred && (clock != built || self.planes.fade.owed.is_some()) {
+            let _f = super::plant_meter::part("canopy_fading");
+            self.fade_settle(built);
         }
-        if !pl.canopy_stale && pl.changed_columns.is_empty() {
+        let fading = clock != built && !deferred && {
+            #[cfg(debug_assertions)]
+            self.fade_check_whole(built, fade);
+            self.planes.fade.held.iter().any(|&w| w != 0)
+        };
+        let owed = if deferred { None } else { self.planes.fade.owed.take() };
+        let pl = &mut self.planes;
+        if !pl.canopy_stale && pl.changed_columns.is_empty() && !fading && owed.is_none() {
             return Ok(CanopyOut { rebuilt: std::mem::take(&mut pl.copy_canopy), ..pl.canopy_out() });
         }
         pl.copy_canopy = false;
-        if pl.canopy_stale { pl.changed_columns.extend(pl.layers.keys().copied()); }
+        if pl.canopy_stale {
+            for col in pl.layers.columns() { pl.changed_columns.insert(col); }
+        }
         pl.canopy_stale = false;
         pl.canopy_clock = clock;
         let cols = self.dims.0 * self.dims.2;
         let (bw,bh,_) = self.brick_grid;
         let slots = self.slots;
+        let _j = super::plant_meter::part("canopy_jobs");
         let mut jobs = Vec::new();
         let mut layers = Vec::new();
-        for col in std::mem::take(&mut pl.changed_columns) {
-            let begin = layers.len() as u32;
-            if let Some(refs) = pl.layers.get(&col) { layers.extend(refs.iter().copied()); }
-            jobs.push([col,begin,layers.len() as u32,0]);
-            self.byte_pages.insert((col%self.dims.0)/8 + bw*bh*((col/self.dims.0)/8));
+        // Each job's brick column (x and z in bricks), gathered once each.
+        let mut brick_columns = Vec::new();
+        let mut changed = pl.changed_columns.take();
+        if fading || owed.is_some() {
+            // The held (and owed) columns with the changed ones, ascending and once each.
+            let mut bits = if fading { pl.fade.held.clone() } else { Vec::new() };
+            if let Some(owed) = &owed {
+                if bits.len() < owed.len() { bits.resize(owed.len(), 0); }
+                for (b, o) in bits.iter_mut().zip(owed) { *b |= o; }
+            }
+            let mut held = Vec::new();
+            for (w, &bits) in bits.iter().enumerate() {
+                let mut b = bits;
+                while b != 0 {
+                    held.push(w as u32 * 64 + b.trailing_zeros());
+                    b &= b - 1;
+                }
+            }
+            let mut union = Vec::with_capacity(held.len() + changed.len());
+            let (mut i, mut j) = (0, 0);
+            while i < held.len() || j < changed.len() {
+                let next = match (held.get(i), changed.get(j)) {
+                    (Some(&a), Some(&b)) if a == b => { i += 1; j += 1; a }
+                    (Some(&a), Some(&b)) if a < b => { i += 1; a }
+                    (Some(&a), None) => { i += 1; a }
+                    (_, Some(&b)) => { j += 1; b }
+                    (None, None) => unreachable!(),
+                };
+                union.push(next);
+            }
+            changed = union;
         }
-        self.update.dirty_columns.extend(jobs.iter().map(|job| {
-            (job[0] % self.dims.0) / 8 + bw * ((job[0] / self.dims.0) / 8)
-        }));
+        for col in changed {
+            let begin = layers.len() as u32;
+            if let Some(refs) = pl.layers.get(col) { layers.extend_from_slice(refs); }
+            jobs.push([col,begin,layers.len() as u32,0]);
+            let at = ((col % self.dims.0) / 8, (col / self.dims.0) / 8);
+            if brick_columns.last() != Some(&at) { brick_columns.push(at); }
+        }
+        brick_columns.sort_unstable();
+        brick_columns.dedup();
+        for &(bx, bz) in &brick_columns {
+            self.byte_pages.insert(bx + bw*bh*bz);
+        }
+        self.update.dirty_columns.extend(brick_columns.iter().map(|&(bx, bz)| bx + bw * bz));
         self.update.dirty_columns.sort_unstable();
         self.update.dirty_columns.dedup();
+        drop(_j);
+        let _j = super::plant_meter::part("canopy_upload");
         if jobs.is_empty() { return Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() }); }
         if layers.is_empty() { layers.push(0); }
         let mut staging = Staging::default();
@@ -557,29 +852,48 @@ impl LifeFeed {
         if (!self.planes.bytes_stale && self.byte_pages.is_empty()) || self.slots == 0 {
             return Ok(());
         }
+        let _p = super::plant_meter::part("bytes_cpu");
         let (bw,bh,_) = self.brick_grid;
-        let mut dirty = std::mem::take(&mut self.byte_pages);
-        if self.planes.bytes_stale {
-            dirty.extend(self.ranges.pages.keys().copied());
-        }
-        self.planes.bytes_stale = false;
+        let dirty = std::mem::take(&mut self.byte_pages);
+        let whole = std::mem::take(&mut self.planes.bytes_stale);
         let cols = u64::from(self.dims.0 * self.dims.2);
-        let columns: std::collections::BTreeSet<_> = dirty.iter().map(|&b| b % bw + bw * (b / (bw*bh))).collect();
-        let mut jobs = Vec::new();
-        let mut pages = Vec::new();
-        for &col in &columns {
-            for y in 0..bh {
-                let b = col % bw + bw*(y + bh*(col/bw));
-                if let Some(page) = self.ranges.pages.get(&b) {
-                    pages.push(b);
-                    for k in (0..page.range.capacity).step_by(64) { jobs.push([b,k]); }
+        let column = |b: u32| b % bw + bw * (b / (bw*bh));
+        // APP-STALL-2: the columns as a sorted list, and every resident page of them in
+        // column then height order without a lookup per height (a whole pass, after the
+        // terrain lane moves, made a set of every page and looked up 32 heights of every
+        // column: 7 ms in a flood).
+        let mut columns: Vec<u32> = dirty.iter().map(|&b| column(b)).collect();
+        if whole {
+            columns.extend(self.ranges.pages.keys().map(|&b| column(b)));
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        let mut resident: Vec<(u32, u32, u32)> = if whole {
+            self.ranges.pages.keys().map(|&b| (column(b), (b / bw) % bh, b)).collect()
+        } else {
+            let mut list = Vec::new();
+            for &col in &columns {
+                for y in 0..bh {
+                    let b = col % bw + bw*(y + bh*(col/bw));
+                    if self.ranges.pages.contains_key(&b) { list.push((col, y, b)); }
                 }
             }
+            list
+        };
+        resident.sort_unstable();
+        let mut jobs = Vec::new();
+        let mut pages = Vec::new();
+        for &(_, _, b) in &resident {
+            let page = &self.ranges.pages[&b];
+            pages.push(b);
+            for k in (0..page.range.capacity).step_by(64) { jobs.push([b,k]); }
         }
         if columns.is_empty() { return Ok(()); }
         self.update.dirty_pages.extend(&pages);
         self.update.dirty_pages.sort_unstable();
         self.update.dirty_pages.dedup();
+        drop(_p);
+        let _p = super::plant_meter::part("bytes_upload");
         let colour = self.colour_params(0.0, 0.0, &[]);
         let pl = &self.planes;
         let mut staging = Staging::default();
@@ -676,7 +990,9 @@ impl LifeFeed {
         );
         // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
         // emissive bit write the same bin words.
+        let _c = super::plant_meter::part("bytes_crowns");
         self.crown_pages(gpu, encoder, &pages)?;
+        drop(_c);
         let mut cp = pass(encoder, "plant bytes");
         for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
             cp.set_pipeline(pipe);
@@ -917,25 +1233,13 @@ impl LifeFeed {
         encoder: &mut wgpu::CommandEncoder,
         clock: f32,
     ) -> Result<EmitOut> {
-        let mut jobs: Vec<u32> = self.changing.keys().copied().filter(|&slot| {
-            self.moving_captures.contains(&slot) || super::ranges::moving(&self.models, &self.record(slot))
-        }).collect();
-        jobs.sort_unstable();
-        let changing: u64 = jobs.iter().map(|&s| self.cells_of(&self.record(s))).sum();
-        // Claim losers can be settled slots beside a changing winner. Examine the
-        // residents of those pages rather than the world's entire cell capacity.
-        // APP-STALL: gathered, sorted and deduplicated once (the halos overlap heavily; a set
-        // insert per halo brick of every changing stand cost milliseconds a frame).
-        let mut touched = Vec::new();
-        for &s in &jobs { self.ranges.halo_into(s, &mut touched); }
-        touched.sort_unstable();
-        touched.dedup();
-        let mut edge_chunks = Vec::new();
-        for b in touched {
-            if let Some(page) = self.ranges.pages.get(&b) {
-                for k in (0..page.range.capacity).step_by(64) { edge_chunks.push([b,k,0,0]); }
-            }
-        }
+        // APP-STALL-2: the jobs, their cells and the edge pages are kept as stands change
+        // (`plant_emit_index.rs`), not gathered from every changing stand each frame.
+        let _p = super::plant_meter::part("emit_lists");
+        let lists = self.emit_lists(gpu)?;
+        drop(_p);
+        let _p = super::plant_meter::part("emit_record");
+        let changing = lists.cells;
         let pl = &mut self.planes;
         let bound = 3 * changing + pl.extras.len() as u64;
         if bound == 0 {
@@ -955,7 +1259,7 @@ impl LifeFeed {
             clock,
             grow: self.timing.grow_s.max(0.0),
             cap,
-            jobs: jobs.len() as u32,
+            jobs: lists.jobs as u32,
             extras: pl.extras.len() as u32,
             _pad: [0; 3],
         };
@@ -969,7 +1273,8 @@ impl LifeFeed {
                 filled(gpu, label, bytes, wgpu::BufferUsages::STORAGE)
             }
         };
-        let job_buf = list("emit jobs", bytemuck::cast_slice(&jobs))?;
+        let empty = || storage(gpu, "emit no jobs", 16, wgpu::BufferUsages::empty());
+        let job_buf = lists.job_buf.clone().unwrap_or_else(empty);
         let extras = list("emit extras", bytemuck::cast_slice(&pl.extras))?;
         encoder.clear_buffer(&pl.table, 0, Some(bytes));
         encoder.clear_buffer(&pl.side, 0, Some(bytes));
@@ -989,7 +1294,7 @@ impl LifeFeed {
                 (23, &self.original),
             ],
         );
-        let edge_jobs = list("changing plant edge pages",bytemuck::cast_slice(&edge_chunks))?;
+        let edge_jobs = lists.edge_buf.clone().unwrap_or_else(empty);
         let edges = bind(
             gpu,
             &p.emit_edges,
@@ -1031,16 +1336,16 @@ impl LifeFeed {
                 cp.set_bind_group(0, &host, &[]);
                 per_item(&mut cp, pl.extras.len() as u32);
             }
-            if !jobs.is_empty() {
+            if lists.jobs > 0 {
                 cp.set_pipeline(&p.emit_plants);
                 cp.set_bind_group(0, &plants, &[]);
-                let (x, y) = grid(jobs.len() as u32, 1);
+                let (x, y) = grid(lists.jobs as u32, 1);
                 cp.dispatch_workgroups(x, y, 1);
                 // RF-OUTLINE: the edges facing changing crown cells, from any stand.
                 cp.set_pipeline(&p.emit_edges);
                 cp.set_bind_group(0, &edges, &[]);
-                if !edge_chunks.is_empty() {
-                    let (x,y) = grid(edge_chunks.len() as u32,1);
+                if lists.edges > 0 {
+                    let (x,y) = grid(lists.edges as u32,1);
                     cp.dispatch_workgroups(x,y,1);
                 }
             }
@@ -1052,7 +1357,7 @@ impl LifeFeed {
         if pl.extras_vines {
             view |= EMIT_VINES;
         }
-        if !jobs.is_empty() {
+        if lists.jobs > 0 {
             view |= EMIT_PLANTS;
         }
         Ok(EmitOut {

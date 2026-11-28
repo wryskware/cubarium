@@ -48,3 +48,7 @@ for each; `paired.json` sets them side by side. A counter a revision lacks is nu
 frames, not the hidden display's. `step3-film.py` (spec `step3-film.json`) is the far-zoom A/B
 (`[light] shade_cap_plants_under_px` in a private config copy) and the films, through
 `crates/cubarium/examples/step3_film.rs` on the hosted path.
+
+APP-STALL-2 (2026-11-27). `app-stall-2-world5.json` is the same paired bench for main before
+step 3 (5204b0cf7) against the app-stall branch (190edc57e): the script takes its revisions
+from STEP3_BASE and STEP3_TIP, and leaves alone a hook whose event a revision already prints.
