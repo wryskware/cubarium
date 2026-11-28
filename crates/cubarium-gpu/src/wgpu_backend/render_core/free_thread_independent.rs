@@ -243,6 +243,12 @@ fn a_hand_over_racing_a_close_is_freed_once_and_never_after_the_close_returned()
         }
         let barrier = Barrier::new(2);
         let closed = AtomicBool::new(false);
+        // The close starts once `gate` hand-overs have returned: 0 is the free race, and the
+        // other rounds put the close at every point of the hander's run, so both outcomes are
+        // reached whichever thread the scheduler favours (under load the close won every free
+        // race: 0 queued of 1200).
+        let gate = round % (ITEMS + 1);
+        let handed = AtomicUsize::new(0);
         let (outcomes, final_at_close) = std::thread::scope(|s| {
             let hander = s.spawn(|| {
                 ledger.caller.set(std::thread::current().id()).unwrap();
@@ -255,12 +261,18 @@ fn a_hand_over_racing_a_close_is_freed_once_and_never_after_the_close_returned()
                             assert_eq!(ledger.drops[id].load(SeqCst), 1, "round {round}: item {id} freed in place was not dropped before its hand-over returned");
                         }
                         assert!(!(after_close && freed == Freed::Queued), "round {round}: item {id} was queued after the close returned");
+                        handed.fetch_add(1, SeqCst);
                         freed
                     })
                     .collect::<Vec<_>>()
             });
             let closer = s.spawn(|| {
                 barrier.wait();
+                let deadline = std::time::Instant::now() + WAIT;
+                while handed.load(SeqCst) < gate {
+                    assert!(std::time::Instant::now() < deadline, "round {round}: the hander never reached {gate} hand-overs");
+                    std::thread::yield_now();
+                }
                 off.close();
                 let at_close = ledger.off_caller.load(SeqCst);
                 closed.store(true, SeqCst);
