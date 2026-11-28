@@ -177,6 +177,9 @@ pub(super) struct FeedWorld {
     /// stamps inside encoders); a frame's stamps are read at the next frame, once.
     timing: cubarium_gpu::wgpu_backend::timing::Timing,
     timed: bool,
+    /// FRAME-TAILS: the last frame's CPU milliseconds outside the plant revision's steps,
+    /// which this frame's revision budget makes room for ([`plant_budget`]).
+    other_ms: f64,
 }
 
 /// RF-SWITCH 4b: **the GPU world's stages a frame, timed** ([`FeedWorld::take_times`]): the
@@ -199,6 +202,26 @@ pub(crate) struct FeedTimes {
 /// RF-SWITCH 4b: the largest S (pixels a voxel) the plant pass's visibility key holds under
 /// `FEED_LIFE`.
 pub(super) const FEED_MAX_S: u32 = 16;
+
+/// FRAME-TAILS: the stands a plant revision batch plans at most (and the front's writes it
+/// plans at once).
+const PLANT_BATCH: usize = 512;
+/// FRAME-TAILS: **a GPU world frame's CPU milliseconds** the plant revision's steps fill up
+/// to (`LifeFeed::set_revision_frame_budget`): what the last frame spent outside them is
+/// left out, and the steps get between [`PLANT_STEPS_MIN_MS`] and [`PLANT_STEPS_MAX_MS`]. A
+/// frame's revision work stays under the larger whatever arrives (plus one step, a batch of
+/// [`PLANT_BATCH`] stands at most); a big revision takes more frames, and a frame busy with
+/// a flood's canopy plans less. CUBARIUM_PLANT_FRAME_MS overrides the frame's milliseconds
+/// (measurement).
+const PLANT_FRAME_MS: f64 = 14.0;
+const PLANT_STEPS_MIN_MS: f64 = 3.0;
+const PLANT_STEPS_MAX_MS: f64 = 10.0;
+
+fn plant_budget(other_ms: f64) -> f64 {
+    static FRAME: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let frame = *FRAME.get_or_init(|| std::env::var("CUBARIUM_PLANT_FRAME_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(PLANT_FRAME_MS));
+    (frame - other_ms).clamp(PLANT_STEPS_MIN_MS, PLANT_STEPS_MAX_MS)
+}
 
 /// The `Material` code table the compose packs terrain by: each code's `VoxelTexel` bytes and
 /// whether it holds pore water (`texel_of`'s rule).
@@ -236,6 +259,8 @@ impl FeedWorld {
         let keys = GpuKeys { materials: k.materials, bands: k.bands, wilt_levels: k.wilt_levels, warm: k.warm, lip_material: k.lip_material };
         let shapes = GpuShapes::new(keys);
         let mut life = LifeFeed::new(gpu, dims, wrap_z, &shapes).context("the GPU world's instances")?;
+        life.set_revision_budget(PLANT_BATCH);
+        life.set_revision_frame_budget(Some(PLANT_STEPS_MAX_MS));
         life.set_timing(timing);
         life.set_bend_exponent(bend);
         life.set_glow(glow);
@@ -286,6 +311,7 @@ impl FeedWorld {
             draw: None,
             staged: 0,
             applied: 0,
+            other_ms: 0.0,
             timing: Default::default(),
             timed: false,
         })
@@ -655,6 +681,7 @@ impl FeedWorld {
                 return Err(e);
             }
         };
+        let mut expand_ms = 0.0;
         let recorded = (|| -> Result<()> {
             mark(&mut encoder);
             let lanes_up = match self.load.is_some() {
@@ -674,7 +701,10 @@ impl FeedWorld {
             if lanes_up && !self.life.staging_revision() && self.fine_next.is_some() {
                 self.fine_building = self.fine_next.take();
             }
+            let expand_at = std::time::Instant::now();
+            self.life.set_revision_frame_budget(Some(plant_budget(self.other_ms)));
             self.life.record_expand(gpu, &mut encoder, None)?;
+            expand_ms = expand_at.elapsed().as_secs_f64() * 1e3;
             if !self.life.staging_revision() && self.fine_building.is_some() {
                 self.fine_plants = self.fine_building.take();
             }
@@ -803,6 +833,7 @@ impl FeedWorld {
         // the sky's cursor) and must run.
         let recorded_ms = began.elapsed().as_secs_f64() * 1e3;
         gpu.queue.submit([encoder.finish()]);
+        self.other_ms = (began.elapsed().as_secs_f64() * 1e3 - expand_ms).max(0.0);
         if metered {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
             // APP-STALL-2: the plant work's named CPU parts within the laps.

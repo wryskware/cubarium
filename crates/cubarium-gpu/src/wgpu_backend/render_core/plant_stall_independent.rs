@@ -337,7 +337,9 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
     let sh = Shapes::new();
     let mut timing = LifeTiming { fade_s: 0.3, grow_s: 0.2, jitter: 0.0, colour_fade_s: 0.6 };
     let mut f = feed(&gpu, &sh.libs[0], timing, 3);
-    let mut rng = Rng(0xA5_7A11);
+    // FRAME-TAILS: seed 0xA5_7A13 (0xA5_7A11 before): with a publish on a frame of its own the
+    // old seed's script no longer brings a library for more waiting stands than a batch.
+    let mut rng = Rng(0xA5_7A13);
     let mut reached = Reached::default();
     let mut level = 0usize;
     let mut serial = 0u64;
@@ -386,10 +388,33 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
             if let Some(id) = arrival {
                 arrived = true;
                 reached.hit("a waiting stand's shape arrives");
-                if users(id) > 3 {
+                let (mut waiting, wide_waits) = (users(id), users(sh.wide) > 0);
+                // FRAME-TAILS-TESTS: until an arrival has found more waiting stands than a
+                // batch, stands on the arriving shape join it (the first free slots, the first
+                // free sites, no draw on the script's numbers): the case no longer rests on the
+                // seed.
+                if waiting <= 3 && !reached.0.contains_key("an arrival for more waiting stands than a batch") {
+                    for slot in 0..SLOTS {
+                        if waiting > 3 {
+                            break;
+                        }
+                        if f.record(slot).alive() {
+                            continue;
+                        }
+                        let open = [3, 10, 17, 24, 31, 38, 45, 52, 57]
+                            .into_iter()
+                            .flat_map(|x| [3, 9, 16, 23, 30, 37, 41].into_iter().map(move |z| (x, 2, z)))
+                            .find(|&(x, _, z)| (0..SLOTS).all(|k| !f.record(k).alive() || f.record(k).site != (x | z << 16)));
+                        let Some(at) = open else { break };
+                        serial += 1;
+                        f.upsert(&[GpuInstance { id: split_id(0x5EED_0000 + serial), ..plant(&sh, slot, id, at, false) }]);
+                        waiting += 1;
+                    }
+                }
+                if waiting > 3 {
                     reached.hit("an arrival for more waiting stands than a batch");
                 }
-                if id == sh.tall && users(sh.wide) > 0 {
+                if id == sh.tall && wide_waits {
                     reached.hit("a stand waits through an arrival");
                 }
                 level += 1;

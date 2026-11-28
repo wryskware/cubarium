@@ -203,8 +203,163 @@ fn a_dense_revision_that_staged_through_a_whole_fade_publishes_the_shade_a_direc
     assert!(gpu.take_errors().is_empty());
 }
 
+/// FRAME-TAILS: forty stands on a 10 × 4 grid, moved `dx` cells east.
+fn grid(shape: u32, dx: u32) -> Vec<GpuInstance> {
+    (0..40).map(|i| stand(i, shape, 3 + 6 * (i % 10) + dx, 6 + 12 * (i / 10))).collect()
+}
+
+/// What a feed draws, as far as a staged and a direct revision must agree: the records, the
+/// cell bound and the emitter lists.
+fn drawn(f: &LifeFeed) -> (Vec<GpuInstance>, u64, (Vec<u32>, Vec<[u32; 4]>, u64)) {
+    let (jobs, edges, cells, _) = f.emit_index_lists();
+    ((0..48).map(|s| f.record(s)).collect(), f.cell_bound(), (jobs, edges, cells))
+}
+
+/// **FRAME-TAILS: a revision ten batches long plans at most a batch a frame, the front
+/// holds until it publishes, the publish is a frame's only step, and it ends as the edit
+/// taken at once does.** Inputs that arrive meanwhile wait: the publishing frame does not
+/// fork their revision; the next frame does.
+#[test]
+fn a_revision_ten_batches_long_plans_a_batch_a_frame_and_publishes_on_a_frame_of_its_own() {
+    let Some(gpu) = open() else { return };
+    let (lib, shape) = lib();
+    let make = |budget: usize| {
+        let mut f = LifeFeed::new(&gpu, DIMS, true, &lib).unwrap();
+        f.set_timing(timing());
+        f.set_revision_budget(budget);
+        f.upsert(&grid(shape, 0));
+        frame(&gpu, &mut f, 0.0);
+        f
+    };
+    let (mut staged, mut direct) = (make(4), make(1 << 20));
+    assert!(!staged.staging_revision(), "fixture: the install publishes whole");
+    let moved = grid(shape, 1);
+    staged.upsert(&moved);
+    direct.upsert(&moved);
+    assert_eq!(staged.record(0), grid(shape, 0)[0], "an edit past a batch waits for its revision");
+    let published = staged.out().revision;
+    let (mut frames, mut late) = (0, false);
+    loop {
+        let before = staged.stage.as_ref().map(|s| (s.next, s.planned()));
+        frame(&gpu, &mut staged, 0.1);
+        frames += 1;
+        match (&before, staged.stage.as_ref()) {
+            (_, Some(s)) => {
+                let planned = s.next - before.map_or(0, |b| b.0);
+                assert!(planned <= 4, "frame {frames}: {planned} stands planned, more than a batch");
+                assert_eq!(staged.out().revision, published, "frame {frames}: the front moved while the revision staged");
+                assert_eq!(staged.record(5), grid(shape, 0)[5], "frame {frames}: the front's records moved");
+            }
+            (Some((_, planned)), None) => {
+                assert!(*planned, "frame {frames}: the publishing frame planned stands too");
+                break;
+            }
+            (None, None) => panic!("frame {frames}: the dense edit never staged"),
+        }
+        if frames == 3 {
+            // Five stands move back: more than a batch, so they wait for a revision of their own.
+            staged.upsert(&grid(shape, 0)[..5]);
+            late = true;
+        }
+        assert!(frames < 40, "the revision never published");
+    }
+    assert!(late && frames >= 11, "fixture: forty stands at four a batch, then the publish ({frames} frames)");
+    assert_eq!(staged.out().revision, published + 1, "one revision published");
+    assert!(!staged.staging_revision() && staged.revisions_owed(), "the publishing frame forked the next revision");
+    frame(&gpu, &mut direct, 0.1);
+    let (r, bound, lists) = drawn(&staged);
+    let (want_r, want_bound, want_lists) = drawn(&direct);
+    assert_eq!(r, want_r, "published: the records differ from the edit taken at once");
+    assert_eq!(bound, want_bound, "published: the cell bound");
+    assert_eq!(lists, want_lists, "published: the emitter lists");
+    frame(&gpu, &mut staged, 0.15);
+    assert!(staged.staging_revision(), "the waiting edit forks on the frame after the publish");
+    assert!(gpu.take_errors().is_empty());
+}
+
+/// **FRAME-TAILS: a queue longer than a replay step is written over several frames, never
+/// more than a step a frame**, and the revision still publishes what the edit taken at once
+/// has. Removals of slots that hold nothing count as writes and change nothing.
+#[test]
+fn a_queue_past_a_replay_step_is_written_over_frames_a_step_at_most_a_frame() {
+    let Some(gpu) = open() else { return };
+    let (lib, shape) = lib();
+    let mut f = LifeFeed::new(&gpu, DIMS, true, &lib).unwrap();
+    f.set_timing(timing());
+    f.set_revision_budget(4);
+    f.upsert(&grid(shape, 0));
+    frame(&gpu, &mut f, 0.0);
+    let empty: Vec<u32> = (1000..1000 + 2 * revision::REPLAY_CAP as u32 + 100).collect();
+    f.remove(&empty);
+    f.upsert(&grid(shape, 1)[..6]);
+    let written = |f: &LifeFeed| f.stage.as_ref().map(|s| (s.olds.is_some(), s.at, s.queue.len()));
+    frame(&gpu, &mut f, 0.1);
+    assert_eq!(written(&f), Some((false, revision::REPLAY_CAP, 3)), "the first frame writes one step");
+    frame(&gpu, &mut f, 0.1);
+    assert_eq!(written(&f), Some((false, 2 * revision::REPLAY_CAP, 3)), "the second frame writes one more");
+    frame(&gpu, &mut f, 0.1);
+    assert!(written(&f).is_some_and(|w| w.0), "the third frame writes the rest");
+    for _ in 0..8 {
+        frame(&gpu, &mut f, 0.1);
+    }
+    assert!(!f.staging_revision(), "the revision never published");
+    assert_eq!(f.record(3), grid(shape, 1)[3], "the queued move published");
+    assert!(gpu.take_errors().is_empty());
+}
+
+/// **FRAME-TAILS: expiries queued back to back are one**, at the later clock; one at an
+/// earlier clock than the queued one is queued after it.
+#[test]
+fn back_to_back_queued_expiries_are_one_at_the_later_clock() {
+    let Some(gpu) = open() else { return };
+    let (lib, shape) = lib();
+    let mut f = LifeFeed::new(&gpu, DIMS, true, &lib).unwrap();
+    f.set_timing(timing());
+    f.set_revision_budget(4);
+    f.upsert(&grid(shape, 0));
+    frame(&gpu, &mut f, 0.0);
+    f.upsert(&grid(shape, 1));
+    let clocks = |f: &LifeFeed| f.queued.iter().filter_map(|op| match op { revision::Input::Expire(t) => Some(*t), _ => None }).collect::<Vec<_>>();
+    f.expire(0.2);
+    f.expire(0.3);
+    assert_eq!(clocks(&f), [0.3]);
+    f.expire(0.25);
+    assert_eq!(clocks(&f), [0.3, 0.25]);
+    f.upsert(&grid(shape, 0)[..1]);
+    f.expire(0.4);
+    assert_eq!(clocks(&f), [0.3, 0.25, 0.4]);
+}
+
+/// **FRAME-TAILS: with a frame budget of nothing, a frame does its first step alone**: the
+/// fork, the replay, each batch and the publish each take a frame.
+#[test]
+fn a_frame_budget_of_nothing_does_one_step_a_frame() {
+    let Some(gpu) = open() else { return };
+    let (lib, shape) = lib();
+    let mut f = LifeFeed::new(&gpu, DIMS, true, &lib).unwrap();
+    f.set_timing(timing());
+    f.set_revision_budget(8);
+    f.set_revision_frame_budget(Some(0.0));
+    f.upsert(&grid(shape, 0));
+    frame(&gpu, &mut f, 0.0);
+    f.upsert(&grid(shape, 1));
+    let state = |f: &LifeFeed| f.stage.as_ref().map(|s| (s.olds.is_some(), s.next));
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        frame(&gpu, &mut f, 0.1);
+        seen.push(state(&f));
+    }
+    let want: Vec<Option<(bool, usize)>> = [Some((false, 0)), Some((true, 0))].into_iter()
+        .chain((1..=5).map(|b| Some((true, 8 * b)))).chain(std::iter::repeat_n(None, 5)).collect();
+    assert_eq!(seen, want, "fork, replay, five batches of eight, publish: a frame each");
+    assert_eq!(f.record(7), grid(shape, 1)[7]);
+}
+
 #[path = "plant_stall_independent.rs"]
 mod independent;
 
 #[path = "free_thread_independent.rs"]
 mod free_thread;
+
+#[path = "frame_tails_independent.rs"]
+mod frame_tails;

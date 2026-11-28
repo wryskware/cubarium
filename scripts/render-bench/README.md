@@ -58,3 +58,7 @@ Refilm everything with `lab submit scripts/render-bench/step3-film.json`, or one
 APP-STALL-2 (2026-11-27). `app-stall-2-world5.json` is the same paired bench for main before
 step 3 (5204b0cf7) against the app-stall branch (190edc57e): the script takes its revisions
 from STEP3_BASE and STEP3_TIP, and leaves alone a hook whose event a revision already prints.
+
+FRAME-TAILS (2026-11-27). `frame-tails-world5.json` is the same paired bench for main before
+step 3 (5204b0cf7) against the frame-tails branch, whose plant revisions are built in steps
+held to a frame budget (`plant_revision.rs`).
