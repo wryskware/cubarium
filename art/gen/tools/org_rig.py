@@ -331,19 +331,25 @@ def keep_off_ground(pose, chain, tip, floor=1.0):
         ys = [pose.at(chain[-1], tip)[1]] + [pose.at(n, r.head[r.i(n)])[1] for n in chain[1:]]
         return min(ys)
 
-    if low(0.0) >= floor:
+    # A chain whose root is already under `floor` (a mouthpart pressed to the ground) is laid
+    # forward along the ground at its root's height, not curled over itself.
+    root_y = pose.at(chain[0], r.head[r.i(chain[0])])[1]
+    need = min(floor, root_y) - 1e-6
+    if low(0.0) >= need:
         return 0.0
-    best = max(range(0, 100, 5), key=lambda a: (min(low(a), floor), -a))
-    lo, hi = max(best - 5, 0), best
-    if low(hi) >= floor:
-        for _ in range(12):
+    hi = next((a for a in np.arange(2.5, 92.5, 2.5) if low(a) >= need), None)
+    if hi is None:
+        hi = max(np.arange(0.0, 92.5, 2.5), key=low)
+    else:
+        lo = hi - 2.5
+        for _ in range(8):
             mid = (lo + hi) / 2
-            if low(mid) >= floor:
+            if low(mid) >= need:
                 hi = mid
             else:
                 lo = mid
     low(hi)
-    return hi
+    return float(hi)
 
 
 # --- the crawler plan ------------------------------------------------------------------------

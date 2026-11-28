@@ -16,9 +16,11 @@ picks a reading.
 With no stage named, all four run in that order. Build the example first:
     cargo build --release -p cubarium --example org_rig_capture
 
-The films (OUT/NAME-<clip>.mp4, x264 yuv444p crf 12, 60 fps, real time): three rows at one
+The films (x264 yuv444p crf 12, 60 fps, real time). OUT/NAME-<clip>.mp4: three rows at one
 scale and one camera (from the front left, yaw 235, pitch 20): TODAY (the coarse model with
 today's clip; today has no walk clip, so it slides), then the fine rig's reading A and reading B.
+OUT/NAME-<clip>-A-B-close.mp4: the two readings side by side, close, from the front left and
+(below) from the left side.
 In a walk film each body travels at its clip's own ground speed and the camera follows, so a
 planted foot stays on its patch of ground. The films are close enough that the finest level is
 drawn; the sheet's worst frames are drawn from the distance where the animal is a quarter of a
@@ -47,6 +49,7 @@ BG, INK, BAND = (16, 14, 30), (240, 238, 250), (26, 22, 46)
 VERTEX = np.dtype([("p", "<f4", 3), ("c", "u1", 4), ("j", "u1", 4), ("w", "u1", 4), ("pad", "u1", 8)])
 WORLD_M = 0.125
 NORMAL_PX, FINE_PX = 4.0, 2.0  # render.fine.normal_px / fine_px, at 1080 rows
+FOV = 14.0  # a long lens: the near end of a body is not drawn much larger than the far end
 
 
 def font(n):
@@ -174,11 +177,13 @@ def spec(a):
     fine_mid = ((v["p"].min(0) + v["p"].max(0)) / 2 / WORLD_M).tolist()
     tb = np.array(today["box_voxels"], float)
     today_mid = ((tb[0] + tb[1]) / 2).tolist()
-    fine_mid[1] = today_mid[1] = float(v["p"][:, 1].max()) / WORLD_M * 0.42
+    # the camera's aim: a little under the body's middle (the engine's frame looks down on it)
+    fine_mid[1] = today_mid[1] = float(v["p"][:, 1].max()) / WORLD_M * a.aim
+    side_mid = [fine_mid[0], float(v["p"][:, 1].max()) / WORLD_M * 0.45, fine_mid[2]]
     rigs = [{"name": "today", "dir": str(a.rig / "today"), "per_world": 1, "levels": 1},
             {"name": "fine", "dir": str(a.rig / "rig"), "per_world": doc["per_world"], "levels": doc["levels"]}]
-    cam = {"yaw": 235.0, "pitch": 20.0, "fov": 30.0, "across": 7.0}
-    W, PH, BH = 1920, 416, 64
+    cam = {"yaw": 235.0, "pitch": 20.0, "fov": FOV, "across": 10.0}  # wide enough for today's 4 x 3 cells
+    W, PH, BH = 1920, 592, 64
     films, stills = [], []
     today_clips = {c["name"] for c in today["clips"]}
     speed = {c["name"]: c.get("speed_mps", 0.0) for c in doc["clips"]}
@@ -203,15 +208,30 @@ def spec(a):
         bgp = work / f"{base}-bands.png"
         bg.save(bgp)
         films.append({"name": f"{a.name}-{base}.mp4", "seconds": seconds, "fps": 60, "size": [W, bg.height], "background": str(bgp), "target_px": FINE_PX * PH / 1080, "panels": panels})
+        # the readings alone, close: from the front left above, the left side below
+        CW, CH = 960, 508
+        bg = Image.new("RGB", (CW * len(names), BH + 2 * CH), BG)
+        d = ImageDraw.Draw(bg)
+        d.rectangle([0, 0, bg.width, BH], fill=BAND)
+        panels = []
+        for i, n in enumerate(names):
+            d.text((i * CW + 24, 12), f"{base.upper()} reading {n.rsplit('.', 1)[1].upper()}", font=font(34), fill=INK)
+            for row, (yaw, pitch, across) in enumerate(((235.0, 20.0, 3.6), (180.0, 8.0, 3.9))):
+                panels.append({"rig": "fine", "clip": n, "at": [i * CW, BH + row * CH], "size": [CW, CH], "speed_mps": speed.get(n, 0.0),
+                               "focus": fine_mid if row == 0 else side_mid, "yaw": yaw, "pitch": pitch, "fov": FOV, "across": across})
+        bgp = work / f"{base}-close-bands.png"
+        bg.save(bgp)
+        films.append({"name": f"{a.name}-{base}-A-B-close.mp4", "seconds": seconds, "fps": 60, "size": [bg.width, bg.height], "background": str(bgp),
+                      "target_px": 1.0, "panels": panels})
         for n in names:
             f = rep["clips"][n]["voxels_pulled_apart"]["worst_frame"]
             for setting, px in (("normal", NORMAL_PX), ("fine", FINE_PX)):
                 stills.append({"name": f"work/worst-{n}-{setting}.png", "rig": "fine", "clip": n, "t": f / 60.0, "size": [1920, 1080], "target_px": px,
-                               "focus": fine_mid, "yaw": 235.0, "pitch": 20.0, "fov": 30.0, "across": 12.0})
+                               "focus": fine_mid, "yaw": 235.0, "pitch": 20.0, "fov": FOV, "across": 12.0})
             stills.append({"name": f"work/worst-{n}-close.png", "rig": "fine", "clip": n, "t": f / 60.0, "size": [1920, 1080], "target_px": 1.0,
-                           "focus": fine_mid, "yaw": 235.0, "pitch": 20.0, "fov": 30.0, "across": 4.0})
+                           "focus": fine_mid, "yaw": 235.0, "pitch": 20.0, "fov": FOV, "across": 4.0})
     for setting, px in (("normal", NORMAL_PX), ("fine", FINE_PX)):
-        stills.append({"name": f"work/rest-{setting}.png", "rig": "fine", "size": [1920, 1080], "target_px": px, "focus": fine_mid, "yaw": 235.0, "pitch": 20.0, "fov": 30.0, "across": 12.0})
+        stills.append({"name": f"work/rest-{setting}.png", "rig": "fine", "size": [1920, 1080], "target_px": px, "focus": fine_mid, "yaw": 235.0, "pitch": 20.0, "fov": FOV, "across": 12.0})
     (work / "spec.json").write_text(json.dumps({"world": [64, 16, 64], "rigs": rigs, "films": films, "stills": stills}, indent=1) + "\n")
     print("spec:", work / "spec.json", f"({len(films)} films, {len(stills)} stills)")
 
@@ -240,7 +260,7 @@ def sheet(a):
     rows.append(rest)
     rows.append([labelled(Image.open(work / f"rest-{n}.png"), f"REST POSE, {n.upper()}") for n in ("front", "rear")]
                 + [labelled(Image.open(work / "rest-from-below.png"), "REST POSE, FROM BELOW")])
-    crop = lambda p: Image.open(p).convert("RGB").crop((560, 315, 1200, 675)).resize((1280, 720), Image.NEAREST)  # true pixels, doubled
+    crop = lambda p: Image.open(p).convert("RGB").crop((640, 360, 1280, 720)).resize((1280, 720), Image.NEAREST)  # true pixels, doubled
     for base, names in readings(doc).items():
         for n in names:
             t = rep["clips"][n]["voxels_pulled_apart"]
@@ -274,6 +294,7 @@ def main():
     ap.add_argument("stages", nargs="*", default=[])
     ap.add_argument("--rig", type=pathlib.Path)
     ap.add_argument("--out", type=pathlib.Path)
+    ap.add_argument("--aim", type=float, default=0.3, help="spec: the camera's aim height, a share of the body's height")
     ap.add_argument("--only", default="", help="capture: only the films and stills whose name holds this")
     a = ap.parse_args()
     a.rig = (a.rig or MAIN / f"art/gen/runs/{a.name}-rig").resolve()
