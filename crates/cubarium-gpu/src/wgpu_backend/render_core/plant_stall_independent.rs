@@ -359,8 +359,6 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
             f.upsert(&[r]);
         }
     }
-    // FRAME-TAILS: 96 steps (72 before): a revision's publish takes a frame of its own, so
-    // the script spends more of its steps staging and needs more to reach every case.
     for step in 0..72 {
         clock += 0.15;
         let staging = f.staging_revision();
@@ -390,10 +388,33 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
             if let Some(id) = arrival {
                 arrived = true;
                 reached.hit("a waiting stand's shape arrives");
-                if users(id) > 3 {
+                let (mut waiting, wide_waits) = (users(id), users(sh.wide) > 0);
+                // FRAME-TAILS-TESTS: until an arrival has found more waiting stands than a
+                // batch, stands on the arriving shape join it (the first free slots, the first
+                // free sites, no draw on the script's numbers): the case no longer rests on the
+                // seed.
+                if waiting <= 3 && !reached.0.contains_key("an arrival for more waiting stands than a batch") {
+                    for slot in 0..SLOTS {
+                        if waiting > 3 {
+                            break;
+                        }
+                        if f.record(slot).alive() {
+                            continue;
+                        }
+                        let open = [3, 10, 17, 24, 31, 38, 45, 52, 57]
+                            .into_iter()
+                            .flat_map(|x| [3, 9, 16, 23, 30, 37, 41].into_iter().map(move |z| (x, 2, z)))
+                            .find(|&(x, _, z)| (0..SLOTS).all(|k| !f.record(k).alive() || f.record(k).site != (x | z << 16)));
+                        let Some(at) = open else { break };
+                        serial += 1;
+                        f.upsert(&[GpuInstance { id: split_id(0x5EED_0000 + serial), ..plant(&sh, slot, id, at, false) }]);
+                        waiting += 1;
+                    }
+                }
+                if waiting > 3 {
                     reached.hit("an arrival for more waiting stands than a batch");
                 }
-                if id == sh.tall && users(sh.wide) > 0 {
+                if id == sh.tall && wide_waits {
                     reached.hit("a stand waits through an arrival");
                 }
                 level += 1;

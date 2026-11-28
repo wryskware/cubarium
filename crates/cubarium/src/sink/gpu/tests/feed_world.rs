@@ -767,3 +767,6 @@ fn the_resolved_light_texture_is_whole_after_a_fade_a_rebind_and_a_reload() {
     assert!(plants[0] > 0 && plants[1] > 0 && plants[2] == 0, "after the reload, stamped stand cells {plants:?} (A, B its own; C the world before's)");
     assert_lanes(&sink, r.image(), "after the reload");
 }
+
+#[path = "feed_world_frame_tails.rs"]
+mod frame_tails;

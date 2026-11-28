@@ -360,3 +360,6 @@ mod independent;
 
 #[path = "free_thread_independent.rs"]
 mod free_thread;
+
+#[path = "frame_tails_independent.rs"]
+mod frame_tails;
