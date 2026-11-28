@@ -219,7 +219,7 @@ fn turning_the_animals_fine_drawing_on_or_off_leaves_a_drawn_building_as_it_was(
     }
     let off = |host: &mut Hosted| {
         let shared = Arc::get_mut(&mut host.shared).unwrap();
-        shared.cfg.render.fine = FineConfig { enabled: false, models_dir: animals.clone(), rig_dir: std::path::PathBuf::new(), ..FineConfig::default() };
+        shared.cfg.render.fine = FineConfig { enabled: false, models_dir: animals.clone(), rigs: Default::default(), ..FineConfig::default() };
     };
     let Some(mut scene) = Scene::with(library("animals"), |_| {}, top_down(8.0), off, true) else { return };
     let empty = scene.settled();

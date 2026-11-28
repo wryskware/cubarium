@@ -1001,7 +1001,7 @@ fn animal_pick_off_the_body_picks_a_live_installed_animal(feed: bool, fine: bool
     if fine {
         let g = host.shared.sink.lock().unwrap();
         let st = g.as_ref().unwrap();
-        assert!(st.sink.packer.fine_animals.iter().any(|a| a.0 == id), "fixture: the browser is a fine animal ({:?})", st.sink.packer.fine_animals);
+        assert!(st.sink.packer.fine_animals.iter().any(|a| a.id == id), "fixture: the browser is a fine animal ({:?})", st.sink.packer.fine_animals);
     }
     let px = (x as u32, y as u32);
     host.free_set_pointer(Some(px), 5.0);

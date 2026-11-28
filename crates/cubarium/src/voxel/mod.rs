@@ -54,7 +54,7 @@ pub mod colours;
 pub mod figure;
 pub mod fine;
 pub mod buildings;
-pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail};
+pub use cubarium_voxel::registry::{FineAnimalDraw, FineConfig, FineDetail, FineRig};
 pub mod fruit;
 pub mod effects;
 pub mod model;

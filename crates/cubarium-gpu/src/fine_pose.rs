@@ -37,6 +37,31 @@ pub struct PoseLook {
     pub speed_smooth_s: f64,
 }
 
+/// SHREDDER-APP: which of a rig's clips each act plays, and the walk clip's rate (a species'
+/// `[render.fine.rigs.<lineage>]` entry).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseClips {
+    /// Moving plays this clip (missing from the rig: it rests).
+    pub walk: String,
+    /// Eating plays this clip (missing: it rests).
+    pub eat: String,
+    /// At rest it holds this clip's pose at this time (seconds); `None`, or a clip the rig
+    /// lacks: the rig's rest pose (every row the identity).
+    pub rest: Option<(String, f64)>,
+    /// The walk clip's rate is this times the drawn ground speed over the clip's own, held
+    /// within `walk_rate_min ..= walk_rate_max` times the clip's own rate while it walks.
+    pub walk_rate: f64,
+    pub walk_rate_min: f64,
+    pub walk_rate_max: f64,
+}
+
+impl Default for PoseClips {
+    /// FINE-SKIN-APP's: `walk`, `graze`, the rig's rest pose, the feet keeping pace.
+    fn default() -> Self {
+        PoseClips { walk: "walk".into(), eat: "graze".into(), rest: None, walk_rate: 1.0, walk_rate_min: 0.0, walk_rate_max: f64::INFINITY }
+    }
+}
+
 /// One body this frame: where it is drawn (world voxels, x and z) and whether the sim has it
 /// eating.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +95,10 @@ pub struct PoseDriver {
     length: f64,
     /// World voxels a second of walk clip carries the body.
     walk_speed: f64,
+    /// The pose held at rest.
+    rest: Vec<Rows>,
+    /// The walk clip's rate: (scale, least, most), see [`PoseClips`].
+    walk_rate: (f64, f64, f64),
     /// The ring's width and, when it wraps, depth (world voxels): a step across a seam is short.
     wrap: [Option<f32>; 2],
     tracks: HashMap<u64, Track>,
@@ -92,17 +121,29 @@ impl PoseDriver {
     /// For `rig`'s clips `walk` and `graze` (either may be missing: that act then rests), its
     /// model units `unit_m` metres (the world voxel), on a ring `wrap` = (width, wrapping depth).
     pub fn new(rig: &Rig, unit_m: f32, wrap: [Option<f32>; 2]) -> PoseDriver {
-        let walk = rig.clips.iter().position(|c| c.name == "walk");
+        PoseDriver::with_clips(rig, unit_m, wrap, &PoseClips::default())
+    }
+
+    /// SHREDDER-APP: as [`PoseDriver::new`], with the clips and walk rate `clips` names.
+    pub fn with_clips(rig: &Rig, unit_m: f32, wrap: [Option<f32>; 2], clips: &PoseClips) -> PoseDriver {
+        let walk = rig.clips.iter().position(|c| c.name == clips.walk);
         let length = f64::from(rig.length_m / unit_m);
         let walk_speed = walk.and_then(|k| rig.clips[k].speed_mps).map_or(length, |v| f64::from(v / unit_m));
+        let bones = rig.bones.len();
+        let rest = match &clips.rest {
+            Some((name, at)) => rig.clip(name).map(|c| c.rows_at(*at, bones, unit_m)),
+            None => None,
+        };
         PoseDriver {
-            bones: rig.bones.len(),
+            bones,
             unit_m,
             walk,
-            graze: rig.clips.iter().position(|c| c.name == "graze"),
+            graze: rig.clips.iter().position(|c| c.name == clips.eat),
             clips: rig.clips.clone(),
             length,
             walk_speed,
+            rest: rest.unwrap_or_else(|| vec![IDENTITY; bones]),
+            walk_rate: (clips.walk_rate, clips.walk_rate_min, clips.walk_rate_max),
             wrap,
             tracks: HashMap::new(),
             now: None,
@@ -137,7 +178,7 @@ impl PoseDriver {
         };
         match clip {
             Some(k) => self.clips[k].rows_at(t, self.bones, self.unit_m),
-            None => vec![IDENTITY; self.bones],
+            None => self.rest.clone(),
         }
     }
 
@@ -184,7 +225,7 @@ impl PoseDriver {
                 Act::Rest
             };
             tr.t += dt;
-            tr.walk_t += dt * tr.speed / self.walk_speed.max(1e-6);
+            tr.walk_t += dt * self.walk_clip_rate(tr.speed, act == Act::Walk);
             if act != tr.act {
                 let from = self.track_rows(&tr, now, look);
                 tr.from = Some((from, now));
@@ -195,6 +236,20 @@ impl PoseDriver {
             }
             self.tracks.insert(s.id, tr);
         }
+    }
+
+    /// The walk clip's rate (clip seconds a second) at drawn ground speed `speed` (world
+    /// voxels a second): the scale times the speed over the clip's own, held within its bounds
+    /// while `walking`.
+    pub fn walk_clip_rate(&self, speed: f64, walking: bool) -> f64 {
+        let (scale, least, most) = self.walk_rate;
+        let rate = scale * speed / self.walk_speed.max(1e-6);
+        if walking { rate.clamp(least, most.max(least)) } else { rate }
+    }
+
+    /// Body `id`'s drawn ground speed, smoothed (world voxels a second; `None`: not seen).
+    pub fn speed(&self, id: u64) -> Option<f64> {
+        self.tracks.get(&id).map(|t| t.speed)
     }
 
     /// Body `id`'s skinning rows this frame (`None`: not seen).

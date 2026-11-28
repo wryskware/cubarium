@@ -2334,7 +2334,7 @@ fn app_main(argv: &[String]) -> Result<()> {
     cfg.figures.plants = PlantDraw::Models;
     cfg.lighting = Lighting::Lit;
     cfg.render.fine.enabled = true;
-    if let Some(r) = flag("--rig") { cfg.render.fine.rig_dir = r.into(); }
+    if let Some(r) = flag("--rig") { cfg.render.fine.rig_dir = Some(r.into()); }
     if let Some(m) = flag("--models") { cfg.render.fine.models_dir = m.into(); }
     let vram_arm = if vram_only {
         let arm = flag("--arm").context(usage)?;
@@ -2354,9 +2354,12 @@ fn app_main(argv: &[String]) -> Result<()> {
         run.size = (w.parse()?, h.parse()?);
         ensure!(run.size.0 > 0 && run.size.1 > 0, "{usage}");
     }
-    let rig = frig::read(&cfg.render.fine.rig_dir)?;
+    // SHREDDER-APP: this film's checks are about the frondgrazer herd alone.
+    cfg.render.fine.rigs.retain(|name, _| name == "frondgrazer");
+    let rig_dir = cfg.render.fine.rig_entries().get("frondgrazer").map(|r| r.dir.clone()).context("no frondgrazer rig")?;
+    let rig = frig::read(&rig_dir)?;
     let walk_mps = f64::from(rig.clip("walk").and_then(|c| c.speed_mps).unwrap_or(rig.length_m));
-    run.note(format!("config {}; rig {} ({} bones, walk {walk_mps:.3} m/s); fine {:?}", config.display(), cfg.render.fine.rig_dir.display(), rig.bones.len(), cfg.render.fine));
+    run.note(format!("config {}; rig {} ({} bones, walk {walk_mps:.3} m/s); fine {:?}", config.display(), rig_dir.display(), rig.bones.len(), cfg.render.fine));
     let mut herd = app_herd(&cfg, walk_mps, f64::from(rig.length_m), &mut run)?;
     if std::env::var_os("LAYER_A_FAR").is_some() {
         // The normal app fixture also keeps every non-herd species from the founded world.

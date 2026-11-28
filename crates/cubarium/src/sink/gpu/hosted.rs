@@ -2710,8 +2710,12 @@ impl Hosted {
         let rooted = |p: &Path| if p.is_relative() { options.root.join(p) } else { p.to_path_buf() };
         cfg.models_dir = rooted(&cfg.models_dir);
         cfg.render.fine.models_dir = rooted(&cfg.render.fine.models_dir);
-        if !cfg.render.fine.rig_dir.as_os_str().is_empty() {
-            cfg.render.fine.rig_dir = rooted(&cfg.render.fine.rig_dir);
+        // SHREDDER-APP: the old form read into the frondgrazer's entry, then every rig rooted.
+        cfg.render.fine.rigs = cfg.render.fine.rig_entries();
+        cfg.render.fine.rig_dir = None;
+        cfg.render.fine.rig_per_world = None;
+        for rig in cfg.render.fine.rigs.values_mut() {
+            rig.dir = rooted(&rig.dir);
         }
         cfg.render.buildings.models_dir = rooted(&cfg.render.buildings.models_dir);
         cfg.textures_dir = rooted(&cfg.textures_dir);
