@@ -322,7 +322,9 @@ fn newcomer(rng: &mut Rng, sh: &Shapes, f: &LifeFeed, slot: u32, clock: f32, tak
 /// **The kept emitter lists equal a whole rebuild after every frame of a random edit script.**
 /// Births, slot reuse, removals, moves, colour fades, emission changes, thinning, reshapes,
 /// leaves and returns (a fade starting and ending), stands on shapes still to arrive and two
-/// libraries arriving (a stand can wait through the first for the second), stale marks (bend
+/// libraries arriving (a stand can wait through the first for the second; an arrival shares
+/// its frame with other edits and, for more waiting stands than a batch, stages; while it
+/// stages the front is not compared, and as it publishes its drawn cells are), stale marks (bend
 /// away and back), fade length changes, and dense edits that stage as revisions (budget 3),
 /// some sent while one stages (back-to-back revisions). After each frame the lists the table
 /// read (jobs, their cells, the edge pages) equal those of a fresh feed installed from the
@@ -345,6 +347,10 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
     let mut queued_slots = BTreeSet::new();
     let mut queued_sites = BTreeSet::new();
     let mut published_last = false;
+    // A revision carrying a library arrival stages: until it publishes, the front draws the
+    // published geometry but already holds the new library (`set_shapes` runs before the
+    // freeze), so a fresh feed on the front's library is no reference for it.
+    let mut arrival_staging = false;
     for slot in 0..10 {
         serial += 1;
         if let Some(r) = newcomer(&mut rng, &sh, &f, slot, clock, &BTreeSet::new(), serial) {
@@ -355,6 +361,7 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
         clock += 0.15;
         let staging = f.staging_revision();
         let mut removed_now = BTreeSet::new();
+        let mut arrived = false;
         if staging {
             // A dense edit while one stages: it queues, and stages as the next revision.
             if rng.below(2) == 0 {
@@ -373,19 +380,25 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
             queued_sites.clear();
             let users = |id: u32| (0..SLOTS).map(|s| f.record(s)).filter(|r| r.alive() && (r.shape == id || r.prev_shape == id)).count();
             let next = [sh.tall, sh.wide].get(level).copied();
-            // A library arrives alone in its frame, for no more waiting stands than a batch
-            // holds: a larger arrival stages, which `a_library_arriving_for_more_waiting_...`
-            // covers (it fails: the waiting stands are never drawn).
-            let arrival = next.filter(|&id| step > 20 && step % 6 == 0 && (1..=3).contains(&users(id)));
+            // A library arrives for any number of waiting stands, with other edits in its
+            // frame: one for more waiting stands than a batch holds (3) stages.
+            let arrival = next.filter(|&id| step > 20 && step % 6 == 0 && users(id) > 0);
             if let Some(id) = arrival {
+                arrived = true;
                 reached.hit("a waiting stand's shape arrives");
+                if users(id) > 3 {
+                    reached.hit("an arrival for more waiting stands than a batch");
+                }
                 if id == sh.tall && users(sh.wide) > 0 {
                     reached.hit("a stand waits through an arrival");
                 }
                 level += 1;
                 f.set_shapes(&gpu, &sh.libs[level]).unwrap();
             }
-            let ops = if arrival.is_some() { 0 } else if step % 9 == 4 { 6 } else { 1 + rng.below(2) };
+            let ops = if step % 9 == 4 { 6 } else { 1 + rng.below(2) };
+            if arrival.is_some() {
+                reached.hit("an arrival shares its frame with other edits");
+            }
             for _ in 0..ops {
                 let roll = rng.below(100);
                 let leaving = |r: &GpuInstance| r.alive() && r.bits & BIT_LEAVING != 0;
@@ -492,12 +505,20 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
             }
         }
         published_last = staging && !f.staging_revision();
+        if arrived && f.staging_revision() {
+            arrival_staging = true;
+            reached.hit("an arrival stages");
+        }
+        let arrival_published = arrival_staging && !f.staging_revision();
+        if !f.staging_revision() {
+            arrival_staging = false;
+        }
         if published_last {
             assert_eq!(f.out().revision, revision + 1, "step {step}: one revision per published edit");
             reached.hit("publish");
         }
 
-        if f.captured() == 0 && f.moving_captures.is_empty() {
+        if f.captured() == 0 && f.moving_captures.is_empty() && !arrival_staging {
             let ctx = format!("step {step} (clock {clock:.2}, {})", if f.staging_revision() { "staging" } else { "published" });
             let (whole, _) = fresh(&gpu, &f.models, f.timing(), &records(&f, SLOTS), clock, None);
             let (jobs, edges, cells) = lists(&f);
@@ -509,6 +530,10 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
             want_bricks.dedup();
             assert_eq!(bricks, want_bricks, "{ctx}: the emitter edge pages differ from a whole rebuild");
             compared += 1;
+            if arrival_published {
+                assert_eq!(slot_cells(&gpu, &f), slot_cells(&gpu, &whole), "{ctx}: drawn cells per stand as a staged arrival publishes");
+                reached.hit("compared as a staged arrival publishes");
+            }
             if !jobs.is_empty() {
                 reached.hit("compared with jobs listed");
             }
@@ -517,7 +542,9 @@ fn the_kept_emitter_lists_equal_a_whole_rebuild_through_a_random_edit_script() {
     println!("{frames} frames, {compared} compared with a whole rebuild; reached {:?}", reached.0);
     for case in [
         "birth", "slot reuse", "removal", "move", "colour", "emission", "thinning", "reshape", "fade start", "return",
-        "fade end (expiry)", "a waiting stand's shape arrives", "a stand waits through an arrival", "stale mark",
+        "fade end (expiry)", "a waiting stand's shape arrives", "an arrival for more waiting stands than a batch",
+        "an arrival shares its frame with other edits", "an arrival stages", "compared as a staged arrival publishes",
+        "a stand waits through an arrival", "stale mark",
         "fade length", "freeze", "publish", "back-to-back revision", "compared with jobs listed",
     ] {
         assert!(reached.0.get(case).copied().unwrap_or(0) > 0, "fixture: the script never reached {case:?}: {:?}", reached.0);

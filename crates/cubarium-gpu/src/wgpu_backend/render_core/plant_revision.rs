@@ -136,6 +136,12 @@ impl LifeFeed {
         let stage = self.stage.as_mut().expect("frozen revision");
         let end = stage.next.saturating_add(self.revision_budget).min(stage.records.len());
         for &r in &stage.records[stage.next..end] {
+            // WAITING-STANDS: every frozen slot is planned by its batch, as the direct path
+            // plans every slot in `before`. `set_slot` names only a changed record, and a
+            // waiting stand whose shape arrived has the same record (its `force_geometry`
+            // mark, cloned into the back, is used up only when the plan visits it).
+            let old = stage.back.record(r.slot);
+            stage.back.before.entry(r.slot).or_insert(old);
             stage.back.set_slot(r);
             stage.back.pending.push(r);
         }
