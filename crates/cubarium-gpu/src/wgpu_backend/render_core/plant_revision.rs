@@ -457,7 +457,8 @@ impl LifeFeed {
                 None if batches > 0 => break,
                 Some(left) if steps > 0 => {
                     n = n.min((left.max(0.0) / self.costs.slot_ms) as usize);
-                    if n < MIN_STEP { break; }
+                    // A whole batch smaller than the least step still runs when it fits.
+                    if n < MIN_STEP.min(self.revision_budget) { break; }
                 }
                 _ => {}
             }
