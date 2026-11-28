@@ -33,7 +33,8 @@ FILMS = {
     "threshold-onebox": ("zoom", "near", [], "onebox", f"One-box plant shading below {ONE_BOX_PX:g} px (1080p reference): the same orbit and zoom"),
     "forest-close-orbit": ("orbit", "near", ["--run"], "full", "Close forest, orbit, world running at speed 1"),
     "forest-distant-orbit": ("orbit", "far", ["--run"], "full", "Distant forest (the whole world), orbit, world running at speed 1"),
-    "cave-lit-orbit": ("orbit", "cave", ["--run"], "full", "Lit cave (roofed glowcaps), orbit, world running at speed 1"),
+    # The cave scene finds its own camera inside the cave (step3_film's cave_shot).
+    "cave-lit-sway": ("cave", "cave", ["--run"], "full", "Lit cave (roofed glowcaps), inside, a slow sway, world running at speed 1"),
     "underwater-plants-orbit": ("orbit", "submerged", ["--run"], "full", "Underwater plants, orbit, world running at speed 1"),
     "plan-view-fade": ("plan", "near", [], "full", "Plan view fades in at 1 s and out at the middle, world paused"),
     "animals-downpour-start": ("downpour", "animals", [], "full", "Animals while a downpour starts at 1 s, speed 1"),
@@ -98,18 +99,45 @@ def label(path, text):
     return path
 
 
-def encode(raws, labels, dest, band=72, still=False):
-    """One film, or two side by side, with each label in a band above its picture."""
+LABEL_PX = 64  # the label's text height, pixels (twice the first films' 32)
+
+
+def wrap(text, chars):
+    """`text` in lines of at most `chars` characters, broken at spaces."""
+    lines, line = [], ""
+    for word in text.split():
+        if line and len(line) + 1 + len(word) > chars:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    return lines + ([line] if line else [])
+
+
+def encode(raws, labels, dest, still=False):
+    """One film, or two side by side, with each label in a band above its picture. The
+    label is LABEL_PX high, wrapped to its own panel's width; the band holds the longest."""
     inputs = []
     for r in raws:
         inputs += ["-i", str(r)]
-    # Each label fits its own panel: about 0.55 em a character in Noto Sans.
+    # About 0.55 em a character in Noto Sans; 24 px margins each side.
     panel = int(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width",
                                          "-of", "csv=p=0", str(raws[0])], text=True).split()[0])
+    chars = max(8, int((panel - 48) / (0.55 * LABEL_PX)))
+    wrapped = []
+    for l in labels:
+        w = l.with_suffix(".wrapped.txt")
+        lines = wrap(l.read_text(), chars)
+        w.write_text("\n".join(lines))
+        wrapped.append((w, len(lines)))
+    spacing = LABEL_PX // 4
+    lines = max(n for _, n in wrapped)
+    band = lines * int(LABEL_PX * 1.2) + (lines - 1) * spacing + LABEL_PX
+    band += band % 2  # yuv444p needs no even size, but keep the picture's parity
     pad = f"pad=iw:ih+{band}:0:{band}:color=0x101020"
-    draws = [f"drawtext=fontfile={FONT}:textfile={l}:fontcolor=white:x=24+{i}*w/{len(raws)}:y=({band}-th)/2:"
-             f"fontsize={max(10, min(band // 2 - 4, int((panel - 48) / (0.55 * max(1, len(l.read_text()))))))}"
-             for i, l in enumerate(labels)]
+    draws = [f"drawtext=fontfile={FONT}:textfile={w}:fontcolor=white:fontsize={LABEL_PX}:line_spacing={spacing}:"
+             f"x=24+{i}*w/{len(raws)}:y=({band}-th)/2"
+             for i, (w, _) in enumerate(wrapped)]
     graph = ("[0][1]hstack=inputs=2," if len(raws) == 2 else "[0]") + pad + "," + ",".join(draws) + "[v]"
     codec = [] if still else ["-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv444p", "-r", "60"]
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[v]",

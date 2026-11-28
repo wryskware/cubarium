@@ -391,7 +391,7 @@ impl LifeFeed {
         back.revision_budget = self.revision_budget;
         let _p = plant_meter::part("publish_swap");
         let front = std::mem::replace(self, stage.back);
-        drop_off_frame(front);
+        drop_off_frame(gpu, front);
         Ok(())
     }
 
@@ -477,22 +477,9 @@ impl LifeFeed {
 /// APP-STALL-2: **a replaced front is freed on its own thread**, not on the presenter's frame
 /// (5-8 ms on World 5: 150k stands' entries and records). It holds nothing the new front
 /// reads: its CPU state is its own or shared behind `Arc`s (dropping it only lowers their
-/// counts), and its GPU buffers are wgpu handles, which any thread may release. The queue
-/// holds two; a front that finds it full (or no thread) is dropped here, as before, so the
-/// presenter never waits on the freeing thread and memory cannot pile up behind it.
-fn drop_off_frame(front: LifeFeed) {
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    static QUEUE: std::sync::OnceLock<Option<SyncSender<Box<LifeFeed>>>> = std::sync::OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (tx, rx) = sync_channel::<Box<LifeFeed>>(2);
-        std::thread::Builder::new()
-            .name("plant front drop".into())
-            .spawn(move || for front in rx { drop(front) })
-            .ok()
-            .map(|_| tx)
-    });
-    if let Some(tx) = queue {
-        // Full or gone: dropped here when the error drops.
-        let _ = tx.try_send(Box::new(front));
-    }
+/// counts), and its GPU buffers are wgpu handles, which any thread may release. FREE-THREAD:
+/// the thread is the device's (`off_frame.rs`), joined when the device goes, so no front is
+/// still being freed when the process ends; a full or closed queue frees it here, as before.
+fn drop_off_frame(gpu: &Gpu, front: LifeFeed) {
+    gpu.free_off_frame(front);
 }

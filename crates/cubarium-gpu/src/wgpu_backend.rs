@@ -13,6 +13,7 @@ pub mod mesh_core;
 pub mod render_core;
 pub mod inline;
 pub mod memory;
+pub(crate) mod off_frame;
 #[cfg(test)]
 mod inline_tests;
 #[cfg(test)]
@@ -135,6 +136,9 @@ pub struct Gpu {
     id: u64,
     /// FREE-CAM-OOM: allocations made to fail ([`Gpu::set_fail_hook`]; tests).
     fail_hook: std::sync::RwLock<Option<memory::FailHook>>,
+    /// FREE-THREAD: what a frame frees off its thread ([`Gpu::free_off_frame`]), joined when
+    /// the device goes ([`Gpu::close_off_frame`]).
+    off_frame: off_frame::OffFrame,
 }
 
 /// What a device asks for beyond the shared set: nothing, but on the RTX trial's device
@@ -454,6 +458,7 @@ impl Gpu {
             waits: Default::default(),
             id: NEXT_GPU_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             fail_hook: Default::default(),
+            off_frame: Default::default(),
             instance,
             adapter,
             device,
@@ -605,6 +610,18 @@ impl Gpu {
     pub fn poll_now(&self) -> Result<wgpu::PollStatus> {
         self.check_alive()?;
         Ok(self.device.poll(wgpu::PollType::Poll)?)
+    }
+    /// FREE-THREAD: **free `item` (a replaced plant front) on this device's freeing thread**,
+    /// never waiting for it: a full or closed queue frees it here (`off_frame.rs`).
+    pub(crate) fn free_off_frame<T: Send + 'static>(&self, item: T) -> off_frame::Freed {
+        self.off_frame.hand(item)
+    }
+    /// FREE-THREAD: close the freeing thread's queue and wait (bounded) for it to free what
+    /// it holds; later hand-overs free in place. The device's drop does this; an owner that
+    /// lets a shared device go at teardown calls it first, in case another holder keeps the
+    /// device past the process's end.
+    pub fn close_off_frame(&self) {
+        self.off_frame.close();
     }
     /// How many blocking waits went through [`Self::wait`] on this device (the readback
     /// ring's drain, the render core's synchronous frames and readbacks, headless frames).
@@ -1386,6 +1403,8 @@ impl Headless {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // FREE-THREAD: what the frames handed off is freed while the device is whole.
+        self.off_frame.close();
         // A save still running from a frame finishes first (this one then finds less new).
         crate::pipeline_cache::join_saves();
         if let Err(error) = crate::pipeline_cache::save(self) {

@@ -357,3 +357,6 @@ fn a_frame_budget_of_nothing_does_one_step_a_frame() {
 
 #[path = "plant_stall_independent.rs"]
 mod independent;
+
+#[path = "free_thread_independent.rs"]
+mod free_thread;
