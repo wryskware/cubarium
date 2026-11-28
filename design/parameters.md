@@ -8380,7 +8380,24 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `render.fine.clip_fade_s` | 0.3 | s | (0, inf) | a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock |
 | `render.fine.fine_px` | 2.0 | px at 1080 rows | (0, inf) | fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
 | `render.fine.normal_px` | 4.0 | px at 1080 rows | (0, inf) | normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080 |
-| `render.fine.rig_per_world` | 32 | voxels a world voxel | [1, inf) | the rigged model's finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.rigs.frondgrazer.levels` | 6 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
+| `render.fine.rigs.frondgrazer.offset.0` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.frondgrazer.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.frondgrazer.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.frondgrazer.per_world` | 32 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.rigs.frondgrazer.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
+| `render.fine.rigs.frondgrazer.walk_rate` | 1.0 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
+| `render.fine.rigs.frondgrazer.walk_rate_max` | 1000.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
+| `render.fine.rigs.frondgrazer.walk_rate_min` | 0.0 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
+| `render.fine.rigs.littershredder.levels` | 7 | levels | [1, inf) | a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1) |
+| `render.fine.rigs.littershredder.offset.0` | -0.5 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.littershredder.offset.1` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.littershredder.offset.2` | 0.0 | world voxels | (-inf, inf) | a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle) |
+| `render.fine.rigs.littershredder.per_world` | 64 | voxels a world voxel | [1, inf) | a species' rig: its finest voxels along a world voxel's edge (a power of two) |
+| `render.fine.rigs.littershredder.rest_at_s` | 0.0 | s | [0, inf) | a species' rig: the time into rest_clip held at rest |
+| `render.fine.rigs.littershredder.walk_rate` | 0.28 | x speed ratio | (0, inf) | a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed |
+| `render.fine.rigs.littershredder.walk_rate_max` | 2.0 | x clip rate | (0, inf) | a species' rig: the walk clip's rate while walking is at most this many times its own |
+| `render.fine.rigs.littershredder.walk_rate_min` | 0.75 | x clip rate | [0, inf) | a species' rig: the walk clip's rate while walking is at least this many times its own |
 | `render.fine.speed_smooth_s` | 0.25 | s | (0, inf) | the drawn ground speed's smoothing time before walking is decided |
 | `render.fine.walk_min_bl_s` | 0.05 | body lengths/s | [0, inf) | drawn ground speed above which a rigged animal walks |
 | `render.fine.enabled` | false | bool | [0, 1] | draw the fine model trial in the free camera |
