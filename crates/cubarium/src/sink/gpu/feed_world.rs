@@ -200,6 +200,18 @@ pub(crate) struct FeedTimes {
 /// `FEED_LIFE`.
 pub(super) const FEED_MAX_S: u32 = 16;
 
+/// FRAME-TAILS: the stands a plant revision batch plans at most (and the front's writes it
+/// plans at once), and the presenter's milliseconds a frame for a revision's later steps
+/// (`LifeFeed::set_revision_frame_budget`): a frame's plant planning stays near this
+/// whatever arrives, and a big revision takes more frames instead. CUBARIUM_PLANT_FRAME_MS
+/// overrides the milliseconds (measurement).
+const PLANT_BATCH: usize = 512;
+const PLANT_FRAME_MS: f64 = 6.0;
+
+fn plant_frame_ms() -> f64 {
+    std::env::var("CUBARIUM_PLANT_FRAME_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(PLANT_FRAME_MS)
+}
+
 /// The `Material` code table the compose packs terrain by: each code's `VoxelTexel` bytes and
 /// whether it holds pore water (`texel_of`'s rule).
 fn feed_materials(materials: &cubarium_voxel::material::Materials) -> Vec<FeedMaterial> {
@@ -236,6 +248,8 @@ impl FeedWorld {
         let keys = GpuKeys { materials: k.materials, bands: k.bands, wilt_levels: k.wilt_levels, warm: k.warm, lip_material: k.lip_material };
         let shapes = GpuShapes::new(keys);
         let mut life = LifeFeed::new(gpu, dims, wrap_z, &shapes).context("the GPU world's instances")?;
+        life.set_revision_budget(PLANT_BATCH);
+        life.set_revision_frame_budget(Some(plant_frame_ms()));
         life.set_timing(timing);
         life.set_bend_exponent(bend);
         life.set_glow(glow);

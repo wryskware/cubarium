@@ -104,3 +104,17 @@ impl Drop for Part {
 pub(crate) fn take_parts() -> Vec<(&'static str, f64)> {
     PARTS.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
+
+/// FRAME-TAILS: a count beside the parts (named `#...`), summed like them.
+pub(crate) fn count(name: &'static str, n: usize) {
+    if !parts_on() || n == 0 {
+        return;
+    }
+    PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        match p.iter_mut().find(|e| e.0 == name) {
+            Some(e) => e.1 += n as f64,
+            None => p.push((name, n as f64)),
+        }
+    });
+}

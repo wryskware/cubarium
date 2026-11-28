@@ -705,6 +705,10 @@ pub struct LifeFeed {
     published_slots: u32,
     last_frame: Option<std::time::Instant>,
     revision_budget: usize,
+    /// FRAME-TAILS: the presenter's milliseconds a frame for a revision's steps (`None`:
+    /// counts alone), and what the steps measured (`plant_revision.rs`).
+    frame_budget: Option<f64>,
+    costs: revision::Costs,
     stage: Option<Box<revision::Stage>>,
     queued: Vec<revision::Input>,
     picks: PlantPickMap,
@@ -954,6 +958,8 @@ impl LifeFeed {
             published_slots: 0,
             last_frame: None,
             revision_budget: 2048,
+            frame_budget: None,
+            costs: Default::default(),
             stage: None,
             queued: Vec::new(),
             picks: Default::default(),
@@ -1028,10 +1034,19 @@ impl LifeFeed {
     /// first use, and sends them on): `lib` holds every shape this feed had, in the same ids,
     /// and the new ones after them. Existing model indices keep their geometry.
     pub fn set_shapes(&mut self, gpu: &Gpu, lib: &ShapeLib) -> Result<()> {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(self.arriving(lib)) {
             self.queued.push(revision::Input::Shapes(lib.clone()));
             return Ok(());
         }
+        self.shapes_now(gpu, lib)
+    }
+
+    /// FRAME-TAILS: the slots waiting for a shape `lib` adds (each written again when it arrives).
+    pub(super) fn arriving(&self, lib: &ShapeLib) -> usize {
+        (self.shapes..lib.len() as u32).filter_map(|id| self.unknown_shapes.get(&id)).map(|s| s.len()).sum()
+    }
+
+    pub(super) fn shapes_now(&mut self, gpu: &Gpu, lib: &ShapeLib) -> Result<()> {
         if lib.heads.len() as u32 == self.shapes {
             return Ok(());
         }
@@ -1070,10 +1085,14 @@ impl LifeFeed {
     /// `PlantConfig::bend_exponent`: how a cell's share of its plant's sway grows with its
     /// height. 1 until set.
     pub fn set_bend_exponent(&mut self, bend: f32) {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(0) {
             self.queued.push(revision::Input::Bend(bend));
             return;
         }
+        self.bend_now(bend);
+    }
+
+    pub(super) fn bend_now(&mut self, bend: f32) {
         if bend != self.bend {
             self.bend = bend;
             self.stale = true;
@@ -1092,10 +1111,14 @@ impl LifeFeed {
 
     /// How changes run on the frame clock.
     pub fn set_timing(&mut self, timing: LifeTiming) {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(0) {
             self.queued.push(revision::Input::Timing(timing));
             return;
         }
+        self.timing_now(timing);
+    }
+
+    pub(super) fn timing_now(&mut self, timing: LifeTiming) {
         if timing != self.timing {
             self.timing = timing;
             self.stale = true;
@@ -1116,11 +1139,17 @@ impl LifeFeed {
     /// nothing. Lands at the next [`LifeFeed::record_expand`].
     /// A record over a slot still leaving is a return ([`BIT_RETURN`]): its cells grow back
     /// from the sizes they shrank to.
+    /// FRAME-TAILS: more than the front plans at once waits for a revision
+    /// ([`Self::set_revision_budget`]; `plant_revision.rs`).
     pub fn upsert(&mut self, records: &[GpuInstance]) {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(records.len()) {
             self.queued.push(revision::Input::Put(records.to_vec()));
             return;
         }
+        self.put_now(records);
+    }
+
+    pub(super) fn put_now(&mut self, records: &[GpuInstance]) {
         let window = self.timing.window();
         for r in records {
             let old = self.record(r.slot);
@@ -1134,10 +1163,14 @@ impl LifeFeed {
 
     /// Clear these slots at once: they draw nothing until written again.
     pub fn remove(&mut self, slots: &[u32]) {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(slots.len()) {
             self.queued.push(revision::Input::Remove(slots.to_vec()));
             return;
         }
+        self.remove_now(slots);
+    }
+
+    pub(super) fn remove_now(&mut self, slots: &[u32]) {
         for &slot in slots {
             if !self.record(slot).alive() { continue; }
             let r = GpuInstance {
@@ -1153,10 +1186,14 @@ impl LifeFeed {
     /// record's current state showed it; [`LifeFeed::expire`] frees the slot once they have.
     /// A slot with nothing alive is left alone.
     pub fn leave(&mut self, slots: &[u32], t0: f32) {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(slots.len()) {
             self.queued.push(revision::Input::Leave(slots.to_vec(), t0));
             return;
         }
+        self.leave_now(slots, t0);
+    }
+
+    pub(super) fn leave_now(&mut self, slots: &[u32], t0: f32) {
         for &slot in slots {
             let r = self.record(slot);
             if !r.alive() {
@@ -1167,7 +1204,7 @@ impl LifeFeed {
                 t0,
                 ..settle(&r)
             };
-            self.upsert(&[gone]);
+            self.put_now(&[gone]);
         }
     }
 
@@ -1180,10 +1217,21 @@ impl LifeFeed {
     /// frame clock, has passed the same window ([`LifeTiming::window`] of the same config).
     pub fn expire(&mut self, now: f32) {
         let _p = plant_meter::part("expire");
-        if self.stage.is_some() || !self.queued.is_empty() {
-            self.queued.push(revision::Input::Expire(now));
-            return;
+        let due = if self.must_queue(0) { None } else { Some(self.expire_due(now)) };
+        match due {
+            Some(due) if !self.must_queue(due.len()) => self.expire_slots(&due),
+            // FRAME-TAILS: one queued expiry stands for a run of them: a later clock settles
+            // and clears everything an earlier one would, the same way (a settle does not
+            // depend on the clock), so an expiry right after another replaces it.
+            _ => match self.queued.last_mut() {
+                Some(revision::Input::Expire(t)) if now >= *t => *t = now,
+                _ => self.queued.push(revision::Input::Expire(now)),
+            },
         }
+    }
+
+    /// The changing slots whose change has landed at `now`, ascending.
+    pub(super) fn expire_due(&self, now: f32) -> Vec<u32> {
         let window = self.timing.window();
         let mut due: Vec<u32> = self
             .changing
@@ -1192,12 +1240,17 @@ impl LifeFeed {
             .map(|(&slot, _)| slot)
             .collect();
         due.sort_unstable();
-        for slot in due {
+        due
+    }
+
+    /// These due slots settled (a leaving one cleared), in order.
+    pub(super) fn expire_slots(&mut self, due: &[u32]) {
+        for &slot in due {
             let r = self.record(slot);
             if r.bits & BIT_LEAVING != 0 {
-                self.remove(&[slot]);
+                self.remove_now(&[slot]);
             } else {
-                self.upsert(&[settle(&r)]);
+                self.put_now(&[settle(&r)]);
             }
         }
     }
@@ -1217,10 +1270,14 @@ impl LifeFeed {
     /// instance needs the key and replaced when sent again. A key with no row draws row 0
     /// (black) until it has one.
     pub fn colour_rows(&mut self, rows: &[(u32, VoxelStyle)]) {
-        if self.stage.is_some() || !self.queued.is_empty() {
+        if self.must_queue(0) {
             self.queued.push(revision::Input::Rows(rows.to_vec()));
             return;
         }
+        self.rows_now(rows);
+    }
+
+    pub(super) fn rows_now(&mut self, rows: &[(u32, VoxelStyle)]) {
         let c = &mut self.colours;
         let mut pages = BTreeSet::new();
         for &(key, row) in rows {

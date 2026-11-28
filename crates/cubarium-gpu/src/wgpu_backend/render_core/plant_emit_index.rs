@@ -153,6 +153,20 @@ impl LifeFeed {
         }
     }
 
+    /// FRAME-TAILS: only these slots counted again, when changed (a staging batch's own; the
+    /// whole index made first when it is owed).
+    pub(super) fn emit_settle_slots(&mut self, slots: impl Iterator<Item = u32>) {
+        if self.emit.whole {
+            self.emit_settle();
+            return;
+        }
+        for slot in slots {
+            if self.emit.dirty.remove(&slot) {
+                self.emit_count(slot);
+            }
+        }
+    }
+
     /// **The emitter table's lists**: the changed slots counted again, and the job and edge
     /// lists (and their buffers) made again where they changed.
     pub(super) fn emit_lists(&mut self, gpu: &Gpu) -> Result<EmitLists> {

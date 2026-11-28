@@ -144,6 +144,11 @@ fn sparse_stand_update_matches_a_fresh_install() {
     record_into(&mut f, Some(&dirty));
     assert_eq!(f.out().revision, published);
     assert_eq!(f.read(gpu).unwrap(), before);
+    // FRAME-TAILS: the third batch plans the last slot; the publish is the next frame's
+    // first step (and its only one), so the front holds through the last batch too.
+    record_into(&mut f, Some(&dirty));
+    assert_eq!(f.out().revision, published);
+    assert_eq!(f.read(gpu).unwrap(), before);
     record_into(&mut f, Some(&dirty));
     assert!(crate::wgpu_backend::life_feed::read_words(gpu, &dirty, 32).unwrap().iter().any(|&w| w != 0));
     assert_eq!(f.out().revision, published + 1);
@@ -1629,6 +1634,10 @@ fn plant_light_pages_and_pick_slots_publish_with_the_same_dense_revision() {
     let (building,old_map) = publish(&mut feed);
     assert_eq!(building,old);
     assert_eq!(old_map.stand(1),Some(a.stand_id()));
+    // FRAME-TAILS: the second batch plans the last slot; the publish is the next frame's.
+    let (planned,planned_map) = publish(&mut feed);
+    assert_eq!(planned,old);
+    assert_eq!(planned_map.stand(1),Some(a.stand_id()));
     feed.remove(&[2]);
     let (moved,new_map) = publish(&mut feed);
     assert_eq!(moved,[false,false,true,true]);
