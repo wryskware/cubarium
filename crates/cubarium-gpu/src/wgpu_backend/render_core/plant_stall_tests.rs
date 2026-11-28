@@ -202,3 +202,6 @@ fn a_dense_revision_that_staged_through_a_whole_fade_publishes_the_shade_a_direc
         "the published canopy differs from the one that never staged");
     assert!(gpu.take_errors().is_empty());
 }
+
+#[path = "plant_stall_independent.rs"]
+mod independent;
