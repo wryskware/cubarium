@@ -352,4 +352,23 @@ mod tests {
         d.step(2.0 * FRAME, &[], &LOOK);
         assert!(d.act(1).is_none() && !d.animating());
     }
+
+    /// SHREDDER-APP: the walk clip's rate is the scale times the speed over the clip's own,
+    /// held within its bounds while walking (hand-picked numbers: the synthetic rig's walk
+    /// carries it 4 world voxels a clip second); a named rest clip is held at rest.
+    #[test]
+    fn the_walk_rate_is_scaled_and_bounded_and_rest_holds_its_clip() {
+        let rig = bending_cylinder(0.06, 0.25, 0.06, 1.2, 12, 0.05);
+        let clips = PoseClips { walk_rate: 0.5, walk_rate_min: 0.75, walk_rate_max: 2.0, rest: Some(("graze".into(), 0.1)), ..PoseClips::default() };
+        let d = PoseDriver::with_clips(&rig, 0.125, [None, None], &clips);
+        let own = d.walk_speed;
+        for (speed, walking, want) in [(own, true, 0.75), (4.0 * own, true, 2.0), (3.0 * own, true, 1.5), (own, false, 0.5), (0.0, false, 0.0)] {
+            assert!((d.walk_clip_rate(speed, walking) - want).abs() < 1e-9, "speed {speed} walking {walking}: {}", d.walk_clip_rate(speed, walking));
+        }
+        let mut d = d;
+        d.step(0.0, &[Seen { id: 1, pos: [0.0, 0.0], eating: false }], &LOOK);
+        d.step(FRAME, &[Seen { id: 1, pos: [0.0, 0.0], eating: false }], &LOOK);
+        assert_eq!(d.act(1).unwrap().0, Act::Rest);
+        assert_eq!(d.rows(1, &LOOK).unwrap(), rig.clip("graze").unwrap().rows_at(0.1, rig.bones.len(), 0.125), "rest holds the rest clip's pose");
+    }
 }
