@@ -173,6 +173,9 @@ fn let_device_go() {
     let gpu = GPU.lock().unwrap_or_else(|e| e.into_inner()).take();
     clear_stores();
     if let Some(gpu) = gpu {
+        // FREE-THREAD: the plant fronts handed off are freed now, even if a renderer still
+        // running keeps this device past the process's end (its later ones free in place).
+        gpu.close_off_frame();
         let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
         drop(gpu);
     }
