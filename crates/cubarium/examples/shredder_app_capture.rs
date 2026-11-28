@@ -574,6 +574,9 @@ fn cost(cfg: &VoxelConfig, run: &mut Run, n: usize, smoke: bool) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // Stops the background pipeline builds and lets the shared device go before the process
+    // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
+    let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let usage = "shredder_app_capture speeds|film|close|cost|smoke OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N]";
     let mode = argv.first().context(usage)?.clone();
