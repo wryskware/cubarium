@@ -32,7 +32,7 @@ pub(super) enum Input {
 /// many slots scanned (a scan entry costs a small fraction of a write's `set_slot`).
 const SCAN_PER_WRITE: usize = 256;
 /// FRAME-TAILS: a replay step writes at most this many stands, or four batches' worth.
-const REPLAY_CAP: usize = 2048;
+pub(super) const REPLAY_CAP: usize = 2048;
 /// FRAME-TAILS: under a frame budget, a later step smaller than this waits for the next frame.
 const MIN_STEP: usize = 64;
 
@@ -59,14 +59,14 @@ pub(super) struct Stage {
     pub(super) back: LifeFeed,
     /// The revision's inputs not yet written into the back, oldest first; the first of them
     /// already written up to `at` (a list split over steps).
-    queue: VecDeque<Input>,
-    at: usize,
+    pub(super) queue: VecDeque<Input>,
+    pub(super) at: usize,
     /// The expiry being written: its due slots, and how many are written.
     expiring: Option<(Vec<u32>, usize)>,
     /// Once every input is written: each slot the revision writes with its published record,
     /// by slot. The batches plan them in this order.
-    olds: Option<Vec<(u32, GpuInstance)>>,
-    next: usize,
+    pub(super) olds: Option<Vec<(u32, GpuInstance)>>,
+    pub(super) next: usize,
     pages: BTreeSet<u32>,
     claims: BTreeSet<u32>,
     columns: BTreeSet<u32>,
@@ -75,7 +75,7 @@ pub(super) struct Stage {
 }
 
 impl Stage {
-    fn planned(&self) -> bool {
+    pub(super) fn planned(&self) -> bool {
         self.olds.as_ref().is_some_and(|o| self.next >= o.len())
     }
 }
@@ -285,9 +285,11 @@ impl LifeFeed {
             }
         }
         if stage.queue.is_empty() && stage.expiring.is_none() && stage.olds.is_none() {
-            let mut olds: Vec<(u32, GpuInstance)> = back.before.drain().collect();
+            // Taken, not drained: a drained map keeps its capacity, and each batch's
+            // `expand_batch` clones `before` whole (a revision's size, 7 us a planned stand).
+            let mut olds: Vec<(u32, GpuInstance)> = std::mem::take(&mut back.before).into_iter().collect();
             olds.sort_unstable_by_key(|o| o.0);
-            back.pending.clear();
+            back.pending = Vec::new();
             stage.olds = Some(olds);
         }
         Ok(done)
@@ -432,7 +434,12 @@ impl LifeFeed {
                 break;
             }
             if stage.olds.is_none() {
-                let mut cap = replay_cap.saturating_sub(replayed);
+                // Counts alone: a replay cap a frame. With a frame budget: a replay cap a step,
+                // as many steps as the budget holds.
+                let mut cap = match self.frame_budget {
+                    None => replay_cap.saturating_sub(replayed),
+                    Some(_) => replay_cap,
+                };
                 if steps > 0 && let Some(left) = left {
                     cap = cap.min((left.max(0.0) / self.costs.write_ms) as usize);
                     if cap < MIN_STEP { break; }
