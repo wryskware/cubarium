@@ -15,7 +15,7 @@
     "MESA_VK_DEVICE_SELECT": "10de:2b85!",
     "CUBARIUM_GPU": "5090",
     "STEP3_BASE": "5204b0cf7",
-    "STEP3_TIP": "82ccca914"
+    "STEP3_TIP": "9be866d9e"
   },
   "prebuild": [
     "python3",
