@@ -76,17 +76,26 @@ def _upload(host: str, path: pathlib.Path) -> str:
         return json.loads(r.read())["name"]
 
 
+REF_NODES = ("TextEncodeQwenImage21", "ReferenceMultiLatent")
+
+
 def wire_refs(wf: dict, refs: list[str], host: str) -> None:
-    """Refs go to images.image_1.. on the TextEncodeQwenImage21 node (API autogrow names)."""
-    enc = next(n for n in wf.values() if n.get("class_type") == "TextEncodeQwenImage21")
+    """Refs go on the reference node's autogrow input through LoadImage nodes 480, 481, ...
+
+    Qwen 2.1 (`TextEncodeQwenImage21`) names them images.image_1, image_2, ...; FLUX 3 Klein's
+    `ReferenceMultiLatent` names them images.image0, image1, ... (the prompt's <ref_image_0>, ...).
+    """
+    enc = next(n for n in wf.values() if n.get("class_type") in REF_NODES)
+    first = 1 if enc["class_type"] == "TextEncodeQwenImage21" else 0
+    sep = "_" if first == 1 else ""
     for k in [k for k in enc["inputs"] if k.startswith("images.")]:
         del enc["inputs"][k]
     for k in [k for k, n in wf.items() if n.get("class_type") == "LoadImage"]:
         del wf[k]
-    for i, r in enumerate(refs, 1):
-        nid = str(479 + i)
+    for i, r in enumerate(refs):
+        nid = str(480 + i)
         wf[nid] = {"class_type": "LoadImage", "inputs": {"image": _upload(host, pathlib.Path(r))}}
-        enc["inputs"][f"images.image_{i}"] = [nid, 0]
+        enc["inputs"][f"images.image{sep}{i + first}"] = [nid, 0]
 
 
 def main() -> int:
@@ -96,8 +105,9 @@ def main() -> int:
     ap.add_argument("--set", action="append", default=[], dest="sets")
     ap.add_argument("--host", default=DEFAULT_HOST)
     ap.add_argument("--ref", action="append", default=[],
-                    help="reference image (repeatable): uploaded, wired to images.image_N of "
-                         "the TextEncodeQwenImage21 node via LoadImage nodes 480+N-1; "
+                    help="reference image (repeatable): uploaded and wired, in order, to the "
+                         "TextEncodeQwenImage21 (images.image_1..) or ReferenceMultiLatent "
+                         "(images.image0..) node via LoadImage nodes 480, 481, ...; "
                          "unused LoadImage slots in the workflow are removed")
     ap.add_argument("--batch", type=int, default=0,
                     help="set batch_size on every EmptyLatentImage node; all images share the seed "
@@ -109,7 +119,7 @@ def main() -> int:
     for s in a.sets:
         apply_set(wf, s)
     if a.ref or any(n.get("class_type") == "LoadImage" for n in wf.values()):
-        if any(n.get("class_type") == "TextEncodeQwenImage21" for n in wf.values()):
+        if any(n.get("class_type") in REF_NODES for n in wf.values()):
             wire_refs(wf, a.ref, a.host)
         else:  # edit workflows: upload whatever file each LoadImage names (a path on disk)
             for n in wf.values():
@@ -118,7 +128,7 @@ def main() -> int:
 
     if a.batch:
         for n in wf.values():
-            if n.get("class_type") in ("EmptyLatentImage", "EmptySD3LatentImage"):
+            if n.get("class_type") in ("EmptyLatentImage", "EmptySD3LatentImage", "EmptyFlux2LatentImage"):
                 n["inputs"]["batch_size"] = a.batch
             elif n.get("class_type") == "RepeatLatentBatch":
                 n["inputs"]["amount"] = a.batch
