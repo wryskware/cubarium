@@ -978,6 +978,26 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.enabled = enabled;
     }
 
+    /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
+    /// fine models reload and the pass starts afresh; the old form's fields are dropped).
+    pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
+        self.fine_config.rigs = rigs;
+        self.fine_config.rig_dir = None;
+        self.fine_config.rig_per_world = None;
+        self.fine_models = None;
+        self.fine_unavailable = None;
+        self.fine_species.clear();
+        self.fine_rigged.clear();
+        self.fine_plant_model = None;
+        self.fine_live = None;
+        if let Some((core, _)) = &mut self.core {
+            if core.fine_stats().is_some() {
+                core.set_fine(&self.gpu, &self.renderer, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The fine models' detail (FINE-SKIN-APP): a fine voxel's size on screen in 1080-row
     /// pixels, from the next frame on (levels change by their fades).
     pub fn set_fine_detail(&mut self, detail: crate::voxel::FineDetail) {
@@ -2919,7 +2939,7 @@ pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
 }
 
 /// SHREDDER-APP: an adult that may be drawn fine: its lineage, and whether the sim has it
-/// eating (`Cropping`).
+/// eating (`Cropping` on its bite's tick, or its controller holding a feed between bites).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FineAnimal {
     pub id: u64,
@@ -2940,7 +2960,9 @@ pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, 
             let length = fauna.config.founder(founder).body_at(a.body).length_m;
             crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
                 .is_some_and(|i| i + 1 == model.bins.len())
-                .then_some(FineAnimal { id: a.id, founder, eating: a.state == cubarium_voxel_fauna::State::Cropping })
+                // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
+                // (the controller's feed held; the sim marks only the due tick `Cropping`).
+                .then_some(FineAnimal { id: a.id, founder, eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0 })
         }));
 }
 

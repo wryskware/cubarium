@@ -1150,9 +1150,11 @@ impl FineRig {
     /// cells span x -2.5..1.5 world voxels round the anchor (z -1.5..1.5), so it sits half a
     /// voxel back. Its rest pose stands on its feeler tips with its feet up: at rest it holds
     /// the cropping clip's first frame (every foot planted). Its walk clip carries the body
-    /// 0.044 m/s while the sim moves it several times faster: the stub legs step at the clip's
-    /// rate scaled by a third of the speed ratio, held within 0.75 and 2.5 times the clip's
-    /// own (SHREDDER-APP measured the speeds: see its commit).
+    /// 0.044 m/s (a 0.5 s cycle) while the sim walks it at 0.27 to 0.37 m/s (SHREDDER-APP,
+    /// 600 s of 48 adults: median 0.32, about 7 times the clip's): matched, the stub legs
+    /// would cycle 14 times a second. They step at 0.28 of the speed ratio instead, held
+    /// within 0.75 and 2 times the clip's own rate: about 4 cycles a second at the sim's walk,
+    /// the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
             dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
@@ -1163,9 +1165,9 @@ impl FineRig {
             eat_clip: "cropping".into(),
             rest_clip: "cropping".into(),
             rest_at_s: 0.0,
-            walk_rate: 0.33,
+            walk_rate: 0.28,
             walk_rate_min: 0.75,
-            walk_rate_max: 2.5,
+            walk_rate_max: 2.0,
         }
     }
 }

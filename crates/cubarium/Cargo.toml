@@ -47,6 +47,10 @@ name = "fine_voxel_capture"
 required-features = ["rtx"]
 
 [[example]]
+name = "shredder_app_capture"
+required-features = ["rtx"]
+
+[[example]]
 name = "warm_exit_probe"
 required-features = ["rtx"]
 
