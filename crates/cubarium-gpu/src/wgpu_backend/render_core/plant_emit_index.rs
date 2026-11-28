@@ -220,4 +220,12 @@ impl LifeFeed {
         assert_eq!(self.emit.cells, cells, "the kept emitter cells differ from the whole rebuild");
         assert!(*self.emit.edge_list == edges, "the kept emitter edge pages differ from the whole rebuild");
     }
+
+    /// The emitter lists as kept: the job slots, the edge page chunks, the cells, and the
+    /// job buffer the table binds (tests).
+    #[cfg(test)]
+    pub(super) fn emit_index_lists(&self) -> (Vec<u32>, Vec<[u32; 4]>, u64, Option<wgpu::Buffer>) {
+        let ix = &self.emit;
+        (ix.job_list.to_vec(), ix.edge_list.to_vec(), ix.cells, ix.job_buf.clone())
+    }
 }

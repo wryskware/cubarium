@@ -645,6 +645,18 @@ impl LifeFeed {
         assert!(held == whole, "the held fading columns differ from the whole gather");
     }
 
+    /// The columns the fading index holds, ascending (tests).
+    #[cfg(test)]
+    pub(super) fn fade_held_columns(&self) -> Vec<u32> {
+        let mut held = Vec::new();
+        for (w, &bits) in self.planes.fade.held.iter().enumerate() {
+            for i in 0..64 {
+                if bits >> i & 1 != 0 { held.push(w as u32 * 64 + i); }
+            }
+        }
+        held
+    }
+
     /// Everything counted again at the next canopy (the fade's length changed).
     pub(super) fn fade_recount(&mut self) {
         self.planes.fade.whole = true;
@@ -797,6 +809,8 @@ impl LifeFeed {
         self.update.dirty_columns.extend(brick_columns.iter().map(|&(bx, bz)| bx + bw * bz));
         self.update.dirty_columns.sort_unstable();
         self.update.dirty_columns.dedup();
+        drop(_j);
+        let _j = super::plant_meter::part("canopy_upload");
         if jobs.is_empty() { return Ok(CanopyOut { rebuilt: true, ..pl.canopy_out() }); }
         if layers.is_empty() { layers.push(0); }
         let mut staging = Staging::default();
@@ -878,6 +892,8 @@ impl LifeFeed {
         self.update.dirty_pages.extend(&pages);
         self.update.dirty_pages.sort_unstable();
         self.update.dirty_pages.dedup();
+        drop(_p);
+        let _p = super::plant_meter::part("bytes_upload");
         let colour = self.colour_params(0.0, 0.0, &[]);
         let pl = &self.planes;
         let mut staging = Staging::default();
@@ -974,7 +990,9 @@ impl LifeFeed {
         );
         // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
         // emissive bit write the same bin words.
+        let _c = super::plant_meter::part("bytes_crowns");
         self.crown_pages(gpu, encoder, &pages)?;
+        drop(_c);
         let mut cp = pass(encoder, "plant bytes");
         for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
             cp.set_pipeline(pipe);

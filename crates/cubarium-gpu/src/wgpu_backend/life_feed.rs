@@ -1935,6 +1935,10 @@ pub use planes::{CanopyOut, EmitOut, GlowParams, glow_terrain_counts};
 mod tests;
 
 #[cfg(test)]
+#[path = "render_core/plant_stall_tests.rs"]
+mod stall_tests;
+
+#[cfg(test)]
 #[path = "life_claim_tests.rs"]
 mod claim_tests;
 
