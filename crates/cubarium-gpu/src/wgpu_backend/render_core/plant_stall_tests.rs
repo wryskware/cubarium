@@ -205,3 +205,6 @@ fn a_dense_revision_that_staged_through_a_whole_fade_publishes_the_shade_a_direc
 
 #[path = "plant_stall_independent.rs"]
 mod independent;
+
+#[path = "free_thread_independent.rs"]
+mod free_thread;
