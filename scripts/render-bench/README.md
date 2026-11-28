@@ -47,7 +47,13 @@ for each; `paired.json` sets them side by side. A counter a revision lacks is nu
 4K ran about 7 frames a second in every app run so far: camera pictures are the presenter's
 frames, not the hidden display's. `step3-film.py` (spec `step3-film.json`) is the far-zoom A/B
 (`[light] shade_cap_plants_under_px` in a private config copy) and the films, through
-`crates/cubarium/examples/step3_film.rs` on the hosted path.
+`crates/cubarium/examples/step3_film.rs` on the hosted path. CAVE-FILM (2026-11-27): the cave
+film is step3_film's `cave` scene, a camera it finds inside a roofed glowcap cave from the world
+(eye in the air under the roof, the focus in clear sight, at every yaw of a 14 degree sway) with
+the app's terrain lift turned off for that scene only, since the lift puts the eye above the
+roof; the films' labels are 64 px, wrapped to their panel, in a band that grows to hold them.
+Refilm everything with `lab submit scripts/render-bench/step3-film.json`, or one film with
+`STEP3_FILM_DIR=DIR python3 scripts/render-bench/step3-film.py run OUT --only cave-lit-sway`.
 
 APP-STALL-2 (2026-11-27). `app-stall-2-world5.json` is the same paired bench for main before
 step 3 (5204b0cf7) against the app-stall branch (190edc57e): the script takes its revisions

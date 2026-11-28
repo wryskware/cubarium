@@ -25,7 +25,9 @@
 //! zooming out from `--camera` to `--zoom-to`'s zoom at a constant rate, through the plant
 //! one-box threshold if the config sets one); `plan` (the plan view fades in a second in and
 //! out at the middle; still camera); `downpour` (speed 1; `weather downpour` a second in;
-//! slow orbit); `still-ab` (the A/B's stills and timing: the settled picture at `--camera`
+//! slow orbit); `cave` (a camera inside a roofed glowcap cave, found from the world by
+//! `cave_shot` in place of `--camera`'s shot, swaying 14 degrees either side over 20 s and
+//! never leaving the air it cleared; the world runs if `--run`); `still-ab` (the A/B's stills and timing: the settled picture at `--camera`
 //! and at `--zoom-to`, `OUT/near.png` and `OUT/far.png`, then the orbit at `--zoom-to` for
 //! `--seconds` with the presenter's per-pass GPU means over it in `OUT/film.json`).
 //!
@@ -175,6 +177,122 @@ fn animals_shot(fauna: &Fauna) -> Option<Shot> {
     Some(Shot { focus: [m[0] + 0.5, m[1] + 1.0, m[2] + 0.5], yaw_deg: 30.0, pitch_deg: 35.0, across: 48.0, perspective: false })
 }
 
+/// The `cave` scene's sway: the yaw swings this many degrees either side of the shot's.
+const CAVE_SWAY_DEG: f32 = 14.0;
+/// No glowcap this near the eye (voxels): a model at the lens fills the picture.
+const CAVE_CAP_CLEAR: f32 = 6.0;
+/// One full swing (out, back, out the other way and back), seconds.
+const CAVE_SWAY_S: f64 = 20.0;
+
+/// CAVE-FILM: a camera **inside** a roofed glowcap cave, for the `cave` scene. The `cave`
+/// shot of `hosted_capture --scenes` is a mean site over a 32 x 32 column cell seen from
+/// about 28 voxels back, so its eye (and the orbit's) is in the rock. Here each roofed
+/// glowcap is a candidate focus, and each yaw, tilt and distance a candidate eye: the eye
+/// must be in open air with a voxel of air round it and solid rock above it, and see the
+/// focus with nothing solid between, with no glowcap within [`CAVE_CAP_CLEAR`], at every
+/// yaw of the sway. Of those, the one that sees
+/// the most roofed glowcaps (in the picture's cone, in the clear, within 24 voxels) wins;
+/// a longer view breaks ties. `None`: no roofed glowcap has such an eye.
+fn cave_shot(world: &World, flora: &Flora, size: (u32, u32)) -> Option<(Shot, serde_json::Value)> {
+    use cubarium_voxel_flora::Species;
+    let view = world.view();
+    let c = view.config;
+    let (h, d) = (c.height as i64, c.depth as i64);
+    let torus = matches!(c.topology, cubarium_voxel::config::Topology::Torus);
+    let solid = |p: [f32; 3]| -> bool {
+        let (x, y, mut z) = (p[0].floor() as i64, p[1].floor() as i64, p[2].floor() as i64);
+        if y < 0 {
+            return true;
+        }
+        if y >= h {
+            return false;
+        }
+        if torus {
+            z = z.rem_euclid(d);
+        } else if !(0..d).contains(&z) {
+            return true;
+        }
+        view.is_solid(x, y as u32, z as u32)
+    };
+    let roofed = |x: u32, y: u32, z: u32| view.surface_y(i64::from(x), z).is_some_and(|top| top >= y + 4);
+    let caps: Vec<[f32; 3]> = flora.view().stands.iter()
+        .filter(|s| s.species == Species::Glowcap && roofed(s.site.x, s.site.y, s.site.z))
+        .map(|s| [s.site.x as f32 + 0.5, s.site.y as f32 + 1.5, s.site.z as f32 + 0.5])
+        .collect();
+    if caps.is_empty() {
+        return None;
+    }
+    let clear = |a: [f32; 3], b: [f32; 3], stop: f32| -> bool {
+        let v = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let n = ((len - stop).max(0.0) / 0.25) as usize;
+        (0..=n).all(|i| {
+            let t = i as f32 * 0.25 / len.max(1e-3);
+            !solid([a[0] + v[0] * t, a[1] + v[1] * t, a[2] + v[2] * t])
+        })
+    };
+    let roomy = |e: [f32; 3]| -> bool {
+        let mut ok = true;
+        for dx in [-1.0f32, 0.0, 1.0] {
+            for dy in [-1.0f32, 0.0, 1.0] {
+                for dz in [-1.0f32, 0.0, 1.0] {
+                    ok &= !solid([e[0] + dx, e[1] + dy, e[2] + dz]);
+                }
+            }
+        }
+        // Rock overhead within 24 voxels: the eye is under the roof, not over it.
+        ok && (1..24).any(|up| solid([e[0], e[1] + up as f32, e[2]]))
+    };
+    let eye_of = |f: [f32; 3], yaw: f32, pitch: f32, dist: f32| {
+        let (fw, ..) = cubarium_gpu::wgpu_backend::render_core::camera::basis(yaw, pitch);
+        ([f[0] - fw[0] * dist, f[1] - fw[1] * dist, f[2] - fw[2] * dist], fw)
+    };
+    let th = (live::FOV_Y_DEG.to_radians() * 0.5).tan();
+    let aspect = size.0 as f32 / size.1 as f32;
+    // Candidate foci: one glowcap a 4 x 4 x 4 block, so a dense cave isn't tried a hundred times.
+    let mut foci: BTreeMap<(i64, i64, i64), [f32; 3]> = BTreeMap::new();
+    for p in &caps {
+        foci.entry(((p[0] / 4.0) as i64, (p[1] / 4.0) as i64, (p[2] / 4.0) as i64)).or_insert(*p);
+    }
+    let mut best: Option<(f32, Shot, usize, f32)> = None;
+    for f in foci.values() {
+        let near: Vec<&[f32; 3]> = caps.iter().filter(|p| (0..3).map(|i| (p[i] - f[i]).powi(2)).sum::<f32>() < 24.0 * 24.0).collect();
+        if near.len() < 3 {
+            continue;
+        }
+        for yaw in (0..36).map(|i| i as f32 * 10.0) {
+            for pitch in [8.0f32, 14.0, 20.0, 28.0] {
+                for dist in [6.0f32, 8.0, 10.0, 13.0, 16.0] {
+                    let ok = (-4..=4).all(|k| {
+                        let (e, _) = eye_of(*f, yaw + CAVE_SWAY_DEG * k as f32 / 4.0, pitch, dist);
+                        roomy(e) && clear(e, *f, 1.0)
+                            && near.iter().all(|p| (0..3).map(|i| (p[i] - e[i]).powi(2)).sum::<f32>() > CAVE_CAP_CLEAR * CAVE_CAP_CLEAR)
+                    });
+                    if !ok {
+                        continue;
+                    }
+                    let (e, fw) = eye_of(*f, yaw, pitch, dist);
+                    let seen = near.iter().filter(|p| {
+                        let v = [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+                        let along = v[0] * fw[0] + v[1] * fw[1] + v[2] * fw[2];
+                        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                        along > 1.0 && along / len > (th * aspect).atan().cos() * 0.98 && clear(e, ***p, 1.0)
+                    }).count();
+                    let score = seen as f32 + dist * 0.05;
+                    if best.as_ref().is_none_or(|b| score > b.0) {
+                        let across = dist * 2.0 * th * aspect;
+                        best = Some((score, Shot { focus: *f, yaw_deg: yaw, pitch_deg: pitch, across, perspective: true }, seen, dist));
+                    }
+                }
+            }
+        }
+    }
+    let (_, shot, seen, dist) = best?;
+    let (eye, _) = eye_of(shot.focus, shot.yaw_deg, shot.pitch_deg, dist);
+    Some((shot, json!({"roofed_glowcaps": caps.len(), "glowcaps_seen": seen, "eye": eye, "eye_distance": dist,
+                       "sway_deg": CAVE_SWAY_DEG, "sway_period_s": CAVE_SWAY_S})))
+}
+
 /// The presenter's work between two stats readings: free frames, GPU ms a frame and each
 /// free pass's GPU ms a frame.
 fn spent(a: &HostedStats, b: &HostedStats) -> serde_json::Value {
@@ -202,6 +320,14 @@ fn main() -> Result<()> {
     if let Some(s) = animals_shot(&fauna) {
         shots.insert("animals".into(), s);
     }
+    let mut notes = serde_json::Map::new();
+    if args.scene == "cave" {
+        let t = Instant::now();
+        let (s, why) = cave_shot(&world, &flora, size).context("no roofed glowcap has a clear eye for the cave scene")?;
+        eprintln!("step3_film: cave camera {s:?} {why} in {:.1} s", t.elapsed().as_secs_f64());
+        shots.insert(args.camera.clone(), s);
+        notes.insert("cave_camera".into(), why);
+    }
     let shot = *shots.get(&args.camera).with_context(|| format!("no shot {:?} in {:?}", args.camera, args.shots))?;
     let to = *shots.get(&args.zoom_to).with_context(|| format!("no shot {:?}", args.zoom_to))?;
     cubarium_gpu::wgpu_backend::allow_ray_queries(cfg!(feature = "rtx"));
@@ -212,10 +338,16 @@ fn main() -> Result<()> {
     live.host.set_fine_enabled(args.fine);
     live.pause_at(None, Duration::from_secs(240))?;
     live.first_frame(Duration::from_secs(240))?;
+    if args.scene == "cave" {
+        // The app's free camera lifts its eye above the top of the terrain under it
+        // (free_cam::COLLIDE): under a roof that is above the roof, looking down through the
+        // rock. The cave scene's eye is cleared in the air under the roof by cave_shot, so it
+        // goes where it is put.
+        live.host.free_set_collide(cubarium::sink::gpu::voxel::hosted::free_cam::Collide::Off);
+    }
     live.aim(&shot.camera(size))?;
     live.run_for(args.settle)?;
     eprintln!("step3_film: settled after {:.1} s", t0.elapsed().as_secs_f64());
-    let mut notes = serde_json::Map::new();
 
     if args.scene == "still-ab" {
         live.aim(&shot.camera(size))?;
@@ -229,6 +361,7 @@ fn main() -> Result<()> {
     let far_zoom = to.camera(size).zoom;
     let near_zoom = shot.camera(size).zoom;
     let running = args.run || args.scene == "downpour";
+    let mut sway = 0.0f32;
     if running {
         live.session.console("speed 1");
         live.session.console("p off");
@@ -267,6 +400,13 @@ fn main() -> Result<()> {
                     notes.insert("downpour_at_s".into(), json!(t));
                 }
             }
+            "cave" => {
+                // A slow sway either side of the cave camera's yaw, never round it: the
+                // eye stays in the air cave_shot cleared.
+                let want = CAVE_SWAY_DEG * (t * std::f64::consts::TAU / CAVE_SWAY_S).sin() as f32;
+                live.host.free_orbit(want - sway, 0.0);
+                sway = want;
+            }
             "plan" => {
                 if t >= 1.0 && !fired[0] {
                     fired[0] = true;
@@ -279,7 +419,7 @@ fn main() -> Result<()> {
                     notes.insert("plan_off_at_s".into(), json!(t));
                 }
             }
-            other => bail!("no scene {other:?} (orbit, zoom, plan, downpour, still-ab)"),
+            other => bail!("no scene {other:?} (orbit, zoom, cave, plan, downpour, still-ab)"),
         }
         if let Some(f) = live.drain() {
             if record {
