@@ -575,7 +575,11 @@ ambient piece stays a mode.
   the other organisms"; asked which first: "capgnawer and littershredder by the frondgrazer route" (the
   accepted artbook image → a local image-to-mesh model → fine voxels coloured from the art → rig → skinned in
   the fine pass). Which mesh of each is used is Wrysk's pick from candidates
-  (`art/gen/runs/org-fine-2026-11-27/`).
+  (`art/gen/runs/org-fine-2026-11-27/`). Seen 2026-11-27: littershredder "looks okay on seed A. not
+  perfect, but good enough to include before making real assets." Capgnawer "did not work. in fact, the
+  original image has its legs like messed up, and none of the models were able to extrapolate a decent
+  rear view so we might need to like make new art for it first, maybe flux 3" (a leaning: no new
+  capgnawer art is accepted yet).
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
