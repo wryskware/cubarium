@@ -104,6 +104,7 @@ impl LifeFeed {
         }
         back.params = uniform(gpu, "plant staging params", std::mem::size_of::<Params>() as u64);
         back.planes.fork_canopy(gpu, enc);
+        back.fade_defer();
         back.groups = None;
         back.dirty_group = None;
         if let Some(m) = meter { m.finish(gpu, enc, records.len()); }

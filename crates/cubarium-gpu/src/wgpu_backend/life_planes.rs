@@ -263,6 +263,13 @@ pub(super) struct FadeIndex {
     dirty: std::collections::BTreeSet<u32>,
     /// Everything is counted again (made, or a new fade length).
     whole: bool,
+    /// A dense revision's back copy: its batches leave the fading columns to the front,
+    /// which resolves them every frame anyway, and owe them at its publish (`owed`).
+    deferred: bool,
+    /// The columns the first build after a publish resolves besides the held ones: those
+    /// held when the revision froze, and those of stands whose shorter fade began and ended
+    /// while it staged. Their shade in the back's plane is the fork's until then.
+    owed: Option<Vec<u64>>,
 }
 
 /// A frame clock as a key that sorts as the clock does (`f32::total_cmp`).
@@ -395,6 +402,8 @@ impl Planes {
         self.extras_vines = front.extras_vines;
         self.terrain_pending = front.terrain_pending.take();
         self.lane.clone_from(&front.lane);
+        // APP-STALL-2: the new front resolves the fading columns again, with those owed.
+        self.fade.deferred = false;
     }
 
     pub(super) fn new(gpu: &Gpu, dims: (u32, u32, u32)) -> Planes {
@@ -641,6 +650,20 @@ impl LifeFeed {
         self.planes.fade.whole = true;
     }
 
+    /// APP-STALL-2: **a dense revision's back copy** leaves its fading columns to the front
+    /// until it publishes: the front resolves them every frame on the frame clock, and the
+    /// back's batches doing the same was a second whole fading canopy each frame while the
+    /// revision staged (11-17 ms a frame in a flood). The columns held now are owed to the
+    /// first build after the publish, which resolves them with the frame's clock.
+    pub(super) fn fade_defer(&mut self) {
+        let fx = &mut self.planes.fade;
+        fx.deferred = true;
+        let mut owed = fx.owed.take().unwrap_or_default();
+        if owed.len() < fx.held.len() { owed.resize(fx.held.len(), 0); }
+        for (o, h) in owed.iter_mut().zip(&fx.held) { *o |= h; }
+        fx.owed = Some(owed);
+    }
+
     /// The fading index brought up to a build after `built` (the last build's clock): the
     /// changed slots counted, and every counted slot whose fade ended before `built` taken
     /// out (the whole gather took a leaving stand while `t0 + fade >= built`).
@@ -657,10 +680,21 @@ impl LifeFeed {
         for slot in slots {
             let Some(&t0) = self.changing.get(&slot) else { continue };
             let r = self.records.get(slot as usize).copied().unwrap_or_default();
-            if r.bits & BIT_LEAVING == 0 || !has_discs(&r) || t0 + fade < built {
+            if r.bits & BIT_LEAVING == 0 || !has_discs(&r) {
                 continue;
             }
             let fx = &mut self.planes.fade;
+            if t0 + fade < built {
+                // A fade that began and ended while a revision staged: owed once.
+                if let Some(owed) = fx.owed.as_mut() {
+                    disc_columns(&r, self.dims, self.wrap_z, |c, _| {
+                        let w = c as usize / 64;
+                        if owed.len() <= w { owed.resize(w + 1, 0); }
+                        owed[w] |= 1 << (c % 64);
+                    });
+                }
+                continue;
+            }
             fx.counted.insert(slot, t0 + fade);
             fx.by_end.insert((clock_key(t0 + fade), slot));
             disc_columns(&r, self.dims, self.wrap_z, |c, _| fx.hold(c));
@@ -687,16 +721,21 @@ impl LifeFeed {
         let _p = super::plant_meter::part("canopy_cpu");
         let fade = self.timing.fade_s.max(0.0);
         let built = self.planes.canopy_clock;
-        // APP-STALL-2: the fading columns are kept as stands change (`FadeIndex`).
-        let fading = clock != built && {
+        // APP-STALL-2: the fading columns are kept as stands change (`FadeIndex`); a staging
+        // back copy leaves them to the front (`fade_defer`), and owes them at its publish.
+        let deferred = self.planes.fade.deferred;
+        if !deferred && (clock != built || self.planes.fade.owed.is_some()) {
             let _f = super::plant_meter::part("canopy_fading");
             self.fade_settle(built);
+        }
+        let fading = clock != built && !deferred && {
             #[cfg(debug_assertions)]
             self.fade_check_whole(built, fade);
             self.planes.fade.held.iter().any(|&w| w != 0)
         };
+        let owed = if deferred { None } else { self.planes.fade.owed.take() };
         let pl = &mut self.planes;
-        if !pl.canopy_stale && pl.changed_columns.is_empty() && !fading {
+        if !pl.canopy_stale && pl.changed_columns.is_empty() && !fading && owed.is_none() {
             return Ok(CanopyOut { rebuilt: std::mem::take(&mut pl.copy_canopy), ..pl.canopy_out() });
         }
         pl.copy_canopy = false;
@@ -714,10 +753,15 @@ impl LifeFeed {
         // Each job's brick column (x and z in bricks), gathered once each.
         let mut brick_columns = Vec::new();
         let mut changed = pl.changed_columns.take();
-        if fading {
-            // The held columns with the changed ones, ascending and once each.
+        if fading || owed.is_some() {
+            // The held (and owed) columns with the changed ones, ascending and once each.
+            let mut bits = if fading { pl.fade.held.clone() } else { Vec::new() };
+            if let Some(owed) = &owed {
+                if bits.len() < owed.len() { bits.resize(owed.len(), 0); }
+                for (b, o) in bits.iter_mut().zip(owed) { *b |= o; }
+            }
             let mut held = Vec::new();
-            for (w, &bits) in pl.fade.held.iter().enumerate() {
+            for (w, &bits) in bits.iter().enumerate() {
                 let mut b = bits;
                 while b != 0 {
                     held.push(w as u32 * 64 + b.trailing_zeros());
@@ -796,23 +840,39 @@ impl LifeFeed {
         }
         let _p = super::plant_meter::part("bytes_cpu");
         let (bw,bh,_) = self.brick_grid;
-        let mut dirty = std::mem::take(&mut self.byte_pages);
-        if self.planes.bytes_stale {
-            dirty.extend(self.ranges.pages.keys().copied());
-        }
-        self.planes.bytes_stale = false;
+        let dirty = std::mem::take(&mut self.byte_pages);
+        let whole = std::mem::take(&mut self.planes.bytes_stale);
         let cols = u64::from(self.dims.0 * self.dims.2);
-        let columns: std::collections::BTreeSet<_> = dirty.iter().map(|&b| b % bw + bw * (b / (bw*bh))).collect();
-        let mut jobs = Vec::new();
-        let mut pages = Vec::new();
-        for &col in &columns {
-            for y in 0..bh {
-                let b = col % bw + bw*(y + bh*(col/bw));
-                if let Some(page) = self.ranges.pages.get(&b) {
-                    pages.push(b);
-                    for k in (0..page.range.capacity).step_by(64) { jobs.push([b,k]); }
+        let column = |b: u32| b % bw + bw * (b / (bw*bh));
+        // APP-STALL-2: the columns as a sorted list, and every resident page of them in
+        // column then height order without a lookup per height (a whole pass, after the
+        // terrain lane moves, made a set of every page and looked up 32 heights of every
+        // column: 7 ms in a flood).
+        let mut columns: Vec<u32> = dirty.iter().map(|&b| column(b)).collect();
+        if whole {
+            columns.extend(self.ranges.pages.keys().map(|&b| column(b)));
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        let mut resident: Vec<(u32, u32, u32)> = if whole {
+            self.ranges.pages.keys().map(|&b| (column(b), (b / bw) % bh, b)).collect()
+        } else {
+            let mut list = Vec::new();
+            for &col in &columns {
+                for y in 0..bh {
+                    let b = col % bw + bw*(y + bh*(col/bw));
+                    if self.ranges.pages.contains_key(&b) { list.push((col, y, b)); }
                 }
             }
+            list
+        };
+        resident.sort_unstable();
+        let mut jobs = Vec::new();
+        let mut pages = Vec::new();
+        for &(_, _, b) in &resident {
+            let page = &self.ranges.pages[&b];
+            pages.push(b);
+            for k in (0..page.range.capacity).step_by(64) { jobs.push([b,k]); }
         }
         if columns.is_empty() { return Ok(()); }
         self.update.dirty_pages.extend(&pages);
