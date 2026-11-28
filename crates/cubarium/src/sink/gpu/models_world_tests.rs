@@ -326,3 +326,7 @@ fn buildings_and_switches_leave_the_terrain_feed_alone() {
 /// MODELS-WORLD-TESTS: the independent pass's tests, on this harness.
 #[path = "models_world_independent_tests.rs"]
 mod independent;
+
+/// SHREDDER-APP-TESTS: the fine rig per species, independent pass (on this harness's `Scene`).
+#[path = "shredder_app_indep_tests.rs"]
+mod shredder_app_indep;

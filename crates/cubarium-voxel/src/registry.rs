@@ -1046,10 +1046,17 @@ pub struct FineConfig {
     pub fine_px: f32,
     /// Directory containing the trial's frondgrazer.fvx and bloomcrown.fvx.
     pub models_dir: std::path::PathBuf,
-    /// The frondgrazer's rig (a FRIG1 folder: `cubarium_gpu::frig`); empty: its static model.
-    pub rig_dir: std::path::PathBuf,
-    /// Fine voxels a world voxel along an edge at the rig's finest level (a power of two).
-    pub rig_per_world: u32,
+    /// SHREDDER-APP: **a fine rig per species**, by lineage name (`frondgrazer`,
+    /// `littershredder`: `Founder::name`). A species without an entry (or whose rig fails to
+    /// load) keeps its static fine model when it has one, else its coarse figure.
+    pub rigs: std::collections::BTreeMap<String, FineRig>,
+    /// The old form: the frondgrazer's rig folder alone, read as `rigs.frondgrazer.dir`
+    /// (empty: the frondgrazer has no rig). Wins over `rigs.frondgrazer` when both are set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rig_dir: Option<std::path::PathBuf>,
+    /// The old form's `rigs.frondgrazer.per_world` (its levels follow: one a halving).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rig_per_world: Option<u32>,
     /// How a rigged animal is drawn from its pose.
     pub animal_draw: FineAnimalDraw,
     /// Seconds a rigged animal's change of clip (rest, walk, graze) cross-fades over.
@@ -1067,8 +1074,12 @@ impl Default for FineConfig {
             normal_px: 4.0,
             fine_px: 2.0,
             models_dir: "art/gen/runs/fine-voxel-2026-10-23/models".into(),
-            rig_dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(),
-            rig_per_world: 32,
+            rigs: std::collections::BTreeMap::from([
+                ("frondgrazer".to_string(), FineRig::frondgrazer()),
+                ("littershredder".to_string(), FineRig::littershredder()),
+            ]),
+            rig_dir: None,
+            rig_per_world: None,
             animal_draw: FineAnimalDraw::Skin,
             clip_fade_s: 0.3,
             walk_min_bl_s: 0.05,
@@ -1077,7 +1088,112 @@ impl Default for FineConfig {
     }
 }
 
+/// SHREDDER-APP: one species' fine rig (`[render.fine.rigs.<lineage>]`): its folder, its
+/// chain, where it sits on the coarse figure's anchor, and which clips the sim's states play
+/// at what rate.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FineRig {
+    /// The rig: a FRIG1 folder (`cubarium_gpu::frig`), relative to the checkout's root.
+    pub dir: std::path::PathBuf,
+    /// Fine voxels a world voxel along an edge at the finest level (a power of two).
+    pub per_world: u32,
+    /// Levels in the chain, finest first, each half the last (at most one a halving of
+    /// `per_world`, down to the world voxel).
+    pub levels: u32,
+    /// Where the rig's origin sits from the figure's anchor, world voxels along the figure's
+    /// forward, up and side axes: the coarse model's middle, so the two overlap where the
+    /// level switches.
+    pub offset: [f32; 3],
+    /// The clip a moving body plays.
+    pub walk_clip: String,
+    /// The clip an eating body (the sim's `Cropping`) plays.
+    pub eat_clip: String,
+    /// The clip whose pose at `rest_at_s` a body at rest holds; empty: the rig's rest pose.
+    pub rest_clip: String,
+    /// The time into `rest_clip` held at rest, seconds.
+    pub rest_at_s: f64,
+    /// The walk clip's rate: this times the body's drawn ground speed over the clip's own
+    /// (`speed_mps`, a body length a second when the rig gives none); 1 keeps its feet planted.
+    pub walk_rate: f64,
+    /// Bounds on that rate while walking, in clip-seconds a second (1: the clip as authored).
+    pub walk_rate_min: f64,
+    pub walk_rate_max: f64,
+}
+
+impl Default for FineRig {
+    fn default() -> Self {
+        FineRig {
+            dir: std::path::PathBuf::new(),
+            per_world: 32,
+            levels: 6,
+            offset: [0.0; 3],
+            walk_clip: "walk".into(),
+            eat_clip: "graze".into(),
+            rest_clip: String::new(),
+            rest_at_s: 0.0,
+            walk_rate: 1.0,
+            walk_rate_min: 0.0,
+            walk_rate_max: 1.0e3,
+        }
+    }
+}
+
+impl FineRig {
+    /// The frondgrazer's entry (FINE-SKIN-APP's rig, as it drew before entries existed).
+    pub fn frondgrazer() -> FineRig {
+        FineRig { dir: "art/gen/runs/frondgrazer-rig-2026-10-24/rig".into(), ..FineRig::default() }
+    }
+
+    /// The littershredder's entry (SHREDDER-RIG, seed A; reading A under the plain clip names
+    /// is a placeholder, not a pick). Its rig is centred on the body in x and z; today's adult
+    /// cells span x -2.5..1.5 world voxels round the anchor (z -1.5..1.5), so it sits half a
+    /// voxel back; and 2 mm up: its clips plant each claw 1.5 to 3.1 mm into the ground (the
+    /// cropping clip's first frame), so raised, the claws' lowest points stand at -1 to 0 mm,
+    /// within a fine voxel (1.95 mm). Its rest pose stands on its feeler tips with its feet up: at rest it holds
+    /// the cropping clip's first frame (every foot planted). Its walk clip carries the body
+    /// 0.044 m/s (a 0.5 s cycle) while the sim walks it at 0.27 to 0.37 m/s (SHREDDER-APP,
+    /// 600 s of 48 adults: median 0.32, about 7 times the clip's): matched, the stub legs
+    /// would cycle 14 times a second. They step at 0.28 of the speed ratio instead, held
+    /// within 0.75 and 2 times the clip's own rate: about 4 cycles a second at the sim's walk,
+    /// the feet sliding rather than blurring.
+    pub fn littershredder() -> FineRig {
+        FineRig {
+            dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
+            per_world: 64,
+            levels: 7,
+            offset: [-0.5, 0.016, 0.0],
+            walk_clip: "walk".into(),
+            eat_clip: "cropping".into(),
+            rest_clip: "cropping".into(),
+            rest_at_s: 0.0,
+            walk_rate: 0.28,
+            walk_rate_min: 0.75,
+            walk_rate_max: 2.0,
+        }
+    }
+}
+
 impl FineConfig {
+    /// SHREDDER-APP: the rigs in force, by lineage name: `rigs` with the old form's
+    /// `rig_dir` / `rig_per_world` read as the frondgrazer's entry (an empty `rig_dir`
+    /// removes it), and entries with an empty folder left out.
+    pub fn rig_entries(&self) -> std::collections::BTreeMap<String, FineRig> {
+        let mut rigs = self.rigs.clone();
+        if self.rig_dir.is_some() || self.rig_per_world.is_some() {
+            let entry = rigs.entry("frondgrazer".to_string()).or_insert_with(FineRig::frondgrazer);
+            if let Some(dir) = &self.rig_dir {
+                entry.dir = dir.clone();
+            }
+            if let Some(per) = self.rig_per_world {
+                entry.per_world = per;
+                entry.levels = per.max(1).ilog2() + 1;
+            }
+        }
+        rigs.retain(|_, r| !r.dir.as_os_str().is_empty());
+        rigs
+    }
+
     /// The detail's pixels at 1080 rows.
     pub fn reference_px(&self) -> f32 {
         match self.detail {
@@ -1101,7 +1217,14 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.detail", "mode (normal, fine)", Range::any(), "which on-screen fine voxel size: normal_px or fine_px"),
         Row::new("render.fine.normal_px", "px at 1080 rows", Range::positive(), "normal detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
         Row::new("render.fine.fine_px", "px at 1080 rows", Range::positive(), "fine detail: fine voxel screen size at each instance anchor, scaled with the frame's height from 1080"),
-        Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "the rigged model's finest voxels along a world voxel's edge (a power of two)"),
+        Row::new("render.fine.rig_per_world", "voxels a world voxel", Range::at_least(1.0), "old form: the frondgrazer rig's finest voxels along a world voxel's edge (rigs.frondgrazer.per_world)"),
+        Row::new("render.fine.rigs.*.per_world", "voxels a world voxel", Range::at_least(1.0), "a species' rig: its finest voxels along a world voxel's edge (a power of two)"),
+        Row::new("render.fine.rigs.*.levels", "levels", Range::at_least(1.0), "a species' rig: levels in its chain, each half the last (at most log2(per_world) + 1)"),
+        Row::new("render.fine.rigs.*.offset.*", "world voxels", Range::any(), "a species' rig: its origin from the figure's anchor along forward, up and side (the coarse model's middle)"),
+        Row::new("render.fine.rigs.*.rest_at_s", "s", Range::nonneg(), "a species' rig: the time into rest_clip held at rest"),
+        Row::new("render.fine.rigs.*.walk_rate", "x speed ratio", Range::positive(), "a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed"),
+        Row::new("render.fine.rigs.*.walk_rate_min", "x clip rate", Range::nonneg(), "a species' rig: the walk clip's rate while walking is at least this many times its own"),
+        Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),
         Row::new("render.fine.walk_min_bl_s", "body lengths/s", Range::nonneg(), "drawn ground speed above which a rigged animal walks"),
@@ -1123,6 +1246,48 @@ mod fine_detail_tests {
             assert!((normal.target_px(rows) - a).abs() < 1e-5, "{rows}: {}", normal.target_px(rows));
             assert!((fine.target_px(rows) - b).abs() < 1e-5, "{rows}: {}", fine.target_px(rows));
         }
+    }
+
+    fn rigs_of(text: &str) -> std::collections::BTreeMap<String, FineRig> {
+        let cfg: FineConfig = from_value(Value::Table(text.parse::<toml::Table>().unwrap())).unwrap();
+        fine_render().check(&std::collections::BTreeMap::from([("fine", cfg.clone())])).unwrap();
+        cfg.rig_entries()
+    }
+
+    /// SHREDDER-APP: the old single `rig_dir` (and `rig_per_world`) is the frondgrazer's
+    /// entry; an empty one takes the frondgrazer's rig away and leaves the others.
+    #[test]
+    fn the_old_rig_dir_is_read_as_the_frondgrazers_entry() {
+        let rigs = rigs_of("rig_dir = \"some/rig\"\nrig_per_world = 16");
+        let f = &rigs["frondgrazer"];
+        assert_eq!((f.dir.as_path(), f.per_world, f.levels), (std::path::Path::new("some/rig"), 16, 5));
+        assert!(rigs.contains_key("littershredder"), "the other entries stay");
+        let rigs = rigs_of("rig_dir = \"\"");
+        assert!(!rigs.contains_key("frondgrazer") && rigs.contains_key("littershredder"), "{rigs:?}");
+        // The old form over a new-form entry: its folder wins, the entry's other knobs stay.
+        let rigs = rigs_of("rig_dir = \"old\"\n[rigs.frondgrazer]\ndir = \"new\"\nper_world = 8\nlevels = 2\nwalk_rate = 0.5");
+        let f = &rigs["frondgrazer"];
+        assert_eq!((f.dir.as_path(), f.per_world, f.levels, f.walk_rate), (std::path::Path::new("old"), 8, 2, 0.5));
+    }
+
+    /// The new form: a table per lineage, every knob by name; a table replaces the default
+    /// set, so a species without an entry (or with an empty folder) has no rig.
+    #[test]
+    fn a_rig_per_species_reads_by_name_and_a_missing_entry_has_none() {
+        let rigs = rigs_of(
+            "[rigs.littershredder]\ndir = \"r\"\nper_world = 8\nlevels = 3\noffset = [-1.5, 0.25, 0.5]\nwalk_clip = \"w\"\neat_clip = \"e\"\nrest_clip = \"e\"\nrest_at_s = 0.2\nwalk_rate = 0.4\nwalk_rate_min = 0.6\nwalk_rate_max = 1.7\n[rigs.capgnawer]\ndir = \"\"",
+        );
+        assert_eq!(rigs.keys().collect::<Vec<_>>(), ["littershredder"], "no frondgrazer entry; an empty folder is none");
+        let r = &rigs["littershredder"];
+        assert_eq!(
+            (r.per_world, r.levels, r.offset, r.walk_clip.as_str(), r.eat_clip.as_str(), r.rest_clip.as_str(), r.rest_at_s, r.walk_rate, r.walk_rate_min, r.walk_rate_max),
+            (8, 3, [-1.5, 0.25, 0.5], "w", "e", "e", 0.2, 0.4, 0.6, 1.7)
+        );
+        let bad: Result<FineConfig, _> = from_value(Value::Table("[rigs.littershredder]\nspeed = 2.0".parse::<toml::Table>().unwrap()));
+        assert!(bad.unwrap_err().contains("speed"), "an unknown rig key is refused by name");
+        let cfg: FineConfig = from_value(Value::Table("[rigs.littershredder]\nwalk_rate = -1.0".parse::<toml::Table>().unwrap())).unwrap();
+        let err = fine_render().check(&std::collections::BTreeMap::from([("fine", cfg)])).unwrap_err();
+        assert!(err.contains("render.fine.rigs.littershredder.walk_rate"), "{err}");
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub(super) struct Sample {
     pub revision: usize,
     pub models: Arc<FigureModels>,
     pub specs: Vec<Spec>,
-    pub fine: Vec<(u64, bool)>,
+    pub fine: Vec<super::super::FineAnimal>,
     pub emitters: Emitters,
 }
 

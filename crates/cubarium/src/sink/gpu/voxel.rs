@@ -297,15 +297,20 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// FINE-ON: why the fine models could not be read, once tried (drawn without them, never
     /// retried a frame).
     fine_unavailable: Option<String>,
-    /// FINE-SKIN-APP: the frondgrazer's rig's pose driver, when it is drawn rigged (model 0).
-    fine_poses: Option<cubarium_gpu::fine_pose::PoseDriver>,
-    /// FINE-RIG Arm LIVE's source: the same rig, for drawing model 0 by its mesh.
+    /// SHREDDER-APP: each fine animal species and its model in the fine scene (the static
+    /// frondgrazer or a rigged species), once loaded.
+    fine_species: Vec<(cubarium_voxel_fauna::Founder, usize)>,
+    /// The fine bloomcrown's model in the fine scene, when the static models loaded.
+    fine_plant_model: Option<usize>,
+    /// FINE-SKIN-APP, SHREDDER-APP: each rigged species' pose driver.
+    fine_rigged: Vec<FineRigged>,
+    /// FINE-RIG Arm LIVE's source: the frondgrazer's rig, for drawing its model by its mesh.
     fine_live: Option<cubarium_gpu::wgpu_backend::render_core::FineLive>,
     /// LIVE-WARM-2: LIVE's arm being made on a warm-up thread for the fine pass that asked
     /// ([`warm::live_arm`]), until it is handed over.
     fine_live_arm: Option<warm::LiveArmSlot>,
-    /// The fine frondgrazers' drawn places (world voxels x, z) at the last figure move.
-    fine_seen: Vec<(u64, [f32; 2])>,
+    /// The fine animals' drawn places (world voxels x, z) at the last figure move.
+    fine_seen: Vec<(u64, cubarium_voxel_fauna::Founder, [f32; 2])>,
     fine_turn: bool,
     fine_exponent: f32,
     fine_emission: bool,
@@ -486,7 +491,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             fine_config: cfg.render.fine.clone(),
             fine_models: None,
             fine_unavailable: None,
-            fine_poses: None,
+            fine_species: Vec::new(),
+            fine_plant_model: None,
+            fine_rigged: Vec::new(),
             fine_live: None,
             fine_live_arm: None,
             fine_seen: Vec::new(),
@@ -971,6 +978,26 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         self.fine_config.enabled = enabled;
     }
 
+    /// SHREDDER-APP, a capture's A/B: the fine rigs in force from the next frame on (the
+    /// fine models reload and the pass starts afresh; the old form's fields are dropped).
+    pub fn set_fine_rigs(&mut self, rigs: std::collections::BTreeMap<String, crate::voxel::FineRig>) -> Result<()> {
+        self.fine_config.rigs = rigs;
+        self.fine_config.rig_dir = None;
+        self.fine_config.rig_per_world = None;
+        self.fine_models = None;
+        self.fine_unavailable = None;
+        self.fine_species.clear();
+        self.fine_rigged.clear();
+        self.fine_plant_model = None;
+        self.fine_live = None;
+        if let Some((core, _)) = &mut self.core {
+            if core.fine_stats().is_some() {
+                core.set_fine(&self.gpu, &self.renderer, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The fine models' detail (FINE-SKIN-APP): a fine voxel's size on screen in 1080-row
     /// pixels, from the next frame on (levels change by their fades).
     pub fn set_fine_detail(&mut self, detail: crate::voxel::FineDetail) {
@@ -1023,7 +1050,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// fading, or a rigged animal walking, grazing or changing clip.
     pub fn fine_animating(&self) -> bool {
         (self.fine_config.enabled || self.buildings.config.enabled)
-            && (self.fine_poses.as_ref().is_some_and(|p| p.animating())
+            && (self.fine_rigged.iter().any(|r| r.driver.animating())
                 || self.core.as_ref().and_then(|(core, _)| core.fine_stats()).is_some_and(|s| s.fading > 0))
     }
 
@@ -1042,7 +1069,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let animals_on = self.fine_config.enabled;
         let buildings_on = self.buildings.config.enabled;
         if !animals_on {
-            if let Some(p) = &mut self.fine_poses { p.reset(); }
+            for r in &mut self.fine_rigged { r.driver.reset(); }
         }
         if !animals_on && !buildings_on {
             if core.fine_stats().is_some() { core.set_fine(&self.gpu, &self.renderer, None)?; }
@@ -1056,35 +1083,67 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             self.buildings.poll();
         }
         if animals_on && self.fine_models.is_none() && self.fine_unavailable.is_none() {
-            let loaded = (|| -> Result<_> {
-                let models = crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)?
-                    .context("fine models")?;
-                Ok((models, crate::voxel::fine::load_rig(&self.fine_config, self.fine_voxel_m)?))
-            })();
+            use cubarium_voxel_fauna::Founder;
+            self.fine_species.clear();
+            self.fine_rigged.clear();
+            self.fine_plant_model = None;
+            self.fine_live = None;
             // FINE-ON (Wrysk 2026-10-25: the app draws them by default): models this checkout
             // lacks (they live in the main checkout's ignored art/gen/runs/) leave the animals as
             // they were, said once, rather than failing the frame.
-            let (mut models, rigged) = match loaded {
-                Ok(l) => l,
+            let mut models = match crate::voxel::fine::load(&self.fine_config, self.fine_emission, self.fine_voxel_m)
+                .and_then(|m| m.context("fine models"))
+            {
+                Ok(m) => {
+                    // The static frondgrazer (model 0) and the bloomcrown (model 1).
+                    self.fine_species.push((Founder::Browser, 0));
+                    self.fine_plant_model = Some(1);
+                    m
+                }
                 Err(e) => {
                     eprintln!("cubarium: the fine models are unavailable, drawing without them: {e:#}");
-                    self.fine_unavailable = Some(format!("{e:#}"));
-                    (Vec::new(), None)
+                    Vec::new()
                 }
             };
-            // A rigged frondgrazer (FINE-SKIN-APP) in place of its static model.
-            if let Some((rig, model)) = rigged {
-                let p = self.renderer.params();
-                let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
-                self.fine_poses = Some(cubarium_gpu::fine_pose::PoseDriver::new(&rig, self.fine_voxel_m as f32, wrap));
-                self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model: 0, rig: Arc::new(rig), unit_m: self.fine_voxel_m as f32 });
-                models[0] = model;
+            // SHREDDER-APP: a rig per species (FINE-SKIN-APP's frondgrazer in place of its
+            // static model); one that cannot load leaves its species as it was, said once.
+            let p = self.renderer.params();
+            let wrap = [Some(p.width as f32), p.wrap_z.then_some(p.depth as f32)];
+            let unit_m = self.fine_voxel_m as f32;
+            for (name, loaded) in crate::voxel::fine::load_rigs(&self.fine_config, self.fine_voxel_m) {
+                let l = match loaded {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("cubarium: the {name}'s fine rig is unavailable, drawing it without: {e:#}");
+                        continue;
+                    }
+                };
+                let model = match self.fine_species.iter().find(|s| s.0 == l.founder) {
+                    Some(&(_, i)) => {
+                        models[i] = l.model;
+                        i
+                    }
+                    None => {
+                        models.push(l.model);
+                        self.fine_species.push((l.founder, models.len() - 1));
+                        models.len() - 1
+                    }
+                };
+                let driver = cubarium_gpu::fine_pose::PoseDriver::with_clips(&l.rig, unit_m, wrap, &l.clips);
+                // LIVE draws the frondgrazer's mesh (its frame unshifted) alone; other
+                // species keep SKIN.
+                if l.founder == Founder::Browser && l.offset == [0.0; 3] {
+                    self.fine_live = Some(cubarium_gpu::wgpu_backend::render_core::FineLive { model, rig: Arc::new(l.rig), unit_m });
+                }
+                self.fine_rigged.push(FineRigged { founder: l.founder, offset: l.offset, driver });
             }
-            if !models.is_empty() {
+            if models.is_empty() {
+                self.fine_unavailable = Some("no fine models or rigs loaded".into());
+            } else {
                 self.fine_models = Some(models);
             }
         }
-        // The scene's models: the animals' (models 0 and 1, when they loaded), then every
+        // The scene's models: the animals' and the bloomcrown's (when they loaded), then every
         // building candidate. The buildings arriving later replace the pass's models in place.
         let animal_models = self.fine_models.as_ref().map_or(0, Vec::len);
         let building_models = self.buildings.lib.as_ref().map_or(0, |l| l.models.len());
@@ -1100,10 +1159,8 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             core.set_fine(&self.gpu, &self.renderer, Some(FineScene {
                 models: scene_models(), live: self.fine_live.clone(), ..FineScene::default()
             }))?;
-            if let Some(p) = &mut self.fine_poses {
-                // A fresh pass: the next frame starts every body afresh, at rest.
-                p.reset();
-            }
+            // A fresh pass: the next frame starts every body afresh, at rest.
+            for r in &mut self.fine_rigged { r.driver.reset(); }
         } else if core.fine_models().map_or(0, <[_]>::len) != animal_models + building_models {
             core.set_fine_models(&self.gpu, scene_models())?;
             // The animals' models came or went before the buildings': every index moved, so
@@ -1144,25 +1201,10 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         let now = self.presenter_now.unwrap_or_else(Instant::now).saturating_duration_since(self.fine_started).as_secs_f64();
         let look = self.pose_look();
         let mut rows = Vec::new();
-        let animals: Vec<(u64, Option<(u32, u32)>)> = match &mut self.fine_poses {
-            _ if !animals_on || self.fine_models.is_none() => Vec::new(),
-            Some(driver) => {
-                let eating: rustc_hash::FxHashMap<u64, bool> = self.packer.fine_animals.iter().copied().collect();
-                let seen: Vec<_> = self.fine_seen.iter()
-                    .map(|&(id, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
-                    .collect();
-                driver.step(now, &seen, &look);
-                let n = driver.bones() as u32;
-                self.packer.fine_animals.iter().map(|&(id, _)| {
-                    let pose = driver.rows(id, &look).map(|r| {
-                        let first = rows.len() as u32;
-                        rows.extend(r);
-                        (first, n)
-                    });
-                    (id, pose)
-                }).collect()
-            }
-            None => self.packer.fine_animals.iter().map(|&(id, _)| (id, None)).collect(),
+        let animals = if animals_on && self.fine_models.is_some() {
+            pose_fine_animals(&mut self.fine_rigged, &self.fine_species, &self.packer.fine_animals, &self.fine_seen, now, &look, &mut rows)
+        } else {
+            Vec::new()
         };
         // RF-SWITCH: where the plant pass draws the GPU world's instances, the tips the fine
         // pass reads are its per-slot planes: a fine plant is indexed by its instance slot.
@@ -1187,7 +1229,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                 .collect(),
         };
         let plants = if animals_on && self.fine_models.is_some() { plants } else { Vec::new() };
-        let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_exponent);
+        let mut instances = crate::voxel::fine::instances(&crate::voxel::FineConfig { enabled: true, ..self.fine_config.clone() }, &animals, &plants, self.fine_plant_model, self.fine_exponent);
         // MODELS-WORLD: each standing building as its subject's candidate, after the animals'.
         self.buildings.hidden.clear();
         if let Some(lib) = self.buildings.lib.clone() {
@@ -1524,9 +1566,12 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
         // Frame-tagged picks retain the same model cells the frame drew.
         let voxels = models.voxels();
         self.fine_seen.clear();
-        if self.fine_config.enabled && !self.packer.fine_animals.is_empty() {
-            let ids: rustc_hash::FxHashSet<u64> = self.packer.fine_animals.iter().map(|a| a.0).collect();
-            self.fine_seen.extend(frame.figures.iter().filter(|f| ids.contains(&f.id)).map(|f| (f.id, [f.a.pos[0], f.a.pos[2]])));
+        if self.fine_config.enabled && !self.fine_rigged.is_empty() && !self.packer.fine_animals.is_empty() {
+            let rigged: rustc_hash::FxHashMap<u64, cubarium_voxel_fauna::Founder> = self.packer.fine_animals.iter()
+                .filter(|a| self.fine_rigged.iter().any(|r| r.founder == a.founder))
+                .map(|a| (a.id, a.founder))
+                .collect();
+            self.fine_seen.extend(frame.figures.iter().filter_map(|f| Some((f.id, *rigged.get(&f.id)?, [f.a.pos[0], f.a.pos[2]]))));
         }
         self.renderer.set_figures(frame);
         self.figure_pick = Arc::new(FigurePick {
@@ -2341,8 +2386,9 @@ struct Packer {
     published_poses: bool,
     figure_models: FigureModels,
     figure_specs: Vec<Spec>,
-    /// FINE-VOXEL trial: the adult frondgrazers drawn fine, and whether each is eating.
-    fine_animals: Vec<(u64, bool)>,
+    /// FINE-VOXEL trial, SHREDDER-APP: the adults that may be drawn fine (every lineage's;
+    /// the presenter draws those whose species has a fine model), and whether each is eating.
+    fine_animals: Vec<FineAnimal>,
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: the fine bloomcrowns as the encoder's instances (`plant` is the slot),
     /// when a fed pack sent them; `None`: the plant tracker's slots ([`Packer::plants`]).
@@ -2892,20 +2938,76 @@ pub(super) fn fine_bloomcrowns(flora: FloraView<'_>, out: &mut Vec<u64>) {
     }).map(|s| s.id));
 }
 
-/// FINE-VOXEL trial: the adult frondgrazers drawn fine (`models`' largest bin), and whether
-/// each is eating, into `out`.
-pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, out: &mut Vec<(u64, bool)>) {
-    use cubarium_voxel_fauna::Founder;
+/// SHREDDER-APP: an adult that may be drawn fine: its lineage, and whether the sim has it
+/// eating (`Cropping` on its bite's tick, or its controller holding a feed between bites).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FineAnimal {
+    pub id: u64,
+    pub founder: cubarium_voxel_fauna::Founder,
+    pub eating: bool,
+}
+
+/// FINE-VOXEL trial, SHREDDER-APP: every adult (its founder's model's largest bin in
+/// `models`) of every lineage, its lineage and whether it is eating, into `out`. Which of them
+/// are drawn fine is the presenter's (the species with a fine model).
+pub(super) fn fine_animals(fauna: FaunaView<'_>, models: Option<&ModelLibrary>, out: &mut Vec<FineAnimal>) {
     out.clear();
+    let Some(lib) = models else { return };
     out.extend(fauna.animals.iter()
-        .filter(|a| {
-            if a.founder != Some(Founder::Browser) { return false; }
-            let Some(model) = models.and_then(|l| l.animal(Founder::Browser)) else { return false; };
-            let length = fauna.config.founder(Founder::Browser).body_at(a.body).length_m;
+        .filter_map(|a| {
+            let founder = a.founder?;
+            let model = lib.animal(founder)?;
+            let length = fauna.config.founder(founder).body_at(a.body).length_m;
             crate::voxel::model::nearest(model.bins.iter().map(|b| b.length_m), length)
                 .is_some_and(|i| i + 1 == model.bins.len())
-        })
-        .map(|a| (a.id, a.state == cubarium_voxel_fauna::State::Cropping)));
+                // Eating: its bite's tick (`Cropping`) or holding still to feed between bites
+                // (the controller's feed held; the sim marks only the due tick `Cropping`).
+                .then_some(FineAnimal { id: a.id, founder, eating: a.state == cubarium_voxel_fauna::State::Cropping || a.founder_state.held.feed > 0.0 })
+        }));
+}
+
+/// SHREDDER-APP: the fine figures this frame: each of `animals` whose species has a model in
+/// `species`, with that model and, when its species is rigged, its pose (rows appended to
+/// `rows`, its own species' driver stepped with that species' bodies `seen` alone).
+fn pose_fine_animals(
+    rigged: &mut [FineRigged],
+    species: &[(cubarium_voxel_fauna::Founder, usize)],
+    animals: &[FineAnimal],
+    seen: &[(u64, cubarium_voxel_fauna::Founder, [f32; 2])],
+    now: f64,
+    look: &cubarium_gpu::fine_pose::PoseLook,
+    rows: &mut Vec<cubarium_gpu::frig::Rows>,
+) -> Vec<(u64, usize, Option<(u32, u32)>)> {
+    let mut posed: rustc_hash::FxHashMap<u64, (u32, u32)> = rustc_hash::FxHashMap::default();
+    let eating: rustc_hash::FxHashMap<u64, bool> = animals.iter().map(|a| (a.id, a.eating)).collect();
+    for r in rigged {
+        let mine: Vec<_> = seen.iter()
+            .filter(|s| s.1 == r.founder)
+            .map(|&(id, _, pos)| cubarium_gpu::fine_pose::Seen { id, pos, eating: eating.get(&id).copied().unwrap_or(false) })
+            .collect();
+        r.driver.step(now, &mine, look);
+        let n = r.driver.bones() as u32;
+        for a in animals.iter().filter(|a| a.founder == r.founder) {
+            if let Some(mut pose) = r.driver.rows(a.id, look) {
+                crate::voxel::fine::shift_rows(&mut pose, r.offset);
+                posed.insert(a.id, (rows.len() as u32, n));
+                rows.extend(pose);
+            }
+        }
+    }
+    animals.iter().filter_map(|a| {
+        let &(_, model) = species.iter().find(|s| s.0 == a.founder)?;
+        Some((a.id, model, posed.get(&a.id).copied()))
+    }).collect()
+}
+
+/// SHREDDER-APP: a rigged species in the fine scene and its poses (its model is its
+/// `fine_species` entry's).
+struct FineRigged {
+    founder: cubarium_voxel_fauna::Founder,
+    /// Its chain's shift from the rig's frame (`render.fine.rigs.<lineage>.offset`).
+    offset: [f32; 3],
+    driver: cubarium_gpu::fine_pose::PoseDriver,
 }
 
 impl Packer {
@@ -6652,5 +6754,67 @@ impl Buildings {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fine_rig_tests {
+    use super::{FineAnimal, FineRigged, pose_fine_animals};
+    use cubarium_gpu::fine_pose::{Act, PoseClips, PoseDriver, PoseLook};
+    use cubarium_voxel_fauna::Founder;
+
+    /// SHREDDER-APP: each species' bodies reach their own rig. Two synthetic rigs (the second
+    /// names its eating clip `cropping` and sits half a voxel back), a body of each eating and
+    /// one of a species with no fine model: each rigged body gets its own species' model index,
+    /// is posed by its own species' driver alone (eating plays that rig's own eating clip), its
+    /// rows shifted by its own offset; the body without a model is not drawn fine.
+    #[test]
+    fn each_species_bodies_reach_their_own_rig() {
+        let a = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.05);
+        let mut b = a.clone();
+        for c in &mut b.clips {
+            if c.name == "graze" {
+                c.name = "cropping".into();
+            }
+        }
+        let offset_b = [-0.5, 0.0, 0.0];
+        let wrap = [None, None];
+        let mut rigged = vec![
+            FineRigged { founder: Founder::Browser, offset: [0.0; 3], driver: PoseDriver::with_clips(&a, 0.125, wrap, &PoseClips::default()) },
+            FineRigged {
+                founder: Founder::Blind,
+                offset: offset_b,
+                driver: PoseDriver::with_clips(&b, 0.125, wrap, &PoseClips { eat: "cropping".into(), ..PoseClips::default() }),
+            },
+        ];
+        let species = [(Founder::Browser, 0usize), (Founder::Blind, 2)];
+        let animals = [
+            FineAnimal { id: 1, founder: Founder::Browser, eating: true },
+            FineAnimal { id: 2, founder: Founder::Blind, eating: true },
+            FineAnimal { id: 3, founder: Founder::Lanternjaw, eating: true },
+        ];
+        let seen = [(1, Founder::Browser, [10.0, 10.0]), (2, Founder::Blind, [20.0, 10.0]), (3, Founder::Lanternjaw, [30.0, 10.0])];
+        let look = PoseLook { fade_s: 0.1, walk_min_bl_s: 0.5, speed_smooth_s: 0.05 };
+        let mut list = Vec::new();
+        let mut rows = Vec::new();
+        for f in 0..30 {
+            rows.clear();
+            list = pose_fine_animals(&mut rigged, &species, &animals, &seen, f as f64 / 60.0, &look, &mut rows);
+        }
+        let get = |id: u64| list.iter().find(|x| x.0 == id).copied();
+        let (_, model_a, pose_a) = get(1).expect("the frondgrazer is drawn fine");
+        let (_, model_b, pose_b) = get(2).expect("the littershredder is drawn fine");
+        assert!(get(3).is_none(), "a species without a fine model is not drawn fine: {list:?}");
+        assert_eq!((model_a, model_b), (0, 2));
+        assert_eq!(rigged[0].driver.act(1).map(|x| x.0), Some(Act::Graze));
+        assert_eq!(rigged[1].driver.act(2).map(|x| x.0), Some(Act::Graze), "eating plays the littershredder rig's own `cropping`");
+        assert!(rigged[0].driver.act(2).is_none() && rigged[1].driver.act(1).is_none(), "a driver saw another species' body");
+        let (first_b, n_b) = pose_b.expect("the littershredder is posed");
+        let (first_a, n_a) = pose_a.expect("the frondgrazer is posed");
+        assert_eq!((n_a, n_b), (a.bones.len() as u32, b.bones.len() as u32));
+        let mut want_b = rigged[1].driver.rows(2, &look).unwrap();
+        crate::voxel::fine::shift_rows(&mut want_b, offset_b);
+        assert_eq!(&rows[first_b as usize..(first_b + n_b) as usize], &want_b[..], "its rows are its own driver's, shifted by its own offset");
+        assert_eq!(&rows[first_a as usize..(first_a + n_a) as usize], &rigged[0].driver.rows(1, &look).unwrap()[..]);
     }
 }

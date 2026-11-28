@@ -137,7 +137,7 @@ pub(super) struct Feed {
     plants: Option<plants::PlantTracker>,
     effects: crate::voxel::effects::Effects,
     // Only the CPU-packed fallback transports its animal state here.
-    packed_animals: Option<(FigureModels, Vec<(u64, bool)>)>,
+    packed_animals: Option<(FigureModels, Vec<super::FineAnimal>)>,
     fine_bloomcrowns: Vec<u64>,
     /// RF-SWITCH 4b: a fed pack's fine bloomcrowns as instances ([`Packer::fed_plants`]).
     fed_plants: Option<Vec<plants::PlantSlot>>,
