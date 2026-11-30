@@ -1463,7 +1463,7 @@ pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: u
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn larva_stand_goal(
-    _fauna: &(impl crate::live::AsSee + ?Sized),
+    fauna: &(impl crate::live::AsSee + ?Sized),
     a: &Animal,
     view: &VoxelView<'_>,
     flora: &Flora,
@@ -1472,68 +1472,42 @@ pub(super) fn larva_stand_goal(
     t: &crate::larva::Larva,
     shunned: &[u64],
 ) -> Option<(LarvaGoal, Option<u64>)> {
-    let _fauna = &_fauna.see();
+    let fauna = &fauna.see();
     let a = *a;
     let fv = flora.view();
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let reach = flight.nest_search_m.max(0.0);
     let h = phys.body_at(a.body).height_m;
-    // (distance, stand, crown low, crown high, crown radius): the nearest host, the first of
-    // the nearest in the stands' order.
-    #[allow(clippy::too_many_arguments)]
-    fn pick<'s>(
-        stands: impl Iterator<Item = &'s cubarium_voxel_flora::Stand>,
-        fv: &cubarium_voxel_flora::FloraView<'_>,
-        (px, pz): (f64, f64),
-        v: f64,
-        ring: impl Into<cubarium_voxel::WrapM> + Copy,
-        reach: f64,
-        band_max_m: f64,
-        skip: &dyn Fn(u64) -> bool,
-    ) -> Option<(f64, &'s cubarium_voxel_flora::Stand, f64, f64, f64)> {
-        let ring = ring.into();
-        let mut best: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)> = None;
-        for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1 && !skip(s.id)) {
-            let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
-            let (dx, dz) = ring.delta((px, pz), (sx, sz));
-            let d = dx.hypot(dz);
-            if d > reach || best.is_some_and(|b| d >= b.0) {
-                continue;
-            }
-            let Some((low, high)) = crate::larva::laying_crown_band(fv, s, v, band_max_m) else { continue };
-            let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
-            best = Some((d, s, low, high, radius));
-        }
-        best
-    }
+    // ECO-BW: with `lay_least_loaded` she reads each crown's load in her search (its larvae,
+    // eggs included, per unit of its edible leaf); without it every crown reads 0 and the
+    // nearest wins, the rule before.
+    let larvae: Option<&crate::larva::LarvaField> = t.lay_least_loaded.then_some(&fauna.larvae);
     let at = (a.pose.x, a.pose.z);
     // FAUNA-GROW: only the stands in the x band the reach spans (`crate::near`), in their
     // order; every stand outside it lies past the reach.
     debug_assert!(crate::near::x_sorted(fv.stands), "the flora view's stands in site order");
     let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, a.pose.x, reach);
     let none = |_: u64| false;
-    let best = pick(fv.stands[r0.clone()].iter().chain(fv.stands[r1.clone()].iter()), &fv, at, v, ring, reach, flight.band_max_m, &none);
+    let best = pick(fv.stands[r0.clone()].iter().chain(fv.stands[r1.clone()].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
-        let key = |b: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)>| {
-            b.map(|(d, s, l, h, r)| (d.to_bits(), s.id, l.to_bits(), h.to_bits(), r.to_bits()))
-        };
-        let scan = pick(fv.stands.iter(), &fv, at, v, ring, reach, flight.band_max_m, &none);
+        let key = |b: Option<Picked<'_>>| b.map(|p| (p.load.to_bits(), p.d.to_bits(), p.stand.id, p.low.to_bits(), p.high.to_bits(), p.radius.to_bits()));
+        let scan = pick(fv.stands.iter(), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::LarvaStand, key(scan) == key(best));
     }
-    let (d, s, low, high, radius) = best?;
+    let Picked { d, stand: s, low, high, radius, .. } = best?;
     let r = t.lay_reach_m.max(0.0);
     let y = a.pose.y_m;
     if d <= radius + r && y + h >= low - r && y <= high + r {
         return Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }), None));
     }
     // STILL-REST-4: a crown whose flight it gave up is passed over while shunned, for the
-    // nearest other (it lays on one it is at all the same).
+    // next best other (it lays on one it is at all the same).
     let shun = |id: u64| shunned.contains(&nest_stand_key(id));
     let (s, low) = if shun(s.id) {
-        let (_, s, low, _, _) = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, at, v, ring, reach, flight.band_max_m, &shun)?;
-        (s, low)
+        let p = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &shun)?;
+        (p.stand, p.low)
     } else {
         (s, low)
     };
@@ -1542,6 +1516,66 @@ pub(super) fn larva_stand_goal(
     let ty = low.min(ground + flight.band_max_m - h).max(ground);
     let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
     Some((LarvaGoal::Fly(crate::Pose { x: sx, z: sz, y_m: ty, heading_rad: dx.atan2(dz) }), Some(nest_stand_key(s.id))))
+}
+
+/// A larva layer's crown choice ([`pick`]).
+#[derive(Clone, Copy)]
+struct Picked<'s> {
+    /// Larvae per unit of edible leaf ([`crate::larva::crown_load`]); 0 for every crown when
+    /// she does not read loads.
+    load: f64,
+    /// Level metres from her to the trunk.
+    d: f64,
+    stand: &'s cubarium_voxel_flora::Stand,
+    /// The crown's laying band and its radius.
+    low: f64,
+    high: f64,
+    radius: f64,
+}
+
+/// **Which crown a larva layer takes** (LARVA §3, ECO-BW): of the leafy crowns within `reach`
+/// whose band fits under her ceiling and that `skip` does not pass over, the least loaded
+/// (with `larvae`; every crown 0 without), then the nearest of those, then the first in the
+/// stands' order. Every comparison reads the frozen field and the flora view only, so the
+/// choice is the same at any thread count.
+#[allow(clippy::too_many_arguments)]
+fn pick<'s>(
+    stands: impl Iterator<Item = &'s cubarium_voxel_flora::Stand>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    larvae: Option<&crate::larva::LarvaField>,
+    (px, pz): (f64, f64),
+    v: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
+    reach: f64,
+    band_max_m: f64,
+    skip: &dyn Fn(u64) -> bool,
+) -> Option<Picked<'s>> {
+    let ring = ring.into();
+    let mut best: Option<Picked<'s>> = None;
+    for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1 && !skip(s.id)) {
+        let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
+        let (dx, dz) = ring.delta((px, pz), (sx, sz));
+        let d = dx.hypot(dz);
+        if d > reach {
+            continue;
+        }
+        let load = match larvae {
+            Some(field) => match crate::larva::crown_load(fv, field, s) {
+                Some(l) => l,
+                None => continue,
+            },
+            None => 0.0,
+        };
+        // Strictly better only: an equal load and distance keeps the first in the stands'
+        // order.
+        if best.is_some_and(|b| load > b.load || (load == b.load && d >= b.d)) {
+            continue;
+        }
+        let Some((low, high)) = crate::larva::laying_crown_band(fv, s, v, band_max_m) else { continue };
+        let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
+        best = Some(Picked { load, d, stand: s, low, high, radius });
+    }
+    best
 }
 
 /// How many of the nearest covered wall faces [`nest_reflex`] tries as a nest.

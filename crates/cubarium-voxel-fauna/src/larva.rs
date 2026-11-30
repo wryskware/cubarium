@@ -126,6 +126,21 @@ pub struct Larva {
     /// half its foliage hides a quarter of what a full one does), so most of the losses fall
     /// on thin crowns. 1 is linear.
     pub cover_shape: f64,
+    /// **Spread over the crowns** (ECO-BW, Wrysk 2026-11-30: "spread clutches to unused leafy
+    /// crowns (stop piling onto the nearest crown)"), a switch: a layer choosing among the
+    /// leafy crowns in her nest search takes the one with the fewest larvae (eggs included)
+    /// for its edible leaf, the nearest of those equally loaded, so an unused leafy crown
+    /// wins over a used one; she lays on the crown she is at only when it is that one. Many
+    /// moths and butterflies avoid laying where eggs or larvae of their own kind already
+    /// are (host-marking and larval cues; recalled from the oviposition literature, not a
+    /// measured source). There is no cap: with every crown loaded she still lays, on the
+    /// least loaded. **true**; false is the nearest crown, the rule before.
+    #[serde(default = "yes")]
+    pub lay_least_loaded: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Larva {
@@ -161,6 +176,7 @@ impl Larva {
         starve_s: 1800.0,
         cover_full: 0.7,
         cover_shape: 2.0,
+        lay_least_loaded: true,
     };
 }
 
@@ -528,6 +544,18 @@ pub fn laying_crown_band(
         return None;
     }
     Some((low, high))
+}
+
+/// **A crown's load** (ECO-BW): the larvae standing on stand `s` (eggs included, every
+/// lineage's) per unit of its edible foliage, organic units; 0 for an unused crown. `None`
+/// for a crown with no edible leaf (no host).
+pub fn crown_load(fv: &FloraView<'_>, larvae: &LarvaField, s: &Stand) -> Option<f64> {
+    let leaf = fv.edible_foliage(s);
+    if !(leaf > 0.0) {
+        return None;
+    }
+    let n = larvae.host(LarvaHost::Stand(s.id)).map_or(0.0, HostLarvae::count);
+    Some(n.max(0.0) / leaf)
 }
 
 /// **A crown's fullness** (BW-COVER): its foliage over the foliage it holds when full, the
