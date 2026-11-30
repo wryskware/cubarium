@@ -2,6 +2,59 @@
 //! an earlier submission stay alive through wgpu's command buffer references.
 use super::*;
 
+/// One group per plant kernel. A fork gets an empty cache: its front and back
+/// have different buffers. The submission keeps older groups alive for its own work.
+#[derive(Default)]
+pub(super) struct PlantGroups(HashMap<wgpu::ComputePipeline, Group>);
+
+impl Clone for PlantGroups {
+    fn clone(&self) -> Self { Self::default() }
+}
+
+struct Group {
+    buffers: Vec<(u32, wgpu::Buffer)>,
+    slice: Option<(u32, u64)>,
+    view: Option<(u32, wgpu::TextureView)>,
+    group: wgpu::BindGroup,
+}
+
+impl PlantGroups {
+    pub(super) fn bind(&mut self, gpu: &Gpu, pipe: &wgpu::ComputePipeline, label: &str,
+        buffers: &[(u32, &wgpu::Buffer)]) -> wgpu::BindGroup {
+        self.group(gpu, pipe, label, buffers, None, None)
+    }
+
+    pub(super) fn group(&mut self, gpu: &Gpu, pipe: &wgpu::ComputePipeline, label: &str,
+        buffers: &[(u32, &wgpu::Buffer)], slice: Option<(u32, u64)>,
+        view: Option<(u32, &wgpu::TextureView)>) -> wgpu::BindGroup {
+        if let Some(g) = self.0.get(pipe)
+            && g.slice == slice && g.view.as_ref().map(|(i,v)| (*i,v)) == view
+            && g.buffers.iter().map(|(i,b)| (*i,b)).eq(buffers.iter().copied()) {
+            return g.group.clone();
+        }
+        let mut entries: Vec<_> = buffers.iter().map(|&(binding, buf)| {
+            let resource = match slice {
+                Some((slot, size)) if slot == binding => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: buf, offset: 0, size: wgpu::BufferSize::new(size),
+                }),
+                _ => buf.as_entire_binding(),
+            };
+            wgpu::BindGroupEntry { binding, resource }
+        }).collect();
+        if let Some((binding, v)) = view {
+            entries.push(wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) });
+        }
+        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label), layout: &pipe.get_bind_group_layout(0), entries: &entries,
+        });
+        self.0.insert(pipe.clone(), Group {
+            buffers: buffers.iter().map(|&(i,b)| (i,b.clone())).collect(), slice,
+            view: view.map(|(i,v)| (i,v.clone())), group: group.clone(),
+        });
+        group
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct PlantUpdate {
     pub geometry_slots: u32,
@@ -33,7 +86,7 @@ impl LifeFeed {
     }
 
     pub(super) fn plan_update(&mut self, before: &[(u32, GpuInstance)],
-        captures: &[([u32;4],GpuInstance)]) -> Work {
+        captures: &[([u32;4],GpuInstance)], mark_bricks: bool) -> Work {
         let mut work = Work::default();
         let mut pages = BTreeSet::new();
         let mut edges = BTreeSet::new();
@@ -41,21 +94,17 @@ impl LifeFeed {
         let from_changed: BTreeSet<_> = self.from_dirty.iter().map(|&(s,_)| s).collect();
         // Batches already arrive in slot order. A whole rebuild also visits unchanged
         // live slots, merging them with the explicit writes (including removals).
-        let rebuilt;
-        let slots = if self.stale {
-            let mut changed = before.iter().copied().peekable();
-            rebuilt = (0..self.slots).filter_map(|slot| {
-                if let Some(write) = changed.next_if(|r| r.0 == slot) { return Some(write); }
-                let r = self.record(slot);
-                r.alive().then_some((slot, r))
-            }).collect::<Vec<_>>();
-            &rebuilt[..]
-        } else {
-            before
-        };
-        for &(slot, old) in slots {
+        let count = if self.stale { self.slots as usize } else { before.len() };
+        let mut changed = before.iter().copied().peekable();
+        for i in 0..count {
+            let slot = if self.stale { i as u32 } else { before[i].0 };
             let mut r = self.record(slot);
             r.slot = slot;
+            let old = match changed.next_if(|write| write.0 == slot) {
+                Some((_, old)) => old,
+                None if r.alive() => r,
+                None => continue,
+            };
             self.picks.set(slot,r.alive().then(|| r.stand_id()));
             self.planes.record_moved(&old, &r, self.wrap_z);
             let captured = self.captures.contains_key(&slot);
@@ -65,7 +114,10 @@ impl LifeFeed {
                 self.emit_touch(slot);
                 self.ranges.update(&self.models, old, r, self.dims, self.wrap_z,
                     fresh.contains(&slot), captured, bound, &mut pages);
-                self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
+                if self.stale || forced || fresh.contains(&slot) || from_changed.contains(&slot)
+                    || !ranges::PlantRanges::same_row_inputs(&old, &r) {
+                    self.ranges.refresh_rows(&self.models, &r, fresh.contains(&slot), captured);
+                }
                 work.geometry.push([slot,self.ranges.range(slot).start,0,0]);
             } else if (old.look,old.accent,old.prev_accent,(old.bits >> SPECIES_SHIFT) & 255,settled(&old))
                 != (r.look,r.accent,r.prev_accent,(r.bits >> SPECIES_SHIFT) & 255,settled(&r))
@@ -115,7 +167,8 @@ impl LifeFeed {
                 if self.ranges.pages.contains_key(&b) { edges.insert(b); }
             }
         }
-        self.dirty_bricks = edges.iter().copied().collect();
+        self.dirty_bricks.clear();
+        if mark_bricks { self.dirty_bricks.extend(&edges); }
         self.update.dirty_pages = edges.into_iter().collect();
         self.update.geometry_slots = work.geometry.len() as u32;
         self.update.appearance_slots = work.appearance.len() as u32;
@@ -126,21 +179,25 @@ impl LifeFeed {
 
     pub(super) fn dispatch_update(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, work: Work) -> Result<()> {
         let p = &self.pipelines;
-        let dispatch = |encoder: &mut wgpu::CommandEncoder, pipe: &wgpu::ComputePipeline,
-            name, entries: &[(u32,&wgpu::Buffer)], n, per| {
-            let group = bind(gpu,pipe,name,entries);
-            let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {label:Some(name),timestamp_writes:None});
-            cp.set_pipeline(pipe);
-            cp.set_bind_group(0,&group,&[]);
-            let (x,y) = grid(n,per);
-            cp.dispatch_workgroups(x,y,1);
-        };
-        let jobs = |encoder: &mut wgpu::CommandEncoder, pipe, name, entries: &[(u32,&wgpu::Buffer)], list: &[[u32;4]], per| -> Result<()> {
-            for chunk in list.chunks(16384) {
-                let buf = filled(gpu,name,bytemuck::cast_slice(chunk),wgpu::BufferUsages::STORAGE)?;
+        // Upload every list before the pass. Each dispatch gets its own range: shader
+        // arrayLength must stop at the last actual job even when a buffer has spare room.
+        let mut staging = Staging::default();
+        let mut dispatches = Vec::new();
+        let mut prepare = |pipe: &wgpu::ComputePipeline, name: &'static str,
+                           entries: &[(u32,&wgpu::Buffer)], binding: u32, words: &[u8], stride: usize, per| -> Result<()> {
+            for (index, chunk) in words.chunks(16384 * stride).enumerate() {
+                let bytes = chunk.len() as u64;
+                let buffer = if index == 0 {
+                    self.job_buffers.stage(gpu, &mut staging, name, chunk)
+                } else {
+                    // Exceptional whole installs can span many chunks. Keep one reusable
+                    // chunk per kernel, leaving the rest to their own command buffer.
+                    filled(gpu, name, chunk, wgpu::BufferUsages::STORAGE)?
+                };
                 let mut bindings = entries.to_vec();
-                bindings.push((24,&buf));
-                dispatch(encoder,pipe,name,&bindings,chunk.len() as u32,per);
+                bindings.push((binding, &buffer));
+                let group = self.pass_groups.group(gpu, pipe, name, &bindings, Some((binding, bytes)), None);
+                dispatches.push((pipe.clone(), group, grid((chunk.len() / stride) as u32, per)));
             }
             Ok(())
         };
@@ -148,18 +205,27 @@ impl LifeFeed {
             (6,&self.cell_keys),(11,&self.prev_keys),(23,&self.original)];
         let mut write = common.to_vec();
         write.extend([(5,&self.cells),(19,&self.colours.rows_buf)]);
-        jobs(encoder,&p.write,"expand changed stands",&write,&work.geometry,WG)?;
-        jobs(encoder,&p.rekey,"recolour retained cells",&common,&work.appearance,1)?;
+        prepare(&p.write, "expand changed stands", &write, 24, bytemuck::cast_slice(&work.geometry), 16, WG)?;
+        prepare(&p.rekey, "recolour retained cells", &common, 24, bytemuck::cast_slice(&work.appearance), 16, 1)?;
+        prepare(&p.reset_pages, "reset claim pages", &[(7,&self.bins)], 24, bytemuck::cast_slice(&work.pages), 16, WG)?;
+        prepare(&p.gather, "gather claimants", &[(0,&self.params),(1,&self.instances),(4,&self.offsets),
+            (5,&self.cells),(7,&self.bins),(8,&self.bin_cells),(23,&self.original)], 24, bytemuck::cast_slice(&work.members), 16, 1)?;
+        prepare(&p.claim, "resolve local claims", &[(0,&self.params),(5,&self.cells),(7,&self.bins),(8,&self.bin_cells)],
+            9, bytemuck::cast_slice(&self.update.claim_pages), 4, 1)?;
         if work.finish {
-            dispatch(encoder,&p.finish_count,"publish plant count",&[(0,&self.params),(4,&self.offsets)],1,1);
+            let group = self.pass_groups.bind(gpu, &p.finish_count, "publish plant count", &[(0,&self.params),(4,&self.offsets)]);
+            // Only the stand write kernel changes the directory read by finish_count.
+            dispatches.push((p.finish_count.clone(), group, (1, 1)));
         }
-        jobs(encoder,&p.reset_pages,"reset claim pages",&[(7,&self.bins)],&work.pages,WG)?;
-        jobs(encoder,&p.gather,"gather claimants",&[(0,&self.params),(1,&self.instances),(4,&self.offsets),
-            (5,&self.cells),(7,&self.bins),(8,&self.bin_cells),(23,&self.original)],&work.members,1)?;
-        for chunk in self.update.claim_pages.chunks(16384) {
-            let pages = filled(gpu,"claim page ids",bytemuck::cast_slice(chunk),wgpu::BufferUsages::STORAGE)?;
-            dispatch(encoder,&p.claim,"resolve local claims",&[(0,&self.params),(5,&self.cells),
-                (7,&self.bins),(8,&self.bin_cells),(9,&pages)],chunk.len() as u32,1);
+        if !dispatches.is_empty() {
+            plant_meter::count("#expand_passes", 1);
+            staging.record(gpu, encoder)?;
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("plant revision jobs"), timestamp_writes: None });
+            for (pipe, group, (x,y)) in &dispatches {
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, group, &[]);
+                pass.dispatch_workgroups(*x, *y, 1);
+            }
         }
         Ok(())
     }
