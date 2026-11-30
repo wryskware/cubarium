@@ -214,7 +214,11 @@ fn set_sun(rig: &mut Rig, sun: [f32; 3]) {
 /// off, pixel for pixel.** See the module's notes. Then, apart, **a face at the strip's end
 /// asked from past it** (`sun_map/model_indep.rs`
 /// `a_face_at_a_strips_end_asked_from_past_it_is_the_marchs`): the march stops past the end
-/// and calls it lit, so the map must not call it dark.
+/// and calls it lit, so the map must not call it dark; and the asks where the march that skips
+/// empty bricks differs from its walk of every cell. Neither kind is asked by a drawn face
+/// (`rcLit` casts only for a face turned to the sun, and a face past the strip's end turned to
+/// it sends its ray out of the strip; a face's asks sit at its texel centres, never on a cell
+/// edge): a picture of the strip's end with the map off and on differed at no pixel.
 #[test]
 fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
     let gpu = match Gpu::open() {
@@ -295,4 +299,5 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
         &skips[..skips.len().min(4)]
     );
 }
+
 
