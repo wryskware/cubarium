@@ -914,8 +914,10 @@ impl Beacons {
         }
         self.by_slot.sort_unstable();
         self.relist();
-        if let Some(g) = self.grid.as_mut() {
-            g.patch_live(&self.built, &self.built_scent, Some(&self.live), Some(&remap), &added, &[]);
+        match self.grid.as_mut() {
+            Some(g) => g.patch_live(&self.built, &self.built_scent, Some(&self.live), Some(&remap), &added, &[]),
+            // BEACON-FIX: without cells the tree over the live entries is built again.
+            None => self.reindex(),
         }
     }
 
@@ -943,10 +945,14 @@ impl Beacons {
         // count), so the blooms are re-read for a reshape since the last read, listed faces or
         // not: the cover counts its blooms cut afresh (a loaded layer first indexed, a new
         // bloom shape) as a reshape, and lists no face for it.
+        // BEACON-FIX: a reshape re-reads the blooms in either mode: a whole plant step's
+        // layer (no cells) is reshaped too when a read first indexes it (a load, then a sip),
+        // and its blooms then group otherwise than the built ones. The listed faces' tests
+        // stay the spread step's: a whole step moves the generation and builds afresh.
         let reshaped = self.reshapes != Some(fv.cover.reshapes());
-        let blooms_afresh = self.grid.is_some()
-            && (reshaped
-                || listed.faces.iter().any(|&s| {
+        let blooms_afresh = reshaped
+            || (self.grid.is_some()
+                && listed.faces.iter().any(|&s| {
                     let from = self.by_slot.partition_point(|&(t, _)| t < s);
                     let mut built = self.by_slot[from..].iter().take_while(|&&(t, _)| t == s).peekable();
                     match built.peek() {
@@ -962,7 +968,7 @@ impl Beacons {
                         }
                     }
                 }));
-        if reshaped && self.grid.is_some() {
+        if reshaped {
             cubarium_voxel::voxel_spot!("beacons.afresh_why.reshaped", {});
         }
         if blooms_afresh {
@@ -2462,6 +2468,9 @@ mod first_tick_indep_tests;
 #[cfg(test)]
 #[path = "beacon_patch_tests.rs"]
 mod beacon_patch_tests;
+#[cfg(test)]
+#[path = "beacon_patch_indep_tests.rs"]
+mod beacon_patch_indep_tests;
 #[cfg(test)]
 #[path = "fm2_light_tests.rs"]
 pub(crate) mod fm2_tests;
