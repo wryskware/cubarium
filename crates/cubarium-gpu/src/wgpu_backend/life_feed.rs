@@ -860,6 +860,9 @@ impl JobBuffers {
     }
 }
 
+/// How many small upload sources the device's pool keeps (`Gpu::plant_staging`).
+const STAGING_POOL: usize = 32;
+
 /// One recording's uploads: bytes laid end to end, each copied to its place in the encoder.
 #[derive(Default)]
 struct Staging {
@@ -917,7 +920,16 @@ impl Staging {
             encoder.map_buffer_on_submit(&src, wgpu::MapMode::Write, .., move |result| {
                 if result.is_ok() && let Some(pool) = pool.upgrade() {
                     let mut free = pool.lock().unwrap();
-                    if free.len() < 32 { free.push(ready); }
+                    if free.len() < STAGING_POOL {
+                        free.push(ready);
+                    } else if let Some(i) = free.iter().enumerate().filter(|(_, b)| b.size() < ready.size())
+                        .min_by_key(|(_, b)| b.size()).map(|(i, _)| i)
+                    {
+                        // Full: a larger source takes the smallest one's place, so an upload
+                        // past every pooled size makes a source once, not every frame
+                        // (REVIEW-RENDER-FIX, the wave review's finding 7).
+                        free[i] = ready;
+                    }
                 }
             });
         }
@@ -1419,9 +1431,13 @@ impl LifeFeed {
     }
 
     /// Grow the buffers to what the pending changes need; rebuilds the bind groups when any
-    /// moved.
+    /// moved. A buffer replaced here also empties the kernels' cached groups
+    /// (`pass_groups`): a kernel that does not run again would otherwise keep the old buffer
+    /// alive (REVIEW-RENDER-FIX, the wave review's finding 6); each kernel binds afresh
+    /// when it next runs.
     fn ensure(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, ups: u32) {
         let mut moved = self.groups.is_none();
+        let mut replaced = false;
         if self.slots > self.slot_cap {
             let cap = self.slots.next_power_of_two().max(1024);
             let instances = storage(
@@ -1447,6 +1463,7 @@ impl LifeFeed {
             self.offsets = offsets;
             self.slot_cap = cap;
             moved = true;
+            replaced = true;
         }
         debug_assert!(
             self.bound <= MAX_DRAWN_CELLS,
@@ -1470,10 +1487,12 @@ impl LifeFeed {
             grow(&mut self.cell_edges, "life cell edges", cap * 4, storage, encoder);
             self.cell_cap = cap;
             moved = true;
+            replaced = true;
         }
         let need = u64::from(self.ranges.bins.top);
         if need * 16 > self.bin_cells.size() {
             grow(&mut self.bin_cells, "life bin cells", (need + need / 4).max(4096) * 16, wgpu::BufferUsages::empty(), encoder);
+            replaced = true;
         }
         if ups > self.upload_cap {
             let cap = ups.max(self.upload_cap * 3 / 2).max(1024);
@@ -1485,6 +1504,7 @@ impl LifeFeed {
             );
             self.upload_cap = cap;
             moved = true;
+            replaced = true;
         }
         let listed = self.dirty_bricks.len() as u32;
         if listed > self.brick_cap {
@@ -1497,6 +1517,7 @@ impl LifeFeed {
             );
             self.brick_cap = cap;
             self.dirty_group = None;
+            replaced = true;
         }
         let need_from = self.spans.top;
         let c = &mut self.colours;
@@ -1504,6 +1525,7 @@ impl LifeFeed {
             let cap = (c.row_of.len() as u64 * 3 / 2).max(1024);
             c.row_of_buf = storage(gpu, "life row of key", cap * 4, wgpu::BufferUsages::COPY_DST);
             c.row_of_dirty = Some((0, c.row_of.len()));
+            replaced = true;
         }
         let need_rows = c.rows.len() as u32;
         let rows_moved = need_from > c.from_cap || need_rows > c.rows_cap;
@@ -1536,6 +1558,9 @@ impl LifeFeed {
         // The write pass reads the captured sizes from the rows (`walk`).
         if moved || rows_moved {
             self.groups = Some(self.make_groups(gpu));
+        }
+        if replaced || rows_moved {
+            self.pass_groups = Default::default();
         }
     }
 
@@ -2029,6 +2054,10 @@ mod tests;
 #[cfg(test)]
 #[path = "render_core/plant_stall_tests.rs"]
 mod stall_tests;
+
+#[cfg(test)]
+#[path = "render_core/plant_pool_tests.rs"]
+mod pool_tests;
 
 #[cfg(test)]
 #[path = "life_claim_tests.rs"]
