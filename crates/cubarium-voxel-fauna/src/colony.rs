@@ -466,6 +466,44 @@ impl<'n> Territories<'n> {
     }
 }
 
+/// **[`territories`] then [`held_by`], on the pool** (TICK-TAIL): each colony's hosts of `hosts`
+/// (distinct hosts, in any order), in host order. A host's owner depends on that host alone, so
+/// `hosts` is split over `threads` of the pool and the owners are joined in list order; each
+/// colony's list is then put in host order, which is the order the ordered map's walk gave.
+fn held_on_pool(
+    nests: &[(u64, LarvaHost, Site)],
+    hosts: &[(LarvaHost, Site)],
+    t: &ColonyTable,
+    voxel_m: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
+    threads: usize,
+) -> rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>> {
+    let find = Territories::new(nests, t, voxel_m, ring);
+    let owners: Vec<Option<u64>> = {
+        let find = &find;
+        let jobs: Vec<crate::par::Job<'_, Vec<Option<u64>>>> = crate::par::ranges(hosts.len(), threads, OWNERS_PER_JOB)
+            .into_iter()
+            .map(|r| -> crate::par::Job<'_, Vec<Option<u64>>> {
+                Box::new(move || {
+                    let mut near = Vec::new();
+                    hosts[r].iter().map(|&(k, s)| find.owner(k, s, &mut near)).collect()
+                })
+            })
+            .collect();
+        crate::par::run(threads, jobs).into_iter().flatten().collect()
+    };
+    let mut held: rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>> = rustc_hash::FxHashMap::default();
+    for (&(k, s), owner) in hosts.iter().zip(&owners) {
+        if let Some(id) = *owner {
+            held.entry(id).or_default().push((k, s));
+        }
+    }
+    for list in held.values_mut() {
+        list.sort_unstable_by_key(|x| x.0);
+    }
+    held
+}
+
 /// SIM-SMALL: which of `hosts` (in their order) each colony holds by `owner`, so a colony's
 /// territory is read from its own list instead of every host looked up for every colony.
 fn held_by<T: Copy>(owner: &BTreeMap<LarvaHost, u64>, hosts: impl Iterator<Item = (LarvaHost, T)>) -> rustc_hash::FxHashMap<u64, Vec<T>> {
@@ -770,11 +808,17 @@ impl HostReads {
     /// and keeps the vines of its own share of ids (`id mod jobs`), so each vine's sums are
     /// taken in storage order by one job, whatever the count.
     fn of(fv: &FloraView<'_>, threads: usize) -> HostReads {
+        let parts = crate::par::ranges(fv.cover.face_count(), threads, FACES_PER_JOB).len();
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("colony.faces", fv.cover.face_count() as u64);
+        HostReads::of_in(fv, parts, threads)
+    }
+
+    /// [`HostReads::of`] in `parts` jobs (at least one) on `threads` of the pool.
+    fn of_in(fv: &FloraView<'_>, parts: usize, threads: usize) -> HostReads {
         let leaf_mass = fv.config.latticevine.leaf_mass;
         let cover = fv.cover;
-        let parts = crate::par::ranges(cover.face_count(), threads, FACES_PER_JOB).len().max(1) as u64;
-        #[cfg(feature = "profile")]
-        cubarium_voxel::profile::spot::count("colony.faces", cover.face_count() as u64);
+        let parts = parts.max(1) as u64;
         let jobs: Vec<crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>>> = (0..parts)
             .map(|part| -> crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>> {
                 Box::new(move || {
@@ -872,35 +916,11 @@ impl Scene {
             .filter(|a| is_colony(a) && !lost.contains(&a.id))
             .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
             .collect();
-        // [`territories`] then [`held_by`], host by host: a host's owner depends on that host
-        // alone, so the hosts are split over the pool and their owners joined in list order.
         cubarium_voxel::voxel_seq_next!(spots, "colony.scene.owners");
         let list: Vec<(LarvaHost, Site)> = hosts.into_iter().collect();
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::spot::count("colony.hosts", list.len() as u64);
-        let find = Territories::new(&homes, t, v, ring);
-        let owners: Vec<Option<u64>> = {
-            let (find, list) = (&find, &list);
-            let jobs: Vec<crate::par::Job<'_, Vec<Option<u64>>>> = crate::par::ranges(list.len(), threads, OWNERS_PER_JOB)
-                .into_iter()
-                .map(|r| -> crate::par::Job<'_, Vec<Option<u64>>> {
-                    Box::new(move || {
-                        let mut near = Vec::new();
-                        list[r].iter().map(|&(k, s)| find.owner(k, s, &mut near)).collect()
-                    })
-                })
-                .collect();
-            crate::par::run(threads, jobs).into_iter().flatten().collect()
-        };
-        let mut held: rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>> = rustc_hash::FxHashMap::default();
-        for (&(k, s), owner) in list.iter().zip(&owners) {
-            if let Some(id) = *owner {
-                held.entry(id).or_default().push((k, s));
-            }
-        }
-        for list in held.values_mut() {
-            list.sort_unstable_by_key(|x| x.0);
-        }
+        let held = held_on_pool(&homes, &list, t, v, ring, threads);
         cubarium_voxel::voxel_seq_next!(spots, "colony.scene.guardable");
         let targets = guardable(fv, t, &vines);
         cubarium_voxel::voxel_seq_next!(spots, "colony.scene.rest");
@@ -1847,6 +1867,10 @@ pub fn reach_census(
 #[cfg(test)]
 #[path = "sim_small_colony_indep_tests.rs"]
 mod sim_small_colony_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_colony_tests.rs"]
+mod tick_tail_colony_tests;
 
 #[cfg(test)]
 #[path = "review_sim_fix_forage_indep_tests.rs"]
