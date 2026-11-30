@@ -144,6 +144,13 @@ fn run(mut leg: Option<&mut GpuLeg>, threads: usize, label: &str) -> Run {
     Run { save: w.save(), ticks }
 }
 
+// Ignored 2026-11-30: written without access to the device, and on the RTX 5090 its fixture never
+// reaches the state it is about: the downpour's readbacks hold 1,536 to 1,785 cells on this
+// 48 x 40 world, under the 1,920 a dense readback needs, so "a sparse, infiltrating tick right
+// after a dense one" never happens (the same on main's water code: the fixture, not the product).
+// The books closed on every tick it ran. To finish it, make the downpour dense (every column
+// changing) and run it on the GPU lane with CUBARIUM_WATER_GPU_TESTS=1.
+#[ignore = "its fixture does not reach a dense readback on the device yet"]
 #[test]
 fn a_downpour_across_a_dig_keeps_its_books_and_the_pool_settles_as_one_thread() {
     // The fixture on the CPU route: the script runs (the downpour starts, the dig finds soil)
