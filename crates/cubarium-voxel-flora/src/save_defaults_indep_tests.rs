@@ -74,10 +74,9 @@ fn planted(slices: u32, tile: u32) -> (Flora, World) {
 
 /// A registry whose only row is `flora.plant_slices`, retiring `old`.
 fn retiring(old: u32) -> Registry {
-    let retired: &'static [f64] = Box::leak(vec![f64::from(old)].into_boxed_slice());
     Registry::new(
         "flora",
-        vec![Row::new("flora.plant_slices", "slices", Range::at_least(1.0), "test row").retired(retired)],
+        vec![Row::new("flora.plant_slices", "slices", Range::at_least(1.0), "test row").retired(&[old])],
         Vec::new(),
         Vec::new(),
     )

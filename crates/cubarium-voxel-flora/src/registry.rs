@@ -440,7 +440,7 @@ fn rows() -> Vec<Row> {
         r("flora.plant_slices", "slices", Range::at_least(1.0), "the plant step spread: slices of the world stepped one per clock tick (1 = whole)")
             // PLANT-EVERY-TICK (branch `schedule`, 2026-11-30) moves the default from 20; until
             // it merges 20 is the default and this changes nothing.
-            .retired(&[20.0])
+            .retired(&[20])
             .grade("N")
             .prov("numerics"),
         r("flora.plant_slice_tile", "columns", nonneg, "the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle")

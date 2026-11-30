@@ -1372,7 +1372,7 @@ mod save_defaults_tests {
     /// A knob with retired defaults is not rescaled with the voxel.
     #[test]
     fn no_animal_knob_with_retired_defaults_is_rescaled() {
-        for row in super::registry().rows().iter().filter(|r| !r.retired.is_empty()) {
+        for row in super::registry().rows().iter().filter(|r| r.has_retired_defaults()) {
             assert_eq!(row.scale, cubarium_voxel::registry::Scale::None, "`{}`", row.path);
         }
     }

@@ -404,7 +404,8 @@ number as a tunable knob:
 - **Changing a default: saves follow** (Wrysk, 2026-11-30: "yes existing saves take new
   defaults"). A save stores its whole config, so it holds the old default as if someone had
   chosen it. When you change a knob's default, add the old value to its registry row,
-  `.retired(&[old])` (`cubarium_voxel::registry::Row::retired`), and regenerate
+  `.retired(&[old])` for a scalar or `.retired_at(&["element"], &[old])` for a wildcard
+  (one display key per wildcard, integer literals for integer knobs), and regenerate
   `design/parameters.md`; each layer's tests fail until the dump shows the new default, and
   the failure asks this question. A save holding a retired value then loads at the new
   default, one stderr line per knob moved (`old -> new`), applied the way a live change of

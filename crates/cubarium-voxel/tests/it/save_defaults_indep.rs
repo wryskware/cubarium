@@ -188,7 +188,7 @@ fn toy_registry() -> Registry {
             row("toy.rate").retired(&[0.1, 0.25]),
             row("toy.count").retired(&[20.0]),
             row("toy.big").retired(&[9_007_199_254_740_992.0]),
-            row("toy.lineages.*.a").retired(&[11.0]),
+            row("toy.lineages.*.a").retired_at(&["0"], &[11.0]),
         ],
         Vec::new(),
         Vec::new(),

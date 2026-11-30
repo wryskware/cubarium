@@ -313,9 +313,9 @@ fn a_world_saved_at_a_retired_default_loads_at_the_current_one() {
     let base = Config { width: 4, height: 4, depth: 1, ..Config::default() };
     let current = base.water_sleep.still_head_cells;
     let row = registry::world().row_for("world.water_sleep.still_head_cells").unwrap();
-    assert!(row.retired.contains(&1e-4) && current != 1e-4, "the tolerance's default moved off 1e-4");
+    assert!(row.was_default(&row.path, registry::KnobNumber::Float(1e-4)) && current != 1e-4, "the tolerance's default moved off 1e-4");
     let set = 2.5e-4;
-    assert!(!row.retired.contains(&set) && set != current);
+    assert!(!row.was_default(&row.path, registry::KnobNumber::Float(set)) && set != current);
     for (saved, want) in [(1e-4, current), (set, set), (current, current)] {
         let mut config = base.clone();
         config.water_sleep.still_head_cells = saved;
@@ -334,7 +334,7 @@ fn a_world_saved_at_a_retired_default_loads_at_the_current_one() {
 /// rescaled with the voxel (a rescaled saved value would never equal the retired one).
 #[test]
 fn every_world_knob_with_retired_defaults_is_one_a_loaded_world_takes() {
-    let rows: Vec<_> = registry::world().rows().iter().filter(|r| !r.retired.is_empty()).collect();
+    let rows: Vec<_> = registry::world().rows().iter().filter(|r| r.has_retired_defaults()).collect();
     assert!(!rows.is_empty());
     for row in rows {
         assert!(World::loaded_knob_admitted(&row.path), "`{}` has retired defaults but a loaded world refuses it", row.path);

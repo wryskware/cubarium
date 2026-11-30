@@ -127,9 +127,9 @@ pub struct Moved {
     /// Its path, root first, elements by name where they have one.
     pub path: String,
     /// The value the save held (a retired default).
-    pub old: f64,
+    pub old: crate::registry::KnobNumber,
     /// The current default it loads with.
-    pub new: f64,
+    pub new: crate::registry::KnobNumber,
 }
 
 /// **A save's config with its retired defaults replaced by the current ones** (SAVE-DEFAULTS):
@@ -156,7 +156,7 @@ pub fn take_new_defaults<T: Serialize + DeserializeOwned>(
     base: &T,
     registry: &crate::registry::Registry,
 ) -> Result<(T, Vec<Moved>)> {
-    if registry.rows().iter().all(|r| r.retired.is_empty()) {
+    if !registry.rows().iter().any(|r| r.has_retired_defaults()) {
         return Ok((cfg, Vec::new()));
     }
     let mut tree = Value::serialized(&cfg).context("serializing the saved config")?;
@@ -182,11 +182,7 @@ fn retire_in(
     if registry.is_opaque(&path) {
         return;
     }
-    let number = |v: &Value| match v {
-        Value::Float(x) => Some(*x),
-        Value::Integer(i) => Some(i128::from(*i) as f64),
-        _ => None,
-    };
+    use crate::registry::KnobNumber;
     match v {
         Value::Map(m) => {
             for (k, child) in m.iter_mut() {
@@ -207,15 +203,16 @@ fn retire_in(
             }
         }
         _ => {
-            let (Some(old), Some(b)) = (number(v), base) else { return };
-            let Some(new) = number(b) else { return };
-            if old == new {
+            let (Some(old), Some(b)) = (KnobNumber::from_cbor(v), base) else { return };
+            let Some(new) = KnobNumber::from_cbor(b) else { return };
+            if old.matches(new) {
                 return;
             }
             let Some(row) = registry.row_for(&path) else { return };
-            if row.retired.contains(&old) {
+            let path = registry.display(&path);
+            if row.was_default(&path, old) {
                 *v = b.clone();
-                moved.push(Moved { path: registry.display(&path), old, new });
+                moved.push(Moved { path, old, new });
             }
         }
     }
@@ -571,6 +568,8 @@ mod tests {
         use super::*;
         use crate::registry::{Range, Registry, Row};
 
+        use crate::registry::KnobNumber::{Float, Integer};
+
         fn table() -> Registry {
             let row = |p: &str| Row::new(p.to_string(), "-", Range::any(), "a toy knob");
             Registry::new(
@@ -578,7 +577,7 @@ mod tests {
                 vec![
                     row("toy.rate").retired(&[0.25]),
                     row("toy.inner.a").retired(&[1.0]),
-                    row("toy.lineages.*.a").retired(&[11.0]),
+                    row("toy.lineages.*.a").retired_at(&["0"], &[11.0]),
                     row("toy.seed").retired(&[7.0]),
                     row("toy.added"),
                     row("toy.inner.b"),
@@ -590,6 +589,44 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
             )
+        }
+
+        #[test]
+        #[should_panic(expected = "one retired-default key per wildcard")]
+        fn an_unattributed_wildcard_default_is_refused_at_registration() {
+            let row = Row::new("rate", "-", Range::any(), "").retired(&[1]).under("toy.*");
+            Registry::new("toy", vec![row], vec![], vec![]);
+        }
+
+        #[test]
+        #[should_panic(expected = "a loaded world cannot take a retired default for world.width")]
+        fn a_structural_world_retirement_is_refused_at_registration() {
+            let row = Row::new("world.width", "cells", Range::any(), "").retired(&[12]);
+            Registry::new("world", vec![row], vec![], vec![]);
+        }
+
+        #[test]
+        fn the_guard_sees_the_last_value_of_a_long_row() {
+            let row = Row::new("toy.*", "-", Range::any(), "");
+            let table = Registry::new("toy", vec![row], vec![], vec![]);
+            let mut values = [0; 7];
+            let lines = table.dump(&values).unwrap();
+            let cell = crate::registry::dump_cell(&lines, &table.rows()[0]);
+            let markdown = format!("| `toy.*` | {cell} | - |");
+            assert!(table.defaults_moved_since(&values, &markdown).unwrap().is_empty());
+            values[6] = 1;
+            assert_eq!(table.defaults_moved_since(&values, &markdown).unwrap().len(), 1);
+        }
+
+        #[test]
+        fn an_odd_retired_integer_above_float_precision_is_logged_exactly() {
+            let row = Row::new("toy.seed", "-", Range::any(), "").retired(&[9_007_199_254_740_993u64]);
+            let table = Registry::new("toy", vec![row], vec![], vec![]);
+            let saved = New { seed: 9_007_199_254_740_993, ..New::default() };
+            let base = New { seed: saved.seed + 1, ..New::default() };
+            let (cfg, moves) = take_new_defaults(saved, &base, &table).unwrap();
+            assert_eq!(cfg.seed, base.seed);
+            assert!(moved_lines("toy", &moves)[0].contains("9007199254740993 -> 9007199254740994"));
         }
 
         fn load(saved: &New) -> (New, Vec<Moved>) {
@@ -604,7 +641,7 @@ mod tests {
             let (cfg, moved) = load(&saved);
             assert_eq!(cfg.rate, 0.5, "the retired 0.25 takes the current default");
             assert_eq!(cfg.cap, 0.25, "a knob with no retired value keeps 0.25");
-            assert_eq!(moved, vec![Moved { path: "toy.rate".into(), old: 0.25, new: 0.5 }]);
+            assert_eq!(moved, vec![Moved { path: "toy.rate".into(), old: Float(0.25), new: Float(0.5) }]);
 
             let (cfg, moved) = load(&New { rate: 0.3, ..New::default() });
             assert_eq!(cfg.rate, 0.3, "a value that was never a default is kept");
@@ -621,7 +658,7 @@ mod tests {
             let (cfg, moved) = load(&saved);
             assert_eq!(cfg.lineages[0].a, 10.0);
             assert_eq!(cfg.lineages[1].a, 31.0, "31 was never retired: kept");
-            assert_eq!(moved, vec![Moved { path: "toy.lineages.0.a".into(), old: 11.0, new: 10.0 }]);
+            assert_eq!(moved, vec![Moved { path: "toy.lineages.0.a".into(), old: Float(11.0), new: Float(10.0) }]);
         }
 
         #[test]
@@ -637,7 +674,7 @@ mod tests {
         fn an_integer_knob_moves_too() {
             let (cfg, moved) = load(&New { seed: 7, ..New::default() });
             assert_eq!(cfg.seed, 1);
-            assert_eq!(moved, vec![Moved { path: "toy.seed".into(), old: 7.0, new: 1.0 }]);
+            assert_eq!(moved, vec![Moved { path: "toy.seed".into(), old: Integer(7), new: Integer(1) }]);
         }
 
         #[test]

@@ -138,7 +138,7 @@ fn the_plant_defaults_are_the_ones_the_parameter_dump_shows() {
 /// never equal the retired one.
 #[test]
 fn no_plant_knob_with_retired_defaults_is_rescaled() {
-    for row in crate::registry::registry().rows().iter().filter(|r| !r.retired.is_empty()) {
+    for row in crate::registry::registry().rows().iter().filter(|r| r.has_retired_defaults()) {
         assert_eq!(row.scale, cubarium_voxel::registry::Scale::None, "`{}`", row.path);
     }
 }
