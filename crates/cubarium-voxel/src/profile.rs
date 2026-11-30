@@ -589,6 +589,11 @@ pub mod spot {
         }
     }
 
+    /// Book `n` items at the spot `name` untimed: its calls count them, its time stays zero.
+    pub fn count(name: &'static str, n: u64) {
+        book_many(name, 0, n);
+    }
+
     /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]).
     pub struct Seq {
         name: &'static str,
@@ -1490,6 +1495,18 @@ mod tests {
             });
         }
         w
+    }
+
+    /// A spot booked by count (REVIEW-SIM-FIX) adds its items to the spot's calls and nothing
+    /// to its time; a timed call beside it still adds one call.
+    #[test]
+    fn a_counted_spot_adds_its_items_untimed() {
+        let calls = |name| super::spot::read().into_iter().find(|s| s.0 == name).map(|s| (s.1, s.2));
+        super::spot::count("review_sim_fix.counted", 5);
+        super::spot::count("review_sim_fix.counted", 2);
+        assert_eq!(calls("review_sim_fix.counted"), Some((0, 7)));
+        drop(super::spot::start("review_sim_fix.counted"));
+        assert_eq!(calls("review_sim_fix.counted").map(|c| c.1), Some(8));
     }
 
     #[test]
