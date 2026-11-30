@@ -246,9 +246,10 @@ fn a_world_with_a_wall_and_a_door_round_trips_and_the_older_schema_is_refused() 
     assert!(back == w, "the decoded world stepped differently from the saved one");
 
     // MAT-BUILT made it 28 (plan §2.8); a later bump keeps refusing every older one.
-    assert!(SCHEMA >= 28 && SCHEMA < 128, "the world schema is MAT-BUILT's or later, one varint byte");
-    assert_eq!(u32::from(bytes[0]), SCHEMA, "the save is tagged with this build's schema");
-    let mut old = bytes.clone();
+    assert!(SCHEMA >= 28, "the world schema is MAT-BUILT's or later");
+    assert_eq!(cubarium_voxel::snapshot::schema_tag(&bytes), Some(SCHEMA), "the save is tagged with this build's schema");
+    // A positional save (the form schema 27 was written in) under the older tag.
+    let mut old = cubarium_voxel::snapshot::v29::encode_for_tests(&w);
     old[0] = 27;
     let err = World::load(&old).expect_err("a schema-27 save (before MAT-BUILT) must be refused");
     let m = err.downcast_ref::<SchemaMismatch>().unwrap_or_else(|| panic!("refused for another reason: {err:#}"));

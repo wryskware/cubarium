@@ -1185,11 +1185,14 @@ pub fn thread_override() -> Option<usize> {
 
 /// The world. Stepped at [`crate::TICK_HZ`]; the local day clock can read wall time
 /// unless supplied through [`World::set_wall_clock`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// **Not serde**: what a save holds is `crate::snapshot::State`, written by field name
+/// (WORLD-SAVE). A field of state added here is added there too, with its default for older
+/// saves; a cache is not.
+#[derive(Clone, Debug, PartialEq)]
 pub struct World {
-    /// Saved beside the state as a named-field document (`crate::savedoc`), not in its
-    /// positional bytes: a new knob is not a new state layout.
-    #[serde(skip)]
+    /// Saved beside the state as a named-field document (`crate::savedoc`), not in the
+    /// state: a new knob is not a new state field.
     pub(crate) config: Config,
     /// Shared with read copies; only terrain writers detach the grid.
     pub(crate) material: std::sync::Arc<Vec<Material>>,
@@ -1234,18 +1237,15 @@ pub struct World {
     /// A lake's floor drain, joining it to the aquifer (see
     /// [`Config::lake_drain_m2_per_s`]): the void cells on the lake's floor, the
     /// conductance shared among them. Empty is no drain.
-    #[serde(default)]
     pub(crate) lake_drain: Vec<(u32, u32, u32)>,
     /// The row a generator asks its lake filled to — the lake holds the rows below it —
     /// when no outlet marks it. Read once, by [`crate::hydrate::hydrate`].
-    #[serde(default)]
     pub(crate) lake_datum_y: Option<u32>,
     /// **The surface water's face discharges** (PIPES, [`crate::water::PipeFlow`]): what the
     /// virtual pipes keep from substep to substep. State, saved (schema 27).
     pub(crate) pipe_flow: crate::water::PipeFlow,
     /// The spring's delivery so far this tick, m³ (PIPES: it is delivered every substep and
     /// read once, at the tick's end, as the stream's rate). Zero between ticks.
-    #[serde(skip)]
     pub(crate) spring_tick_m3: f64,
     /// **A cache, not state:** the void cells that hold free water — the active set the
     /// free-water phases iterate instead of the grid
@@ -1253,58 +1253,47 @@ pub struct World {
     /// primitives that write the array; **not serialized**, so a decoded world rebuilds it
     /// on its first step, and equality is set equality. (The pore water's own sets went with
     /// the per-voxel pore store: the soil buckets keep their drainable runs themselves.)
-    #[serde(skip)]
     pub(crate) wet: crate::sparse::CellSet,
     /// **A cache, not state:** every column's void runs, derived from `material` alone.
     /// Rebuilt lazily when [`World::terrain_version`] moves and never otherwise. Not
     /// serialized, so a decoded world starts dirty. World-owned rather than thread-local:
     /// two worlds can share dimensions and a terrain version without sharing a floor plan
     /// (`design/handoffs/voxel-exchange-geometry-2026-09-18.md`).
-    #[serde(skip)]
     pub(crate) void_runs: VoidRuns,
     /// **A cache, not state:** every column's solid cells as bits, what the support-face
     /// lookup reads ([`SolidColumns`]). Not serialized: a decoded world rebuilds it with
     /// its active sets.
-    #[serde(skip)]
     pub(crate) solid: SolidColumns,
     /// **Training only, and not state:** how many ticks one water step stands for
     /// ([`World::set_water_every`]). `1` — what every world is built and decoded with — is
     /// the live tick: the water leg every tick at [`crate::DT`]. Not serialized, so no
     /// snapshot can carry the coarse mode into a live run.
-    #[serde(skip, default = "one_tick")]
     pub(crate) water_every: u32,
     /// **A cache, not state:** every cell's [`VoxelView::sky_visibility`] once computed,
     /// for the terrain version it was computed on ([`SkyMemo`]).
-    #[serde(skip)]
     pub(crate) sky_memo: SkyMemo,
     /// **A cache, not state:** the water exchange's working buffers, the world's own and
     /// freed with it ([`crate::water::ExchangeScratch`]). Not serialized; a clone starts
     /// without any.
-    #[serde(skip)]
     pub(crate) water_scratch: crate::water::ExchangeScratch,
     /// **A cache, not state:** which water columns are asleep (SLEEPING-WATER,
     /// [`crate::water::SleepCache`]). Not serialized: a decoded world starts with every column
     /// awake; a clone keeps it.
-    #[serde(skip)]
     pub(crate) water_sleep: crate::water::SleepCache,
     /// **A cache, not state:** the cells the water table can seep into — void cells over
     /// permeable porous ground — in index order, for the terrain version they were read at
     /// ([`crate::water::SeepSites`]).
-    #[serde(skip)]
     pub(crate) seep_sites: crate::water::SeepSites,
     /// **A cache, not state:** the rows sealed raised lakes stand in, per column, for the
     /// terrain version and declarations they were read at ([`crate::raised::Seal`]).
-    #[serde(skip)]
     pub(crate) raised_seal: crate::raised::Seal,
     /// **A cache, not state:** the solid version and the ring of recent solidity flips
     /// ([`crate::edit_log`]). Fed by both terrain write paths, `Command::SetMaterial` and
     /// [`crate::generate::repair_isolated`]. Not serialized: a decoded world starts at
     /// version 0 under a fresh identity.
-    #[serde(skip)]
     pub(crate) solid_log: crate::edit_log::SolidLog,
     /// **A cache, not state** (GPU-WATER-D): while the GPU water backend runs the tick's rain,
     /// what the weather reserved for it ([`crate::water::gpu::SkyCapture`]); `None` otherwise.
-    #[serde(skip)]
     pub(crate) sky_capture: Option<crate::water::gpu::SkyCapture>,
 }
 
@@ -1513,10 +1502,6 @@ impl SkyMemoData {
         });
         *self.version.get_mut() = new;
     }
-}
-
-fn one_tick() -> u32 {
-    1
 }
 
 /// Every column's **solid cells**, one bit per row (bit `y` of entry `z * width + x`):
@@ -2009,6 +1994,43 @@ impl World {
             .expect("World::empty needs valid raised lakes on its bedrock floor");
         world.rebuild_active_sets();
         world
+    }
+
+    /// The world a save holds ([`crate::snapshot`]): its state and its config, with every
+    /// cache empty (the water active sets are built by the decoder after validation).
+    pub(crate) fn from_state(config: Config, s: crate::snapshot::State) -> World {
+        World {
+            config,
+            material: std::sync::Arc::new(s.material),
+            free: s.free.into(),
+            soil: s.soil,
+            aquifer_m3: s.aquifer_m3,
+            atmosphere_m3: s.atmosphere_m3,
+            cloud_m3: s.cloud_m3,
+            reservoir_m3: s.reservoir_m3,
+            weather: s.weather,
+            outlet_open: s.outlet_open,
+            tick: s.tick,
+            terrain_version: s.terrain_version,
+            ledger: s.ledger,
+            outlet_cell: s.outlet_cell,
+            spring_cell: s.spring_cell,
+            lake_drain: s.lake_drain,
+            lake_datum_y: s.lake_datum_y,
+            pipe_flow: s.pipe_flow,
+            spring_tick_m3: 0.0,
+            wet: crate::sparse::CellSet::default(),
+            void_runs: VoidRuns::default(),
+            solid: SolidColumns::default(),
+            water_every: 1,
+            sky_memo: SkyMemo::default(),
+            water_scratch: crate::water::ExchangeScratch::default(),
+            water_sleep: crate::water::SleepCache::default(),
+            seep_sites: crate::water::SeepSites::default(),
+            raised_seal: crate::raised::Seal::default(),
+            solid_log: crate::edit_log::SolidLog::default(),
+            sky_capture: None,
+        }
     }
 
     pub fn config(&self) -> &Config {

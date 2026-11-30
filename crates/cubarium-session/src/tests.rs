@@ -1072,6 +1072,45 @@ fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
     }
 }
 
+/// **A save made before WORLD-SAVE still loads** (Wrysk has live worlds): a whole save whose
+/// world file is the positional schema 29 and whose metadata says so is listed as loadable,
+/// loads through the session's loader and the panel's resume as the same world, and the next
+/// save of it is the current schema.
+#[test]
+fn a_save_with_a_schema_29_world_loads_as_the_same_world() {
+    use cubarium_voxel::{Config, World, savefile, snapshot};
+    use cubarium_voxel_fauna::Fauna;
+    use cubarium_voxel_flora::{Flora, FloraConfig};
+    let dir = Scratch::new("schema29");
+    let mut world = World::empty(Config { width: 8, height: 8, depth: 4, ..Config::default() });
+    world.apply(cubarium_voxel::Command::AddWater { x: 3, y: 2, z: 1, volume_m3: 1e-4 });
+    let flora = Flora::new(FloraConfig::for_voxel_size(world.config().voxel_m));
+    let fauna = Fauna::new(Default::default());
+    store::save_whole(&dir.0, &world, &flora, &fauna).unwrap();
+    let world_file = dir.0.join(format!("world-{}.voxel", world.tick()));
+    std::fs::write(&world_file, savefile::compress(&snapshot::v29::encode_for_tests(&world))).unwrap();
+    let meta_path = dir.0.join(store::META_FILE);
+    let mut meta: Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["schema"]["world"] = json!(29);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    assert!(store::read_meta(&dir.0).unwrap().loadable(), "a schema-29 save is listed as loadable");
+    let loaded = store::load_save(&dir.0).map_err(|e| e.to_string()).expect("a schema-29 save loads");
+    assert_eq!(loaded.world, world);
+    let resumed = store::resume(&dir.0).unwrap().expect("the panel resumes it");
+    assert_eq!(resumed.0, world);
+    assert_eq!(snapshot::schema_tag(&loaded.world.save()), Some(snapshot::SCHEMA));
+
+    // A world schema no converter reads is still another version.
+    meta["schema"]["world"] = json!(28);
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    assert!(!store::read_meta(&dir.0).unwrap().loadable());
+    assert!(matches!(
+        store::load_save(&dir.0),
+        Err(store::LoadError::OtherVersion { layer: "world", found: 28, .. })
+    ));
+}
+
 #[test]
 fn disk_saves_accept_raw_layers_and_classify_compressed_headers() {
     use cubarium_voxel::{Config, World, savefile};

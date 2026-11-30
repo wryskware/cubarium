@@ -390,23 +390,33 @@ fn a_save_without_slow_water_every_loads_the_code_default() {
     let bytes = w.save();
     assert_eq!(World::load(&bytes).expect("the save loads").config().slow_water_every, own);
 
-    // The envelope is postcard `(schema: u32, config document: bytes, state)`; the document is
-    // a CBOR map of the config's fields by name.
-    let (schema, rest) = postcard::take_from_bytes::<u32>(&bytes).expect("a schema tag");
-    let (doc, state) = postcard::take_from_bytes::<Vec<u8>>(rest).expect("a config document");
-    let mut value: ciborium::Value = ciborium::from_reader(doc.as_slice()).expect("a CBOR document");
-    let ciborium::Value::Map(map) = &mut value else { panic!("the config document is a map") };
-    let before = map.len();
-    map.retain(|(k, _)| k.as_text() != Some("slow_water_every"));
-    assert_eq!(map.len(), before - 1, "fixture: the document named the knob");
-    let mut edited = Vec::new();
-    ciborium::into_writer(&value, &mut edited).expect("CBOR writes");
-    let mut old = postcard::to_stdvec(&schema).unwrap();
-    old.extend(postcard::to_stdvec(&edited).unwrap());
-    old.extend_from_slice(state);
+    // The config document is a CBOR map of the config's fields by name.
+    let old = edit_config_doc(&bytes, |map| {
+        let before = map.len();
+        map.retain(|(k, _)| k.as_text() != Some("slow_water_every"));
+        assert_eq!(map.len(), before - 1, "fixture: the document named the knob");
+    });
 
     let back = World::load(&old).expect("a save without the knob loads");
     assert_eq!(back.config().slow_water_every, default, "the knob a save lacks takes the code default");
     assert_eq!(back.config().voxel_m, w.config().voxel_m, "the rest of the config is the save's");
     assert_eq!(back.config().aquifer_porosity, w.config().aquifer_porosity);
+}
+
+/// `save` (the named world envelope: `{schema, config, world}`, the config a CBOR document in a
+/// binary entry) with its config document's top-level fields edited by `f`.
+fn edit_config_doc(save: &[u8], f: impl FnOnce(&mut Vec<(ciborium::Value, ciborium::Value)>)) -> Vec<u8> {
+    use ciborium::Value;
+    let mut env: Value = rmp_serde::from_slice(save).expect("a world save is a named envelope");
+    let Value::Map(top) = &mut env else { panic!("the envelope is a map") };
+    let (_, Value::Bytes(doc)) = top.iter_mut().find(|(k, _)| k.as_text() == Some("config")).expect("a config entry")
+    else {
+        panic!("the config is a binary entry")
+    };
+    let mut cfg: Value = ciborium::from_reader(&doc[..]).expect("the config is CBOR");
+    let Value::Map(fields) = &mut cfg else { panic!("a config document is a map") };
+    f(fields);
+    doc.clear();
+    ciborium::into_writer(&cfg, &mut *doc).unwrap();
+    cubarium_voxel::statecodec::encode(&env)
 }
