@@ -1264,7 +1264,7 @@ fn light_per_stand(
         let mut near = vec![false; stands.len()];
         let cols = mine.iter().map(|&i| stands[i as usize].site).chain(film.iter().copied());
         for site in cols {
-            for &j in crowns.near_column(stands.len(), w, d, site.x, site.z)? {
+            for j in crowns.near_column(stands.len(), w, d, i64::from(site.x), site.z)? {
                 near[j as usize] = true;
             }
         }
@@ -7227,7 +7227,7 @@ mod torus_tests {
                     let (nx, nz) = a.config().wrap().col(x + 4, i64::from(z) + 3).unwrap();
                     let near = |flora: &Flora, x, z| {
                         let v = flora.view();
-                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().iter().map(|&i| flora.stands[i as usize].id).collect();
+                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().map(|i| flora.stands[i as usize].id).collect();
                         ids.sort_unstable();
                         ids
                     };
