@@ -3,11 +3,11 @@
 // shown top its word 20, the codes' second bits' first word its word 21).
 //
 // SUN-MAP-EDGES: a texel is more than the line through its centre. Its builder looks at
-// every cell that stops any sun within `rw` voxels of that line along each world axis (as far
-// as a line through the texel's own square lies from it, so the nearest texel's line is that
-// near any asker's own), from the sun-side plane to where the line has gone its reach past
-// the plane it lands on: the lattice plane of the face through which it enters its first
-// whole caster.
+// every cell that stops any sun and whose shadow meets the texel's own square (half a texel,
+// and a little for f32, either side of the line along the map's U and V: any asker whose
+// nearest texel this is has its own line in that square), from the sun-side plane to where
+// the line has gone its reach past the plane it lands on: the lattice plane of the face
+// through which it enters its first whole caster.
 // SUN-MAP-SHARE: the texel's code (two bits) says what of that square is clear, for the
 // reader to call a ray lit (`rcore.wgsl` `rcSunMap`): 0 no such cell stands in front of the
 // landing plane; 1 or 2 some do, but none of them level with or sunward of the cell the line
@@ -23,12 +23,23 @@ var<workgroup> smRow: array<u32, 32>;
 const SM_REACH = 0.505;
 const SM_REACH_F32 = 0.002;
 const SM_BIG = 1e30;
+// The map's U and V, and along each how far a cell's centre may lie from a line with its
+// shadow still meeting the line's square (half the cell's extent and half the square's side).
+var<private> SM_U: vec3<f32>;
+var<private> SM_V: vec3<f32>;
+var<private> SM_WIDE: vec2<f32>;
 
 fn smVector(i: u32) -> vec3<f32> {
     return bitcast<vec3<f32>>(vec3(smJobs[i], smJobs[i+1u], smJobs[i+2u]));
 }
 
 fn smOfB(v: vec3<bool>, i: i32) -> bool { return select(select(v.z, v.y, i == 1), v.x, i == 0); }
+
+// Whether cell `n`'s shadow along the sun meets the square round the line through `q`.
+fn smInSquare(n: vec3<i32>, q: vec3<f32>) -> bool {
+    let rel = vec3<f32>(n) + 0.5 - q;
+    return abs(dot(rel, SM_U)) <= SM_WIDE.x && abs(dot(rel, SM_V)) <= SM_WIDE.y;
+}
 
 // Sets of axes as bits (bit `s` of `seen`: the set `s`, its bit `a` axis `a`): the sets that
 // do not hold axis `a`, and each set with axis `a` taken out.
@@ -65,13 +76,14 @@ fn smBrick(c: vec3<i32>, B: i32) -> SmBox {
 // its speed on the axis; on an axis it keeps its place on, always or never). A neighbour of
 // the box across one, two or three planes is within reach while the line is within `rw` of
 // all of them at once.
-// - B = 1: the neighbour cells that stop any sun (`rcOpacity`), as sets of axes: bit `s` is
-//   set where one is ahead of cell `held` (further from the sun; off it, on an axis the line
-//   keeps its place on) along just the axes of set `s`. The cell the line came from (across axis
+// - B = 1: the neighbour cells that stop any sun (`rcOpacity`) and whose shadow meets the
+//   square round the line through `q` (`smInSquare`), as sets of axes: bit `s` is set where
+//   one is ahead of cell `held` (further from the sun; off it, on an axis the line keeps its
+//   place on) along just the axes of set `s`. The cell the line came from (across axis
 //   `came`) and the one it goes to (across `exit`) are not looked at here: the walk looks at
 //   each as the line's own.
 // - B > 1: 1 where a neighbour brick below the shown top holds anything (`mask`).
-fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i32>, ahead: vec3<f32>, behind: vec3<f32>, t0: f32, t1: f32, B: i32, rw: vec3<f32>, w: vec3<f32>, came: i32, exit: i32, top: i32, held: vec3<i32>) -> u32 {
+fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i32>, ahead: vec3<f32>, behind: vec3<f32>, t0: f32, t1: f32, B: i32, rw: vec3<f32>, w: vec3<f32>, came: i32, exit: i32, top: i32, held: vec3<i32>, q: vec3<f32>) -> u32 {
     let moves = abs(d) > vec3(1e-7);
     let nearHi = vec3<f32>(hi) - o < rw;
     let nearLo = o - vec3<f32>(lo) < rw;
@@ -105,7 +117,7 @@ fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i
                     let alone = i32(ix != 0) + i32(iy != 0) + i32(iz != 0);
                     if (alone == 1 && ((smOf(pick, came) == 2 && smOfB(moves, came)) || (smOf(pick, exit) == 1 && smOfB(moves, exit)))) { continue; }
                     let n = lo + off;
-                    if (rcOpacity(n) > 0.0) {
+                    if (rcOpacity(n) > 0.0 && smInSquare(n, q)) {
                         let far = select(n != held, (n - held) * st > vec3(0), moves);
                         found |= 1u << (u32(far.x) | (u32(far.y) << 1u) | (u32(far.z) << 2u));
                     }
@@ -134,7 +146,7 @@ fn smClear(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, st: vec3<i32>, c: vec3<i3
     let ahead = select(vec3(SM_BIG), (vec3<f32>(select(b.lo, b.hi, fwd)) - o) * inv, moves);
     let behind = select(vec3(-SM_BIG), (vec3<f32>(select(b.hi, b.lo, fwd)) - o) * inv, moves);
     let t1 = min(ahead.x, min(ahead.y, ahead.z));
-    return smAround(o, d, st, b.lo, b.hi, ahead, behind, t, t1, B, rw, w, 0, 0, top, c) == 0u;
+    return smAround(o, d, st, b.lo, b.hi, ahead, behind, t, t1, B, rw, w, 0, 0, top, c, o) == 0u;
 }
 
 // The texel of the line from `o` (on the sun-side plane) along `d` (away from the sun): the
@@ -227,7 +239,7 @@ fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 
             }
         }
         if (looking && !never) {
-            let found = smAround(o, d, st, c, c + vec3(1), bounds, bounds - abs(inv), t, next, 1, rw, w, axis, exit, top, held);
+            let found = smAround(o, d, st, c, c + vec3(1), bounds, bounds - abs(inv), t, next, 1, rw, w, axis, exit, top, held, o + t * d);
             seen |= found;
             // One level with the line on every axis: nothing is clear.
             if ((found & 1u) != 0u) { never = true; }
@@ -272,7 +284,11 @@ fn sunMapBuild(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let origin = smVector(h+13u) + uv.x * smVector(h+7u) + uv.y * smVector(h+10u);
     // The cell rules' shown top (`rcOpacity`) is this bank's.
     TOP = i32(smJobs[h+20u]);
-    let rw = SM_REACH / pitch * (abs(smVector(h+7u)) + abs(smVector(h+10u))) + SM_REACH_F32;
+    SM_U = smVector(h+7u);
+    SM_V = smVector(h+10u);
+    let half = SM_REACH / pitch + SM_REACH_F32;
+    SM_WIDE = vec2(0.5 * (abs(SM_U.x) + abs(SM_U.y) + abs(SM_U.z)) + half, 0.5 * (abs(SM_V.x) + abs(SM_V.y) + abs(SM_V.z)) + half);
+    let rw = SM_REACH / pitch * (abs(SM_U) + abs(SM_V)) + SM_REACH_F32;
     smRow[lane] = smRay(origin, -smVector(h+4u), TOP, bitcast<f32>(smJobs[h+17u]), rw);
     workgroupBarrier();
     let pixel = xy.y * width + xy.x;
