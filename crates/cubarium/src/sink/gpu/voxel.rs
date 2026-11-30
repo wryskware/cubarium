@@ -225,6 +225,10 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// beside the walk: built on the first [`Self::render_core`] call, and the content
     /// version its bricks were built from.
     core: Option<(cubarium_gpu::wgpu_backend::render_core::RenderCore, Option<u64>)>,
+    /// STEP4-MEASURE: counting asked of the free core ([`Self::free_set_counting`]), kept here
+    /// so that a core made after the ask (a new world's first frame makes its core) counts that
+    /// first frame too (COUNT-LOAD).
+    free_counting: bool,
     plan_cells: plan_cells::PresenterPlan,
     /// Turns a tick's world into texels.
     packer: Packer,
@@ -514,6 +518,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             renderer,
             target,
             core: None,
+            free_counting: false,
             plan_cells: Default::default(),
             packer,
             capture: options.capture,
@@ -896,6 +901,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     core.set_life_draw(f.life_draw());
                 }
                 self.plan_cells.apply(&mut core);
+                if self.free_counting {
+                    core.set_counting(&self.gpu, true);
+                }
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {
