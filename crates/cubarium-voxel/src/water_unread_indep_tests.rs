@@ -433,7 +433,11 @@ fn surface_row_crossings_match_a_full_read() {
             Box::new(move |w, x, z| { add(w, x, TOP, z, 2f64.powi(-24)); remove(w, x, TOP, z, 2f64.powi(-24)); })),
         ("a lower row only", 0.5, Box::new(move |w, x, z| remove(w, x, TOP - 1, z, 2f64.powi(-30)))),
         // Two rows in one window: the last write is to the cached surface row, but the sum
-        // below it moved too.
+        // below it moved too. The first keeps the lower row full by `is_full` (the column
+        // stays packed and asleep, so the pool's cached stack is what decides); the others
+        // loosen it (the fall wakes it).
+        ("a full lower row nudged, then the surface row", 0.5,
+            Box::new(move |w, x, z| { remove(w, x, TOP - 1, z, 2f64.powi(-42)); add(w, x, TOP, z, 2f64.powi(-24)); })),
         ("a lower row, then the surface row", 0.5,
             Box::new(move |w, x, z| { remove(w, x, TOP - 1, z, 2f64.powi(-30)); add(w, x, TOP, z, 2f64.powi(-24)); })),
         ("the surface row, then a lower row", 0.5,
