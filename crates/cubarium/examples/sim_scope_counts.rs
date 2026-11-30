@@ -9,7 +9,12 @@
 //!
 //! ```text
 //! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady]
+//!     [oracle=1] [save_out=DIR]
 //! ```
+//! `oracle=1` turns the patch oracles on for the whole run (each patched structure checked
+//! against its rebuild where it is patched; slow) and prints their checks and disagreements at
+//! the end. `save_out=DIR` writes the stepped world whole at the end (BEACON-PATCH: equality
+//! of the saved state before and after a change).
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase).
 
@@ -443,6 +448,8 @@ fn main() -> Result<()> {
     let threads = get("threads", 8) as usize;
     let (warm, ticks, serial) = (get("warm", 40), get("ticks", 80), get("serial", 0));
     let raining = arg(&args, "rain").as_deref() == Some("steady");
+    let oracle = get("oracle", 0) != 0;
+    profile::oracle::set(oracle);
 
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
@@ -497,6 +504,17 @@ fn main() -> Result<()> {
     if serial > 0 {
         sim.set_threads(1);
         window(&mut sim, serial, raining, "one thread");
+    }
+    if oracle {
+        for &c in profile::oracle::Check::ALL {
+            let [n, d] = profile::oracle::read(c);
+            if n > 0 {
+                println!("oracle {:<24} checks {n:>7}  disagreed {d}", c.name());
+            }
+        }
+    }
+    if let Some(out) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(std::path::Path::new(&out), sim.world(), sim.flora(), sim.fauna())?;
     }
     Ok(())
 }
