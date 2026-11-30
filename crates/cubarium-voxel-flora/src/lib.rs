@@ -137,6 +137,8 @@ mod first_tick_lookup_tests;
 mod first_tick_lookup_indep_tests;
 #[cfg(test)]
 mod review_sim_fix_tests;
+#[cfg(test)]
+mod plant_threads_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};

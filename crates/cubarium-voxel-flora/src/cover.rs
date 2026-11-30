@@ -1799,6 +1799,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         ..
     } = flora;
     let cover: &mut Cover = cover;
+    cubarium_voxel::voxel_seq!(sp, "cover.prep.build");
     cover.ensure_built(config.vine_bloom_shape());
     cover.slice_by(map);
     cover.rt.stepping = Some((k, Vec::new()));
@@ -1820,6 +1821,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         cover.rt.light_version = Some(view.terrain_version);
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.roots");
     // A vine whose root support is gone (or built over) dies whole.
     let mut vi = 0;
     while vi < cover.vines.len() {
@@ -1842,6 +1844,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         ledger.vine_deaths += 1;
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.eligible");
     // Faces that stopped being eligible go the same way (highest slot first, so no slot
     // still to clear moves).
     let mut gone: Vec<usize> = Vec::new();
@@ -1873,9 +1876,11 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         book_removed(ledger, e, cf.organic(vc));
         ledger.vine_faces_lost += 1;
     }
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.stepping");
     let mine = cover.slice_slots(k);
     let stepping: Vec<u32> = (0..cover.vines.len() as u32).filter(|&vi| mine_vine(&cover.vines[vi as usize])).collect();
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.light");
     let need_light: Vec<u32> = mine.iter().copied().filter(|&s| cover.rt.extra[s as usize].light.is_nan()).collect();
     if !need_light.is_empty() {
         let key = |f: Face| {
@@ -1908,6 +1913,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         }
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.totals");
     // The walks this slice's vines are owed; every other vine keeps its own for its slice.
     cover.rt.dirty.sort_unstable();
     cover.rt.dirty.dedup();
@@ -1937,6 +1943,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
             a.light_leaf += x.light * cf.leafiness;
         }
     }
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.walks");
     let mut walk = Vec::new();
     for id in walk_now {
         if let Some(vi) = vine_at(&cover.vines, id) {
@@ -2209,6 +2216,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let slice = cover.rt.stepping.as_ref().map(|(k, _)| *k);
     let listing = cover.rt.slicing.is_some();
 
+    cubarium_voxel::voxel_seq!(sp, "cover.grow.vines");
     // ---- 1. dormancy and the economy, per vine
     for &vi in &stepping {
         let a = cover.rt.aux[vi];
@@ -2292,6 +2300,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         }
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.faces");
     // ---- 2. one pass over the faces
     // The spur clock (plants-flowering-vines 2026-10-03): every face on its own, a random
     // rest between cycles whose mean sets the share in flower or fruit, and the amounts
@@ -2529,8 +2538,10 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             }
         }
     }
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.litter");
     flush_litter(config, ground, ledger, &mut litter);
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.contests");
     // ---- 3. contests
     let mut queue = std::mem::take(&mut cover.contest_queue);
     if let Some(k) = slice {
@@ -2547,6 +2558,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         contest(cover, c, f, thr, ledger);
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.starve");
     // ---- 4. starving vines lose their outermost runner
     let starving: Vec<VineId> = stepping
         .iter()
@@ -2558,6 +2570,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     }
     flush_litter(config, ground, ledger, &mut litter);
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.spread");
     // ---- 5. spread and sisters, for the vines due on the spread wheel
     let spread_period = cubarium_voxel::ticks_at_least_one(vc.spread_check_s);
     let due: Vec<VineId> = stepping
@@ -2572,6 +2585,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         spread(cover, &view, id, vc, tick, ledger);
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.dead");
     // ---- 6. a vine with no faces left is dead: its reserve falls at its root
     // (PLANT-SPREAD F: on a spread step, the slice's own; a vine of another slice a contest
     // left bare dies on its slice's step.)

@@ -583,7 +583,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         let open: Vec<(Site, f64)> = film_sites.into_iter().zip(film_open).collect();
         // Timed with decomposition: the profile has no phase of its own for it.
         cubarium_voxel::voxel_phase!(Decompose, {
-            crate::film::step(flora, world, &open, climate.daylight, film_steps, &act)
+            cubarium_voxel::voxel_spot!("film.step", { crate::film::step(flora, world, &open, climate.daylight, film_steps, &act) })
         });
     }
     // Build the configured column index inside the seed bank's time and keep it
@@ -607,7 +607,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             cols.sync = crate::columns::ColumnSync::Live;
             edits.dirty.clear();
         }
-        crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut());
+        cubarium_voxel::voxel_spot!("seedbank.checks", { crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut()) });
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
@@ -751,10 +751,59 @@ pub(crate) fn finish_planned(flora: &mut Flora, step: PlantStep, world: &World, 
 /// The fewest stands a worker is handed: under this a split costs more than it saves.
 const MIN_CHUNK: usize = 256;
 
+#[cfg(test)]
+thread_local! {
+    /// PLANT-THREADS, tests only: `(serial reference, chunk floor)` for the calling thread.
+    static TEST_PIECES: std::cell::Cell<(bool, Option<usize>)> = const { std::cell::Cell::new((false, None)) };
+}
+
+/// PLANT-THREADS: whether the plant step's threaded pieces run their serial loops instead,
+/// the reference their same-result tests hold them to. Always `false` outside tests.
+pub(crate) fn serial_reference() -> bool {
+    #[cfg(test)]
+    {
+        TEST_PIECES.with(|t| t.get().0)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// A piece's chunk floor: `floor`, or a test's own (a small world split as a big one is).
+fn chunk_floor(floor: usize) -> usize {
+    #[cfg(test)]
+    {
+        TEST_PIECES.with(|t| t.get().1).unwrap_or(floor).max(1)
+    }
+    #[cfg(not(test))]
+    {
+        floor.max(1)
+    }
+}
+
+/// Run `f` with the threaded pieces' test switches set on this thread, restored after.
+#[cfg(test)]
+pub(crate) fn with_test_pieces<R>(serial: bool, floor: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore((bool, Option<usize>));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_PIECES.with(|t| t.set(self.0));
+        }
+    }
+    let _restore = Restore(TEST_PIECES.with(|t| t.replace((serial, Some(floor)))));
+    f()
+}
+
 /// How many contiguous chunks [`for_chunks`] splits `n` stands into for `threads` workers.
 fn chunk_count(n: usize, threads: usize) -> usize {
+    chunk_count_floor(n, threads, MIN_CHUNK)
+}
+
+/// [`chunk_count`] for items handed out at least `floor` to a worker.
+pub(crate) fn chunk_count_floor(n: usize, threads: usize, floor: usize) -> usize {
     if cfg!(feature = "parallel") {
-        threads.max(1).min(n / MIN_CHUNK).max(1)
+        threads.max(1).min(n / chunk_floor(floor)).max(1)
     } else {
         1
     }
@@ -772,7 +821,20 @@ pub(crate) fn for_chunks<S: Send, T: Send + 'static>(
     fresh: impl Fn() -> S,
     f: impl Fn(std::ops::Range<usize>, &mut S) -> T + Sync,
 ) -> Vec<T> {
-    let chunks = chunk_count(n, threads);
+    for_chunks_floor(n, threads, MIN_CHUNK, states, fresh, f)
+}
+
+/// [`for_chunks`] over items that are not stands: at least `floor` of them to a worker
+/// (PLANT-THREADS: a vine's root box costs what a few stands' do, a face less than one).
+pub(crate) fn for_chunks_floor<S: Send, T: Send + 'static>(
+    n: usize,
+    threads: usize,
+    floor: usize,
+    states: &mut Vec<S>,
+    fresh: impl Fn() -> S,
+    f: impl Fn(std::ops::Range<usize>, &mut S) -> T + Sync,
+) -> Vec<T> {
+    let chunks = chunk_count_floor(n, threads, floor);
     while states.len() < chunks {
         states.push(fresh());
     }
@@ -2411,6 +2473,7 @@ fn drink_settle(
         field_got,
         ..
     } = scratch;
+    cubarium_voxel::voxel_seq!(sp, "settle.withdraw");
     let n = flora.stands.len();
     if let Target::Now(world) = target {
         batch.clear();
@@ -2429,6 +2492,7 @@ fn drink_settle(
         }
         flora.ledger.transpired_m3 += total;
     }
+    cubarium_voxel::voxel_seq_next!(sp, "settle.stands");
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
         let cell = &*cell;
@@ -2441,6 +2505,7 @@ fn drink_settle(
             }
         });
     }
+    cubarium_voxel::voxel_seq_next!(sp, "settle.vines");
     for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
         let [total, got] = cell[v as usize];
         let seep = k >= *vine_seep_from;
@@ -2454,6 +2519,7 @@ fn drink_settle(
         field_got[k as usize] += split_proportional(got, want, total);
     }
     crate::groundcover::credit(&mut flora.field, field_got);
+    cubarium_voxel::voxel_seq_next!(sp, "settle.out");
     // Every stand's entry; a spread step's other slices' stay at the default, unread.
     let mut out = Vec::with_capacity(n);
     if chunks.iter().take(*used).map(|c| c.out.len()).sum::<usize>() == n {
@@ -2468,6 +2534,7 @@ fn drink_settle(
             }
         }
     }
+    cubarium_voxel::voxel_seq_next!(sp, "settle.hold");
     match target {
         // Leave the scratch all zero for the next call.
         Target::Now(_) => clear_cells(cell),
