@@ -1354,6 +1354,8 @@ fn motion_is_zero_when_still_and_minus_the_drag_for_a_one_pixel_pan() {
     let Some(mut rig) = rig() else { return };
     rig.load(&sparse());
     let mut core = rig.core();
+    // VRAM: the motion is drawn only when asked for.
+    core.set_motion(true);
     let surfaced = |shot: &Shot| -> Vec<usize> { (0..shot.surface.len()).filter(|&p| kind(shot.surface[p]) != 0).collect() };
     let check = |core: &RenderCore, shot: &Shot, want: [f32; 2], tol: f32, what: &str| {
         let m = motion(&rig.gpu, core);
@@ -1397,6 +1399,56 @@ fn motion_is_zero_when_still_and_minus_the_drag_for_a_one_pixel_pan() {
     let m = motion(&rig.gpu, &core);
     assert!(m.iter().any(|v| v[0].abs() > 10.0), "a lap's jump does not show in the motion");
     rig.no_errors();
+}
+
+/// VRAM: the motion is drawn only when something asks for it. Off (the default) its image is
+/// one texel, `outputs()` offers none and the mesh's motion pass is not recorded, with no
+/// validation error on either primary; the picture and the surface are the same with it off
+/// and on (nothing else reads it). Turned on mid-run, the image is the picture's size, the
+/// mesh records its pass, and a 1 px pan reads minus the drag.
+#[test]
+fn motion_is_drawn_only_when_asked_for_and_the_picture_does_not_depend_on_it() {
+    use super::{MESH_4X, Primary};
+    let Some(mut rig) = rig() else { return };
+    let scene = sparse();
+    rig.load(&scene);
+    let mut cam = CoreCamera::orthographic([20.0, 2.0, 12.0], 30.0, 50.0, 30.0);
+    for (what, primary) in [("ray", Primary::Ray), ("mesh 4x", MESH_4X)] {
+        let look = CoreLook { primary, ..plain() };
+        let mut core = rig.core();
+        assert!(!core.motion(), "{what}: the motion is off by default");
+        let off = mesh_glyphs::mesh_shot(&rig, &mut core, &scene, &cam.view(PIC), look);
+        let size = |core: &RenderCore| {
+            let t = &core.targets.as_ref().unwrap().motion.texture;
+            (t.width(), t.height())
+        };
+        let passes = |core: &RenderCore| core.mesh.as_ref().map_or(0, |m| m.motion_passes);
+        assert_eq!(size(&core), (1, 1), "{what}: off, the motion image is one texel");
+        assert!(core.outputs().unwrap().motion.is_none(), "{what}: off, no motion is offered");
+        assert_eq!(passes(&core), 0, "{what}: off, the mesh records no motion pass");
+        rig.no_errors();
+
+        core.set_motion(true);
+        let on = mesh_glyphs::mesh_shot(&rig, &mut core, &scene, &cam.view(PIC), look);
+        assert_eq!(size(&core), PIC, "{what}: on, the motion image is the picture's size");
+        assert!(core.outputs().unwrap().motion.is_some(), "{what}: on, the motion is offered");
+        if primary != Primary::Ray {
+            assert_eq!(passes(&core), 1, "{what}: on, the mesh records its motion pass");
+        }
+        assert!(on.rgba == off.rgba, "{what}: the picture depends on the motion");
+        assert!(on.surface == off.surface, "{what}: the surface depends on the motion");
+
+        cam.pan_pixels(1.0, 0.0, PIC);
+        let moved = mesh_glyphs::mesh_shot(&rig, &mut core, &scene, &cam.view(PIC), look);
+        cam.pan_pixels(-1.0, 0.0, PIC);
+        let m = motion(&rig.gpu, &core);
+        let surfaced: Vec<usize> = (0..moved.surface.len()).filter(|&p| kind(moved.surface[p]) != 0).collect();
+        assert!(surfaced.len() * 2 > m.len(), "{what}: little surface in view");
+        for p in surfaced {
+            assert!((m[p][0] + 1.0).abs() <= 1e-2 && m[p][1].abs() <= 1e-2, "{what}: pixel {p} moves {:?} for a 1 px drag right", m[p]);
+        }
+        rig.no_errors();
+    }
 }
 
 // --- the shared world inputs ---------------------------------------------------------------
@@ -1770,3 +1822,6 @@ mod fine_shadow_independent;
 mod plant_light_independent;
 
 mod w5_independent;
+
+// VRAM-TESTS: the job room, the motion switch and the labels, checked independently.
+mod vram_independent;

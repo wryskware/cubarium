@@ -47,6 +47,14 @@ func run() -> void:
 	main.quit_hook = func(): _quit_now()
 	root.add_child(main)
 	await frames(3)
+	# Draw from the open picker, as a player does: a hidden picker reads no candidates
+	# (APP-UI-FRAME), so its cards would never show one drawn.
+	main._on_menu("new")
+	await frames(1)
+	if not main.picker.visible:
+		print("QUIT TEST: New world did not open the picker")
+		quit(2)
+		return
 	main.picker.select(size_id)
 	main.picker._seed.text = seed_text
 	var refused: String = main.picker.generate(3 if at == "thumbnail" else 1)

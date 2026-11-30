@@ -532,8 +532,13 @@ fn tick_tails_indep_the_plant_fetch_answers_or_fails_within_its_bound_when_pause
 
     session.close();
     until(&session, "closed", 20, |s| !s.status().running);
+    // The loop reports "not running" before the reader thread has dropped the closed world's
+    // snapshot (`ToReader::Closed` is handled on that thread), so for a moment a patch still
+    // answers from it. Wait for the reader, bounded, then ask: from then on it must fail.
+    let small = json!({"box": {"min": [0.0, 0.0, 0.0], "max": [2.0, 3.0, 1.0]}});
+    until(&session, "the closed world's snapshot dropped", 20, |s| s.query("patch", &small).is_err());
     let at = Instant::now();
-    let closed = session.query("patch", &json!({"box": {"min": [0.0, 0.0, 0.0], "max": [2.0, 3.0, 1.0]}}));
+    let closed = session.query("patch", &small);
     assert!(closed.is_err(), "no world, no stock: {closed:?}");
     assert!(at.elapsed() < Duration::from_secs(6), "failed within its bound: {:?}", at.elapsed());
 

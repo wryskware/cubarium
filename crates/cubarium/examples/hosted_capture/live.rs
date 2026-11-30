@@ -6,7 +6,7 @@
 //! read-back.
 //!
 //! Shared by `hosted_capture`, `hosted_texel_diff` and the integration test
-//! `tests/it/hosted_capture.rs`. It uses only the hosted API that main had before RF-SWITCH,
+//! `tests/it/gpu_hosted_capture.rs`. It uses only the hosted API that main had before RF-SWITCH,
 //! so the same file builds against both sides of a comparison.
 #![allow(dead_code)]
 

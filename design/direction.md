@@ -591,7 +591,13 @@ ambient piece stays a mode.
   capgnawer keeps today's coarse model; no generated capgnawer art is accepted). Asked the same day whether
   the fine littershredder should stay three quarters the length of the coarse one: "idk i mean the small
   ones look fine but if the sizing should be consistent across LoD" (a leaning: one size at every level
-  of detail).
+  of detail). 2026-11-30, shown films of today's body (0.375 m, the sim's adult) beside one a third larger
+  (0.5 m, the far model's length) and offered A the close-up body made larger, B the far model made
+  smaller, C leave it: "i guess we should do B for litershreder but tbh the larger ones look a little
+  nicer in the video cuz theyre easier to see. but we can always readjust later i guess. lets keep the
+  display representative of the actual simulation." So a drawn body is the simulation's body's size at
+  every level of detail; legibility of small animals is a known cost that may be revisited. (My reading:
+  the principle covers the frondgrazer, which has the same gap, and later animals.)
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a

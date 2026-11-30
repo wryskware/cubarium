@@ -1,0 +1,17 @@
+//! Integration tests share one executable; keep new suites as modules here.
+
+mod agent_guard;
+mod gpu_downpour;
+mod gpu_int64;
+mod gpu_int64_edges;
+mod gpu_lean_indep;
+mod gpu_leg;
+mod gpu_leg_indep;
+mod gpu_rain_books;
+mod gpu_wardian_indep;
+mod gpu_water_indep2;
+mod guard_indep;
+mod no_native_u64;
+mod rtx3070_indep;
+mod rtx3070_rules;
+mod shaders;
