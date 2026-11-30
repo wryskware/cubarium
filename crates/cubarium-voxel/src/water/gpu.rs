@@ -243,14 +243,17 @@ pub fn infiltration(w: &mut World) -> Infiltration {
 
 /// Each entry's room this tick, units (rounded down: the GPU never fills past it).
 pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
+    rooms_on(w, t, out, crate::world::default_threads())
+}
+
+pub fn rooms_on(w: &World, t: &Infiltration, out: &mut Vec<u32>, threads: usize) {
+    let _ = threads;
     let unit = unit_m3(w);
-    let mats = &w.config.materials;
-    let room = |r: u32| (w.soil.room(mats, r as usize, 0) / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32;
+    let room = |r| room_units(w, r, unit);
     out.clear();
     // On the water pool when it pays (GPU-WATER-FIX: a quarter of a million runs on World 5).
     #[cfg(feature = "parallel")]
     {
-        let threads = crate::world::default_threads();
         if pooled(w.config.width as usize * w.config.depth as usize, threads) {
             use rayon::prelude::*;
             out.resize(t.runs.len(), 0);
@@ -265,6 +268,71 @@ pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
         }
     }
     out.extend(t.runs.iter().map(|&r| room(r)));
+}
+
+/// Capacity depends on soil buckets, including withdrawals by biology. A new table,
+/// changed materials, or a dense/expired soil journal needs a complete room calculation.
+#[derive(Default)]
+pub struct RoomCache {
+    values: Vec<u32>,
+    previous: Option<RoomVersion>,
+}
+
+struct RoomVersion {
+    soil: (u64, u64),
+    materials: crate::Materials,
+    unit: u64,
+    table: (u64, usize, u64),
+}
+
+impl RoomCache {
+    pub fn values(&self) -> &[u32] { &self.values }
+
+    /// Number of infiltration entries whose capacity was calculated.
+    pub fn refresh(&mut self, w: &World, table: &Infiltration, threads: usize) -> usize {
+        if table.is_empty() {
+            self.values.clear();
+            self.previous = None;
+            return 0;
+        }
+        let journal = w.soil.journal();
+        let mats = w.config.materials;
+        let unit = unit_m3(w);
+        let changes = self.previous.as_ref()
+            .filter(|v| v.materials == mats && v.unit == unit.to_bits() && v.table == table.key)
+            .and_then(|v| journal.changes_since(v.soil));
+        let soil = changes.as_ref().map_or_else(|| journal.key(), |c| c.key());
+        self.previous = Some(RoomVersion { soil, materials: mats, unit: unit.to_bits(), table: table.key });
+        if let Some(changed) = changes.filter(|c| !c.is_dense()) {
+            if changed.is_empty() { return 0; }
+            let brick = crate::water_journal::BRICK;
+            let (width, depth) = (w.config.width, w.config.depth);
+            let mut tiles: Vec<_> = changed.iter().map(|(x, _, z)| (z, x)).collect();
+            tiles.sort_unstable();
+            tiles.dedup();
+            // Once most brick columns are dirty, the water pool's linear pass is cheaper.
+            if tiles.len() * 2 < (width.div_ceil(brick) * depth.div_ceil(brick)) as usize {
+                let mut entries = 0;
+                for (bz, bx) in tiles {
+                    for z in bz * brick..((bz + 1) * brick).min(depth) {
+                        let first = (z * width + bx * brick) as usize;
+                        let end = (z * width + ((bx + 1) * brick).min(width)) as usize;
+                        for e in table.offsets[first] as usize..table.offsets[end] as usize {
+                            self.values[e] = room_units(w, table.runs[e], unit);
+                            entries += 1;
+                        }
+                    }
+                }
+                return entries;
+            }
+        }
+        rooms_on(w, table, &mut self.values, threads);
+        self.values.len()
+    }
+}
+
+fn room_units(w: &World, run: u32, unit: f64) -> u32 {
+    (w.soil.room(&w.config.materials, run as usize, 0) / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
 /// The tick's sky and springs for the GPU.
@@ -393,12 +461,71 @@ pub enum Writes {
 /// what the GPU holds to the bit (a CPU write is an `f64`; the difference is under a unit, too
 /// small to mark; [`book_snap`] settles it).
 pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
+    writes_for_upload(w, since, None)
+}
+
+/// Values upload and weather preparation can change before biology reads the world.
+/// Only non-representable fills need saving. Pore water stays in place until readback.
+pub struct BeforeWater {
+    snaps: Vec<(usize, f64)>,
+    weather: crate::weather::Weather,
+    ledger: crate::Ledger,
+    aquifer: f64,
+    atmosphere: f64,
+    cloud: f64,
+    reservoir: f64,
+    spring: f64,
+}
+
+impl BeforeWater {
+    pub fn new(w: &World) -> Self {
+        Self {
+            snaps: Vec::new(), weather: w.weather.clone(), ledger: w.ledger.clone(),
+            aquifer: w.aquifer_m3, atmosphere: w.atmosphere_m3, cloud: w.cloud_m3,
+            reservoir: w.reservoir_m3, spring: w.spring_tick_m3,
+        }
+    }
+
+    pub fn saved_fills(&self) -> usize { self.snaps.len() }
+
+    fn swap(&mut self, w: &mut World) {
+        use std::mem::swap;
+        swap(&mut self.weather, &mut w.weather);
+        swap(&mut self.ledger, &mut w.ledger);
+        swap(&mut self.aquifer, &mut w.aquifer_m3);
+        swap(&mut self.atmosphere, &mut w.atmosphere_m3);
+        swap(&mut self.cloud, &mut w.cloud_m3);
+        swap(&mut self.reservoir, &mut w.reservoir_m3);
+        swap(&mut self.spring, &mut w.spring_tick_m3);
+        let free = w.free.cells_unjournaled();
+        for (i, f) in &mut self.snaps {
+            swap(f, &mut free[*i]);
+            if (*f > 0.0) != (free[*i] > 0.0) {
+                w.wet.set(*i, free[*i] > 0.0);
+            }
+        }
+    }
+
+    pub fn read(&mut self, w: &mut World, read: impl FnOnce(&World)) {
+        self.swap(w);
+        read(w);
+        self.swap(w);
+    }
+}
+
+fn remember(before: &mut Option<&mut BeforeWater>, i: usize, old: f64, units: u32) {
+    if let Some(b) = before && old.to_bits() != fraction(units).to_bits() {
+        b.snaps.push((i, old));
+    }
+}
+
+pub fn writes_for_upload(w: &mut World, since: Option<(u64, u64)>, mut before: Option<&mut BeforeWater>) -> Writes {
     let Some(since) = since else { return Writes::All };
     let Some(changes) = w.free.journal().changes_since(since) else { return Writes::All };
     // GPU-WATER-FIX: the exact cells when every write since the key went through the cell log
     // (`FreeWater::log_take`): a tick's lake drain, outlet, spring and spills, not their bricks.
     if let Some(log) = w.free.log_take() {
-        return exact_writes(w, log);
+        return exact_writes(w, log, before);
     }
     if changes.is_dense() {
         return Writes::All;
@@ -443,6 +570,7 @@ pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
                             dried.push(i);
                         }
                         gained += snapped(material[i].is_solid(), f, u);
+                        remember(&mut before, i, f, u);
                         free[i] = fraction(u);
                         pairs.push([y, u]);
                     }
@@ -464,7 +592,7 @@ pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
 }
 
 /// [`writes`] from the cell log: each logged cell once, by column then row.
-fn exact_writes(w: &mut World, log: Vec<u32>) -> Writes {
+fn exact_writes(w: &mut World, log: Vec<u32>, mut before: Option<&mut BeforeWater>) -> Writes {
     let plane = w.config.width as usize * w.config.depth as usize;
     let mut keys: Vec<u64> = log.iter().map(|&i| ((i as usize % plane) as u64) << 32 | (i as usize / plane) as u64).collect();
     keys.sort_unstable();
@@ -484,6 +612,7 @@ fn exact_writes(w: &mut World, log: Vec<u32>) -> Writes {
             dried.push(i);
         }
         gained += snapped(material[i].is_solid(), f, u);
+        remember(&mut before, i, f, u);
         free[i] = fraction(u);
         match groups.last_mut() {
             Some(g) if g[0] == col => g[2] += 1,
@@ -502,6 +631,10 @@ fn exact_writes(w: &mut World, log: Vec<u32>) -> Writes {
 /// **Every cell's fill, units**, snapping the world to them (a full upload; [`book_snap`]
 /// settles the rounding).
 pub fn fills(w: &mut World) -> Vec<u32> {
+    fills_for_upload(w, None)
+}
+
+pub fn fills_for_upload(w: &mut World, mut before: Option<&mut BeforeWater>) -> Vec<u32> {
     super::begin(w);
     let material = &w.material;
     let (free, _marks) = w.free.split_mut();
@@ -514,6 +647,7 @@ pub fn fills(w: &mut World) -> Vec<u32> {
         if u == 0 && *f > 0.0 {
             dried.push(i);
         }
+        remember(&mut before, i, *f, u);
         *f = fraction(u);
         out.push(u);
     }
@@ -531,6 +665,15 @@ pub fn pipe_state(w: &mut World) -> (Vec<[f32; 2]>, f32) {
     w.pipe_flow.ensure(plane);
     let q = w.pipe_flow.x.iter().zip(&w.pipe_flow.z).map(|(&x, &z)| [x as f32, z as f32]).collect();
     (q, w.pipe_flow.speed as f32)
+}
+
+/// Install a complete, immutable checkpoint. Reading or cloning the world after the
+/// GPU goes away still needs only this already-mapped memory.
+pub fn defer_pipe_state(w: &mut World, speed: f32, read: impl FnOnce() -> (Vec<f64>, Vec<f64>) + Send + Sync + 'static) {
+    w.pipe_flow = PipeFlow::Device(std::sync::LazyLock::new(Box::new(move || {
+        let (x, z) = read();
+        PipeValues { x, z, speed: f64::from(speed) }
+    })));
 }
 
 /// The free water's journal key now (sealing every write so far), and the cell log restarted
@@ -566,6 +709,115 @@ impl Mirror<'_> {
     }
 }
 
+/// A complete readback: one final fill per changed cell, or the whole field if the
+/// device's list overflowed. A failed read never partially updates the CPU mirror.
+pub enum Fills {
+    Cells(Vec<[u32; 2]>),
+    All(Vec<u32>),
+}
+
+impl Fills {
+    /// Every positive infiltration called put(), even when the cell ended the tick dry.
+    /// Preserve the CPU's column order when a full soil run spills to a neighbour.
+    pub fn infiltration_columns(&self, plane: usize, table: &Infiltration, got: &[u32]) -> Vec<u32> {
+        let mut columns = Vec::new();
+        match self {
+            Self::Cells(cells) => {
+                for &[i, _] in cells {
+                    let col = (i as usize % plane) as u32;
+                    if columns.last() != Some(&col) { columns.push(col); }
+                }
+                columns.sort_unstable();
+                columns.dedup();
+            }
+            Self::All(_) => {
+                // No delta list. Use the receipts, including those from cells now dry.
+                for (e, _) in got.iter().enumerate().filter(|(_, units)| **units != 0) {
+                    let col = table.offsets.partition_point(|&off| off as usize <= e) as u32 - 1;
+                    if columns.last() != Some(&col) { columns.push(col); }
+                }
+            }
+        }
+        columns
+    }
+
+    /// Each band owns its wet words and a disjoint slice of each free-water plane.
+    pub fn scatter(&self, w: &mut World, threads: usize) {
+        #[cfg(feature = "parallel")]
+        {
+            let plane = w.config.water_grid().plane();
+            let n = match self { Self::Cells(pairs) => pairs.len(), Self::All(all) => all.len() };
+            if pooled(plane, threads) && n >= SERIAL_BELOW_COLUMNS && let Some(wet) = w.wet.columns_mut() {
+                use rayon::prelude::*;
+                let width = plane.div_ceil(threads);
+                let words = wet.len() / plane;
+                let mut bands: Vec<_> = wet.chunks_mut(width * words)
+                    .map(|wet| (wet, Vec::new(), Vec::new())).collect();
+                let (free, marks) = w.free.split_mut();
+                for row in free.chunks_mut(plane) {
+                    for (band, slice) in bands.iter_mut().zip(row.chunks_mut(width)) {
+                        band.1.push(slice);
+                    }
+                }
+                if let Self::Cells(pairs) = self {
+                    // Compact emits entire workgroup runs together. Assign their slices
+                    // without copying the cell payload again when partitioning the bands.
+                    let band_of = |pair: &[u32; 2]| (pair[0] as usize % plane) / width;
+                    for run in pairs.chunk_by(|a, b| band_of(a) == band_of(b)) {
+                        bands[band_of(&run[0])].2.push(run);
+                    }
+                }
+                let count: isize = cubarium_rules::water::host::pool(threads).install(|| {
+                    bands.into_par_iter().enumerate().map(|(band, (wet, mut rows, changes))| {
+                        let first = band * width;
+                        let mut count = 0isize;
+                        let mut put = |cell: &mut f64, y: usize, col: usize, u: u32| {
+                            let f = fraction(u.min(ONE));
+                            if cell.to_bits() == f.to_bits() { return; }
+                            if (*cell > 0.0) != (f > 0.0) {
+                                let word = &mut wet[(col - first) * words + y / crate::world::MASK_ROWS];
+                                *word ^= 1 << (y % crate::world::MASK_ROWS);
+                                count += if f > 0.0 { 1 } else { -1 };
+                            }
+                            *cell = f;
+                            marks.mark(col, y);
+                        };
+                        match self {
+                            Self::Cells(_) => {
+                                for &[i, u] in changes.into_iter().flatten() {
+                                    let i = i as usize;
+                                    let (y, col) = (i / plane, i % plane);
+                                    put(&mut rows[y][col - first], y, col, u);
+                                }
+                            }
+                            Self::All(all) => {
+                                for (y, row) in rows.into_iter().enumerate() {
+                                    for (j, cell) in row.iter_mut().enumerate() {
+                                        put(cell, y, first + j, all[y * plane + first + j]);
+                                    }
+                                }
+                            }
+                        }
+                        count
+                    }).sum()
+                });
+                w.wet.adjust(count);
+                return;
+            }
+        }
+        let _ = threads;
+        let mut mirror = mirror(w);
+        match self {
+            Self::Cells(cells) => {
+                for &[i, u] in cells { mirror.put(i as usize, u); }
+            }
+            Self::All(all) => {
+                for (i, &u) in all.iter().enumerate() { mirror.put(i, u); }
+            }
+        }
+    }
+}
+
 /// What the GPU tick did, for [`finish`].
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
@@ -588,6 +840,12 @@ pub struct Outcome {
 
 /// **The tick's end, on the CPU**: settle what [`begin`] reserved against what the GPU did.
 pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcome) {
+    finish_columns(w, pending, infil, out, None);
+}
+
+/// Settle changed columns in ascending order, retaining the original soil overflow order.
+/// Every positive infiltration called the kernel's put(), including cells dry at tick end.
+pub fn finish_columns(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcome, columns: Option<&[u32]>) {
     let unit = unit_m3(w);
     // Rain: credited; the closed budget refunds the rest to each store its share.
     let sky = pending.sky;
@@ -641,7 +899,7 @@ pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcom
     // (rounding) goes back to the cell it came from.
     let plane = w.config.width as usize * w.config.depth as usize;
     let mats = w.config.materials;
-    for col in 0..plane {
+    let mut settle_column = |col: usize| {
         let (a, b) = (infil.offsets[col] as usize, infil.offsets[col + 1] as usize);
         for e in a..b {
             let got = out.got.get(e).copied().unwrap_or(0);
@@ -659,6 +917,11 @@ pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcom
                 }
             }
         }
+    };
+    if let Some(columns) = columns {
+        for &col in columns { settle_column(col as usize); }
+    } else if !out.got.is_empty() {
+        for col in 0..plane { settle_column(col); }
     }
     // A column full to the ceiling: what it could not take goes to the nearest room.
     let height = w.config.height as usize;
@@ -670,12 +933,119 @@ pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcom
         spill_to_nearest_void(w, (height - 1) * plane, out.unplaced_rest as f64 * unit);
     }
     // The pipes' state, kept for the save and for a CPU tick after.
-    w.pipe_flow.ensure(plane);
     if out.q.len() == plane {
+        w.pipe_flow.ensure(plane);
         for (c, q) in out.q.iter().enumerate() {
             w.pipe_flow.x[c] = f64::from(q[0]);
             w.pipe_flow.z[c] = f64::from(q[1]);
         }
         w.pipe_flow.speed = f64::from(out.speed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    #[test]
+    fn water_reader_sees_pre_upload_fill_wet_set_and_weather() {
+        let mut w = World::empty(Config { width: 8, depth: 4, height: 8, ..Config::default() });
+        let i = w.config.index(1, 2, 1);
+        let film = 0.25 / f64::from(ONE);
+        w.free.set(i, film);
+        w.wet.set(i, true);
+        let mut start = BeforeWater::new(&w);
+        let old = w.weather.clone();
+        let sky = w.atmosphere_m3;
+        fills_for_upload(&mut w, Some(&mut start));
+        let (_plan, _pending) = begin(&mut w);
+        let prepared = w.weather.clone();
+        assert_eq!(start.snaps.len(), 1);
+        start.read(&mut w, |w| {
+            assert_eq!(w.free[i], film);
+            assert!(w.wet.contains(i));
+            assert_eq!(w.atmosphere_m3, sky);
+            assert_eq!(w.weather, old);
+        });
+        assert_eq!(w.free[i], 0.0);
+        assert!(!w.wet.contains(i));
+        assert_eq!(w.weather, prepared);
+    }
+
+    #[test]
+    fn water_scatter_bands_update_tall_rows_counts_and_journal() {
+        let mut w = World::empty(Config { width: 65, depth: 8, height: 140, ..Config::default() });
+        super::super::begin(&mut w);
+        let plane = w.config.water_grid().plane();
+        let key = w.free.journal().key();
+        let mut changes = Vec::new();
+        for c in (0..plane).rev() {
+            let dry = plane + c;
+            w.free.cells_unjournaled()[dry] = 0.5;
+            w.wet.set(dry, true);
+            changes.push([dry as u32, 0]);
+            changes.push([(130 * plane + c) as u32, ONE / 4]);
+        }
+        Fills::Cells(changes).scatter(&mut w, 3);
+        let marks = w.free.journal().changes_since(key).unwrap();
+        assert_eq!(w.wet.len(), plane);
+        for c in 0..plane {
+            assert_eq!(w.free[plane + c], 0.0);
+            assert!(!w.wet.contains(plane + c));
+            assert_eq!(w.free[130 * plane + c], 0.25);
+            assert!(w.wet.contains(130 * plane + c));
+            assert!(marks.contains_cell((c % 65) as u32, 130, (c / 65) as u32));
+        }
+    }
+
+    #[test]
+    fn water_room_cache_refreshes_a_changed_soil_bucket() {
+        let mut w = World::empty(Config { width: 80, depth: 8, height: 8, initial_aquifer_head_m: 0.0, ..Config::default() });
+        for x in [3, 67] {
+            w.apply(crate::Command::SetMaterial { x, y: 1, z: 2, material: Material::Soil });
+        }
+        let table = infiltration(&mut w);
+        let mut cache = RoomCache::default();
+        assert_eq!(cache.refresh(&w, &table, 1), 2);
+        assert_eq!(cache.refresh(&w, &table, 1), 0);
+        let soil = table.runs[0] as usize;
+        let m = w.config.materials;
+        let room = w.soil.room(&m, soil, 0);
+        assert!(w.soil.add(&m, soil, 0, room / 2.0) > 0.0);
+        assert_eq!(cache.refresh(&w, &table, 1), 1);
+        let mut dense = Vec::new();
+        rooms_on(&w, &table, &mut dense, 1);
+        assert_eq!(cache.values(), dense);
+    }
+
+    #[test]
+    fn water_infiltration_visits_a_changed_column_once_even_if_it_dried() {
+        let plane = 262144;
+        let table = Infiltration::default();
+        let fills = Fills::Cells(vec![[17 + plane as u32, 0], [9, ONE], [17, 0]]);
+        assert_eq!(fills.infiltration_columns(plane, &table, &[]), [9, 17]);
+
+        let table = Infiltration { offsets: vec![0, 0, 2, 2, 3], ..Default::default() };
+        let dense = Fills::All(vec![0; 4]);
+        assert_eq!(dense.infiltration_columns(4, &table, &[1, 2, 3]), [1, 3]);
+    }
+
+    #[test]
+    fn water_discharge_is_read_once_on_demand_and_saves_as_plain_faces() {
+        let mut w = World::empty(Config { width: 8, depth: 4, height: 8, ..Config::default() });
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = reads.clone();
+        defer_pipe_state(&mut w, 3.0, move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            (vec![0.25; 32], vec![-0.5; 32])
+        });
+        let _ = w.view();
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        let loaded = World::load(&w.save()).unwrap();
+        assert_eq!(loaded.pipe_flow.speed, 3.0);
+        assert_eq!(loaded.pipe_faces().0, &[0.25; 32]);
+        assert_eq!(w.pipe_faces().1, &[-0.5; 32]);
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
     }
 }

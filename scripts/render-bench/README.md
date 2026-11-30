@@ -62,3 +62,14 @@ from STEP3_BASE and STEP3_TIP, and leaves alone a hook whose event a revision al
 FRAME-TAILS (2026-11-27). `frame-tails-world5.json` is the same paired bench for main before
 step 3 (5204b0cf7) against the frame-tails branch, whose plant revisions are built in steps
 held to a frame budget (`plant_revision.rs`).
+
+STEP4-MEASURE (2026-11-29). `step4-light-world5.py` (spec `step4-light-world5.json`) is the
+step 3 lighting bench on one revision (HEAD at submit, built from `git archive`), four arms on
+the `hosted_vram` camera at 4K: `lit`, `no_shadow` (`[light] shadows = false`), `no_ao`
+(`[light] ao = 0.0`, which compiles the crease out) and `terrain_sun` (`--sun terrain`, the
+timing-only `SunPath::HardwareTerrain`). Each arm's `LIGHT_FRAME` line (`hosted_vram
+--light-frame`) has the free passes' mean GPU ms (the plant pass split into vis, cull, plan,
+jobs and shade) and one counted frame (`Hosted::free_count_next`) taken after the timed ones.
+`reduce` writes `light.json`: each arm, its ratios, and lit minus each arm by pass. It refuses
+a sun arm whose counted frame marched (the hardware sun arrives late: settles are 60-90 s).
+Submit with `lab submit scripts/render-bench/step4-light-world5.json`.

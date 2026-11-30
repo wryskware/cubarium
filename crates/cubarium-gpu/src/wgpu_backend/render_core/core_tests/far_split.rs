@@ -30,7 +30,7 @@ fn frame(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look:
 }
 
 /// That frame again with counting on, and its counts; counting off after.
-fn counted(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> (Shot, WorkCounts) {
+pub(super) fn counted(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> (Shot, WorkCounts) {
     core.set_counting(&rig.gpu, true);
     let shot = frame(rig, core, scene, view, look);
     let counts = core.work_counts(&rig.gpu).expect("work counts");
@@ -42,12 +42,12 @@ fn differing(a: &Shot, b: &Shot) -> usize {
     (0..a.surface.len()).filter(|&p| step(&a.rgba, &b.rgba, p) > 0).count()
 }
 
-fn same_picture(a: &Shot, b: &Shot, what: &str) {
+pub(super) fn same_picture(a: &Shot, b: &Shot, what: &str) {
     assert!(a.rgba == b.rgba, "{what}: the pictures differ at {} pixels", differing(a, b));
     assert!(a.surface == b.surface, "{what}: the surfaces differ at {} pixels", (0..a.surface.len()).filter(|&p| a.surface[p] != b.surface[p]).count());
 }
 
-fn mesh_look() -> CoreLook {
+pub(super) fn mesh_look() -> CoreLook {
     CoreLook { primary: MESH_4X, aa: Antialias::None, life: false, water: false, ..CoreLook::default() }
 }
 
@@ -57,7 +57,7 @@ const PX: u64 = PIC.0 as u64 * PIC.1 as u64;
 
 /// A world 64 x 16 x 64, deep enough for far views to fall on the ground everywhere: the
 /// floor and pillars 1-9 tall of three materials from a fixed LCG, one across the seam.
-const BIG: (u32, u32, u32) = (64, 16, 64);
+pub(super) const BIG: (u32, u32, u32) = (64, 16, 64);
 
 fn big_rig() -> Option<Rig> {
     let gpu = match Gpu::open() {
@@ -73,7 +73,7 @@ fn big_rig() -> Option<Rig> {
     Some(Rig { gpu, r, target, key: 0 })
 }
 
-fn big_world() -> Scene {
+pub(super) fn big_world() -> Scene {
     let (w, h, d) = BIG;
     let n = (w * h * d) as usize;
     let mut s = Scene { cells: vec![VoxelTexel::default(); n], sky: vec![255; n] };
@@ -671,3 +671,8 @@ mod traced {
 // TERRAIN-GROUPS-TESTS: saved sample groups against the regrouping reference.
 #[path = "terrain_groups.rs"]
 mod terrain_groups;
+// STEP4-MEASURE-TESTS: the timing-only terrain sun with the plant pass on, and the plant
+// pass's parts the bench reads.
+#[cfg(feature = "rtx")]
+#[path = "step4_terrain_sun.rs"]
+mod step4_terrain_sun;

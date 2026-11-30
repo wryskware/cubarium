@@ -105,6 +105,13 @@ func in_flight() -> bool:
 	return ticket >= 0
 
 
+## Whether the stroke holds map work that has not landed yet: a step in flight, or cells
+## gathered and still waiting to be sent (the first frame of a stroke, or a released
+## stroke's last step behind one in flight).
+func working() -> bool:
+	return ticket >= 0 or not samples.is_empty()
+
+
 ## Each frame: take the step's reply if it has landed, then send the next step when none is
 ## in flight. `delta` is seconds since the last poll.
 func poll(delta: float) -> void:

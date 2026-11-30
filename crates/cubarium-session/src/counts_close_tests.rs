@@ -22,7 +22,7 @@ fn closing_a_world_drops_its_count_history() {
     let mut observer = Observer::new("counts close test", Cadence::default());
     let controls = Controls { speed: 1.0, paused: true, min_speed: MIN_SPEED, max_speed: MAX_SPEED };
     let snap = observer.publish(&world, &flora, &fauna, controls, Instant::now()).snapshot;
-    deliver(&session, vec![ToReader::Publication(Box::new(snap), Vec::new())]);
+    deliver(&session, vec![ToReader::Publication(Box::new(snap), None)]);
     let open = session.query("counts", &Value::Null).unwrap();
     assert_eq!(open["samples"].as_array().map(Vec::len), Some(1), "the open world's sample: {open}");
     assert!(open["today"]["day"].as_i64().unwrap() >= 1);
@@ -47,7 +47,7 @@ fn closing_a_world_drops_its_history_life_records_and_events() {
     let snap = observer.publish(&world, &flora, &fauna, controls, Instant::now()).snapshot;
     let born = |animal: u64| LifeEvent { tick: 1, animal, what: What::Born { species: "bellwing".into(), how: "introduced".into(), parent: None } };
     deliver(&session, vec![
-        ToReader::Publication(Box::new(snap.clone()), Vec::new()),
+        ToReader::Publication(Box::new(snap.clone()), None),
         ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(41)] },
     ]);
     let samples = |s: &Session| s.query("history", &Value::Null).unwrap()["samples"].as_array().map_or(0, Vec::len);
@@ -64,7 +64,7 @@ fn closing_a_world_drops_its_history_life_records_and_events() {
 
     // The next world's publications are read as before.
     deliver(&session, vec![
-        ToReader::Publication(Box::new(snap), Vec::new()),
+        ToReader::Publication(Box::new(snap), None),
         ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(43)] },
     ]);
     assert_eq!(samples(&session), 1, "the next world's history starts with its own sample");
@@ -104,7 +104,7 @@ fn a_world_installed_after_a_close_never_reads_the_closed_worlds_records() {
     // World one: a sample, two life records, one of them still queued at the close.
     deliver(&session, vec![
         reset(1, "world one"),
-        ToReader::Publication(Box::new(snap.clone()), Vec::new()),
+        ToReader::Publication(Box::new(snap.clone()), None),
         ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(41)] },
     ]);
     assert_eq!(session.take_events().len(), 1, "fixture: world one's first event is handed out");
@@ -119,7 +119,7 @@ fn a_world_installed_after_a_close_never_reads_the_closed_worlds_records() {
     // World two is installed and publishes.
     deliver(&session, vec![
         reset(2, "world two"),
-        ToReader::Publication(Box::new(snap), Vec::new()),
+        ToReader::Publication(Box::new(snap), None),
         ToReader::Feed { chunks: Vec::new(), frame: None, events: vec![born(43)] },
     ]);
     assert!(!remembered(&session, 41) && !remembered(&session, 42), "world one's records never come back");

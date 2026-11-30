@@ -10,7 +10,11 @@ extends Control
 ## How far along, 0 to 1.
 @export_range(0.0, 1.0, 0.001) var value := 0.62:
 	set(v):
-		value = clampf(v, 0.0, 1.0)
+		v = clampf(v, 0.0, 1.0)
+		# The same value again (a reader setting it every frame) draws nothing new.
+		if v == value:
+			return
+		value = v
 		queue_redraw()
 @export var show_percent := true:
 	set(v):
@@ -27,9 +31,11 @@ extends Control
 ## percentage is hidden.
 @export var indeterminate := false:
 	set(v):
+		var same := v == indeterminate
 		indeterminate = v
 		set_process(indeterminate)
-		queue_redraw()
+		if not same:
+			queue_redraw()
 
 @export_group("Dots")
 @export_range(1, 32, 1, "suffix:px") var dot_size := 6:

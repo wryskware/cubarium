@@ -216,8 +216,9 @@ pub struct PendingEdits {
     pub queue: Vec<OpId>,
     /// The cell each waiting op holds ([`Reject::CellBusy`]).
     pub by_cell: BTreeMap<Cell, OpId>,
-    /// The next tick divisible by the edit period. Saved for backlog reporting; Commit
-    /// checks the world's tick modulo the configured period, including after idle gaps.
+    /// The next tick on the edit period's phase (`cubarium_voxel::cadence::COLONY_FLUSH`).
+    /// Saved for backlog reporting; Commit checks the world's tick against the configured
+    /// period's phase, including after idle gaps.
     pub next_flush_tick: u64,
 }
 

@@ -167,6 +167,9 @@ var _accrued_m3 := 0.0
 ## The run id the last "Run checks" reply named (-1 none yet): which background run it started.
 var checks_run_id := -1
 var _rows_key := ""
+## The `checks` (and no_map) the Checks page last showed, so an unchanged frame skips it.
+var _checks_drawn = null
+var _checks_drawn_no_map := false
 # Water tab
 @onready var water_stage_label: Label = %WaterStage
 @onready var water_tick_label: Label = %Tick
@@ -318,6 +321,22 @@ func leave() -> void:
 	edit_tickets.clear()
 	if using_fake:
 		session.close()
+
+
+## Whether quitting now would lose map work (APP-QUIT): the session says the map has
+## unsaved changes, or an edit, a brush step or a request that changes the map is still in
+## flight (its result would be unsaved). Read fresh, not from the last frame's state.
+func unsaved() -> bool:
+	if session == null:
+		return false
+	var read = session.map_state_try() if session.has_method("map_state_try") else session.map_state()
+	if read is Dictionary and not read.is_empty():
+		state = read
+	if state.get("dirty", false) or brush.working():
+		return true
+	if edit_tickets.values().any(func(op): return op != "checks_run"):
+		return true
+	return ticket >= 0 and not operation in ["save", "load"]
 
 
 func show_tab(which: String) -> void:
@@ -1704,6 +1723,12 @@ func look_down() -> void:
 
 
 func _refresh_checks(no_map: bool) -> void:
+	# Everything here follows `checks` (replaced, never changed in place, when a fetch lands)
+	# and no_map: with neither changed there is nothing to redo this frame.
+	if is_same(checks, _checks_drawn) and no_map == _checks_drawn_no_map and _rows_key != "":
+		return
+	_checks_drawn = checks
+	_checks_drawn_no_map = no_map
 	var bg: Dictionary = checks.get("background", {}) if checks.get("background") is Dictionary else {}
 	var running: bool = bg.get("state", "idle") == "running"
 	checks_run_button.disabled = no_map

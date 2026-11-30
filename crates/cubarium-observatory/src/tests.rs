@@ -595,6 +595,18 @@ fn the_observer_publishes_at_once_then_once_per_sim_interval() {
     assert_eq!(p.snapshot.animals.len(), fauna.view().animals.len());
     assert!(!o.due(world.tick(), t0, false));
     let per = (cadence.sim_s / DT).round() as u64;
+    // TICK-TAILS: the next falls on the publication's phase of the period (at most a period
+    // on); from there, one a period.
+    let mut waited = 0;
+    while !o.due(world.tick(), t0, false) {
+        world.step();
+        o.after_tick(&world, &fauna, 1);
+        waited += 1;
+        assert!(waited <= per, "a publication within one period of the first");
+    }
+    assert!(cubarium_voxel::cadence::on_phase(world.tick(), per, cubarium_voxel::cadence::PUBLISH), "on the phase");
+    let p = o.publish(&world, &flora, &fauna, controls(), t0);
+    assert_eq!(p.snapshot.seq, 2);
     for _ in 0..per - 1 {
         world.step();
         o.after_tick(&world, &fauna, 1);

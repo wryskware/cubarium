@@ -143,6 +143,12 @@ var _reply_seen = null
 var _entries: Array = []
 var _tag_specs := {}
 var _camera_seen = null
+## This frame's shown camera (_sync_tags), and what the overlay was last drawn from.
+var _camera_now = null
+var _overlay_key: Array = []
+var _overlay_reply = null
+## Overlay redraws asked for (tests count them).
+var overlay_redraws := 0
 var _new_beacon_seen := []
 var _tags := {}
 var _order_rows: Array = []
@@ -1046,7 +1052,21 @@ func _process(delta: float) -> void:
 	_fit_rows()
 	_fit($Detail, true)
 	_fit($Menu, false)
-	$Overlay.queue_redraw()
+	_redraw_overlay()
+
+
+## The overlay (beacon rings and the beacon being placed) is drawn again only when what it
+## follows moved: the shown camera (when the view can't say, every frame), the plan view's
+## place on screen, the colony read, the tab, the picked beacon, the tool, its pick and radius.
+func _redraw_overlay() -> void:
+	var key := [_camera_now, get_global_transform_with_canvas(), tab, picked_beacon, tool,
+		pointer_pick, radius_index, hud.voxel_m if hud != null else 0.0]
+	var reply = hud.reply if hud != null else null
+	if _camera_now == null or key != _overlay_key or not is_same(reply, _overlay_reply):
+		$Overlay.queue_redraw()
+		overlay_redraws += 1
+	_overlay_key = key
+	_overlay_reply = reply
 
 
 func _ask_reads() -> void:
@@ -1362,6 +1382,7 @@ func _sync_tags(rebuild: bool) -> void:
 			if not _tags.has(k) or old.slice(0, 4) != w.slice(0, 4):
 				_tag(k).set_tag(w[0], w[1], w[2], w[3], levels)
 	var camera = view.shown_camera_key() if view != null and view.has_method("shown_camera_key") else null
+	_camera_now = camera
 	if rebuild or camera == null or camera != _camera_seen:
 		_camera_seen = camera
 		for k in _tag_specs:

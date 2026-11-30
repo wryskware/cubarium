@@ -265,7 +265,7 @@ pub fn canopy_at(view: &FloraView<'_>, width: u32, depth: u32, site: Site, recei
         }
     };
     match view.stands_near(site.x as i64, site.z, width, depth) {
-        Some(near) => near.iter().for_each(|&i| visit(&view.stands[i as usize])),
+        Some(near) => near.for_each(|i| visit(&view.stands[i as usize])),
         None => view.stands.iter().for_each(visit),
     }
     here

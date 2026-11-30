@@ -207,6 +207,81 @@ impl Default for Soil {
     }
 }
 
+/// **The soil as the world's named save writes it** (WORLD-SAVE, [`crate::snapshot`]): every
+/// field by name, the per-column and per-run arrays compact
+/// ([`crate::statecodec::compact`]: a change to their element types is a bump). The
+/// positional form ([`Soil`]'s own derive) stays for the schema-29 converter and `water.bin`.
+#[derive(Serialize)]
+pub(crate) struct SavedOut<'a> {
+    width: u32,
+    depth: u32,
+    height: u32,
+    voxel: f64,
+    layering: Layering,
+    bounds: [u32; MAX_LAYERS],
+    #[serde(with = "crate::statecodec::compact")]
+    col_start: &'a Vec<u32>,
+    #[serde(with = "crate::statecodec::compact")]
+    col_len: &'a Vec<u16>,
+    #[serde(with = "crate::statecodec::compact")]
+    slots: &'a Vec<Slot>,
+    sat_rows: u32,
+}
+
+/// [`SavedOut`] read back. A field added here takes `#[serde(default)]`.
+#[derive(Deserialize)]
+pub(crate) struct SavedIn {
+    width: u32,
+    depth: u32,
+    height: u32,
+    voxel: f64,
+    layering: Layering,
+    bounds: [u32; MAX_LAYERS],
+    #[serde(with = "crate::statecodec::compact")]
+    col_start: Vec<u32>,
+    #[serde(with = "crate::statecodec::compact")]
+    col_len: Vec<u16>,
+    #[serde(with = "crate::statecodec::compact")]
+    slots: Vec<Slot>,
+    sat_rows: u32,
+}
+
+impl Soil {
+    /// The soil's saved fields, borrowed, for the world's named save.
+    pub(crate) fn saved(&self) -> SavedOut<'_> {
+        SavedOut {
+            width: self.width,
+            depth: self.depth,
+            height: self.height,
+            voxel: self.voxel,
+            layering: self.layering,
+            bounds: self.bounds,
+            col_start: &self.col_start,
+            col_len: &self.col_len,
+            slots: &self.slots,
+            sat_rows: self.sat_rows,
+        }
+    }
+
+    /// The soil a named save holds; its caches (the drainable marks, the journal) start empty,
+    /// as a positional decode's did. [`crate::World::validate_loaded`] checks it.
+    pub(crate) fn from_saved(s: SavedIn) -> Soil {
+        Soil {
+            width: s.width,
+            depth: s.depth,
+            height: s.height,
+            voxel: s.voxel,
+            layering: s.layering,
+            bounds: s.bounds,
+            col_start: s.col_start,
+            col_len: s.col_len,
+            slots: s.slots,
+            sat_rows: s.sat_rows,
+            journal: Default::default(),
+        }
+    }
+}
+
 /// What the slot arithmetic needs besides the slot: the layer bounds, the saturated rows and
 /// one voxel's m³. Copy, so a chunk of columns on a pool worker carries its own.
 #[derive(Clone, Copy, Debug)]

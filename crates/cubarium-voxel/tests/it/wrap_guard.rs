@@ -61,7 +61,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("crates/cubarium-voxel-flora/src/edit.rs", 1),
     ("crates/cubarium-voxel-flora/src/film.rs", 1),
     // PLANT-SPREAD adds the crown reach index's off-world column check (`near_column` returns None).
-    ("crates/cubarium-voxel-flora/src/lib.rs", 5),
+    ("crates/cubarium-voxel-flora/src/lib.rs", 3),
     ("crates/cubarium-voxel-flora/src/seeds.rs", 2),
     // PLANT-SPREAD's slice map: two clamps of a column onto the table before it is read (input
     // validation; slices are dealt per canonical column), and its test's own neighbour walk,

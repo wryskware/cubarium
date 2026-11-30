@@ -21,7 +21,8 @@ pub(super) fn field(
     start: &TickStart,
     threads: usize,
 ) {
-    if start.tick % crate::UPDATE_TICKS != 0 {
+    // TICK-TAILS: on its own phase of the period, off the other periodic pieces' ticks.
+    if !cubarium_voxel::cadence::on_phase(start.tick, crate::UPDATE_TICKS, cubarium_voxel::cadence::FAUNA_FIELD) {
         return;
     }
     let fv = flora.view();

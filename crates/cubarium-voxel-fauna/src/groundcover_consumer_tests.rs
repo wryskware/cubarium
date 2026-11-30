@@ -314,7 +314,7 @@ fn the_live_grid_with_the_field_on_reads_as_a_fresh_build() {
                 .iter()
                 .find(|c| {
                     fv.field.edible_at(fv.config, c.site) > 0.0
-                        && fv.stands_near(i64::from(c.site.x), c.site.z, 24, 6).is_some_and(|s| s.is_empty())
+                        && fv.stands_near(i64::from(c.site.x), c.site.z, 24, 6).is_some_and(|s| s.len() == 0)
                 })
                 .map(|c| (c.site, c.stocks[0].species))
                 .expect("fixture: a field cell with edible stock clear of every stand")

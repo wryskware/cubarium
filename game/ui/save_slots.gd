@@ -14,10 +14,20 @@ signal back
 const ROW := preload("res://ui/save_slot_row.tscn")
 const GLOW := preload("res://ui/neon/styles/glow_focus.tres")
 const ACTIONS := ["load", "overwrite", "rename", "delete"]
+const SaveFiles := preload("res://ui/save_files.gd")
 
 var shell  # main.gd
 var _rows := {}  # slot name -> {"row", "load", "overwrite", "rename", "delete", "loadable"}
 var _mode := "save"
+## APP-SAVE-STALL: the listing being read off the app's thread (a `saves.list_send` ticket;
+## -2 none) and the focus to give back when it arrives.
+var _listing := -2
+var _keep_focus := ""
+## The slots' thumbnails are read on a thread of their own: this page's reads, and the read
+## in flight (its job id) with the picture each of its slots gets.
+var _thumbs := SaveFiles.new()
+var _thumbs_job := 0
+var _thumb_rects: Array = []
 
 @onready var _world: Control = $World
 @onready var _stack: Control = $Center/Page/Body/Margin/Stack
@@ -94,24 +104,59 @@ func open(mode: String) -> void:
 	refresh()
 
 
+## List the slots again. The listing is read off the app's thread (`saves.list_send`): the
+## rows shown stay until it arrives, a frame or so later, and are then replaced by it, with
+## their thumbnails filled in as they are read. A `saves` that lists only the waiting way (a
+## stand-in) is listed at once.
 func refresh() -> void:
 	var keep_focus := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
-	var focus_meta := ""
-	if keep_focus != null and keep_focus.has_meta("slot_action"):
-		focus_meta = keep_focus.get_meta("slot_action")
-	var has_world: bool = shell.has_world()
-	_new_row.visible = has_world
+	if _listing == -2:
+		_keep_focus = ""
+		if keep_focus != null and keep_focus.has_meta("slot_action"):
+			_keep_focus = keep_focus.get_meta("slot_action")
 	if _name.text == "" or shell.saves.exists(_name.text):
 		_name.text = shell.saves.next_name()
+	if shell.saves.has_method("list_send"):
+		_listing = shell.saves.list_send(shell.session)
+		_take_listing()
+	else:
+		_listing = -2
+		_show(shell.saves.list(shell.session))
+
+
+## The listing asked for by `refresh`, once it has been read.
+func _take_listing() -> void:
+	if _listing == -2:
+		return
+	var slots = shell.saves.list_take(shell.session, _listing)
+	if slots == null:
+		return
+	_listing = -2
+	_show(slots)
+
+
+func _show(slots: Array) -> void:
+	var focus_meta := _keep_focus
+	_keep_focus = ""
+	var has_world: bool = shell.has_world()
+	_new_row.visible = has_world
 	for c in _list.get_children():
 		if c != _empty:
 			_list.remove_child(c)
 			c.queue_free()
 	_rows.clear()
-	var slots: Array = shell.saves.list(shell.session)
 	_empty.visible = slots.is_empty()
+	var dirs := []
+	_thumb_rects = []
 	for s in slots:
 		_list.add_child(_row(s, has_world))
+		var dir: String = s.get("thumb_dir", "")
+		if dir == "" and s.get("thumb", "") != "":
+			dir = String(s["thumb"]).get_base_dir()
+		if dir != "":
+			dirs.append(dir)
+			_thumb_rects.append(_rows[s["name"]]["thumb"])
+	_thumbs_job = _thumbs.submit({"kind": "thumbs", "paths": dirs}) if not dirs.is_empty() else 0
 	_update_busy()
 	# Deleting the active world closes this page before the delete handler refreshes it.
 	if not is_visible_in_tree():
@@ -145,20 +190,42 @@ func say(text: String) -> void:
 	_status.text = text
 
 
+## Each frame while shown: one read of the shell's state (busy, has_world) for every row,
+## not one per row.
 func _update_busy() -> void:
 	var busy: String = shell.busy()
+	var has_world: bool = busy == "" and not _rows.is_empty() and shell.has_world()
 	_save_new.disabled = busy != ""
 	for name in _rows:
 		var r = _rows[name]
 		r["load"].disabled = busy != "" or not r["loadable"]
-		r["overwrite"].disabled = busy != "" or not shell.has_world() or shell.saves.is_autosave(name)
+		r["overwrite"].disabled = busy != "" or not has_world or shell.saves.is_autosave(name)
 		r["rename"].disabled = busy != ""
 		r["delete"].disabled = busy != ""
 
 
 func _process(_delta: float) -> void:
-	if visible and shell != null:
+	if shell == null:
+		return
+	if _listing != -2:
+		_take_listing()
+	for r in _thumbs.take():
+		_on_thumbs(r)
+	if visible:
 		_update_busy()
+
+
+## The thumbnails of the listing shown have been read: each row gets its picture.
+func _on_thumbs(r: Dictionary) -> void:
+	if r["id"] != _thumbs_job:
+		return
+	_thumbs_job = 0
+	var images: Array = r["images"]
+	for i in mini(images.size(), _thumb_rects.size()):
+		var rect: TextureRect = _thumb_rects[i]
+		if images[i] != null and is_instance_valid(rect):
+			rect.texture = ImageTexture.create_from_image(images[i])
+	_thumb_rects = []
 
 
 func _row(s: Dictionary, has_world: bool) -> Control:
@@ -169,10 +236,6 @@ func _row(s: Dictionary, has_world: bool) -> Control:
 	var info := row.get_node("Margin/Columns/Info")
 	var thumb: TextureRect = row.get_node("Margin/Columns/Thumb/Picture")
 	thumb.texture = null
-	if s.get("thumb", "") != "":
-		var img := Image.load_from_file(s["thumb"])
-		if img != null:
-			thumb.texture = ImageTexture.create_from_image(img)
 	info.get_node("Name").text = name
 	var line: Label = info.get_node("Details")
 	var species: Label = info.get_node("Species")
@@ -193,7 +256,7 @@ func _row(s: Dictionary, has_world: bool) -> Control:
 		var older := problem.contains("another version") or problem.contains("older build")
 		why.text = "Made by an older version — can't be loaded." if older else "Can't be loaded: " + problem
 		why.tooltip_text = problem
-	var r := {"row": row, "loadable": loadable}
+	var r := {"row": row, "loadable": loadable, "thumb": thumb}
 	var actions := info.get_node("ActionsMargin/Actions")
 	for key in ACTIONS:
 		var b: BaseButton = actions.get_node(String(key).capitalize())
