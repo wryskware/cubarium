@@ -1640,6 +1640,7 @@ fn flush_litter(
         return;
     }
     litter.sort_by_key(|e| e.0);
+    let mut sums: Vec<(Site, f64)> = Vec::new();
     let mut i = 0;
     while i < litter.len() {
         let site = litter[i].0;
@@ -1648,9 +1649,49 @@ fn flush_litter(
             sum += litter[i].1;
             i += 1;
         }
+        sums.push((site, sum));
+    }
+    provision_sites(config, ground, ledger, sums.iter().filter(|(_, sum)| *sum > 0.0).map(|(site, _)| *site));
+    for (site, sum) in sums {
         deposit_litter(config, ground, ledger, site, sum);
     }
     litter.clear();
+}
+
+/// **The ground slots a batch of deposits will open, opened in one pass** (TICK-TAIL): `sites`
+/// ascending, each opened as [`step::provisioned_slot`] opens one (its `initial_mineral` booked
+/// in site order), without its mark, which the deposit makes. A dying vine's litter falls on
+/// sites the ground has no slot for, and each slot opened one at a time shifted the whole
+/// sorted ground (World 5: tens of milliseconds on one tick); the deposits that follow then
+/// find every slot and change it as they did, and the ground ends the same.
+fn provision_sites(config: &FloraConfig, ground: &mut Vec<Ground>, ledger: &mut FloraLedger, sites: impl Iterator<Item = Site>) {
+    let missing: Vec<Site> = sites.filter(|s| ground.binary_search_by_key(s, |g| g.site).is_err()).collect();
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("litter.new_slots", missing.len() as u64);
+    if missing.len() < 2 {
+        return;
+    }
+    debug_assert!(missing.windows(2).all(|w| w[0] < w[1]), "the sites come ascending and once each");
+    let mut fresh: Vec<Ground> = Vec::with_capacity(missing.len());
+    for &s in &missing {
+        ledger.seeded_mineral_in += config.initial_mineral;
+        fresh.push(Ground::new(s, config.initial_mineral));
+    }
+    // Merged in place from the back: the ground grows by the new slots, and each old slot past
+    // the first new one moves once (an insert at a time moved it once per new slot before it).
+    let n = ground.len();
+    ground.resize_with(n + fresh.len(), || Ground::new(Site { x: 0, y: 0, z: 0 }, 0.0));
+    let (mut old, mut at) = (n, ground.len());
+    while let Some(last) = fresh.last() {
+        at -= 1;
+        if old > 0 && ground[old - 1].site > last.site {
+            ground.swap(old - 1, at);
+            old -= 1;
+        } else {
+            ground[at] = fresh.pop().expect("a new slot");
+        }
+    }
+    debug_assert!(ground.windows(2).all(|w| w[0].site < w[1].site), "the ground stays sorted");
 }
 
 fn book_removed(ledger: &mut FloraLedger, e: f64, organic: f64) {
@@ -4341,3 +4382,11 @@ fn spread_cover_reports_bloom_changes_against_a_fresh_cut() {
 #[cfg(test)]
 #[path = "cover_report_indep_tests.rs"]
 mod cover_report_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_litter_tests.rs"]
+mod tick_tail_litter_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_litter_indep_tests.rs"]
+mod tick_tail_litter_indep_tests;
