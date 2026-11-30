@@ -1462,6 +1462,27 @@ fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free
 mod dry_wake_tests;
 
 #[cfg(test)]
+mod column_set_tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_worker_ranges_can_start_and_stop_inside_a_word() {
+        let plane = 173;
+        let mut set = ColumnSet::default();
+        set.reset(plane);
+        for c in (0..plane).filter(|c| c % 5 < 2 || *c == 63 || *c == 64) {
+            set.insert(c);
+        }
+        for split in 0..=plane {
+            let got: Vec<_> = columns(Some(&set), 0..split)
+                .chain(columns(Some(&set), split..plane)).collect();
+            let expected: Vec<_> = (0..plane).filter(|c| c % 5 < 2 || *c == 63 || *c == 64).collect();
+            assert_eq!(got, expected);
+        }
+    }
+}
+
+#[cfg(test)]
 mod lake_sleep_edge_tests {
     use super::*;
 

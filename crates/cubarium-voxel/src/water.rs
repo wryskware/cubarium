@@ -4257,6 +4257,46 @@ mod unread_tests {
         exchange(w, threads);
     }
 
+    // Run the real fall, pipes, rule and sleep in both worlds and compare immediately,
+    // including the substeps spent outside the set. Sleep books are absent from the save.
+    fn compare_column_step(active: &mut World, plane: &mut World, threads: usize) -> u64 {
+        let before = active.water_sleep_work().visits.update;
+        substep(active, threads);
+        substep(plane, threads);
+        assert!(active.save() == plane.save(), "water differs at {threads} threads");
+        assert_eq!(active.water_sleep_stats(), plane.water_sleep_stats());
+        active.water_sleep_work().visits.update - before
+    }
+
+    #[test]
+    fn a_sleeping_plane_reenters_after_drying_terrain_edits_and_rain() {
+        use crate::Topology;
+        for (topology, threads, gap) in [(Topology::Ring, 1, 1), (Topology::Torus, 2, 2),
+                                          (Topology::Torus, 8, 12)] {
+            let mut initial = lake();
+            initial.config.topology = topology;
+            initial.config.water_sleep.pool_wake_cells = 0.0;
+            let size = u64::from(initial.config.width * initial.config.depth);
+            for cause in 0..3 {
+                let (mut active, mut plane) = (initial.clone(), initial.clone());
+                plane.force_water_plane(true);
+                assert_eq!(compare_column_step(&mut active, &mut plane, threads), size);
+                for _ in 0..gap {
+                    assert_eq!(compare_column_step(&mut active, &mut plane, threads), 0);
+                }
+                for w in [&mut active, &mut plane] {
+                    match cause {
+                        0 => { w.apply(Command::RemoveWater { x: 0, y: 2, z: 0, volume_m3: 1.0 }); }
+                        1 => { w.apply(Command::SetMaterial { x: 0, y: 2, z: 0, material: Material::Bedrock }); }
+                        _ => { w.apply(Command::RainPulse { volume_m3: 0.5 }); }
+                    }
+                }
+                assert!(compare_column_step(&mut active, &mut plane, threads) > 0);
+                for _ in 0..3 { compare_column_step(&mut active, &mut plane, threads); }
+            }
+        }
+    }
+
     fn compare_writer(initial: &World, threads: usize, name: &str, write: impl Fn(&mut World)) {
         let (mut fast, mut reference) = (initial.clone(), initial.clone());
         reference.force_water_written(true);
