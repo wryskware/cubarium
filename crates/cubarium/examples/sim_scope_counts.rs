@@ -8,7 +8,7 @@
 //! milliseconds.
 //!
 //! ```text
-//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady]
+//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR]
 //! ```
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase).
@@ -497,6 +497,9 @@ fn main() -> Result<()> {
     if serial > 0 {
         sim.set_threads(1);
         window(&mut sim, serial, raining, "one thread");
+    }
+    if let Some(dir) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(&PathBuf::from(dir), sim.world(), sim.flora(), sim.fauna())?;
     }
     Ok(())
 }
