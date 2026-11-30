@@ -452,7 +452,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt) });
+        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads) });
     });
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
@@ -570,7 +570,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         None => flora.tick,
         Some(map) => flora.tick.saturating_sub(u64::from(act.index()) * u64::from(flora.config.step_every.max(1)) / u64::from(map.count())),
     };
-    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick) }) });
+    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick, threads) }) });
     cubarium_voxel::voxel_spot!("plant.list_faces", { list_faces(flora) });
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
@@ -578,12 +578,12 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             crate::groundcover::grow(config, field, ground, ledger, &field_light, &field_reads, climate)
         });
     }
-    cubarium_voxel::voxel_phase!(Decompose, { decompose(flora, &pre, dt, &act) });
+    cubarium_voxel::voxel_phase!(Decompose, { decompose(flora, &pre, dt, &act, threads) });
     if film_steps > 0 {
         let open: Vec<(Site, f64)> = film_sites.into_iter().zip(film_open).collect();
         // Timed with decomposition: the profile has no phase of its own for it.
         cubarium_voxel::voxel_phase!(Decompose, {
-            crate::film::step(flora, world, &open, climate.daylight, film_steps, &act)
+            cubarium_voxel::voxel_spot!("film.step", { crate::film::step(flora, world, &open, climate.daylight, film_steps, &act) })
         });
     }
     // Build the configured column index inside the seed bank's time and keep it
@@ -607,7 +607,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             cols.sync = crate::columns::ColumnSync::Live;
             edits.dirty.clear();
         }
-        crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut());
+        cubarium_voxel::voxel_spot!("seedbank.checks", { crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut()) });
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
@@ -750,11 +750,62 @@ pub(crate) fn finish_planned(flora: &mut Flora, step: PlantStep, world: &World, 
 
 /// The fewest stands a worker is handed: under this a split costs more than it saves.
 const MIN_CHUNK: usize = 256;
+/// The fewest of the vines' drink wants a worker shares out (a want is one search of a band).
+const WANT_CHUNK: usize = 2048;
+
+#[cfg(test)]
+thread_local! {
+    /// PLANT-THREADS, tests only: `(serial reference, chunk floor)` for the calling thread.
+    static TEST_PIECES: std::cell::Cell<(bool, Option<usize>)> = const { std::cell::Cell::new((false, None)) };
+}
+
+/// PLANT-THREADS: whether the plant step's threaded pieces run their serial loops instead,
+/// the reference their same-result tests hold them to. Always `false` outside tests.
+pub(crate) fn serial_reference() -> bool {
+    #[cfg(test)]
+    {
+        TEST_PIECES.with(|t| t.get().0)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// A piece's chunk floor: `floor`, or a test's own (a small world split as a big one is).
+fn chunk_floor(floor: usize) -> usize {
+    #[cfg(test)]
+    {
+        TEST_PIECES.with(|t| t.get().1).unwrap_or(floor).max(1)
+    }
+    #[cfg(not(test))]
+    {
+        floor.max(1)
+    }
+}
+
+/// Run `f` with the threaded pieces' test switches set on this thread, restored after.
+#[cfg(test)]
+pub(crate) fn with_test_pieces<R>(serial: bool, floor: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore((bool, Option<usize>));
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_PIECES.with(|t| t.set(self.0));
+        }
+    }
+    let _restore = Restore(TEST_PIECES.with(|t| t.replace((serial, Some(floor)))));
+    f()
+}
 
 /// How many contiguous chunks [`for_chunks`] splits `n` stands into for `threads` workers.
 fn chunk_count(n: usize, threads: usize) -> usize {
+    chunk_count_floor(n, threads, MIN_CHUNK)
+}
+
+/// [`chunk_count`] for items handed out at least `floor` to a worker.
+pub(crate) fn chunk_count_floor(n: usize, threads: usize, floor: usize) -> usize {
     if cfg!(feature = "parallel") {
-        threads.max(1).min(n / MIN_CHUNK).max(1)
+        threads.max(1).min(n / chunk_floor(floor)).max(1)
     } else {
         1
     }
@@ -772,7 +823,20 @@ pub(crate) fn for_chunks<S: Send, T: Send + 'static>(
     fresh: impl Fn() -> S,
     f: impl Fn(std::ops::Range<usize>, &mut S) -> T + Sync,
 ) -> Vec<T> {
-    let chunks = chunk_count(n, threads);
+    for_chunks_floor(n, threads, MIN_CHUNK, states, fresh, f)
+}
+
+/// [`for_chunks`] over items that are not stands: at least `floor` of them to a worker
+/// (PLANT-THREADS: a vine's root box costs what a few stands' do, a face less than one).
+pub(crate) fn for_chunks_floor<S: Send, T: Send + 'static>(
+    n: usize,
+    threads: usize,
+    floor: usize,
+    states: &mut Vec<S>,
+    fresh: impl Fn() -> S,
+    f: impl Fn(std::ops::Range<usize>, &mut S) -> T + Sync,
+) -> Vec<T> {
+    let chunks = chunk_count_floor(n, threads, floor);
     while states.len() < chunks {
         states.push(fresh());
     }
@@ -2411,6 +2475,7 @@ fn drink_settle(
         field_got,
         ..
     } = scratch;
+    cubarium_voxel::voxel_seq!(sp, "settle.withdraw");
     let n = flora.stands.len();
     if let Target::Now(world) = target {
         batch.clear();
@@ -2429,6 +2494,7 @@ fn drink_settle(
         }
         flora.ledger.transpired_m3 += total;
     }
+    cubarium_voxel::voxel_seq_next!(sp, "settle.stands");
     {
         // The same split as the read, so each chunk's `out` is its own stands'.
         let cell = &*cell;
@@ -2441,10 +2507,32 @@ fn drink_settle(
             }
         });
     }
-    for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
-        let [total, got] = cell[v as usize];
-        let seep = k >= *vine_seep_from;
-        crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total), seep);
+    cubarium_voxel::voxel_seq_next!(sp, "settle.vines");
+    if serial_reference() {
+        for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
+            let [total, got] = cell[v as usize];
+            let seep = k >= *vine_seep_from;
+            crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total), seep);
+        }
+    } else {
+        // PLANT-THREADS: each want's share is a read of its cell's totals (a search of the
+        // cell's band), found by chunks of the wants; the vines are then credited in the
+        // wants' order on this thread, every vine's sum the one loop's.
+        let (cell, wants) = (&*cell, &*vine_wants);
+        let shares = for_chunks_floor(wants.len(), threads, WANT_CHUNK, &mut Vec::new(), || (), |range, _| {
+            cubarium_voxel::voxel_spot!("settle.vines.workers", {
+                wants[range]
+                    .iter()
+                    .map(|&(v, _, want)| {
+                        let [total, got] = cell[v as usize];
+                        split_proportional(got, want, total)
+                    })
+                    .collect::<Vec<f64>>()
+            })
+        });
+        for (k, (&(_, vine, _), share)) in wants.iter().zip(shares.into_iter().flatten()).enumerate() {
+            crate::cover::drink_credit(flora, vine as usize, share, k >= *vine_seep_from);
+        }
     }
     crate::cover::drink_done(flora);
     field_got.clear();
@@ -2454,6 +2542,7 @@ fn drink_settle(
         field_got[k as usize] += split_proportional(got, want, total);
     }
     crate::groundcover::credit(&mut flora.field, field_got);
+    cubarium_voxel::voxel_seq_next!(sp, "settle.out");
     // Every stand's entry; a spread step's other slices' stay at the default, unread.
     let mut out = Vec::with_capacity(n);
     if chunks.iter().take(*used).map(|c| c.out.len()).sum::<usize>() == n {
@@ -2468,6 +2557,7 @@ fn drink_settle(
             }
         }
     }
+    cubarium_voxel::voxel_seq_next!(sp, "settle.hold");
     match target {
         // Leave the scratch all zero for the next call.
         Target::Now(_) => clear_cells(cell),
@@ -2499,7 +2589,7 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads);
     }
     {
         let view = target.world().view();
@@ -4911,10 +5001,96 @@ pub(crate) fn decompose_only(flora: &mut Flora) {
             carrion: g.carrion,
         })
         .collect();
-    decompose(flora, &pre, DT, &Active::all());
+    decompose(flora, &pre, DT, &Active::all(), 1);
 }
 
-fn decompose(flora: &mut Flora, pre: &[Pre], dt: f64, act: &Active) {
+/// The ledger's sums one ground entry's decomposition adds to, in the order it adds them.
+#[derive(Default)]
+struct Decomposed {
+    /// `(heat out, respired)` of each pool that lost anything: litter, dead wood, carrion.
+    gone: [Option<(f64, f64)>; 3],
+    pools: usize,
+    /// What each pool lost (`decomposed_by_pool`).
+    by_pool: [f64; 3],
+}
+
+impl Decomposed {
+    fn gone(&mut self, gone: (f64, f64)) {
+        self.gone[self.pools] = Some(gone);
+        self.pools += 1;
+    }
+
+    /// Onto the ledger, as the one loop booked an entry: each sum takes its terms in order.
+    fn book(&self, ledger: &mut FloraLedger) {
+        for (out, dec) in self.gone.iter().flatten() {
+            ledger.heat_out += out;
+            ledger.respired_out += dec;
+        }
+        for (sum, lost) in ledger.decomposed_by_pool.iter_mut().zip(self.by_pool) {
+            *sum += lost;
+        }
+    }
+}
+
+/// **One ground entry's decomposition**, off the stocks `pre` it held when the tick began:
+/// it writes the entry alone and returns what the ledger is owed.
+fn decompose_entry(config: &FloraConfig, g: &mut Ground, pre: &Pre, dt: f64) -> Decomposed {
+    let mut book = Decomposed::default();
+    let (pre, i) = (std::slice::from_ref(pre), 0);
+    let fragmentation = if config.litter_fragment_duration_s > 0.0 {
+        (g.fragmented_s / config.litter_fragment_duration_s).clamp(0.0, 1.0)
+    } else { 0.0 };
+    g.fragmented_s = (g.fragmented_s - dt).max(0.0);
+    let (litter0, wood0, carrion0) = (pre[i].litter, pre[i].dead_wood, pre[i].carrion);
+    let before = g.litter;
+    if let Some(gone) = decompose_pool(
+        &mut g.litter,
+        &mut g.litter_mineral,
+        &mut g.litter_energy,
+        &mut g.mineral,
+        config.decomposition * (1.0 + config.litter_fragment_boost * fragmentation),
+        dt,
+        litter0,
+    ) {
+        book.gone(gone);
+    }
+    book.by_pool[0] = before - g.litter;
+    let before = g.dead_wood;
+    if let Some(gone) = decompose_pool(
+        &mut g.dead_wood,
+        &mut g.dead_wood_mineral,
+        &mut g.dead_wood_energy,
+        &mut g.mineral,
+        config.wood_decomposition,
+        dt,
+        wood0,
+    ) {
+        book.gone(gone);
+    }
+    book.by_pool[1] = before - g.dead_wood;
+    let before = g.carrion;
+    // Carrion, at its own rate, on exactly the two flows the other two pools use: a
+    // corpse is not a special case of the ledger, only of the clock.
+    if let Some(gone) = decompose_pool(
+        &mut g.carrion,
+        &mut g.carrion_mineral,
+        &mut g.carrion_energy,
+        &mut g.mineral,
+        config.carrion_decomposition,
+        dt,
+        carrion0,
+    ) {
+        book.gone(gone);
+    }
+    book.by_pool[2] = before - g.carrion;
+    g.clear_spent_carcass(config.carcass_gone_fraction);
+    book
+}
+
+/// The fewest ground entries a worker decomposes (an entry is some tens of nanoseconds).
+const GROUND_CHUNK: usize = 2048;
+
+fn decompose(flora: &mut Flora, pre: &[Pre], dt: f64, act: &Active, threads: usize) {
     let Flora {
         config,
         ground,
@@ -4923,61 +5099,64 @@ fn decompose(flora: &mut Flora, pre: &[Pre], dt: f64, act: &Active) {
     } = flora;
     // Both lists are in site order. The merge below skips new sites (no
     // eligible stocks) and sites pruned since prep.
+    cubarium_voxel::voxel_seq!(spots, "decompose.members");
     let mine = flora.ground_slices.members(act, ground);
-    let mut i = 0;
-    for gi in mine {
-        let g = &mut ground[gi as usize];
-        while i < pre.len() && pre[i].site < g.site {
-            i += 1;
+    cubarium_voxel::voxel_seq_next!(spots, "decompose.entries");
+    // PLANT-THREADS: an entry's decomposition reads its own tick-start stocks and writes
+    // itself alone (`decompose_entry`), so the entries go to the threads in runs of the
+    // ground list, each worker holding its own run of it; what the ledger is owed comes
+    // back in entry order and is booked on this thread, each sum term by term as before.
+    let chunks = if serial_reference() { 1 } else { chunk_count_floor(mine.len(), threads, GROUND_CHUNK) };
+    if chunks <= 1 {
+        let mut i = 0;
+        for gi in mine {
+            let g = &mut ground[gi as usize];
+            while i < pre.len() && pre[i].site < g.site {
+                i += 1;
+            }
+            // A site the tick created has nothing eligible yet.
+            if i == pre.len() || pre[i].site != g.site {
+                continue;
+            }
+            decompose_entry(config, g, &pre[i], dt).book(ledger);
         }
-        // A site the tick created has nothing eligible yet.
-        if i == pre.len() || pre[i].site != g.site {
-            continue;
-        }
-        let fragmentation = if config.litter_fragment_duration_s > 0.0 {
-            (g.fragmented_s / config.litter_fragment_duration_s).clamp(0.0, 1.0)
-        } else { 0.0 };
-        g.fragmented_s = (g.fragmented_s - dt).max(0.0);
-        let (litter0, wood0, carrion0) = (pre[i].litter, pre[i].dead_wood, pre[i].carrion);
-        let before = g.litter;
-        decompose_pool(
-            &mut g.litter,
-            &mut g.litter_mineral,
-            &mut g.litter_energy,
-            &mut g.mineral,
-            config.decomposition * (1.0 + config.litter_fragment_boost * fragmentation),
-            dt,
-            litter0,
-            ledger,
-        );
-        ledger.decomposed_by_pool[0] += before - g.litter;
-        let before = g.dead_wood;
-        decompose_pool(
-            &mut g.dead_wood,
-            &mut g.dead_wood_mineral,
-            &mut g.dead_wood_energy,
-            &mut g.mineral,
-            config.wood_decomposition,
-            dt,
-            wood0,
-            ledger,
-        );
-        ledger.decomposed_by_pool[1] += before - g.dead_wood;
-        let before = g.carrion;
-        // Carrion, at its own rate, on exactly the two flows the other two pools use: a
-        // corpse is not a special case of the ledger, only of the clock.
-        decompose_pool(
-            &mut g.carrion,
-            &mut g.carrion_mineral,
-            &mut g.carrion_energy,
-            &mut g.mineral,
-            config.carrion_decomposition,
-            dt,
-            carrion0,
-            ledger,
-        );
-        ledger.decomposed_by_pool[2] += before - g.carrion;
-        g.clear_spent_carcass(config.carcass_gone_fraction);
+        return;
+    }
+    // The ground list cut where the chunks of `mine` end: `for_chunks_floor`'s own ranges.
+    let per = mine.len().div_ceil(chunks);
+    let mut runs: Vec<(&mut [Ground], usize)> = Vec::with_capacity(chunks);
+    let (mut rest, mut base) = (&mut ground[..], 0usize);
+    for k in 0..chunks {
+        let part = &mine[(k * per).min(mine.len())..((k + 1) * per).min(mine.len())];
+        let (lo, hi) = match (part.first(), part.last()) {
+            (Some(&lo), Some(&hi)) => (lo as usize, hi as usize + 1),
+            _ => (base, base),
+        };
+        let (run, tail) = std::mem::take(&mut rest).split_at_mut(lo - base).1.split_at_mut(hi - lo);
+        runs.push((run, lo));
+        rest = tail;
+        base = hi;
+    }
+    let (config, mine) = (&*config, &mine);
+    let owed = for_chunks_floor(mine.len(), threads, GROUND_CHUNK, &mut runs, || unreachable!("a run a chunk"), |range, (run, from)| {
+        cubarium_voxel::voxel_spot!("decompose.entries.workers", {
+            let mut owed: Vec<Decomposed> = Vec::with_capacity(range.len());
+            let mut i = mine[range.clone()].first().map_or(0, |&gi| pre.partition_point(|p| p.site < run[gi as usize - *from].site));
+            for &gi in &mine[range] {
+                let g = &mut run[gi as usize - *from];
+                while i < pre.len() && pre[i].site < g.site {
+                    i += 1;
+                }
+                if i == pre.len() || pre[i].site != g.site {
+                    continue;
+                }
+                owed.push(decompose_entry(config, g, &pre[i], dt));
+            }
+            owed
+        })
+    });
+    for entry in owed.iter().flatten() {
+        entry.book(ledger);
     }
 }
 
@@ -5002,21 +5181,19 @@ fn decompose_pool(
     rate: f64,
     dt: f64,
     stock0: f64,
-    ledger: &mut FloraLedger,
-) {
+) -> Option<(f64, f64)> {
     let dec = (rate * dt * stock0).min(*organic).max(0.0);
     if !(dec > 0.0) || !(*organic > 0.0) {
-        return;
+        return None;
     }
     let f = dec / *organic;
     let out = *energy * f;
     *energy -= out;
-    ledger.heat_out += out;
     let released = (*mineral * f).min(*mineral);
     *mineral -= released;
     *pool += released;
     *organic -= dec;
-    ledger.respired_out += dec;
+    Some((out, dec))
 }
 
 // ------------------------------------------------------ 8–9. seed bank, propagules
