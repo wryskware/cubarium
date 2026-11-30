@@ -570,7 +570,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         None => flora.tick,
         Some(map) => flora.tick.saturating_sub(u64::from(act.index()) * u64::from(flora.config.step_every.max(1)) / u64::from(map.count())),
     };
-    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick) }) });
+    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick, threads) }) });
     cubarium_voxel::voxel_spot!("plant.list_faces", { list_faces(flora) });
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
