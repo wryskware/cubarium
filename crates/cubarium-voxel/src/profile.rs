@@ -558,13 +558,19 @@ pub mod spot {
     }
 
     fn book(name: &'static str, ns: u64) {
+        book_many(name, ns, 1);
+    }
+
+    /// Book `calls` timings of spot `name` that took `ns` between them at once: work timed
+    /// across a pool's tasks and booked once (`water.rs`'s sky bands).
+    pub fn book_many(name: &'static str, ns: u64, calls: u64) {
         let mut spots = SPOTS.lock().unwrap_or_else(|e| e.into_inner());
         match spots.iter_mut().find(|s| s.0 == name) {
             Some(s) => {
                 s.1 += ns;
-                s.2 += 1;
+                s.2 += calls;
             }
-            None => spots.push((name, ns, 1)),
+            None => spots.push((name, ns, calls)),
         }
     }
 

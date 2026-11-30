@@ -491,6 +491,12 @@ fn main() -> Result<()> {
     plant_counts(&sim);
     animal_counts(&sim, &mut BTreeMap::new(), true);
     window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" });
+    // `save_out=DIR`: the whole world after the warm-up and the counted window, for comparing
+    // two builds' results bit for bit (hash the world, flora and fauna files).
+    if let Some(dir) = arg(&args, "save_out") {
+        let (w, f, a) = sim.layers();
+        cubarium_session::store::save_whole(&PathBuf::from(dir), w, f, a)?;
+    }
     water_counts(&sim);
     awake_classes(&sim);
     if let Some(dir) = arg(&args, "save_out") {
