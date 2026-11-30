@@ -9,7 +9,11 @@
 //!
 //! ```text
 //! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1]
+//!     [oracle=1] [force_written=1]
 //! ```
+//! `oracle=1` turns the patch oracles on for the whole run (each patched structure checked
+//! against its rebuild where it is patched; slow) and prints their checks and disagreements at
+//! the end.
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
 //! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
@@ -463,6 +467,8 @@ fn main() -> Result<()> {
     let (warm, ticks, serial) = (get("warm", 40), get("ticks", 80), get("serial", 0));
     let slice_work = get("slice_work", 0) != 0;
     let raining = arg(&args, "rain").as_deref() == Some("steady");
+    let oracle = get("oracle", 0) != 0;
+    profile::oracle::set(oracle);
 
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
@@ -522,6 +528,14 @@ fn main() -> Result<()> {
     if serial > 0 {
         sim.set_threads(1);
         window(&mut sim, serial, raining, "one thread", slice_work);
+    }
+    if oracle {
+        for &c in profile::oracle::Check::ALL {
+            let [n, d] = profile::oracle::read(c);
+            if n > 0 {
+                println!("oracle {:<24} checks {n:>7}  disagreed {d}", c.name());
+            }
+        }
     }
     Ok(())
 }
