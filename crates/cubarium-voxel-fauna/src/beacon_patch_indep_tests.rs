@@ -366,7 +366,7 @@ fn the_beacons_are_a_full_build_on_the_plants_own_clock_at_1_2_and_20_slices() {
         let mut run = Run::new(scene(seed, every, slices), seed, threads);
         let start: std::collections::BTreeSet<u64> = run.s.flora.view().stands.iter().map(|s| s.id).collect();
         let mut seen = start.clone();
-        for tick in 0..160u32 {
+        for tick in 0..300u32 {
             if (30..33).contains(&tick) {
                 // Water over the bloomcrowns: they drown in the plants' own steps.
                 let sites: Vec<Site> = run.s.flora.view().stands.iter().filter(|s| s.species == Species::Bloomcrown).map(|s| s.site).collect();
