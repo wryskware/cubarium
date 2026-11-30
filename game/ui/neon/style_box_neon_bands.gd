@@ -30,6 +30,8 @@ extends StyleBox
 		_reset()
 
 const BAYER := [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+## Pictures kept, one per panel size (a window resize makes new sizes).
+const CACHE_MAX := 33
 
 var _cache := {}
 
@@ -49,9 +51,14 @@ func _draw(to_canvas_item: RID, rect: Rect2) -> void:
 
 func _texture(px: Vector2i) -> ImageTexture:
 	if _cache.has(px):
-		return _cache[px]
-	if _cache.size() > 32:
-		_cache.clear()
+		var hit: ImageTexture = _cache[px]
+		# The newest use goes last, so the size dropped below is the one longest unused.
+		_cache.erase(px)
+		_cache[px] = hit
+		return hit
+	# Bounded one size at a time: dropping them all made every panel draw its picture again.
+	if _cache.size() >= CACHE_MAX:
+		_cache.erase(_cache.keys()[0])
 	var c := maxi(cell, 1)
 	var cw := maxi(1, ceili(px.x / float(c)))
 	var ch := maxi(1, ceili(px.y / float(c)))

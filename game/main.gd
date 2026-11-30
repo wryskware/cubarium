@@ -426,10 +426,12 @@ func _place_inspect() -> void:
 	notices.offset_bottom = -margin
 	if not framed:
 		return
-	inspect.anchor_left = 0.0
-	inspect.anchor_right = 0.0
-	inspect.anchor_top = 0.0
-	inspect.anchor_bottom = 0.0
+	# Each frame: an anchor set redraws the panel even unchanged (offsets don't), so only on change.
+	if inspect.anchor_left != 0.0 or inspect.anchor_right != 0.0 or inspect.anchor_top != 0.0 or inspect.anchor_bottom != 0.0:
+		inspect.anchor_left = 0.0
+		inspect.anchor_right = 0.0
+		inspect.anchor_top = 0.0
+		inspect.anchor_bottom = 0.0
 	inspect.offset_left = COLONY_INSPECT_LEFT
 	inspect.offset_right = COLONY_INSPECT_LEFT + COLONY_INSPECT_W
 	inspect.offset_top = colony.inspect_top()

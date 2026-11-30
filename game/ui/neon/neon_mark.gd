@@ -20,6 +20,9 @@ const _COLOURS := {Kind.REFUSED: &"bad", Kind.STUCK: &"bad", Kind.INTERRUPTED: &
 
 @export var kind := Kind.REFUSED:
 	set(v):
+		# The same value again (marks set every frame) changes nothing.
+		if v == kind:
+			return
 		kind = v
 		update_minimum_size()
 		queue_redraw()
@@ -31,6 +34,8 @@ const _COLOURS := {Kind.REFUSED: &"bad", Kind.STUCK: &"bad", Kind.INTERRUPTED: &
 ## Drawn white (a hovered or pinned mark).
 @export var highlighted := false:
 	set(v):
+		if v == highlighted:
+			return
 		highlighted = v
 		queue_redraw()
 
