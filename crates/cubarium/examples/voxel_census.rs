@@ -1620,7 +1620,7 @@ impl VitalsLog {
             "kind": format!("{kind:?}").to_lowercase(),
             "minute_start": minute,
             "minute_end": end_minute as f64,
-            "git_commit": env!("CUBARIUM_GIT_HASH"),
+            "git_commit": cubarium::state::git_hash(),
         }));
         let meta = serde_json::json!({
             "voxel_m": config.voxel_m,
@@ -1632,7 +1632,7 @@ impl VitalsLog {
             "segment": segment,
             "minute_start": minute,
             "minute_end": end_minute as f64,
-            "git_commit": env!("CUBARIUM_GIT_HASH"),
+            "git_commit": cubarium::state::git_hash(),
             "segments": segments,
             "starving_fullness": options.starving_fullness,
         });

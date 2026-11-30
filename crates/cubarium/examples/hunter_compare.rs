@@ -37,7 +37,7 @@ const NAMES: [&str; 6] = [
     "facultative_off",
     "facultative_on",
 ];
-const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CUBARIUM_GIT_HASH"));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(cubarium::state::build_id);
 
 /// Named, immutable experiment recipes. Never changes the owning runner's defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, serde::Serialize)]
@@ -392,12 +392,12 @@ impl Arm {
                 )?;
                 write_new(
                     &dir.join("initialization-failure.cubw"),
-                    &encode_snapshot(&world.state, BUILD),
+                    &encode_snapshot(&world.state, &BUILD),
                 )?;
                 return Err(error);
             }
         };
-        let snapshot = encode_snapshot(&world.state, BUILD);
+        let snapshot = encode_snapshot(&world.state, &BUILD);
         write_new(&dir.join("post-initialization.cubw"), &snapshot)?;
         json_new(
             &dir.join("opening.json"),
@@ -670,7 +670,7 @@ impl Arm {
         self.census.flush()?;
         self.events.get_ref().sync_all()?;
         self.census.get_ref().sync_all()?;
-        let bytes = encode_snapshot(&self.world.state, BUILD);
+        let bytes = encode_snapshot(&self.world.state, &BUILD);
         write_new(&dir.join("closing.cubw"), &bytes)?;
         let cohorts: BTreeSet<_> = self
             .live
@@ -902,7 +902,7 @@ fn main() -> Result<()> {
     json_new(
         &args.out.join("manifest.json"),
         &json!({"kind":"six-arm-hunter-comparison",
-        "build":BUILD,"executable_sha256":sha256(&executable)?,"cohort":cohort,
+        "build":*BUILD,"executable_sha256":sha256(&executable)?,"cohort":cohort,
         "ticks":args.ticks,"audit_window":args.audit_window,"arms":NAMES,
         "profile_recipe":args.profile,
         "observer_contract":"exact-reproduction-v2; bounded branch-checked transactions and boundary-stock diagnostics",
