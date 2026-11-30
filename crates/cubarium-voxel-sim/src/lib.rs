@@ -518,6 +518,7 @@ impl Sim {
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
+        ecs.init_resource::<PendingDrink>();
         // GPU-WATER-D: the water backend's state (empty until `water_backend = "gpu"` asks).
         ecs.init_resource::<WaterBackendState>();
         ecs.insert_resource(cubarium_voxel_colony::Geometry::new(world.config()));
@@ -609,8 +610,11 @@ impl Sim {
             )
                 .chain(),
         );
-        overlap.add_systems((sys_begin, sys_read_copy).chain().in_set(TickPhase::Begin));
-        overlap.add_systems(sys_water_leg.in_set(TickPhase::Water).in_set(WaterLeg));
+        overlap.add_systems((sys_begin, sys_read_copy.run_if(copied_overlap)).chain().in_set(TickPhase::Begin));
+        overlap.add_systems((
+            sys_water_leg.run_if(copied_overlap),
+            sys_water_in_place.run_if(bevy_ecs::schedule::common_conditions::not(copied_overlap)),
+        ).in_set(TickPhase::Water).in_set(WaterLeg));
         overlap.add_systems(
             (sys_bio_begin, sys_bio_reads)
                 .chain()
@@ -802,14 +806,19 @@ impl Sim {
         let ecs = self.fauna.ecs_mut();
         match mode {
             ScheduleMode::Live if ecs.resource::<SimConfig>().overlap => {
-                // The read copy is made on the first overlapped tick, so a sim that never
-                // runs one — every static arena the trainer builds — never pays for it.
-                if !ecs.contains_resource::<LaggedWorld>() {
-                    let copy = ecs.resource::<VoxelWorld>().0.clone_for_read();
+                let world = &ecs.resource::<VoxelWorld>().0;
+                let gpu = cfg!(feature = "gpu-water")
+                    && world.config().water_backend == cubarium_voxel::WaterBackend::Gpu
+                    && !ecs.resource::<WaterBackendState>().is_off()
+                    && water::gpu::unsupported(world).is_none();
+                let needs_copy = !gpu && !serial_overlap(ecs.resource::<SimConfig>());
+                if needs_copy && !ecs.contains_resource::<LaggedWorld>() {
+                    let copy = world.clone_for_read();
                     ecs.insert_resource(LaggedWorld(copy));
-                    ecs.init_resource::<PendingDrink>();
                     ecs.init_resource::<Lend>();
-                    ecs.init_resource::<BioStage>();
+                } else if !needs_copy {
+                    ecs.remove_resource::<LaggedWorld>();
+                    ecs.remove_resource::<Lend>();
                 }
                 ecs.run_schedule(OverlapTick)
             }
@@ -1322,7 +1331,7 @@ fn sys_colony_lagged(lagged: Res<LaggedWorld>, flora: Res<FloraLayer>, mut fauna
 }
 
 /// **The colony boundary, the one call every driver makes** (after the animals' reads, before
-/// their act): the systems above, and inline in [`serial_bio`].
+/// their act): the systems above, and inline in [`in_place_bio`].
 fn colony_boundary(colony: &mut ColonyParam, fauna: &mut FaunaParam, world: &cubarium_voxel::World, flora: &Flora) {
     cubarium_voxel::voxel_phase!(Colony, { colony.boundary(fauna, world, flora) });
 }
@@ -1379,35 +1388,34 @@ fn serial_overlap(config: &SimConfig) -> bool {
     config.threads == 1 && config.overlap_split() == (1, 1)
 }
 
-fn copied_overlap(config: Res<SimConfig>) -> bool {
-    !serial_overlap(&config)
+fn copied_overlap(lagged: Option<Res<LaggedWorld>>) -> bool {
+    lagged.is_some()
 }
 
 /// On one thread, finish every biological read before advancing water. This is the
 /// same pre-water world the read copy supplied. Keep the drink planned until water
 /// finishes, so withdrawals and shortfalls still settle at the original barrier.
-fn serial_bio(
+fn in_place_bio(
     world: &cubarium_voxel::World,
     flora: &mut FloraLayer,
     fauna: &mut FaunaParam,
     pending: &mut PendingDrink,
     mut senses: Option<ResMut<SenseField>>,
     colony: &mut ColonyParam,
+    threads: usize,
 ) {
-    let mut plant = flora.0.begin_planned_clocked(world, 1);
-    let animal = fauna.begin_tick(world, &mut flora.0, 1);
+    let mut plant = flora.0.begin_planned_clocked(world, threads);
+    let animal = fauna.begin_tick(world, &mut flora.0, threads);
+    let senses = senses.as_deref_mut().map(|s| &mut s.0);
     if let Some(step) = plant.as_mut() {
-        flora.0.read_planned(step, world, 1);
-    }
-    fauna.read_tick(
-        &animal,
-        world,
-        &flora.0,
-        senses.as_deref_mut().map(|s| &mut s.0),
-        1,
-    );
-    if let Some(step) = plant.as_mut() {
-        flora.0.plan_drink(step, world, 1);
+        let fl = &flora.0;
+        side_by_side(threads,
+            || fl.read_planned(step, world, threads),
+            || fauna.read_tick(&animal, world, fl, senses, threads),
+        );
+        flora.0.plan_drink(step, world, threads);
+    } else {
+        fauna.read_tick(&animal, world, &flora.0, senses, threads);
     }
     pending.0 = flora.0.take_drink_plan();
     // ECS-S9, COLONY-BRIDGE: the colony boundary, where `TickPhase::Colony` runs it on the
@@ -1415,7 +1423,7 @@ fn serial_bio(
     // and the animals' writes).
     colony_boundary(colony, fauna, world, &flora.0);
     if let Some(step) = plant {
-        flora.0.finish_planned(step, world, 1);
+        flora.0.finish_planned(step, world, threads);
     }
     fauna.finish_tick(animal, world, &mut flora.0);
 }
@@ -1426,17 +1434,7 @@ fn sys_read_copy(
     mut w: ResMut<VoxelWorld>,
     mut lagged: ResMut<LaggedWorld>,
     mut lend: ResMut<Lend>,
-    mut flora: ResMut<FloraLayer>,
-    mut fauna: FaunaParam,
-    mut pending: ResMut<PendingDrink>,
-    senses: Option<ResMut<SenseField>>,
-    config: Res<SimConfig>,
-    mut colony: ColonyParam,
 ) {
-    if serial_overlap(&config) {
-        serial_bio(&w.0, &mut flora, &mut fauna, &mut pending, senses, &mut colony);
-        return;
-    }
     lagged.0.take_readable_from(&mut w.0, &mut lend.0);
 }
 
@@ -1465,10 +1463,28 @@ fn sys_water_leg(
     });
 }
 
+/// The device owns the next water state. Biology can finish on the live mirror before
+/// readback. A serial CPU leg also reads in place, before its first water write.
+fn sys_water_in_place(
+    _main: NonSendMarker, mut world: ResMut<VoxelWorld>, mut flora: ResMut<FloraLayer>,
+    mut fauna: FaunaParam, mut colony: ColonyParam, mut pending: ResMut<PendingDrink>,
+    mut senses: Option<ResMut<SenseField>>, config: Res<SimConfig>, mut backend: ResMut<WaterBackendState>,
+) {
+    let (water_threads, bio_threads) = config.overlap_split();
+    let w = &mut world.0;
+    let mut read = |world: &cubarium_voxel::World| {
+        in_place_bio(world, &mut flora, &mut fauna, &mut pending, senses.take(), &mut colony, bio_threads);
+    };
+    let ran = backend.step_with(w, water_threads, Some(&mut read));
+    finish_water_leg(w, water_threads, ran);
+}
+
 pub(crate) fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize, backend: &mut WaterBackendState) {
-    // GPU-WATER-D: the GPU backend, when on, steps the weather's rain and the substeps; its
-    // readback waits here, on the water leg's thread, while the bio leg runs beside it.
-    let ran = backend.step(w);
+    let ran = backend.step_with(w, threads, None);
+    finish_water_leg(w, threads, ran);
+}
+
+fn finish_water_leg(w: &mut cubarium_voxel::World, threads: usize, ran: GpuRan) {
     if ran == GpuRan::No {
         water::rain(w);
         water::evaporate(w);
@@ -1539,7 +1555,12 @@ impl WaterBackendState {
     /// Step the water's weather and substeps on the GPU when the world asks for it and the GPU
     /// can: what ran ([`GpuRan`]). The slow phases are the caller's either way.
     pub fn step(&mut self, w: &mut cubarium_voxel::World) -> GpuRan {
-        self.ran = self.try_step(w);
+        self.step_with(w, cubarium_voxel::default_threads(), None)
+    }
+
+    fn step_with(&mut self, w: &mut cubarium_voxel::World, threads: usize, mut reader: Option<&mut dyn FnMut(&cubarium_voxel::World)>) -> GpuRan {
+        self.ran = self.try_step(w, threads, &mut reader);
+        if let Some(read) = reader { read(w); }
         self.ran
     }
 
@@ -1567,7 +1588,7 @@ impl WaterBackendState {
     }
 
     #[cfg(not(feature = "gpu-water"))]
-    fn try_step(&mut self, w: &mut cubarium_voxel::World) -> GpuRan {
+    fn try_step(&mut self, w: &mut cubarium_voxel::World, _threads: usize, _reader: &mut Option<&mut dyn FnMut(&cubarium_voxel::World)>) -> GpuRan {
         if w.config().water_backend == cubarium_voxel::WaterBackend::Gpu && !self.warned {
             eprintln!("water: water_backend = \"gpu\", but this build has no GPU water (feature gpu-water); the CPU steps the water");
             self.warned = true;
@@ -1576,9 +1597,10 @@ impl WaterBackendState {
     }
 
     #[cfg(feature = "gpu-water")]
-    fn try_step(&mut self, w: &mut cubarium_voxel::World) -> GpuRan {
+    fn try_step(&mut self, w: &mut cubarium_voxel::World, threads: usize, reader: &mut Option<&mut dyn FnMut(&cubarium_voxel::World)>) -> GpuRan {
         use cubarium_water_gpu::leg::{Failed, GpuLeg, Unsupported};
         if w.config().water_backend != cubarium_voxel::WaterBackend::Gpu || self.off {
+            self.leg = None;
             return GpuRan::No;
         }
         if self.leg.is_none() {
@@ -1595,12 +1617,13 @@ impl WaterBackendState {
             }
         }
         let leg = self.leg.as_mut().expect("just opened");
-        match leg.step(w) {
+        match leg.step_with(w, threads, reader.take()) {
             Ok(t) => {
                 self.last = Some(t);
                 GpuRan::Yes
             }
             Err(e) if e.downcast_ref::<Unsupported>().is_some() => {
+                leg.reset();
                 if !self.warned {
                     eprintln!("water: {e}; the CPU steps it");
                     self.warned = true;
@@ -1619,8 +1642,8 @@ impl WaterBackendState {
 }
 
 /// The chained tick's GPU water: [`WaterBackendState::step`].
-fn sys_gpu_water(mut w: ResMut<VoxelWorld>, mut backend: ResMut<WaterBackendState>) {
-    backend.step(&mut w.0);
+fn sys_gpu_water(mut w: ResMut<VoxelWorld>, mut backend: ResMut<WaterBackendState>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
+    backend.step_with(&mut w.0, water_threads(&config, pool.as_deref()), None);
 }
 
 /// The CPU's rain and evaporation run: the GPU did not step the weather.

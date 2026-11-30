@@ -114,7 +114,7 @@ impl GpuLeg {
     }
 
     /// Bring the device state to the world as it stands.
-    fn follow(&mut self, w: &mut World) -> Result<(Vec<[u32; 3]>, Vec<[u32; 2]>)> {
+    fn follow(&mut self, w: &mut World, mut before: Option<&mut bridge::BeforeWater>) -> Result<(Vec<[u32; 3]>, Vec<[u32; 2]>)> {
         let rules = Self::rules(w);
         let journal = w.free_water_journal().id();
         let grid = w.config().water_grid();
@@ -125,7 +125,7 @@ impl GpuLeg {
             let terrain = Terrain::from_masks(geo.grid, geo.void, geo.soil, geo.sky);
             self.terrain = geo.version;
             self.infil = bridge::infiltration(w);
-            let fills = bridge::fills(w);
+            let fills = bridge::fills_for_upload(w, before.as_deref_mut());
             let (q, speed) = bridge::pipe_state(w);
             let c = w.config();
             let opts = self.opts.unwrap_or_else(|| {
@@ -153,7 +153,7 @@ impl GpuLeg {
             if !self.water.as_ref().expect("a state").infiltration_fits(self.infil.len()) {
                 // A table past its region: a new state, laid out for it.
                 self.water = None;
-                return self.follow(w);
+                return self.follow(w, before);
             }
             let infil = Infil {
                 offsets: &self.infil.offsets,
@@ -162,12 +162,12 @@ impl GpuLeg {
             };
             self.water.as_mut().expect("a state").set_infiltration(infil)?;
         }
-        match bridge::writes(w, self.key) {
+        match bridge::writes_for_upload(w, self.key, before.as_deref_mut()) {
             bridge::Writes::Cells { groups, pairs } if 3 * groups.len() + 2 * pairs.len() <= self.water.as_ref().expect("a state").options().wcap as usize => {
                 Ok((groups, pairs))
             }
             _ => {
-                let fills = bridge::fills(w);
+                let fills = bridge::fills_for_upload(w, before.as_deref_mut());
                 let (q, speed) = bridge::pipe_state(w);
                 self.water.as_mut().expect("a state").upload_all(&fills, &q, speed)?;
                 self.uploads += 1;
@@ -185,15 +185,34 @@ impl GpuLeg {
     /// reservations were refunded and the water has not moved: the caller steps the CPU's
     /// substeps without the weather.
     pub fn step(&mut self, w: &mut World) -> Result<Tick> {
+        self.step_with(w, cubarium_voxel::default_threads(), None)
+    }
+
+    /// Run a frozen-world reader after submission and before joining the device. Even a
+    /// refused or failed submission gives the reader exactly one turn on the original world.
+    pub fn step_with(&mut self, w: &mut World, threads: usize, mut reader: Option<&mut dyn FnMut(&World)>) -> Result<Tick> {
+        let mut before = reader.as_ref().map(|_| bridge::BeforeWater::new(w));
+        let mut read = |w: &mut World, before: &mut Option<bridge::BeforeWater>| {
+            if let (Some(mut b), Some(f)) = (before.take(), reader.take()) {
+                b.read(w, f);
+            }
+        };
+        let result = self.step_inner(w, threads, &mut before, &mut read);
+        read(w, &mut before);
+        result
+    }
+
+    fn step_inner(&mut self, w: &mut World, threads: usize, before: &mut Option<bridge::BeforeWater>,
+        read: &mut impl FnMut(&mut World, &mut Option<bridge::BeforeWater>)) -> Result<Tick> {
         if let Some(why) = bridge::unsupported(w) {
             bail!(Unsupported(why));
         }
-        let (groups, pairs) = self.follow(w)?;
+        let (groups, pairs) = self.follow(w, before.as_mut())?;
         // The audit's check of the mirror and the journal: the world's water as it goes up.
         let world = self.water.as_ref().is_some_and(|g| g.options().audit).then(|| {
             w.view().free.iter().map(|&f| u64::from(bridge::units(f))).sum::<u64>()
         });
-        bridge::rooms(w, &self.infil, &mut self.rooms);
+        bridge::rooms_on(w, &self.infil, &mut self.rooms, threads);
         let (mut plan, pending) = bridge::begin(w);
         if plan.rain_open_exact > 0.0 {
             let exact = plan.rain_open_exact + self.rain_carry;
@@ -201,8 +220,21 @@ impl GpuLeg {
             self.rain_carry = exact - u;
             plan.rain_open_units = u as u32;
         }
-        match self.run(w, &plan, &groups, &pairs) {
-            Ok((mut tick, placed)) => {
+        match self.run(&plan, &groups, &pairs, || read(w, before)) {
+            Ok((mut tick, placed, fills)) => {
+                let start = std::time::Instant::now();
+                let mut mirror = bridge::mirror(w);
+                match fills {
+                    crate::Fills::Cells(cells) => {
+                        for [i, u] in cells { mirror.put(i as usize, u); }
+                    }
+                    crate::Fills::All(all) => {
+                        for (i, u) in all.into_iter().enumerate() { mirror.put(i, u); }
+                    }
+                }
+                let elapsed = start.elapsed().as_secs_f64() * 1e3;
+                tick.scatter_ms += elapsed;
+                tick.wall_ms += elapsed;
                 self.key = Some(bridge::key(w));
                 if let Some(a) = tick.audit.as_mut() {
                     a.world = world;
@@ -233,7 +265,7 @@ impl GpuLeg {
     /// The device's part of a step: the tick on the GPU and its readback into the world. The
     /// sources past the layout's room are left out (placed 0, so refunded) and the next state is
     /// laid out for them.
-    fn run(&mut self, w: &mut World, plan: &bridge::Plan, groups: &[[u32; 3]], pairs: &[[u32; 2]]) -> Result<(Tick, Vec<u64>)> {
+    fn run(&mut self, plan: &bridge::Plan, groups: &[[u32; 3]], pairs: &[[u32; 2]], read: impl FnOnce()) -> Result<(Tick, Vec<u64>, crate::Fills)> {
         let water = self.water.as_mut().expect("a state");
         let room = water.options().sources;
         let n = plan.n_sources;
@@ -254,10 +286,7 @@ impl GpuLeg {
             groups,
             pairs,
         };
-        let tick = {
-            let mut mirror = bridge::mirror(w);
-            water.tick(&self.gpu, &input, |i, u| mirror.put(i, u))?
-        };
+        let (tick, fills) = water.tick_while(&self.gpu, &input, read)?;
         // Kept on the tick too (small): the audit books the spring against it.
         let got = tick.placed.clone();
         let mut placed = vec![0u64; plan.sources.len()];
@@ -272,7 +301,7 @@ impl GpuLeg {
             self.opts = Some(o);
             self.water = None;
         }
-        Ok((tick, placed))
+        Ok((tick, placed, fills))
     }
 }
 

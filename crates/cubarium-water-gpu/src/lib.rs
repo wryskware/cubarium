@@ -426,6 +426,12 @@ pub struct TickIn<'a> {
     pub pairs: &'a [[u32; 2]],
 }
 
+/// A completed readback. The mirror is only updated once all device reads succeeded.
+enum Fills {
+    Cells(Vec<[u32; 2]>),
+    All(Vec<u32>),
+}
+
 /// What one tick did and cost.
 #[derive(Clone, Debug, Default)]
 pub struct Tick {
@@ -1220,6 +1226,22 @@ impl GpuWater {
 
     /// One tick, then the one readback: every cell the tick wrote goes to `scatter(cell, units)`.
     pub fn tick(&mut self, gpu: &Gpu, input: &TickIn<'_>, mut scatter: impl FnMut(usize, u32)) -> Result<Tick> {
+        let (mut tick, fills) = self.tick_while(gpu, input, || {})?;
+        let start = Instant::now();
+        match fills {
+            Fills::Cells(pairs) => {
+                for [i, u] in pairs { scatter(i as usize, u); }
+            }
+            Fills::All(all) => {
+                for (i, u) in all.into_iter().enumerate() { scatter(i, u); }
+            }
+        }
+        tick.scatter_ms += start.elapsed().as_secs_f64() * 1e3;
+        tick.wall_ms += start.elapsed().as_secs_f64() * 1e3;
+        Ok(tick)
+    }
+
+    fn tick_while(&mut self, gpu: &Gpu, input: &TickIn<'_>, read: impl FnOnce()) -> Result<(Tick, Fills)> {
         let start = Instant::now();
         let substeps = self.rules.substeps as usize;
         let n_src = input.n_sources as usize;
@@ -1327,19 +1349,22 @@ impl GpuWater {
             enc.copy_buffer_to_buffer(resolve, 0, read, 0, u64::from(n) * 8);
         }
         t.upload_ms = start.elapsed().as_secs_f64() * 1e3;
-        let submitted = Instant::now();
         let sub = self.queue.submit([enc.finish()]);
         self.staging.slice(..span).map_async(wgpu::MapMode::Read, |_| {});
         if let Some((_, _, read)) = stamps {
             read.slice(..u64::from(q_used + 2) * 8).map_async(wgpu::MapMode::Read, |_| {});
         }
+        read();
+        let joined = Instant::now();
         gpu.wait(sub)?;
         gpu.check()?;
-        t.wait_ms = submitted.elapsed().as_secs_f64() * 1e3;
+        t.wait_ms = joined.elapsed().as_secs_f64() * 1e3;
         t.dispatches = steps.len() as u32;
         t.bytes = span;
         let n;
         let t_scatter;
+        let mut pairs = Vec::new();
+        let mut full = None;
         {
             let view = self.staging.slice(..span).get_mapped_range().map_err(|e| anyhow::anyhow!("map: {e:?}"))?;
             let words: &[u32] = bytemuck::cast_slice(&view);
@@ -1391,8 +1416,9 @@ impl GpuWater {
             t_scatter = Instant::now();
             let got = n.min(est) as usize;
             let d0 = o_deltas as usize / 4;
-            for e in words[d0..d0 + 2 * got].chunks_exact(2) {
-                scatter(e[0] as usize, e[1]);
+            if n <= self.opts.cap {
+                pairs.reserve_exact(n as usize);
+                pairs.extend_from_slice(bytemuck::cast_slice(&words[d0..d0 + 2 * got]));
             }
         }
         self.staging.unmap();
@@ -1426,19 +1452,14 @@ impl GpuWater {
                 gpu.wait(sub)?;
                 {
                     let view = self.staging.slice(..len).get_mapped_range().map_err(|e| anyhow::anyhow!("map: {e:?}"))?;
-                    for e in bytemuck::cast_slice::<u8, [u32; 2]>(&view) {
-                        scatter(e[0] as usize, e[1]);
-                    }
+                    pairs.extend_from_slice(bytemuck::cast_slice(&view));
                 }
                 self.staging.unmap();
                 t.resyncs = 1;
                 t.bytes += len;
             } else {
                 t.full_refresh = true;
-                let all = self.read_free(gpu)?;
-                for (i, &u) in all.iter().enumerate() {
-                    scatter(i, u);
-                }
+                full = Some(self.read_free(gpu)?);
                 t.bytes += self.cells as u64 * 4;
             }
         }
@@ -1451,7 +1472,7 @@ impl GpuWater {
             t.live_dispatches = t.dispatches.saturating_sub(empty * 4);
         }
         t.wall_ms = start.elapsed().as_secs_f64() * 1e3;
-        Ok(t)
+        Ok((t, full.map_or_else(|| Fills::Cells(pairs), Fills::All)))
     }
 
     fn read_buffer(&self, gpu: &Gpu, src: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {

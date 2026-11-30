@@ -243,6 +243,11 @@ pub fn infiltration(w: &mut World) -> Infiltration {
 
 /// Each entry's room this tick, units (rounded down: the GPU never fills past it).
 pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
+    rooms_on(w, t, out, crate::world::default_threads())
+}
+
+pub fn rooms_on(w: &World, t: &Infiltration, out: &mut Vec<u32>, threads: usize) {
+    let _ = threads;
     let unit = unit_m3(w);
     let mats = &w.config.materials;
     let room = |r: u32| (w.soil.room(mats, r as usize, 0) / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -250,7 +255,6 @@ pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
     // On the water pool when it pays (GPU-WATER-FIX: a quarter of a million runs on World 5).
     #[cfg(feature = "parallel")]
     {
-        let threads = crate::world::default_threads();
         if pooled(w.config.width as usize * w.config.depth as usize, threads) {
             use rayon::prelude::*;
             out.resize(t.runs.len(), 0);
@@ -393,12 +397,69 @@ pub enum Writes {
 /// what the GPU holds to the bit (a CPU write is an `f64`; the difference is under a unit, too
 /// small to mark; [`book_snap`] settles it).
 pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
+    writes_for_upload(w, since, None)
+}
+
+/// Values upload and weather preparation can change before biology reads the world.
+/// Only non-representable fills need saving. Pore water stays in place until readback.
+pub struct BeforeWater {
+    snaps: Vec<(usize, f64)>,
+    weather: crate::weather::Weather,
+    ledger: crate::Ledger,
+    aquifer: f64,
+    atmosphere: f64,
+    cloud: f64,
+    reservoir: f64,
+    spring: f64,
+}
+
+impl BeforeWater {
+    pub fn new(w: &World) -> Self {
+        Self {
+            snaps: Vec::new(), weather: w.weather.clone(), ledger: w.ledger.clone(),
+            aquifer: w.aquifer_m3, atmosphere: w.atmosphere_m3, cloud: w.cloud_m3,
+            reservoir: w.reservoir_m3, spring: w.spring_tick_m3,
+        }
+    }
+
+    fn swap(&mut self, w: &mut World) {
+        use std::mem::swap;
+        swap(&mut self.weather, &mut w.weather);
+        swap(&mut self.ledger, &mut w.ledger);
+        swap(&mut self.aquifer, &mut w.aquifer_m3);
+        swap(&mut self.atmosphere, &mut w.atmosphere_m3);
+        swap(&mut self.cloud, &mut w.cloud_m3);
+        swap(&mut self.reservoir, &mut w.reservoir_m3);
+        swap(&mut self.spring, &mut w.spring_tick_m3);
+        let free = w.free.cells_unjournaled();
+        for (i, f) in &mut self.snaps {
+            swap(f, &mut free[*i]);
+            if (*f > 0.0) != (free[*i] > 0.0) {
+                w.wet.set(*i, free[*i] > 0.0);
+            }
+        }
+    }
+
+    pub fn read(&mut self, w: &mut World, read: impl FnOnce(&World)) {
+        self.swap(w);
+        read(w);
+        self.swap(w);
+    }
+}
+
+fn remember(before: &mut Option<&mut BeforeWater>, i: usize, old: f64, units: u32) {
+    if let Some(b) = before && old.to_bits() != fraction(units).to_bits() {
+        b.snaps.push((i, old));
+    }
+}
+
+pub fn writes_for_upload(w: &mut World, since: Option<(u64, u64)>, mut before: Option<&mut BeforeWater>) -> Writes {
     let Some(since) = since else { return Writes::All };
     let Some(changes) = w.free.journal().changes_since(since) else { return Writes::All };
     // GPU-WATER-FIX: the exact cells when every write since the key went through the cell log
     // (`FreeWater::log_take`): a tick's lake drain, outlet, spring and spills, not their bricks.
     if let Some(log) = w.free.log_take() {
-        return exact_writes(w, log);
+        return exact_writes(w, log, before);
     }
     if changes.is_dense() {
         return Writes::All;
@@ -443,6 +504,7 @@ pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
                             dried.push(i);
                         }
                         gained += snapped(material[i].is_solid(), f, u);
+                        remember(&mut before, i, f, u);
                         free[i] = fraction(u);
                         pairs.push([y, u]);
                     }
@@ -464,7 +526,7 @@ pub fn writes(w: &mut World, since: Option<(u64, u64)>) -> Writes {
 }
 
 /// [`writes`] from the cell log: each logged cell once, by column then row.
-fn exact_writes(w: &mut World, log: Vec<u32>) -> Writes {
+fn exact_writes(w: &mut World, log: Vec<u32>, mut before: Option<&mut BeforeWater>) -> Writes {
     let plane = w.config.width as usize * w.config.depth as usize;
     let mut keys: Vec<u64> = log.iter().map(|&i| ((i as usize % plane) as u64) << 32 | (i as usize / plane) as u64).collect();
     keys.sort_unstable();
@@ -484,6 +546,7 @@ fn exact_writes(w: &mut World, log: Vec<u32>) -> Writes {
             dried.push(i);
         }
         gained += snapped(material[i].is_solid(), f, u);
+        remember(&mut before, i, f, u);
         free[i] = fraction(u);
         match groups.last_mut() {
             Some(g) if g[0] == col => g[2] += 1,
@@ -502,6 +565,10 @@ fn exact_writes(w: &mut World, log: Vec<u32>) -> Writes {
 /// **Every cell's fill, units**, snapping the world to them (a full upload; [`book_snap`]
 /// settles the rounding).
 pub fn fills(w: &mut World) -> Vec<u32> {
+    fills_for_upload(w, None)
+}
+
+pub fn fills_for_upload(w: &mut World, mut before: Option<&mut BeforeWater>) -> Vec<u32> {
     super::begin(w);
     let material = &w.material;
     let (free, _marks) = w.free.split_mut();
@@ -514,6 +581,7 @@ pub fn fills(w: &mut World) -> Vec<u32> {
         if u == 0 && *f > 0.0 {
             dried.push(i);
         }
+        remember(&mut before, i, *f, u);
         *f = fraction(u);
         out.push(u);
     }
