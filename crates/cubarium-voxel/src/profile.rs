@@ -375,10 +375,15 @@ pub enum Count {
     /// WATER-COPY: wet-mask words the lend wrote (the read copy's wet set and the lend's own
     /// record of it).
     ReadCopyMaskWords,
+    ActGroundProbes,
+    ActGroundRuns,
+    ActGroundEntries,
+    SeedSitesDue,
+    SeedSitesRefiled,
 }
 
 impl Count {
-    pub const ALL: [Count; 41] = [
+    pub const ALL: [Count; 46] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -420,6 +425,11 @@ impl Count {
         Count::ReadCopyColumnTests,
         Count::ReadCopyCells,
         Count::ReadCopyMaskWords,
+        Count::ActGroundProbes,
+        Count::ActGroundRuns,
+        Count::ActGroundEntries,
+        Count::SeedSitesDue,
+        Count::SeedSitesRefiled,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -470,6 +480,11 @@ impl Count {
             Count::ReadCopyColumnTests => "read copy: column masks tested",
             Count::ReadCopyCells => "read copy: free-water cells copied",
             Count::ReadCopyMaskWords => "read copy: wet-mask words written",
+            Count::ActGroundProbes => "plant.act_ground: ground entries probed",
+            Count::ActGroundRuns => "plant.act_ground: nonempty runs",
+            Count::ActGroundEntries => "plant.act_ground: entries selected",
+            Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
+            Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
         }
     }
 }
