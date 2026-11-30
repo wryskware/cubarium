@@ -8,7 +8,9 @@
 //! show (by name or by its ray-query lines) must be reported; nothing here is copied from the
 //! guard's output. CPU only: no device.
 
-use super::{RTX_ONLY, sources, unlisted, wgsl_functions};
+use super::{unlisted, wgsl_functions};
+#[cfg(not(feature = "rtx"))]
+use super::{RTX_ONLY, sources};
 
 /// A listed function, five counted lines (the guard counts trimmed lines over two characters).
 const LISTED: &str = "fn sunReaches(p: vec3<f32>) -> bool {
@@ -104,6 +106,7 @@ fn a_brace_in_a_comment_does_not_hide_the_rest_of_the_function() {
     assert_eq!(unlisted(&included("new.wgsl", &built), listed), ["new.wgsl: fn walk"]);
 }
 
+#[cfg(not(feature = "rtx"))]
 fn ray_query_code(text: &str) -> Option<&'static str> {
     ["rayQuery", "ray_query", "acceleration_structure", "wgpu_ray_query"].into_iter().find(|t| text.contains(t))
 }
