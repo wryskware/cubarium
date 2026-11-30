@@ -122,9 +122,10 @@ fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
-/// Whether `path` (under `src/`) holds tests only.
+/// Whether `path` (under `src/`) holds tests only. Judged on the path below `src/`: a checkout
+/// whose own folder name ends in `tests` is not a test folder.
 fn test_file(path: &Path) -> bool {
-    let s = path.to_string_lossy();
+    let s = path.strip_prefix(src_dir()).unwrap_or(path).to_string_lossy();
     s.ends_with("tests.rs") || s.contains("tests/") || s.ends_with("rtx3070_rules.rs")
 }
 
