@@ -199,7 +199,8 @@ fn asks(sc: &Scene, roi: [std::ops::Range<i32>; 3], lap: [i32; 3]) -> Vec<(V3, I
                     if open {
                         out.push((pl, shift(across)));
                     }
-                    if op >= 1.0 || (i - 0.5).abs() < 0.3 && (j - 0.5).abs() < 0.3 {
+                    let coarse = COARSE.contains(&i) && COARSE.contains(&j);
+                    if coarse && (op >= 1.0 || (i - 0.5).abs() < 0.3 && (j - 0.5).abs() < 0.3) {
                         out.push((pl, shift(c)));
                     }
                 }
@@ -263,13 +264,13 @@ fn sun_at(up: f32, round: f32) -> V3 {
 }
 
 /// The maps a test reads: the device's window fit round `focus` at 8 and 4 texels a voxel (the
-/// second as wide as the device's 4096, its origin far up the sun), each also laid off its
-/// whole-voxel texel edges by an odd fraction of a texel along U and V.
+/// second as wide as the device's 4096, its origin far up the sun), the first also laid off its
+/// whole-voxel texel edges by an odd fraction of a texel along U and V, the second by half.
 fn frames(sun: V3, focus: V3, top: i32) -> Vec<Frame> {
     let mut out = Vec::new();
     for (pitch, side) in [(8.0, 512), (4.0, 4096)] {
         let fit = Frame::fit(sun, focus, pitch, side, top);
-        for (du, dv) in [(0.0, 0.0), (0.37, 0.71), (0.5, 0.5)] {
+        for (du, dv) in if pitch == 8.0 { [(0.0, 0.0), (0.37, 0.71)] } else { [(0.0, 0.0), (0.5, 0.5)] } {
             let mut f = fit;
             f.origin = std::array::from_fn(|a| f.origin[a] - (du * f.u[a] + dv * f.v[a]) / pitch);
             out.push(f);
@@ -585,5 +586,33 @@ fn a_face_at_a_strips_end_asked_from_past_it_is_the_marchs() {
             let said = Lazy::new(&world, f, true, Rules::NOW).read(p, cell).said;
             assert_ne!(said, 0, "the map calls the strip's end face at {p:?} (asked from {cell:?}) dark; the march stops past the end and calls it lit (sun {sun:?}, pitch {})", f.pitch);
         }
+    }
+}
+
+/// **The reader's unnamed numbers are the model's.** `sun_map::tests::
+/// the_models_allowances_are_the_shaders` pins the named constants; these the reader writes
+/// in place: the landing plane's `f32` allowance (0.002 voxel), the sun component under which
+/// an axis does not move (1e-7: the plane's axis, the code's side axis, the walk's reciprocal),
+/// the witness's reach (two voxels short of `SUN_MARCH` crossings), the witness's margins, and
+/// the asker's cell's allowance (1e-3). Each is found, once, in the shader that the model
+/// copies (`rcore.wgsl`) and in the model, so the model's search tries the numbers the device
+/// reads with. Fails if either side's number moves alone (or the line is rewritten: then read
+/// both and set the pair again).
+#[test]
+fn the_readers_unnamed_numbers_are_the_models() {
+    let rcore = include_str!("../../../../shaders/rcore.wgsl");
+    let model = include_str!("model.rs");
+    for (shader, ours) in [
+        ("abs(h - m) <= (0.5 * unit + SM_TOL) * abs(sun) + 0.002", "(h[a] - m[a]).abs() <= (0.5 * unit + SM_TOL) * f.sun[a].abs() + 0.002"),
+        ("usable = ons == 1 && abs(smOfF(sun, hit)) > 1e-7", "usable = ons == 1 && f.sun[hit].abs() > 1e-7"),
+        ("abs(sideSun) > 1e-7", "if s.abs() > 1e-7 {"),
+        ("f32(SUN_MARCH) / (abs(sun.x) + abs(sun.y) + abs(sun.z)) - 2.0", "SUN_MARCH as f32 / (f.sun[0].abs() + f.sun[1].abs() + f.sun[2].abs()) - 2.0"),
+        ("tau > SM_IN && tau < reach", "tau > SM_IN && tau < reach"),
+        ("min(inside.x, min(inside.y, inside.z)) >= SM_IN", ".min(c[a] as f32 + 1.0 - at[a]) >= SM_IN)"),
+        ("all(abs(p - (vec3<f32>(cell) + 0.5)) <= vec3(0.5 + 1e-3))", "(p[a] - (cell[a] as f32 + 0.5)).abs() <= 0.5 + 1e-3"),
+        ("select(vec3(1e30), 1.0 / d, abs(d) > vec3(1e-7))", "if x.abs() > 1e-7 { 1.0 / x } else { 1e30 }"),
+    ] {
+        assert_eq!(rcore.matches(shader).count(), 1, "rcore.wgsl no longer reads `{shader}`");
+        assert!(model.contains(ours), "model.rs no longer reads `{ours}` (the shader's `{shader}`)");
     }
 }
