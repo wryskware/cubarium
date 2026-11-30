@@ -367,6 +367,11 @@ fn neighbours(c: &Config, i: usize) -> [Option<usize>; 6] {
 /// wet cells where it keeps a list. Above the highest wet cell of the sky's run there is
 /// only dry air, which is exactly what the walk stepped over.
 fn sky_tops(w: &mut World) -> Vec<u32> {
+    sky_tops_on(w, 1)
+}
+
+/// [`sky_tops`] with the columns in [`SKY_BAND`]s across `threads` ([`on_bands`]).
+fn sky_tops_on(w: &mut World, threads: usize) -> Vec<u32> {
     #[cfg(feature = "profile")]
     let _timer = crate::profile::start(crate::profile::Phase::SkyTops);
     // The wet set is a cache and may be stale between ticks (a decoded world, a command
@@ -376,29 +381,19 @@ fn sky_tops(w: &mut World) -> Vec<u32> {
     let plane = w.config.width as usize * w.config.depth as usize;
     let floor = &w.void_runs.sky_floor;
     if let Some(masks) = w.wet.columns() {
-        // The highest wet row at or above the sky floor.
         let words = (w.config.height as usize).div_ceil(MASK_ROWS);
-        return masks
-            .chunks_exact(words)
-            .zip(floor)
-            .map(|(column, &floor)| {
-                for (k, &word) in column.iter().enumerate().rev() {
-                    let base = k * MASK_ROWS;
-                    let floor = floor as usize;
-                    let open = if floor >= base + MASK_ROWS {
-                        0
-                    } else if floor > base {
-                        word >> (floor - base) << (floor - base)
-                    } else {
-                        word
-                    };
-                    if open != 0 {
-                        return (base + MASK_ROWS - 1 - open.leading_zeros() as usize) as u32;
-                    }
-                }
-                u32::MAX
-            })
+        let mut top = vec![u32::MAX; plane];
+        let jobs: Vec<_> = top
+            .chunks_mut(SKY_BAND)
+            .zip(masks.chunks(SKY_BAND * words))
+            .zip(floor.chunks(SKY_BAND))
             .collect();
+        on_bands(["sky_tops bands", "sky_tops pass"], plane, threads, jobs, |((top, masks), floor)| {
+            for ((t, column), &floor) in top.iter_mut().zip(masks.chunks_exact(words)).zip(floor) {
+                *t = sky_top_of(column, floor);
+            }
+        });
+        return top;
     }
     let mut top = vec![u32::MAX; plane];
     for i in w.wet.members() {
@@ -412,19 +407,45 @@ fn sky_tops(w: &mut World) -> Vec<u32> {
     top
 }
 
+/// One column's [`sky_tops`] entry off its row-mask words: the highest wet row at or above
+/// the sky floor.
+#[inline]
+fn sky_top_of(column: &[u128], floor: u32) -> u32 {
+    for (k, &word) in column.iter().enumerate().rev() {
+        let base = k * MASK_ROWS;
+        let floor = floor as usize;
+        let open = if floor >= base + MASK_ROWS {
+            0
+        } else if floor > base {
+            word >> (floor - base) << (floor - base)
+        } else {
+            word
+        };
+        if open != 0 {
+            return (base + MASK_ROWS - 1 - open.leading_zeros() as usize) as u32;
+        }
+    }
+    u32::MAX
+}
+
 /// The void cell of column `col` that sees the sky: the first cell above whatever the sky
 /// meets looking down — ground, or a brim-full cell — or the highest wet cell itself while
 /// it still has room. `None` when the column is packed to the ceiling. `top` is that
 /// column's entry of [`sky_tops`].
 fn sky_cell_at(w: &World, col: usize, top: u32) -> Option<usize> {
     let plane = w.config.width as usize * w.config.depth as usize;
-    let height = w.config.height as usize;
+    sky_cell_in(&w.free, &w.void_runs.sky_floor, plane, w.config.height as usize, col, top)
+}
+
+/// [`sky_cell_at`] off the free water and the sky floor alone, for a band of columns.
+#[inline]
+fn sky_cell_in(free: &[f64], floor: &[u32], plane: usize, height: usize, col: usize, top: u32) -> Option<usize> {
     if top == u32::MAX {
-        let floor = w.void_runs.sky_floor[col] as usize;
+        let floor = floor[col] as usize;
         return (floor < height).then_some(floor * plane + col);
     }
     let i = top as usize * plane + col;
-    if w.free[i] >= 1.0 {
+    if free[i] >= 1.0 {
         (top as usize + 1 < height).then_some(i + plane)
     } else {
         Some(i)
@@ -444,6 +465,209 @@ fn sky_cells(w: &mut World) -> Vec<usize> {
     (0..top.len())
         .filter_map(|col| sky_cell_at(w, col, top[col]))
         .collect()
+}
+
+// ------------------------------------------------- the sky passes by column bands (W-D)
+
+/// **Columns per band of the sky passes** (WATER-COLUMNS): the sky tops, the rain's credit
+/// and the evaporation's draw split the plane into bands this many columns wide and run the
+/// bands across the water pool ([`on_bands`]). Fixed by the column count, never by the
+/// thread count, and every sum a pass books is still folded on the calling thread in column
+/// order, so the water and the ledger are the same bits at every thread count and the same
+/// as the one-loop passes these replaced. Execution only, not a knob of the world.
+const SKY_BAND: usize = 2048;
+
+/// The column ranges of [`SKY_BAND`]s over a plane of `plane` columns, in order.
+fn sky_bands(plane: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    (0..plane.div_ceil(SKY_BAND)).map(move |b| b * SKY_BAND..((b + 1) * SKY_BAND).min(plane))
+}
+
+/// `f` over `jobs` (one per band, in band order): on the process's water pool of `threads`
+/// when [`pooled`], else on the calling thread. The results in band order whichever thread
+/// ran which band. With `profile`, the spot `name[0]` books the bands' summed time (the
+/// processor time the pass spread over the pool) and `name[1]` the pass's own wall time.
+fn on_bands<J: Send, R: Send>(
+    name: [&'static str; 2],
+    plane: usize,
+    threads: usize,
+    jobs: Vec<J>,
+    f: impl Fn(J) -> R + Sync,
+) -> Vec<R> {
+    #[cfg(feature = "profile")]
+    let (busy, pass) = (std::sync::atomic::AtomicU64::new(0), std::time::Instant::now());
+    let run = |job: J| {
+        #[cfg(feature = "profile")]
+        let at = std::time::Instant::now();
+        let r = f(job);
+        #[cfg(feature = "profile")]
+        busy.fetch_add(at.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        r
+    };
+    let out = run_bands(plane, threads, jobs, &run);
+    #[cfg(feature = "profile")]
+    {
+        let bands = out.len() as u64;
+        crate::profile::spot::book_many(name[0], busy.into_inner(), bands);
+        crate::profile::spot::book_many(name[1], pass.elapsed().as_nanos() as u64, 1);
+    }
+    #[cfg(not(feature = "profile"))]
+    let _ = name;
+    out
+}
+
+/// [`on_bands`]' executor: the pool when [`pooled`], else the calling thread.
+#[cfg(feature = "parallel")]
+fn run_bands<J: Send, R: Send>(plane: usize, threads: usize, jobs: Vec<J>, f: &(impl Fn(J) -> R + Sync)) -> Vec<R> {
+    if pooled(plane, threads) {
+        use rayon::prelude::*;
+        let pool = host::pool(threads);
+        return pool.install(|| jobs.into_par_iter().map(f).collect());
+    }
+    jobs.into_iter().map(f).collect()
+}
+
+#[cfg(not(feature = "parallel"))]
+fn run_bands<J: Send, R: Send>(plane: usize, threads: usize, jobs: Vec<J>, f: &(impl Fn(J) -> R + Sync)) -> Vec<R> {
+    let _ = (plane, threads);
+    jobs.into_iter().map(f).collect()
+}
+
+/// [`sky_cells`] by [`SKY_BAND`]: band `b`'s cells, in column order, are entry `b`.
+fn sky_cell_bands(w: &mut World, threads: usize) -> Vec<Vec<usize>> {
+    let top = sky_tops_on(w, threads);
+    let plane = top.len();
+    let height = w.config.height as usize;
+    let (free, floor): (&[f64], &[u32]) = (&w.free, &w.void_runs.sky_floor);
+    let top = &top;
+    on_bands(["sky_cells bands", "sky_cells pass"], plane, threads, sky_bands(plane).collect(), |cols| {
+        cols.filter_map(|col| sky_cell_in(free, floor, plane, height, col, top[col])).collect()
+    })
+}
+
+/// The free water and its wet set as the bands of a sky pass write them: each band owns its
+/// columns' cells and their mask words, so no two tasks touch the same cell or word. The
+/// cells are the array's own memory viewed as atomics (relaxed loads and stores, a plain
+/// `mov`), which is what lets safe code share it; the journal's marks are atomic already.
+struct SkyWater<'a> {
+    cells: &'a [std::sync::atomic::AtomicU64],
+    marks: cubarium_rules::water::Marks<'a>,
+    material: &'a [Material],
+    plane: usize,
+    words: usize,
+    voxel: f64,
+}
+
+impl SkyWater<'_> {
+    #[inline]
+    fn get(&self, i: usize) -> f64 {
+        f64::from_bits(self.cells[i].load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// [`add_free`] on cell `i` of a column of the band whose first column is `first` and
+    /// whose mask words are `masks`; `delta` counts the wet set's members it adds.
+    #[inline]
+    fn add(&self, masks: &mut [u128], first: usize, delta: &mut isize, i: usize, vol: f64) -> f64 {
+        if vol <= 0.0 || self.material[i].is_solid() {
+            return 0.0;
+        }
+        let (after, moved) = cubarium_rules::water::fill(self.get(i), vol, self.voxel);
+        self.put(masks, first, delta, i, after);
+        moved
+    }
+
+    /// [`take_free`], as [`SkyWater::add`].
+    #[inline]
+    fn take(&self, masks: &mut [u128], first: usize, delta: &mut isize, i: usize, vol: f64) -> f64 {
+        if vol <= 0.0 || self.material[i].is_solid() {
+            return 0.0;
+        }
+        let (after, moved) = cubarium_rules::water::empty(self.get(i), vol, self.voxel);
+        self.put(masks, first, delta, i, after);
+        moved
+    }
+
+    /// `FreeWater::set` (store and mark only on a change of bits) and `CellSet::set`.
+    #[inline]
+    fn put(&self, masks: &mut [u128], first: usize, delta: &mut isize, i: usize, after: f64) {
+        let (y, col) = (i / self.plane, i % self.plane);
+        let bits = after.to_bits();
+        let cell = &self.cells[i];
+        if cell.load(std::sync::atomic::Ordering::Relaxed) != bits {
+            cell.store(bits, std::sync::atomic::Ordering::Relaxed);
+            self.marks.mark(col, y);
+        }
+        let word = &mut masks[(col - first) * self.words + y / MASK_ROWS];
+        let bit = 1u128 << (y % MASK_ROWS);
+        if after > 0.0 {
+            if *word & bit == 0 {
+                *word |= bit;
+                *delta += 1;
+            }
+        } else if *word & bit != 0 {
+            *word &= !bit;
+            *delta -= 1;
+        }
+    }
+}
+
+/// `f` over the bands of a sky pass with the world's water shared as [`SkyWater`]: each band
+/// gets its column range, its mask words and its entry of `aux` (one per band, in order).
+/// The wet set's count is adjusted by what the bands report. `None` when the wet set keeps a
+/// member list (tests only): the caller runs its one loop then.
+fn on_sky_water<A: Send, R: Send>(
+    name: [&'static str; 2],
+    w: &mut World,
+    threads: usize,
+    aux: Vec<A>,
+    f: impl Fn(&SkyWater<'_>, std::ops::Range<usize>, &mut [u128], A, &mut isize) -> R + Sync,
+) -> Option<Vec<R>> {
+    let plane = w.config.width as usize * w.config.depth as usize;
+    let words = (w.config.height as usize).div_ceil(MASK_ROWS);
+    let voxel = voxel(w);
+    let World { material, free, wet, .. } = w;
+    let masks = wet.columns_mut()?;
+    let (cells, marks) = free.split_mut();
+    let sky = SkyWater {
+        cells: std::sync::atomic::AtomicU64::from_mut_slice(bytemuck::cast_slice_mut(cells)),
+        marks,
+        material,
+        plane,
+        words,
+        voxel,
+    };
+    assert_eq!(aux.len(), plane.div_ceil(SKY_BAND), "one entry of aux per band");
+    let jobs: Vec<_> = sky_bands(plane).zip(masks.chunks_mut(SKY_BAND * words)).zip(aux).collect();
+    let sky = &sky;
+    let out = on_bands(name, plane, threads, jobs, |((cols, masks), a)| {
+        let mut delta = 0isize;
+        let r = f(sky, cols, masks, a, &mut delta);
+        (r, delta)
+    });
+    let delta: isize = out.iter().map(|o| o.1).sum();
+    wet.adjust(delta);
+    Some(out.into_iter().map(|o| o.0).collect())
+}
+
+/// Credit `vol` to every cell of `targets` ([`sky_cell_bands`]) and return what they took,
+/// summed in target order: the bands across `threads`, the sum on the calling thread.
+fn credit_sky(w: &mut World, targets: &[Vec<usize>], vol: f64, threads: usize) -> f64 {
+    let moved = on_sky_water(["rain bands", "rain pass"], w, threads, targets.iter().collect(), |sky, cols, masks, band, delta| {
+        band.iter().map(|&i| sky.add(masks, cols.start, delta, i, vol)).collect::<Vec<f64>>()
+    });
+    let mut taken = 0.0;
+    match moved {
+        Some(bands) => {
+            for m in bands.iter().flatten() {
+                taken += m;
+            }
+        }
+        None => {
+            for &i in targets.iter().flatten() {
+                taken += add_free(w, i, vol);
+            }
+        }
+    }
+    taken
 }
 
 /// The walk [`sky_cell_at`] replaced, kept as its test oracle.
@@ -530,8 +754,8 @@ pub fn step(world: &mut World, threads: usize) {
     let due = world.water_due();
     begin(world);
     crate::voxel_phase!(WorldStep, {
-        rain(world);
-        evaporate(world);
+        rain_with(world, threads);
+        evaporate_with(world, threads);
         let substeps = world.config.water_substeps.max(1);
         let sub_dt = DT / substeps as f64;
         crate::voxel_phase!(Substeps, {
@@ -575,16 +799,22 @@ pub fn slow_phases(world: &mut World, threads: usize) {
 /// from nowhere, and under the closed one the running event's rain, drawn only out of the
 /// atmosphere store.
 pub fn rain(w: &mut World) {
+    rain_with(w, 1);
+}
+
+/// [`rain`] with the rain's credit split by column bands across `threads` ([`SKY_BAND`]):
+/// the same water and ledger at every thread count.
+pub fn rain_with(w: &mut World, threads: usize) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Rain);
     crate::voxel_phase!(Rain, {
-        crate::weather::step(w);
+        crate::weather::step(w, threads);
     });
     #[cfg(feature = "profile")]
     crate::profile::census::after(w, census);
 }
 
-pub(crate) fn prescribed_rain(w: &mut World) {
+pub(crate) fn prescribed_rain(w: &mut World, threads: usize) {
     let per_column = w.config.rain_m_per_s * DT * w.config.cell_area();
     if per_column <= 0.0 {
         return;
@@ -594,14 +824,18 @@ pub(crate) fn prescribed_rain(w: &mut World) {
         cap.open_m3_per_cell = per_column;
         return;
     }
-    let mut credited = 0.0;
-    for i in sky_cells(w) {
-        credited += add_free(w, i, per_column);
-    }
+    let targets = sky_cell_bands(w, threads);
+    let credited = credit_sky(w, &targets, per_column, threads);
     w.ledger.rain_in += credited;
 }
 
 pub fn evaporate(w: &mut World) {
+    evaporate_with(w, 1);
+}
+
+/// [`evaporate`] with the draw split by column bands across `threads` ([`SKY_BAND`]): the
+/// same water and ledger at every thread count.
+pub fn evaporate_with(w: &mut World, threads: usize) {
     // Measurement only. An early return inside the phase skips `after`, and every early
     // return in these phases comes before any water has moved, so nothing is missed.
     #[cfg(feature = "profile")]
@@ -619,18 +853,49 @@ pub fn evaporate(w: &mut World) {
         if per_column <= 0.0 {
             return;
         }
-        let top = sky_tops(w);
+        let top = sky_tops_on(w, threads);
         let mut debited = 0.0;
         // Sleeping columns (SLEEPING-WATER): what each column's draw took off its surface
         // cell, in cells, and whether it was the whole draw (the cell kept water).
         let sleeping = w.config.water_sleep.enabled && w.water_sleep.state.any_asleep();
         let mut drawn: Vec<(f64, bool)> = if sleeping { vec![(0.0, false); top.len()] } else { Vec::new() };
-        for col in 0..top.len() {
-            if let Some(i) = open_water_at(w, col, top[col]) {
-                let before = w.free[i];
-                debited += take_free(w, i, per_column);
-                if sleeping {
-                    drawn[col] = (before - w.free[i], w.free[i] > 0.0);
+        // By column bands ([`on_sky_water`]); each band's draws come back in column order
+        // and are summed here, in the order the one loop summed them.
+        let plane = top.len();
+        let mut drawn_bands: Vec<&mut [(f64, bool)]> = drawn.chunks_mut(SKY_BAND).collect();
+        drawn_bands.resize_with(plane.div_ceil(SKY_BAND), Default::default);
+        let aux: Vec<_> = top.chunks(SKY_BAND).zip(drawn_bands).collect();
+        let banded = on_sky_water(["evaporate bands", "evaporate pass"], w, threads, aux, |sky, cols, masks, (top, drawn), delta| {
+            let mut taken = Vec::new();
+            for (k, &t) in top.iter().enumerate() {
+                if t == u32::MAX {
+                    continue;
+                }
+                let i = t as usize * sky.plane + cols.start + k;
+                let before = sky.get(i);
+                taken.push(sky.take(masks, cols.start, delta, i, per_column));
+                if let Some(d) = drawn.get_mut(k) {
+                    let after = sky.get(i);
+                    *d = (before - after, after > 0.0);
+                }
+            }
+            taken
+        });
+        match banded {
+            Some(bands) => {
+                for t in bands.iter().flatten() {
+                    debited += t;
+                }
+            }
+            None => {
+                for col in 0..top.len() {
+                    if let Some(i) = open_water_at(w, col, top[col]) {
+                        let before = w.free[i];
+                        debited += take_free(w, i, per_column);
+                        if sleeping {
+                            drawn[col] = (before - w.free[i], w.free[i] > 0.0);
+                        }
+                    }
                 }
             }
         }
@@ -701,21 +966,28 @@ pub(crate) struct Fell {
 /// (`design/terrain-and-ecosystem-proposal-2026-09-16.md`, "reserve water before
 /// distributing a rain event"). Spatially uniform; choosing *where* it rains is route
 /// C's job, not this store's.
+#[cfg(test)]
 pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64) -> Fell {
+    deliver_sky_on(w, event_rate_m_per_s, cloud_m3, 1)
+}
+
+/// [`deliver_sky`] with the credit split by column bands across `threads` ([`credit_sky`]).
+pub(crate) fn deliver_sky_on(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64, threads: usize) -> Fell {
     {
         let per_column = event_rate_m_per_s.max(0.0) * DT * w.config.cell_area();
         let cloud_m3 = cloud_m3.max(0.0);
         if !(per_column > 0.0) && !(cloud_m3 > 0.0) {
             return Fell::default();
         }
-        let targets = sky_cells(w);
-        if targets.is_empty() {
+        let targets = sky_cell_bands(w, threads);
+        let n_targets: usize = targets.iter().map(Vec::len).sum();
+        if n_targets == 0 {
             return Fell::default();
         }
 
         // Reserve first: the volume leaves the store before a drop of it is placed.
         let own = cloud_m3.min(w.cloud_m3);
-        let event_m3 = per_column * targets.len() as f64;
+        let event_m3 = per_column * n_targets as f64;
         let event_cloud = event_m3.min(w.cloud_m3 - own);
         let event_vapour = (event_m3 - event_cloud).min(w.atmosphere_m3);
         let from_cloud = own + event_cloud;
@@ -734,7 +1006,7 @@ pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64)
             cap.reserved_m3 += reserved;
             cap.from_cloud_m3 += from_cloud;
             let event_fell = if from_cloud > 0.0 { event_cloud + event_vapour } else { reserved };
-            let sky_m2 = targets.len() as f64 * w.config.cell_area();
+            let sky_m2 = n_targets as f64 * w.config.cell_area();
             return Fell {
                 event_m3: event_fell,
                 cloud_m3: own,
@@ -745,14 +1017,11 @@ pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64)
         let mut left = reserved;
         let mut credited = 0.0;
         for _ in 0..4 {
-            let share = left / targets.len() as f64;
+            let share = left / n_targets as f64;
             if share <= 0.0 {
                 break;
             }
-            let mut taken = 0.0;
-            for &i in &targets {
-                taken += add_free(w, i, share);
-            }
+            let taken = credit_sky(w, &targets, share, threads);
             credited += taken;
             left -= taken;
             if taken <= 0.0 || left <= 1e-15 {
@@ -773,7 +1042,7 @@ pub(crate) fn deliver_sky(w: &mut World, event_rate_m_per_s: f64, cloud_m3: f64)
         }
         let event_fell = if from_cloud > 0.0 { (event_cloud + event_vapour) * kept } else { credited };
         let cloud_fell = own * kept;
-        let sky_m2 = targets.len() as f64 * w.config.cell_area();
+        let sky_m2 = n_targets as f64 * w.config.cell_area();
         Fell {
             event_m3: event_fell,
             cloud_m3: cloud_fell,
@@ -6559,6 +6828,219 @@ impl crate::memory::HeapBytes for SleepCache {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         for (field, capacity, used) in self.state.heap_usage() {
             r.record(&crate::memory::child(p, field), capacity, used);
+        }
+    }
+}
+
+/// **The sky passes by column bands** (WATER-COLUMNS): the rain's credit and the
+/// evaporation's draw split into [`SKY_BAND`]s across a pool give the water, the wet set,
+/// the sleeping columns' anchors and the ledger the one loop over every column gave, bit for
+/// bit, at every thread count. The oracles below are those loops as they stood.
+#[cfg(test)]
+mod sky_band_tests {
+    use super::*;
+    use crate::{Command, Config, Preset};
+
+    /// The water's bits, the wet set's members and count, and the ledger's bits.
+    fn same(a: &World, b: &World, what: &str) {
+        let bits = |w: &World| w.free.iter().map(|v| v.to_bits()).collect::<Vec<u64>>();
+        assert!(bits(a) == bits(b), "{what}: the free water differs");
+        assert_eq!(a.wet.members(), b.wet.members(), "{what}: the wet set differs");
+        assert_eq!(a.wet.len(), b.wet.len(), "{what}: the wet set's count differs");
+        assert_eq!(format!("{:?}", a.ledger), format!("{:?}", b.ledger), "{what}: the ledger differs");
+        assert_eq!(a.atmosphere_m3.to_bits(), b.atmosphere_m3.to_bits(), "{what}: the atmosphere differs");
+        assert!(a == b, "{what}: the worlds differ");
+    }
+
+    /// The wet set holds exactly the cells with water.
+    fn wet_set_true(w: &World, what: &str) {
+        let wet: Vec<usize> = (0..w.free.len()).filter(|&i| w.free[i] > 0.0).collect();
+        assert_eq!(w.wet.members(), wet, "{what}: the wet set is not the wet cells");
+        assert_eq!(w.wet.len(), wet.len(), "{what}: the wet set's count is off");
+    }
+
+    /// The one loop the banded credit replaced.
+    fn credit_one_loop(w: &mut World, vol: f64) -> f64 {
+        let mut taken = 0.0;
+        for i in sky_cells(w) {
+            taken += add_free(w, i, vol);
+        }
+        taken
+    }
+
+    /// The one loop the banded evaporation replaced, booked as [`evaporate`] books it.
+    fn evaporate_one_loop(w: &mut World) {
+        let scale = if w.config.closed_water_budget {
+            crate::weather::evaporation_scale(&w.config.climate, w.rh(), w.weather.temp_c)
+        } else {
+            1.0
+        };
+        let per_column = w.config.evaporation_m_per_s * DT * w.config.cell_area() * scale;
+        if per_column <= 0.0 {
+            return;
+        }
+        let top = sky_tops(w);
+        let mut debited = 0.0;
+        let sleeping = w.config.water_sleep.enabled && w.water_sleep.state.any_asleep();
+        let mut drawn: Vec<(f64, bool)> = if sleeping { vec![(0.0, false); top.len()] } else { Vec::new() };
+        for col in 0..top.len() {
+            if let Some(i) = open_water_at(w, col, top[col]) {
+                let before = w.free[i];
+                debited += take_free(w, i, per_column);
+                if sleeping {
+                    drawn[col] = (before - w.free[i], w.free[i] > 0.0);
+                }
+            }
+        }
+        if sleeping {
+            uniform_draw(w, &drawn);
+        }
+        w.ledger.evaporation_out += debited;
+        release(w, debited);
+    }
+
+    /// The shipped `small` ring (3,072 columns: two bands, the second short) after a
+    /// downpour has wet it and its lakes have gone to sleep.
+    fn wet_small_ring() -> World {
+        let preset = Preset::find("small").expect("small is a shipped preset");
+        let mut w = World::new(Config { seed: 1, ..preset.config() });
+        let mut sleep = w.config.water_sleep;
+        sleep.enabled = true;
+        w.set_water_sleep(sleep);
+        assert!(w.force_rain(crate::weather::RainMode::Downpour) || w.weather.mode != crate::weather::RainMode::Clear);
+        for _ in 0..60 {
+            w.step_with(4);
+        }
+        let plane = w.config.width as usize * w.config.depth as usize;
+        assert!(plane > SKY_BAND && pooled(plane, 2), "the ring must span bands and the pool");
+        assert!(w.water_sleep.state.any_asleep(), "nothing slept: the sleeping draw went unexercised");
+        w
+    }
+
+    #[test]
+    fn the_banded_rain_credit_equals_the_one_loop_at_every_thread_count() {
+        let w = wet_small_ring();
+        let full_cells = w.free.iter().filter(|&&v| v >= 1.0).count();
+        assert!(full_cells > 0, "no brim-full cell: the sky cell above one went unexercised");
+        // A share small enough to land everywhere, and one big enough that cells refuse.
+        for vol in [1e-4 * voxel(&w), 0.7 * voxel(&w)] {
+            let mut oracle = w.clone();
+            let want = credit_one_loop(&mut oracle, vol);
+            for threads in [1, 2, 8] {
+                let mut got = w.clone();
+                let targets = sky_cell_bands(&mut got, threads);
+                let flat: Vec<usize> = targets.iter().flatten().copied().collect();
+                assert_eq!(flat, sky_cells(&mut w.clone()), "the bands' targets are the sky cells in order");
+                let taken = credit_sky(&mut got, &targets, vol, threads);
+                assert_eq!(taken.to_bits(), want.to_bits(), "{threads} threads: the credit's sum");
+                same(&got, &oracle, &format!("credit {vol} on {threads} threads"));
+                wet_set_true(&got, "after the credit");
+            }
+        }
+    }
+
+    /// The sleeping columns' anchors, if any column sleeps.
+    fn anchors(w: &World) -> Option<Vec<u64>> {
+        let p = sleep_params(&w.config);
+        w.water_sleep.state.fall_view(&p).map(|v| v.anchor.iter().map(|a| a.to_bits()).collect())
+    }
+
+    #[test]
+    fn the_banded_evaporation_equals_the_one_loop_at_every_thread_count() {
+        let w = wet_small_ring();
+        let scale = crate::weather::evaporation_scale(&w.config.climate, w.rh(), w.weather.temp_c);
+        assert!(scale > 0.0, "saturated air: nothing would evaporate");
+        // A draw of a thousandth of a cell, which a sleeping lake's surface gives whole (its
+        // anchor moves), and one of 0.3 cells, which empties the thinnest films (wet cells
+        // leave the set).
+        let (mut discounted, mut dried) = (false, false);
+        for cells in [1e-3, 0.3] {
+            let mut w = w.clone();
+            w.config.evaporation_m_per_s = cells * voxel(&w) / (DT * w.config.cell_area() * scale);
+            let mut oracle = w.clone();
+            evaporate_one_loop(&mut oracle);
+            assert!(oracle.ledger.evaporation_out > w.ledger.evaporation_out, "nothing evaporated");
+            discounted |= anchors(&oracle) != anchors(&w);
+            dried |= oracle.wet.len() < w.wet.len();
+            for threads in [1, 2, 8] {
+                let mut got = w.clone();
+                evaporate_with(&mut got, threads);
+                let what = format!("evaporation of {cells} cells on {threads} threads");
+                same(&got, &oracle, &what);
+                assert!(anchors(&got) == anchors(&oracle), "{what}: the sleeping anchors differ");
+                wet_set_true(&got, &what);
+            }
+        }
+        assert!(discounted, "no sleeping anchor moved: the uniform draw went unexercised");
+        assert!(dried, "no film dried: the set's removal went unexercised");
+    }
+
+    /// A whole tick of rain under the closed budget (the reservation, the rounds, the
+    /// refund) through [`rain_with`], then the evaporation: the same world on 1, 2 and 8
+    /// threads, tick after tick.
+    #[test]
+    fn rain_and_evaporation_ticks_are_the_same_on_every_thread_count() {
+        let w = wet_small_ring();
+        assert!(w.config.closed_water_budget);
+        let mut worlds: Vec<World> = (0..3).map(|_| w.clone()).collect();
+        for tick in 0..5 {
+            for (w, threads) in worlds.iter_mut().zip([1, 2, 8]) {
+                rain_with(w, threads);
+                evaporate_with(w, threads);
+            }
+            same(&worlds[1], &worlds[0], &format!("tick {tick}, 2 threads"));
+            same(&worlds[2], &worlds[0], &format!("tick {tick}, 8 threads"));
+        }
+        assert!(worlds[0].ledger.rain_in > w.ledger.rain_in, "no rain fell");
+    }
+
+    /// Two mask words a column (rows past 127), roofs, a packed column and brim-full top
+    /// rows, on a plane of three bands under the open budget's prescribed rain.
+    #[test]
+    fn tall_banded_columns_equal_the_one_loop() {
+        let (width, depth, height) = (96u32, 48u32, 140u32);
+        let mut w = World::empty(Config {
+            width,
+            depth,
+            height,
+            voxel_m: 1.0,
+            rain_m_per_s: 0.05,
+            evaporation_m_per_s: 0.01,
+            seed: 9,
+            ..Config::default()
+        });
+        assert!(!w.config.closed_water_budget);
+        let plane = (width * depth) as usize;
+        assert!(plane > 2 * SKY_BAND, "three bands");
+        let mut cmds = Vec::new();
+        for k in 0..400u32 {
+            let col = ((k + 1).wrapping_mul(2_654_435_761) >> 7) as usize % plane;
+            let (x, z) = ((col % width as usize) as i64, (col / width as usize) as u32);
+            let y = (k * 37) % height;
+            match k % 5 {
+                0 => cmds.push(Command::AddWater { x, y, z, volume_m3: 0.4 }),
+                1 => cmds.push(Command::AddWater { x, y: height - 1, z, volume_m3: 1.0 }),
+                2 => {
+                    cmds.push(Command::SetMaterial { x, y: y.max(1), z, material: Material::Rock });
+                    cmds.push(Command::AddWater { x, y: y.max(1) - 1, z, volume_m3: 0.6 });
+                }
+                3 => cmds.push(Command::AddWater { x, y: 128.min(height - 1), z, volume_m3: 1.0 }),
+                _ => cmds.push(Command::AddWater { x, y: 127, z, volume_m3: 0.05 }),
+            }
+        }
+        for c in cmds {
+            w.apply(c);
+        }
+        let mut oracle = w.clone();
+        let want = credit_one_loop(&mut oracle, w.config.rain_m_per_s * DT * w.config.cell_area());
+        oracle.ledger.rain_in += want;
+        evaporate_one_loop(&mut oracle);
+        for threads in [1, 2, 8] {
+            let mut got = w.clone();
+            prescribed_rain(&mut got, threads);
+            evaporate_with(&mut got, threads);
+            same(&got, &oracle, &format!("tall world on {threads} threads"));
+            wet_set_true(&got, "tall world");
         }
     }
 }
