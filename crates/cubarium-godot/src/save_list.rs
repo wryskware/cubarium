@@ -242,3 +242,57 @@ mod tests {
         assert_eq!(until_ready(ticket), Value::Array(Vec::new()));
     }
 }
+
+/// REVIEW-APP-TESTS: independent tests of `take_at` (REVIEW-APP-FIX). Expectations come from
+/// the module's contract: a listing is given once, to the ticket that asked for it, however long
+/// its reading took; a ticket never handed out is unknown; a reading still under way is never
+/// forgotten.
+#[cfg(test)]
+mod independent_tests {
+    use super::*;
+
+    /// Take `ticket` as at `now` until it is no longer pending (at most 10 s of real time).
+    fn take_when_read(ticket: u64, now: Instant) -> Taken {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match take_at(ticket, now) {
+                Taken::Pending => {
+                    assert!(Instant::now() < deadline, "ticket {ticket} still pending after 10 s");
+                    std::thread::yield_now();
+                }
+                other => return other,
+            }
+        }
+    }
+
+    #[test]
+    fn a_ticket_never_sent_is_unknown() {
+        assert_eq!(take(u64::MAX), Taken::Unknown);
+        assert_eq!(take_at(u64::MAX, Instant::now() + KEEP * 2), Taken::Unknown);
+    }
+
+    /// Two tickets out at once, one of them reading for longer than [`KEEP`]: the other's take
+    /// past KEEP gives the other its own listing and does not drop the slow one, which is
+    /// then given (once) to its own asker, also past KEEP.
+    #[test]
+    fn a_slow_listing_survives_another_tickets_take_and_is_given_once() {
+        static GATE: Mutex<()> = Mutex::new(());
+        fn slow(_: &Path) -> Value {
+            let _held = GATE.lock().unwrap_or_else(|e| e.into_inner());
+            Value::String("slow".into())
+        }
+        fn quick(root: &Path) -> Value {
+            Value::String(root.display().to_string())
+        }
+        let held = GATE.lock().unwrap();
+        let a = send(PathBuf::from("/slow"), slow);
+        let b = send(PathBuf::from("/quick"), quick);
+        let later = Instant::now() + KEEP + Duration::from_secs(5);
+        assert_eq!(take_when_read(b, later), Taken::Ready(Value::String("/quick".into())), "b gets its own listing");
+        assert_eq!(take_at(a, later), Taken::Pending, "the slow reading is still pending, not forgotten");
+        drop(held);
+        assert_eq!(take_when_read(a, later), Taken::Ready(Value::String("slow".into())), "a gets its listing past KEEP");
+        assert_eq!(take_at(a, later), Taken::Unknown, "a listing is given once");
+        assert_eq!(take_at(b, later), Taken::Unknown, "b's listing was given once too");
+    }
+}
