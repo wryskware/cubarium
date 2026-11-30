@@ -513,3 +513,54 @@ fn the_scent_after_a_load_is_the_scent_of_the_world_never_saved_after_a_terrain_
         }
     }
 }
+
+/// **An old save still loads and steps** (written by main at 38f4c22db, the code before
+/// LOAD-EQUAL, through its own `World::save`, `snapshot::encode` and `Fauna::save`: the
+/// populated ring scene, seed 5, 60 ticks; `testdata/load-equal-old-*.bin`). It carries no
+/// scent levels, no call cooldowns, none of the state under way the package began saving and
+/// no heuristic memory: it loads with those empty and steps 40 ticks without a panic. Its
+/// world and plants are the bytes this code's run of the same scene writes at tick 60 (the
+/// run before a save is unchanged), so the only difference is what the old save lacked: the
+/// first tick its animals part from the never-saved run is printed for the report.
+#[test]
+fn an_old_save_loads_with_the_new_state_empty_and_steps() {
+    let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
+    let old: Bytes = (
+        unz(include_bytes!("testdata/load-equal-old-world.bin")),
+        unz(include_bytes!("testdata/load-equal-old-plants.bin")),
+        unz(include_bytes!("testdata/load-equal-old-animals.bin")),
+    );
+    let (mut w, mut f, mut a) = populated(5, Topology::Ring);
+    for _ in 0..60 {
+        tick(&mut w, &mut f, &mut a, 1);
+    }
+    let now = save(&w, &f, &a);
+    assert!(old.0 == now.0, "fixture: the old save's world is this run's at tick 60");
+    assert!(old.1 == now.1, "fixture: the old save's plants are this run's at tick 60");
+    let (mut lw, mut lf, mut la) = load(&old, 1);
+    let s = la.side();
+    assert!(la.last_call.is_empty(), "no cooldowns in an old save");
+    assert!(!under_way(&lw, &la).iter().any(|k| k == "scent laid"), "no scent levels in an old save");
+    for (kind, empty) in [
+        ("walk_targets", s.walk_targets.is_empty()),
+        ("wading", s.wading.is_empty()),
+        ("trapped", s.trapped.is_empty()),
+        ("rove", s.rove.is_empty()),
+        ("forage", s.forage.is_empty()),
+        ("check_walks", s.check_walks.is_empty()),
+        ("flushes", s.flushes.is_empty()),
+        ("hatch_quests", s.hatch_quests.is_empty()),
+    ] {
+        assert!(empty, "an old save holds no {kind}");
+    }
+    assert!(!a.side().walk_targets.is_empty() && !a.last_call.is_empty(), "fixture: the run never saved had walks and cooldowns under way");
+    let mut parted = None;
+    for t in 1..=40 {
+        tick(&mut lw, &mut lf, &mut la, 1);
+        tick(&mut w, &mut f, &mut a, 1);
+        if parted.is_none() && la.save() != a.save() {
+            parted = Some(t);
+        }
+    }
+    eprintln!("an old save's animals part from the run never saved {parted:?} ticks after the load");
+}
