@@ -278,17 +278,16 @@ impl MeshPipelines {
         ["waterPrep", "waterCount", "waterAlloc", "waterEmit"].map(|e| self.water_compute(gpu, "water build", e, true, &self.water.build_layout))
     }
 
-    /// WATER-SPEED: the water shade and extra passes (one sample, multisampled) whose mirror
-    /// rays and sun are traced over the hardware sun's structures (`rt`, group 3). Blocks for
-    /// as long as the driver takes (RtxPipelines::build, off the frame path).
+    /// WATER-SPEED: the water shade and extra passes (one sample where not `multisampled`)
+    /// whose mirror rays and sun are traced over the hardware sun's structures (`rt`, group
+    /// 3). Blocks for as long as the driver takes (RtxPipelines::build, off the frame path).
+    /// WARM-KEY: one sample count a call, so a set compiles only the count it draws.
     #[cfg(feature = "rtx")]
-    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout) -> Result<[WaterRtx; 2]> {
+    pub(crate) fn compile_water_rtx(&self, gpu: &Gpu, rt: &wgpu::BindGroupLayout, multisampled: bool) -> Result<WaterRtx> {
         let direct = self.water.modules.is_some();
-        let modules = [rtx_source(false, direct)?, rtx_source(true, direct)?].map(|s| {
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("water rtx shade"),
-                source: wgpu::ShaderSource::Wgsl(s.into()),
-            })
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water rtx shade"),
+            source: wgpu::ShaderSource::Wgsl(rtx_source(multisampled, direct)?.into()),
         });
         let constants: Vec<(&str, f64)> = self.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         // `kind`: 0 today's shade, 1 its extra pass, 2 WATER-V2's screen water (the shade's group).
@@ -309,7 +308,7 @@ impl MeshPipelines {
                     Ok(crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
                         label: Some(["water rtx shade", "water rtx extra", "water rtx screen"][kind as usize]),
                         layout: Some(&layout),
-                        module: &modules[usize::from(ms)],
+                        module: &module,
                         entry_point: Some(["waterShade", "waterExtra", "waterScreen"][kind as usize]),
                         compilation_options: wgpu::PipelineCompilationOptions {
                             constants: &constants,
@@ -320,15 +319,15 @@ impl MeshPipelines {
                 })
             })
         };
-        let built = std::thread::scope(|s| {
-            let jobs = [false, true].map(|ms| (s.spawn(move || make(ms, 0)), s.spawn(move || make(ms, 1)), s.spawn(move || make(ms, 2))));
+        let ms = multisampled;
+        let (a, b, c) = std::thread::scope(|s| {
+            let jobs = (s.spawn(move || make(ms, 0)), s.spawn(move || make(ms, 1)), s.spawn(move || make(ms, 2)));
             let join = |j: std::thread::ScopedJoinHandle<'_, Result<wgpu::ComputePipeline>>| {
                 j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("a water rtx compile panicked")))
             };
-            jobs.map(|(a, b, c)| (join(a), join(b), join(c)))
+            (join(jobs.0), join(jobs.1), join(jobs.2))
         });
-        let [(a, b, c), (d, e, f)] = built;
-        Ok([(a?, b?, c?), (d?, e?, f?)])
+        Ok((a?, b?, c?))
     }
 
     pub(crate) fn make_water_shade(&self, gpu: &Gpu, ms: bool, extra: bool) -> wgpu::ComputePipeline {
@@ -495,8 +494,9 @@ pub(crate) struct MeshInputs<'a> {
     pub floors: &'a wgpu::Buffer,
     pub floor_at: &'a wgpu::Buffer,
     /// WATER-SPEED: where the mesh's sun is the hardware's, the water's passes over the same
-    /// structures (one sample, multisampled: shade, extra, screen) and their group 3.
-    pub rt: Option<(&'a [WaterRtx; 2], &'a wgpu::BindGroup)>,
+    /// structures (one sample, multisampled: shade, extra, screen; WARM-KEY: `None` for a
+    /// sample count not compiled, which then marches) and their group 3.
+    pub rt: Option<(&'a [Option<WaterRtx>; 2], &'a wgpu::BindGroup)>,
     /// Bumped whenever the mesh makes these anew (a sample or size switch): the key of the
     /// groups that bind them.
     pub epoch: u64,
@@ -1196,7 +1196,7 @@ impl WaterLayer {
         let [w, h, d] = self.world;
         let top = f.view.visible_top(h) as u32;
         let ray = mesh.is_none();
-        let rt = mesh.as_ref().and_then(|m| m.rt);
+        let rt = mesh.as_ref().and_then(|m| m.rt).and_then(|(p, g)| p[usize::from(f.samples > 1)].as_ref().map(|p| (p, g)));
         pipes.water_ready(gpu, f.samples, ray, f.screen.is_some());
         // A grown pool first: the raster's group binds it.
         self.take_counts(gpu, pipes);
@@ -1419,11 +1419,11 @@ impl WaterLayer {
             let screen = f.screen.is_some();
             match (rt, screen) {
                 (Some((p, g)), false) => {
-                    pass.set_pipeline(&p[ms].0);
+                    pass.set_pipeline(&p.0);
                     pass.set_bind_group(3, g, &[]);
                 }
                 (Some((p, g)), true) => {
-                    pass.set_pipeline(&p[ms].2);
+                    pass.set_pipeline(&p.2);
                     pass.set_bind_group(3, g, &[]);
                 }
                 (None, false) => pass.set_pipeline(pipes.water.shades[ms].as_ref().unwrap()),
@@ -1444,7 +1444,7 @@ impl WaterLayer {
             });
             match rt {
                 Some((p, g)) => {
-                    pass.set_pipeline(&p[ms].1);
+                    pass.set_pipeline(&p.1);
                     pass.set_bind_group(3, g, &[]);
                 }
                 None => pass.set_pipeline(pipes.water.extras[ms].as_ref().unwrap()),
