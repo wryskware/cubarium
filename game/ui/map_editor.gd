@@ -320,6 +320,22 @@ func leave() -> void:
 		session.close()
 
 
+## Whether quitting now would lose map work (APP-QUIT): the session says the map has
+## unsaved changes, or an edit, a brush step or a request that changes the map is still in
+## flight (its result would be unsaved). Read fresh, not from the last frame's state.
+func unsaved() -> bool:
+	if session == null:
+		return false
+	var read = session.map_state_try() if session.has_method("map_state_try") else session.map_state()
+	if read is Dictionary and not read.is_empty():
+		state = read
+	if state.get("dirty", false) or brush.working():
+		return true
+	if edit_tickets.values().any(func(op): return op != "checks_run"):
+		return true
+	return ticket >= 0 and not operation in ["save", "load"]
+
+
 func show_tab(which: String) -> void:
 	if not which in TABS:
 		return
