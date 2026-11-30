@@ -455,6 +455,11 @@ pub(super) struct Region {
 }
 
 impl Region {
+    /// Nothing of the plants: a search the body's own state refused before it looked.
+    fn none() -> Region {
+        Region { stands: Some(Vec::new()), ..Region::default() }
+    }
+
     /// Add the column `(x, z)` and the stands the reach index lists at it.
     fn column(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, x: u32, z: u32) {
         let c = view.config;
@@ -479,7 +484,7 @@ impl Region {
     /// and the stands and field cells whose discs reach them), and the field when a cover
     /// the diet eats could be there.
     fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet) -> Region {
-        let mut r = Region { stands: Some(Vec::new()), ..Region::default() };
+        let mut r = Region::none();
         let width = i64::from(view.config.width);
         for &(x, z) in cols {
             r.column(fv, view, x.rem_euclid(width) as u32, z);
@@ -496,7 +501,7 @@ impl Region {
     /// faces of their solid cells), and the blooms of the vine faces in reach (their flowers'
     /// nectar is the patch's stock).
     fn reach(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, p: (f64, f64, f64), reach: f64) -> Region {
-        let mut r = Region { stands: Some(Vec::new()), ..Region::default() };
+        let mut r = Region::none();
         let c = view.config;
         let v = c.voxel_m;
         if !(reach >= 0.0 && reach.is_finite()) {
@@ -539,7 +544,7 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
             #[cfg(feature = "profile")]
             let _plan = ap::nested(Stage::EatPlan);
             let Some((pose, site_y)) = feed_gate(&me, view, manifest, *feed) else {
-                return Some(Plan::Feed(Box::new(FeedPlan { me, site_y: 0, found: Found::Refused, region: Region::default() })));
+                return Some(Plan::Feed(Box::new(FeedPlan { me, site_y: 0, found: Found::Refused, region: Region::none() })));
             };
             let cols = body::mouth_columns(view, &pose, geometry);
             let found = match bite_search(o, &fv, view, &me, &cols, site_y, geometry, manifest, phys, *feed) {
@@ -554,7 +559,7 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
             let _plan = ap::nested(Stage::SipPlan);
             let found = sip_search(&fv, view, &me, manifest, phys, *shape, *feed);
             let region = match found {
-                SipFound::NotEating => Region::default(),
+                SipFound::NotEating => Region::none(),
                 _ => Region::reach(&fv, view, crate::flight::mouth_point(&me, *shape), shape.r + phys.body_at(me.body).mouth_reach_m),
             };
             Some(Plan::Sip(Box::new(SipPlan { me, found, region })))

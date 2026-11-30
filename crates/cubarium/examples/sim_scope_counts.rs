@@ -8,10 +8,12 @@
 //! milliseconds.
 //!
 //! ```text
-//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady]
+//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR]
 //! ```
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase).
+//! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
+//! `serial`), for comparing two builds' worlds file by file (ACT-TAILS).
 
 #![recursion_limit = "256"]
 
@@ -480,6 +482,10 @@ fn main() -> Result<()> {
     plant_counts(&sim);
     animal_counts(&sim, &mut BTreeMap::new(), true);
     window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" });
+    if let Some(dir) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(std::path::Path::new(&dir), sim.world(), sim.flora(), sim.fauna())?;
+        println!("saved the world at tick {} to {dir}", sim.world().tick());
+    }
     water_counts(&sim);
     awake_classes(&sim);
     // `bio=N`: the plants and animals alone (the frozen-water schedule: no water leg at all),
