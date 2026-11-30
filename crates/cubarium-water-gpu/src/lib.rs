@@ -435,6 +435,8 @@ enum Fills {
 /// What one tick did and cost.
 #[derive(Clone, Debug, Default)]
 pub struct Tick {
+    /// Columns visited to settle infiltration into the CPU soil.
+    pub infiltration_columns: usize,
     /// GPU time from the first pass's start to the last pass's end, ms (timestamps).
     pub gpu_ms: f64,
     /// The copies back, ms (timestamps; 0 without encoder stamps).

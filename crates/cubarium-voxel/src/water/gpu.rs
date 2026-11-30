@@ -634,6 +634,57 @@ impl Mirror<'_> {
     }
 }
 
+/// Each changed cell belongs to one column band, including across height planes.
+/// Journal marks are per column and each band owns its wet words and free-water slices.
+pub fn scatter(w: &mut World, cells: &[[u32; 2]], threads: usize) {
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        let plane = w.config.water_grid().plane();
+        if pooled(plane, threads) && cells.len() >= SERIAL_BELOW_COLUMNS && let Some(wet) = w.wet.columns_mut() {
+            let width = plane.div_ceil(threads);
+            let words = wet.len() / plane;
+            let mut bands: Vec<_> = wet.chunks_mut(width * words)
+                .map(|wet| (wet, Vec::new(), Vec::new())).collect();
+            let (free, marks) = w.free.split_mut();
+            for row in free.chunks_mut(plane) {
+                for (band, slice) in bands.iter_mut().zip(row.chunks_mut(width)) {
+                    band.1.push(slice);
+                }
+            }
+            for &[i, u] in cells {
+                let i = i as usize;
+                bands[(i % plane) / width].2.push((i, u));
+            }
+            let count: isize = cubarium_rules::water::host::pool(threads).install(|| {
+                bands.into_par_iter().map(|(wet, mut rows, changes)| {
+                    let mut count = 0isize;
+                    for (i, u) in changes {
+                        let (y, col) = (i / plane, i % plane);
+                        let local = col % width;
+                        let cell = &mut rows[y][local];
+                        let f = fraction(u.min(ONE));
+                        if cell.to_bits() == f.to_bits() { continue; }
+                        if (*cell > 0.0) != (f > 0.0) {
+                            let word = &mut wet[local * words + y / crate::world::MASK_ROWS];
+                            *word ^= 1 << (y % crate::world::MASK_ROWS);
+                            count += if f > 0.0 { 1 } else { -1 };
+                        }
+                        *cell = f;
+                        marks.mark(col, y);
+                    }
+                    count
+                }).sum()
+            });
+            w.wet.adjust(count);
+            return;
+        }
+    }
+    let _ = threads;
+    let mut mirror = mirror(w);
+    for &[i, u] in cells { mirror.put(i as usize, u); }
+}
+
 /// What the GPU tick did, for [`finish`].
 #[derive(Clone, Debug, Default)]
 pub struct Outcome {
@@ -656,6 +707,12 @@ pub struct Outcome {
 
 /// **The tick's end, on the CPU**: settle what [`begin`] reserved against what the GPU did.
 pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcome) {
+    finish_columns(w, pending, infil, out, None);
+}
+
+/// Settle changed columns in ascending order, retaining the original soil overflow order.
+/// Every positive infiltration called the kernel's put(), including cells dry at tick end.
+pub fn finish_columns(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcome, columns: Option<&[u32]>) {
     let unit = unit_m3(w);
     // Rain: credited; the closed budget refunds the rest to each store its share.
     let sky = pending.sky;
@@ -709,7 +766,7 @@ pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcom
     // (rounding) goes back to the cell it came from.
     let plane = w.config.width as usize * w.config.depth as usize;
     let mats = w.config.materials;
-    for col in 0..plane {
+    let mut settle_column = |col: usize| {
         let (a, b) = (infil.offsets[col] as usize, infil.offsets[col + 1] as usize);
         for e in a..b {
             let got = out.got.get(e).copied().unwrap_or(0);
@@ -727,6 +784,11 @@ pub fn finish(w: &mut World, pending: Pending, infil: &Infiltration, out: Outcom
                 }
             }
         }
+    };
+    if let Some(columns) = columns {
+        for &col in columns { settle_column(col as usize); }
+    } else if !out.got.is_empty() {
+        for col in 0..plane { settle_column(col); }
     }
     // A column full to the ceiling: what it could not take goes to the nearest room.
     let height = w.config.height as usize;

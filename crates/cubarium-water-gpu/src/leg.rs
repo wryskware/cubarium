@@ -223,15 +223,29 @@ impl GpuLeg {
         match self.run(&plan, &groups, &pairs, || read(w, before)) {
             Ok((mut tick, placed, fills)) => {
                 let start = std::time::Instant::now();
-                let mut mirror = bridge::mirror(w);
-                match fills {
+                let plane = w.config().water_grid().plane();
+                let mut columns = Vec::new();
+                let settle = match fills {
                     crate::Fills::Cells(cells) => {
-                        for [i, u] in cells { mirror.put(i as usize, u); }
+                        if tick.infil_units > 0 {
+                            // Compact emits each column's rows contiguously.
+                            for pair in &cells {
+                                let col = (pair[0] as usize % plane) as u32;
+                                if columns.last() != Some(&col) { columns.push(col); }
+                            }
+                            columns.sort_unstable();
+                            columns.dedup();
+                        }
+                        bridge::scatter(w, &cells, threads);
+                        Some(columns.as_slice())
                     }
                     crate::Fills::All(all) => {
+                        let mut mirror = bridge::mirror(w);
                         for (i, u) in all.into_iter().enumerate() { mirror.put(i, u); }
+                        (tick.infil_units == 0).then_some(columns.as_slice())
                     }
-                }
+                };
+                tick.infiltration_columns = settle.map_or(plane, |c| c.len());
                 let elapsed = start.elapsed().as_secs_f64() * 1e3;
                 tick.scatter_ms += elapsed;
                 tick.wall_ms += elapsed;
@@ -250,7 +264,7 @@ impl GpuLeg {
                     q: std::mem::take(&mut tick.q),
                     speed: tick.speed,
                 };
-                bridge::finish(w, pending, &self.infil, out);
+                bridge::finish_columns(w, pending, &self.infil, out, settle);
                 self.ticks += 1;
                 Ok(tick)
             }
