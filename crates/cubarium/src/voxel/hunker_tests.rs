@@ -309,3 +309,25 @@ fn the_hunker_transition_is_monotonic_over_its_time() {
         assert!(settles.iter().any(|(_, s)| *s > 0.0));
     }
 }
+
+/// SIZE-HUNKER: in every size bin the baked hunker is its own size, not the standing
+/// body's box: its shield comes down by nearly half the body's height (0.17 of the
+/// standing 0.375 m), so wherever the standing body is two or more voxels tall the hunker
+/// is drawn at least a row lower, and never taller anywhere.
+#[test]
+fn the_baked_hunker_is_lower_than_the_standing_body_in_every_bin() {
+    let lib = library();
+    let rest = lib.animal(Founder::Browser).expect("the standing frondgrazer");
+    let hunker = lib
+        .specimen(model::hunker_model(Founder::Browser).unwrap())
+        .expect("the baked hunker");
+    assert_eq!(rest.bins.len(), hunker.bins.len(), "baked in the founder's bins");
+    let rows = |cells: &[ModelCell]| cells.iter().map(|m| m.offset[1]).max().unwrap() + 1;
+    for (n, (r, h)) in rest.bins.iter().zip(&hunker.bins).enumerate() {
+        let (standing, down) = (rows(&r.cells), rows(&h.cells));
+        assert!(down <= standing, "bin {n}: hunker {down} rows over standing {standing}");
+        if standing >= 2 {
+            assert!(down < standing, "bin {n}: hunker {down} rows, standing {standing}");
+        }
+    }
+}
