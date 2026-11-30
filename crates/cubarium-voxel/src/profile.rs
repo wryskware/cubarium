@@ -387,10 +387,12 @@ pub enum Count {
     BloomHeads,
     /// FAUNA-FLOOR: times the bloom list's blocks were cut.
     BloomBlockCuts,
+    /// FAUNA-FLOOR: whole-roster gathers a lane that only set bodies aside did not need.
+    FaunaGathersSpared,
 }
 
 impl Count {
-    pub const ALL: [Count; 49] = [
+    pub const ALL: [Count; 50] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -440,6 +442,7 @@ impl Count {
         Count::BloomStandsRead,
         Count::BloomHeads,
         Count::BloomBlockCuts,
+        Count::FaunaGathersSpared,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -498,6 +501,7 @@ impl Count {
             Count::BloomStandsRead => "blooms: stands read for the stage's list",
             Count::BloomHeads => "blooms: heads in the stage's list",
             Count::BloomBlockCuts => "blooms: block index cuts",
+            Count::FaunaGathersSpared => "animal bodies: whole-roster gathers spared (set-aside lanes)",
         }
     }
 }

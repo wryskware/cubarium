@@ -80,3 +80,49 @@ fn a_balanced_pass_is_the_plain_pass_at_every_thread_count() {
         }
     }
 }
+
+/// **A lane that only sets bodies aside needs no gather** (FAUNA-FLOOR, [`Bodies::lane`]): on a
+/// current roster, the set-aside bodies' rows leave it and it stays current; the rows are the
+/// ones a gather gives (the bodies left, id order, as they were). A lane that also writes a body
+/// leaves the components ahead, and the next frozen point gathers. Putting the bodies back
+/// brings their rows back.
+#[test]
+fn a_set_aside_lane_drops_rows_without_a_gather() {
+    let (_world, mut fauna) = scene();
+    let all: Vec<Animal> = fauna.animals().to_vec();
+    let picked = |a: &Animal| a.id % 5 == 2;
+    let want: Vec<u64> = all.iter().filter(|a| !picked(a)).map(|a| a.id).collect();
+    fauna.with_bodies(|core, bodies| {
+        bodies.to_frozen(core);
+        assert_eq!(bodies.sync(), RosterSync::Fresh, "fixture: a current roster");
+        let aside = bodies.lane(core, |cx| cx.animals.set_aside(&picked));
+        assert!(!aside.is_empty(), "fixture: some bodies set aside");
+        assert_eq!(bodies.sync(), RosterSync::Fresh, "only set aside: the roster stays current");
+        let ids: Vec<u64> = bodies.roster().iter().map(|a| a.id).collect();
+        assert_eq!(ids, want, "the rows less the set-aside bodies, id order");
+        for a in bodies.roster().iter() {
+            let b = all.iter().find(|b| b.id == a.id).expect("a fixture body");
+            assert!(same(a, b), "body {} as it was", a.id);
+        }
+        // Setting aside and writing a body in one lane: the components are ahead.
+        let more = bodies.lane(core, |cx| {
+            let got = cx.animals.set_aside(&|a: &Animal| a.id % 5 == 3);
+            cx.animals[0].wound += 0.5;
+            got
+        });
+        assert!(!more.is_empty());
+        assert_eq!(bodies.sync(), RosterSync::ComponentsAhead, "a written body: a gather follows");
+        bodies.to_frozen(core);
+        assert!(bodies.roster().iter().all(|a| a.id % 5 != 2 && a.id % 5 != 3), "both sets left");
+        // A lane finds the bodies held aside through the core's list (as the colony phase does).
+        let mut back = aside;
+        back.extend(more);
+        back.sort_by_key(|a| a.id);
+        core.anchored_aside = back.clone();
+        bodies.lane(core, |cx| cx.animals.put_back(back));
+        core.anchored_aside.clear();
+        assert_eq!(bodies.sync(), RosterSync::ComponentsAhead, "bodies put back: a gather follows");
+        bodies.to_frozen(core);
+        assert_eq!(bodies.roster().len(), all.len(), "every body back");
+    });
+}

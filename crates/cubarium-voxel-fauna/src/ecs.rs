@@ -184,15 +184,35 @@ impl Bodies<'_, '_> {
     pub(crate) fn lane<R>(&mut self, core: &mut FaunaCore, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let aside: Vec<u64> = core.anchored_aside.iter().map(|a| a.id).collect();
         let mut over = Overlay::default();
-        let (out, wrote) = {
+        let (out, wrote, wrote_rows, mut left) = {
             let items = self.query.iter_mut().map(|(id, body, listed, _)| (id.0, body, listed));
             let mut store = Comps::new(items, &mut self.pending.0, &aside);
             let side = LiveSide::over(self.roster.side(), &mut over);
             let out = f(&mut Cx::new(core, &mut store, side));
-            (out, store.wrote)
+            (out, store.wrote, store.wrote_rows, std::mem::take(&mut store.left))
         };
         if wrote {
-            *self.sync = RosterSync::ComponentsAhead;
+            if !wrote_rows && *self.sync == RosterSync::Fresh {
+                // FAUNA-FLOOR: the lane only set bodies aside (unlisted, their bodies as they
+                // were) on a roster that held the components: the gather would give the same rows
+                // less theirs, so those rows leave and the roster stays current.
+                left.sort_unstable();
+                let rows = self.roster.sync_rows();
+                rows.retain(|r| left.binary_search(&r.id).is_err());
+                #[cfg(feature = "profile")]
+                cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaGathersSpared, 1);
+                #[cfg(debug_assertions)]
+                {
+                    let rows = self.roster.to_vec();
+                    self.gather();
+                    debug_assert!(
+                        rows.len() == self.roster.len() && rows.iter().zip(self.roster.iter()).all(|(a, b)| same(a, b)),
+                        "FAUNA-FLOOR: a set-aside lane's rows are a gather's"
+                    );
+                }
+            } else {
+                *self.sync = RosterSync::ComponentsAhead;
+            }
         }
         self.close_side(over);
         out
