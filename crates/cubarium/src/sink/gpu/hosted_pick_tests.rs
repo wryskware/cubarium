@@ -189,24 +189,24 @@ fn pick_at(host: &Hosted, at: (u32, u32), within: Duration, what: &str, ok: impl
     }
 }
 
-/// **PICK-STAND: what the pointer is over is what the pick names.** A world (a soil floor)
-/// with a mature vaulttree and an awake browser well apart, installed live through the hook
-/// (RF-SWITCH 4a: the render feed's path, plants as instances, picks by slot, figures from the
-/// encoder's lists), seen through the hosted free camera. (1) The pointer at the projected
-/// centre of the stand's highest crown cell (read off its instance in the presenter's image of
-/// the lists, so above its root): the pick is a plant cell (kind 2) above the root and its
-/// `stand` is that stand's id, with no animal.
-/// (2) The pointer at `free_animal_screen(id)`: the pick's `animal` is the browser's id and
-/// its `stand` none. (3) The pointer on bare floor: neither. Rejects a pick that carries no
-/// stand id (the crown unpickable: the bug the live loop found), one that names the stand
-/// only at its root, and a visible animal that does not pick.
-#[test]
-fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
+/// PICK-STAND's world: a soil floor with a mature vaulttree and an awake browser well apart,
+/// installed live through the hook (RF-SWITCH 4a: the render feed's path, plants as instances,
+/// picks by slot, figures from the encoder's lists), seen through the hosted free camera.
+struct StandScene {
+    host: Hosted,
+    stand: u64,
+    animal: u64,
+    root_y: u32,
+    /// The stand's highest crown cell, read off its instance in the presenter's image of the
+    /// lists (so above its root).
+    crown: (u32, u32, u32),
+}
+
+fn stand_scene(name: &str) -> Option<StandScene> {
     use cubarium_voxel_flora::{PlantStage, Site, Species};
-    let _queues = preview_queues();
     if crate::sink::gpu::open_device().is_err() {
         eprintln!("skipped: no GPU device");
-        return;
+        return None;
     }
     let c = Config { width: 48, height: 40, depth: 16, ..Config::default() };
     let mut world = World::empty(c.clone());
@@ -228,7 +228,7 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     };
     // RF-SWITCH 4a: a live world through the hook, as the app installs one: the GPU world
     // and its instances draw it, and the picks go by slot (the render feed's path).
-    let host = host("pick-stand");
+    let host = host(name);
     let mut hook = host.hook();
     hook.installed(&world, &flora, &fauna, cubarium_session::HookClock { tick: world.tick(), stepped: 0, speed: 1.0, paused: true });
     host.set_free(true);
@@ -236,7 +236,6 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
     host.free_edit_look(|l| l.sun = SunPath::March);
     assert!(host.shared.sink.lock().unwrap().as_ref().is_some_and(|st| st.sink.feeds()), "fixture: the live world is on the GPU world");
 
-    // The stand's highest crown cell, from its instance in the presenter's image of the lists.
     let width = c.width as i32;
     let crown = until(&host, Duration::from_secs(30), "the stand's instance in the presenter's image", || {
         let guard = host.shared.sink.lock().ok()?;
@@ -256,57 +255,93 @@ fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
             .max_by_key(|&(x, y, z)| (y, std::cmp::Reverse((x, z))))
     });
     assert!(crown.1 > root.y + 2, "fixture: the crown cell {crown:?} stands well above the root {root:?}");
-    let centre = |(x, y, z): (u32, u32, u32)| [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5];
+    Some(StandScene { host, stand, animal, root_y: root.y, crown })
+}
+
+/// The centre of voxel `(x, y, z)`.
+fn centre((x, y, z): (u32, u32, u32)) -> [f32; 3] {
+    [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5]
+}
+
+/// Point `p`'s pixel in the newest shown frame, once the camera has settled where it was
+/// asked ([`settled`]). Aiming off the shown camera before then aims at a frame from before
+/// the camera moved: two equal reads of it prove nothing while no frame came between them (a
+/// starved presenter: the suite's tests run at idle priority on a loaded machine).
+fn aim(host: &Hosted, p: [f32; 3], what: &str) -> (u32, u32) {
+    settled(host, what);
+    let s = until(host, Duration::from_secs(30), what, || {
+        while host.take_frame().is_some() {}
+        host.free_world_screen(p).filter(|s| s.0 >= 0.0 && s.1 >= 0.0 && s.0 < SIZE.0 as f32 && s.1 < SIZE.1 as f32)
+    });
+    (s.0 as u32, s.1 as u32)
+}
+
+/// **PICK-STAND: what the pointer is over is what the pick names.** [`stand_scene`]'s world.
+/// (1) The pointer at the projected centre of the stand's highest crown cell: the pick is a
+/// plant cell (kind 2) above the root and its `stand` is that stand's id, with no animal.
+/// (2) The pointer at `free_animal_screen(id)`: the pick's `animal` is the browser's id and
+/// its `stand` none. (3) The pointer on bare floor: neither. Rejects a pick that carries no
+/// stand id (the crown unpickable: the bug the live loop found), one that names the stand
+/// only at its root, and a visible animal that does not pick.
+///
+/// REVIEW-RENDER-FIX: each aim waits for the camera to settle ([`aim`]). It used to aim once
+/// two reads of the shown camera 20 ms apart agreed; at idle priority on a loaded machine no
+/// frame came between them, so it aimed through the camera from before the focus moved (focus
+/// (24, 20, 8), the crown's pixel (28, 26)), and the pick there, sky in the settled picture
+/// (the crown at (48, 32)), was right and never named the stand.
+#[test]
+fn pick_stand_a_crown_pixel_picks_its_stand_and_an_animal_pixel_its_animal() {
+    let _queues = preview_queues();
+    let Some(StandScene { host, stand, animal, root_y, crown }) = stand_scene("pick-stand") else { return };
     host.free_set_focus(centre(crown));
-    let screen = |p: [f32; 3]| {
-        until(&host, Duration::from_secs(30), "the point on screen", || {
-            while host.take_frame().is_some() {}
-            host.free_world_screen(p).filter(|s| s.0 >= 0.0 && s.1 >= 0.0 && s.0 < SIZE.0 as f32 && s.1 < SIZE.1 as f32)
-        })
-    };
-    // The focus moves over a few frames; aim once the crown's pixel holds still.
-    let mut at = screen(centre(crown));
-    for _ in 0..40 {
-        let next = screen(centre(crown));
-        if (next.0 - at.0).abs() < 0.01 && (next.1 - at.1).abs() < 0.01 {
-            break;
-        }
-        at = next;
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let px = (at.0 as u32, at.1 as u32);
+    let px = aim(&host, centre(crown), "the crown on screen");
     host.free_set_pointer(Some(px), 0.0);
     let p = pick_at(&host, px, Duration::from_secs(30), "a pick of the crown naming its stand", |p| p.stand == Some(stand));
     let hit = p.hit.expect("the crown pick has a surface");
     assert_eq!(hit.kind, 2, "the crown pick is a stamped plant cell: {p:?}");
-    assert!(hit.cell[1] > root.y + 1, "the pick named the stand above its root: {p:?}");
+    assert!(hit.cell[1] > root_y + 1, "the pick named the stand above its root: {p:?}");
     assert_eq!(p.animal, None, "{p:?}");
 
-    // The browser, where `free_animal_screen` puts it.
+    // The browser, where `free_animal_screen` puts it (the world is paused: it stays).
     host.free_set_focus([34.5, 2.5, 8.5]);
-    let mut at = (-1.0, -1.0);
-    for _ in 0..80 {
+    settled(&host, "the camera on the browser");
+    let at = until(&host, Duration::from_secs(30), "the browser on screen", || {
         while host.take_frame().is_some() {}
-        if let Some(s) = host.free_animal_screen(animal).filter(|s| s.0 >= 0.0 && s.1 >= 0.0 && s.0 < SIZE.0 as f32 && s.1 < SIZE.1 as f32) {
-            if (s.0 - at.0).abs() < 0.01 && (s.1 - at.1).abs() < 0.01 {
-                break;
-            }
-            at = s;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(at.0 >= 0.0, "the browser never came on screen (free_animal_screen: {:?})", host.free_animal_screen(animal));
+        host.free_animal_screen(animal).filter(|s| s.0 >= 0.0 && s.1 >= 0.0 && s.0 < SIZE.0 as f32 && s.1 < SIZE.1 as f32)
+    });
     let px = (at.0 as u32, at.1 as u32);
     host.free_set_pointer(Some(px), 0.0);
     let p = pick_at(&host, px, Duration::from_secs(30), "a pick at free_animal_screen naming the browser", |p| p.animal == Some(animal));
     assert_eq!(p.stand, None, "{p:?}");
 
     // Bare floor between them: neither.
-    let floor = screen([40.5, 2.0, 4.5]);
-    let px = (floor.0 as u32, floor.1 as u32);
+    let px = aim(&host, [40.5, 2.0, 4.5], "the bare floor on screen");
     host.free_set_pointer(Some(px), 0.0);
     let p = pick_at(&host, px, Duration::from_secs(30), "a pick of the bare floor", |p| p.hit.is_some());
     assert_eq!((p.stand, p.animal, p.hit.map(|h| h.kind)), (None, None, Some(1)), "{p:?}");
+    host.set_free(false);
+}
+
+/// **A pick describes the picture now on screen, with the pointer held still.** The camera
+/// settles on the crown and the crown's pixel P is read; the camera moves to the floor (P now
+/// over something else: checked, the fixture) and the pointer is set on P; then the camera
+/// comes back to the crown, the pointer never moving. Once settled, the pick at P must name
+/// the stand again. Rejects a pick read only when the pointer moves (or only on its first
+/// frame): what the pointer was over before the camera moved would stay published.
+#[test]
+fn a_still_pointer_picks_what_the_camera_brings_under_it() {
+    let _queues = preview_queues();
+    let Some(StandScene { host, stand, crown, .. }) = stand_scene("pick-still") else { return };
+    host.free_set_focus(centre(crown));
+    let px = aim(&host, centre(crown), "the crown on screen");
+    host.free_set_focus([40.5, 2.0, 4.5]);
+    settled(&host, "the camera on the floor");
+    host.free_set_pointer(Some(px), 0.0);
+    let away = pick_at(&host, px, Duration::from_secs(30), "a pick at the crown's old pixel, the camera away", |_| true);
+    assert_ne!(away.stand, Some(stand), "fixture: with the camera on the floor, {px:?} is not over the stand: {away:?}");
+    host.free_set_focus(centre(crown));
+    settled(&host, "the camera back on the crown");
+    pick_at(&host, px, Duration::from_secs(30), "the still pointer's pick naming the stand the camera brought under it", |p| p.stand == Some(stand));
     host.set_free(false);
 }
 
@@ -1069,3 +1104,6 @@ fn animal_pick_fed_fine_off_the_body_picks_a_live_installed_animal() {
 fn animal_pick_packed_off_the_body_picks_a_live_installed_animal() {
     animal_pick_off_the_body_picks_a_live_installed_animal(false, false);
 }
+
+#[path = "hosted_pick_still_independent.rs"]
+mod still_independent;

@@ -27,11 +27,17 @@ const POOL: u16 = 2;
 // Zero means unknown. Rows too high to fit always take the full check.
 const ROW_SHIFT: u32 = 2;
 
+/// A host collecting the columns written between two water passes.
+pub trait ColumnWrites: Sync {
+    fn record(&self, col: usize);
+}
+
 /// One word per column of band bits, shared by a phase's tasks ([`crate::water::marks`]).
 #[derive(Clone, Copy)]
 pub struct Marks<'a> {
     cols: &'a [AtomicU32],
     written: &'a [AtomicU16],
+    listener: Option<&'a dyn ColumnWrites>,
     /// `log2` of the rows per band.
     shift: u32,
     /// The world's height in rows (the last row is `height - 1`).
@@ -41,7 +47,7 @@ pub struct Marks<'a> {
 impl Marks<'static> {
     /// Marks nothing.
     pub const fn none() -> Marks<'static> {
-        Marks { cols: &[], written: &[], shift: 0, height: 0 }
+        Marks { cols: &[], written: &[], listener: None, shift: 0, height: 0 }
     }
 }
 
@@ -53,7 +59,7 @@ impl<'a> Marks<'a> {
     /// tall. `(height - 1) >> shift` must be under 32.
     pub fn new(cols: &'a [AtomicU32], shift: u32, height: usize) -> Marks<'a> {
         assert!(height == 0 || ((height - 1) >> shift) < 32, "a column's bands must fit one word");
-        Marks { cols, written: &[], shift, height }
+        Marks { cols, written: &[], listener: None, shift, height }
     }
 
     /// Track changes independently of the renderer sealing its journal. Without tracking,
@@ -61,6 +67,11 @@ impl<'a> Marks<'a> {
     pub fn track(mut self, written: &'a [AtomicU16]) -> Self {
         debug_assert!(written.is_empty() || written.len() == self.cols.len());
         self.written = written;
+        self
+    }
+
+    pub fn listen(mut self, listener: &'a dyn ColumnWrites) -> Self {
+        self.listener = Some(listener);
         self
     }
 
@@ -160,6 +171,10 @@ impl<'a> Marks<'a> {
 
     #[inline]
     fn mark_bands(&self, col: usize, bits: u32) {
+        // Renderer bits may already be set when a later pass starts listening.
+        if let Some(listener) = self.listener {
+            listener.record(col);
+        }
         let a = &self.cols[col];
         if a.load(Relaxed) & bits != bits {
             a.fetch_or(bits, Relaxed);

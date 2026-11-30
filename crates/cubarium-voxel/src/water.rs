@@ -1171,6 +1171,8 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
 /// contiguous words for every column at every height: free water and its wet set alone.
 fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
+    // A caller can run consecutive falls without an exchange. Rediscover those writes.
+    w.free.take_after_fall();
     let sleeping = sleep_begin(w);
     let grid = w.config.water_grid();
     let plane = grid.plane();
@@ -1207,14 +1209,16 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
         let phase = (state.stats.substeps % 4) as usize;
         state.work.fill_reads[phase] = reads + std::mem::take(&mut w.water_sleep.draw_reads);
         state.work.pools_shared[phase] = 0;
+        let faces = w.config.pipes.enabled.then(|| (&w.pipe_flow.x[..], &w.pipe_flow.z[..]));
         with_exec(plane, threads, |exec| {
             if grid.mask_words() == 1 {
-                state.after_fall(&exec, grid, cubarium_rules::water::One, masks, &woken, &drifted);
+                state.after_fall_with_faces(&exec, grid, cubarium_rules::water::One, masks, &woken, &drifted, faces);
             } else {
                 let layout = cubarium_rules::water::Stride(grid.mask_words());
-                state.after_fall(&exec, grid, layout, masks, &woken, &drifted);
+                state.after_fall_with_faces(&exec, grid, layout, masks, &woken, &drifted, faces);
             }
         });
+        w.free.watch_after_fall();
         w.water_sleep.checked = true;
         w.water_sleep.threads = threads;
     }
@@ -1249,6 +1253,11 @@ impl World {
     /// Fill reads and pool reductions in the last four substeps.
     pub fn water_sleep_work(&self) -> cubarium_rules::water::sleep::SleepWork {
         self.water_sleep.state.work
+    }
+
+    /// Select the CPU column traversal for comparison runs.
+    pub fn force_water_plane(&mut self, force: bool) {
+        self.water_sleep.state.force_plane(force);
     }
 
     /// Reference path for comparing sleep checks against a full read of every sleeper.
@@ -2008,12 +2017,26 @@ fn exchange_run(
     census_substep(w);
     // Sleeping columns, when this substep's fall checked them; otherwise every column runs.
     let sleeping = w.config.water_sleep.enabled && std::mem::take(&mut w.water_sleep.checked);
+    // An empty exchange above keeps the fall's view for a later delivery. Close the
+    // write window only when a pass consumes that view, or the next fall replaces it.
+    let written = w.free.take_after_fall();
+    if sleeping {
+        match written {
+            Some(cols) => {
+                for col in cols { w.water_sleep.state.include_delivery(grid, col); }
+            }
+            None => w.water_sleep.state.include_plane(),
+        }
+    }
     // The pipes first, straight after the fall: they read each column's supported stack, and
     // the fall has just closed every gap in it. The local exchange after them may still draw a
     // cave mouth's cell out from under a standing column; the next fall refills it before the
     // pipes look again (a stack read through such a gap would see the column's water above it
     // as falling, and a shaft over a cave would never level).
     if pipes_on {
+        if sleeping {
+            for &col in &spring_cols { w.water_sleep.state.include_delivery(grid, col); }
+        }
         crate::voxel_phase!(ExchangePipes, { pipes_phase(w, pipes, threads, sleeping) });
         if sleeping {
             for &c in &spring_cols {
@@ -2253,6 +2276,7 @@ fn pipes_phase(
     // A column full to the ceiling: what it could not take goes to the nearest room, as a
     // terrain edit's displaced water does. Debited once, upstream, so placed once here.
     let height = w.config.height as usize;
+    if sleeping && !rep.unplaced.is_empty() { w.water_sleep.state.include_plane(); }
     for (col, cells) in rep.unplaced {
         let from = (height - 1) * plane + col as usize;
         spill_to_nearest_void(w, from, cells * voxel(w));
@@ -4245,6 +4269,104 @@ mod unread_tests {
     fn substep(w: &mut World, threads: usize) {
         fall(w, threads);
         exchange(w, threads);
+    }
+
+    // Run the real fall, pipes, rule and sleep in both worlds and compare immediately,
+    // including the substeps spent outside the set. Sleep books are absent from the save.
+    fn compare_column_step(active: &mut World, plane: &mut World, threads: usize) -> u64 {
+        let before = active.water_sleep_work().visits.update;
+        substep(active, threads);
+        substep(plane, threads);
+        assert!(active.save() == plane.save(), "water differs at {threads} threads");
+        assert_eq!(active.water_sleep_stats(), plane.water_sleep_stats());
+        active.water_sleep_work().visits.update - before
+    }
+
+    #[test]
+    fn a_sleeping_plane_reenters_after_drying_terrain_edits_and_rain() {
+        use crate::Topology;
+        for (topology, threads, gap) in [(Topology::Ring, 1, 1), (Topology::Torus, 2, 2),
+                                          (Topology::Torus, 8, 12)] {
+            let mut initial = lake();
+            initial.config.topology = topology;
+            initial.config.water_sleep.pool_wake_cells = 0.0;
+            let size = u64::from(initial.config.width * initial.config.depth);
+            for cause in 0..3 {
+                let (mut active, mut plane) = (initial.clone(), initial.clone());
+                plane.force_water_plane(true);
+                assert_eq!(compare_column_step(&mut active, &mut plane, threads), size);
+                for _ in 0..gap {
+                    assert_eq!(compare_column_step(&mut active, &mut plane, threads), 0);
+                }
+                for w in [&mut active, &mut plane] {
+                    match cause {
+                        0 => { w.apply(Command::RemoveWater { x: 0, y: 2, z: 0, volume_m3: 1.0 }); }
+                        1 => { w.apply(Command::SetMaterial { x: 0, y: 2, z: 0, material: Material::Bedrock }); }
+                        _ => { w.apply(Command::RainPulse { volume_m3: 0.5 }); }
+                    }
+                }
+                assert!(compare_column_step(&mut active, &mut plane, threads) > 0);
+                for _ in 0..3 { compare_column_step(&mut active, &mut plane, threads); }
+            }
+        }
+    }
+
+    #[test]
+    fn dry_columns_reenter_after_one_two_or_many_empty_substeps() {
+        for (threads, gap) in [(1, 1), (2, 2), (8, 12)] {
+            let mut active = lake();
+            active.config.water_sleep.pool_wake_cells = 0.0;
+            let mut plane = active.clone();
+            plane.force_water_plane(true);
+            compare_column_step(&mut active, &mut plane, threads);
+            // Leave just a held film far from the seam, so exchange still runs on a
+            // plane with no moving water. The seam had a nonzero head before draining.
+            for w in [&mut active, &mut plane] {
+                for z in 0..16 {
+                    for x in 0..32 {
+                        w.apply(Command::RemoveWater { x, y: 2, z, volume_m3: 1.0 });
+                    }
+                }
+                w.apply(Command::AddWater { x: 16, y: 2, z: 8, volume_m3: 0.000001 });
+            }
+            compare_column_step(&mut active, &mut plane, threads);
+            for _ in 0..gap {
+                // The remote film and its four neighbours can remain selected.
+                assert!(compare_column_step(&mut active, &mut plane, threads) <= 5);
+                assert_eq!(active.free[active.config.index(0, 2, 0)], 0.0);
+            }
+            for w in [&mut active, &mut plane] {
+                w.apply(Command::AddWater { x: 0, y: 2, z: 0, volume_m3: 0.875 });
+            }
+            assert!(compare_column_step(&mut active, &mut plane, threads) > 0);
+            assert!(active.free[active.config.index(31, 2, 0)] > 0.0);
+            for _ in 0..3 { compare_column_step(&mut active, &mut plane, threads); }
+        }
+    }
+
+    #[test]
+    fn internal_pipe_steps_extend_the_wet_front_and_retire_a_dry_face() {
+        let mut w = World::empty(Config {
+            width: 67, depth: 8, height: 6, voxel_m: 1.0, topology: crate::Topology::Torus,
+            closed_water_budget: false, initial_aquifer_head_m: 0.0,
+            film_retention_rock_m: 0.0, film_retention_soil_m: 0.0, film_hold_m: 0.0,
+            free_flow_deadband: 0.0,
+            pipes: crate::Pipes { enabled: true, cfl: 0.0001, max_steps: 4, ..Default::default() },
+            water_sleep: crate::WaterSleep { enabled: true, ..Default::default() },
+            ..Config::default()
+        });
+        for z in 0..8 {
+            for x in 0..67 { w.apply(Command::SetMaterial { x, y: 0, z, material: Material::Bedrock }); }
+        }
+        w.apply(Command::AddWater { x: 0, y: 1, z: 0, volume_m3: 1.0 });
+        w.pipe_flow.ensure(67 * 8);
+        w.pipe_flow.x[32] = 1.0; // Loaded momentum in an otherwise dry region.
+        let mut reference = w.clone();
+        reference.force_water_plane(true);
+        compare_column_step(&mut w, &mut reference, 2);
+        assert_eq!(w.pipe_flow.x[32], 0.0);
+        assert!(w.free[w.config.index(65, 1, 0)] > 0.0, "second neighbour across the seam");
+        for _ in 0..3 { compare_column_step(&mut w, &mut reference, 2); }
     }
 
     fn compare_writer(initial: &World, threads: usize, name: &str, write: impl Fn(&mut World)) {
@@ -7031,6 +7153,9 @@ mod lake_sleep_testpass_tests;
 #[path = "water_columns_indep_tests.rs"]
 mod water_columns_indep_tests;
 
+#[cfg(test)]
+#[path = "water_active_indep_tests.rs"]
+mod water_active_indep_tests;
 #[cfg(test)]
 #[path = "water_unread_indep_tests.rs"]
 mod water_unread_indep_tests;

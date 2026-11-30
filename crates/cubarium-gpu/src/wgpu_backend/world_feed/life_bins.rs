@@ -88,11 +88,17 @@ fn buffer(gpu: &Gpu, label: &str, bytes: &[u8]) -> wgpu::Buffer {
 }
 
 impl LifeBins {
+    /// [`LifeBins::compose_source`]'s edits, in order. Declared so the shader listing guard
+    /// (`single_exit_tests::unlisted_edited`) applies exactly the edits the app makes.
+    pub(crate) const COMPOSE_EDITS: &[(&str, &str)] = &[
+        ("let o0 = bin_offsets[brick];", "let o0 = bin_offsets[binDirectoryIndex(brick)];"),
+        ("let o1 = bin_offsets[brick + 1u];", "let o1 = bin_offsets[binDirectoryIndex(brick) + 1u];"),
+    ];
+
     /// The resident feed supplies independent begin/end pairs for each brick.
     /// CPU-built bins and raw compact tool inputs keep the original prefix layout.
     pub(crate) fn compose_source(source: &str) -> String {
-        let source = source.replace("let o0 = bin_offsets[brick];", "let o0 = bin_offsets[binDirectoryIndex(brick)];")
-            .replace("let o1 = bin_offsets[brick + 1u];", "let o1 = bin_offsets[binDirectoryIndex(brick) + 1u];");
+        let source = Self::COMPOSE_EDITS.iter().fold(source.to_owned(), |s, (from, to)| s.replace(from, to));
         format!("{source}\n{}", include_str!("../render_core/plant_bin_directory.wgsl"))
     }
 

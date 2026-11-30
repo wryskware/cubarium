@@ -15,7 +15,7 @@
 //! floor test sums its sources in differs, as it would between two trees.
 //!
 //! Measurement of speed, not ecology: nothing an animal reads changes with the cell size.
-use crate::light::{Beacon, BeaconKind};
+use crate::light::{Beacon, BeaconKind, BeaconOrder};
 
 /// Columns per cell side.
 pub(crate) const CELL: u32 = 8;
@@ -59,6 +59,7 @@ impl Agg {
 /// The cells and the quadtree over them (module note).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BeaconGrid {
+    pub(crate) order: Vec<BeaconOrder>,
     cell_m: f64,
     /// Per level, its node grid's size; level 0 is the cells, the last a single root.
     dims: Vec<(usize, usize)>,
@@ -88,6 +89,7 @@ impl BeaconGrid {
             dims.push((x.div_ceil(2), z.div_ceil(2)));
         }
         let mut g = BeaconGrid {
+            order: Vec::new(),
             cell_m,
             levels: dims.iter().map(|&(x, z)| vec![EMPTY; x * z]).collect(),
             dims,
@@ -209,6 +211,33 @@ impl BeaconGrid {
         self.refresh(list, scent, live, dirty);
     }
 
+    pub(crate) fn unfile(&mut self, b: &Beacon, slot: u32, dirty: &mut Vec<usize>) {
+        let col = self.cell_of(b);
+        let cell = &mut self.cells[col];
+        let at = cell.iter().position(|&i| i == slot).expect("beacon filed in its cell");
+        cell.swap_remove(at);
+        dirty.push(col);
+    }
+
+    pub(crate) fn file(&mut self, b: &Beacon, slot: u32, dirty: &mut Vec<usize>) {
+        let col = self.cell_of(b);
+        self.cells[col].push(slot);
+        dirty.push(col);
+    }
+
+    pub(crate) fn mark(&self, b: &Beacon, dirty: &mut Vec<usize>) {
+        dirty.push(self.cell_of(b));
+    }
+
+    pub(crate) fn refresh_ordered(&mut self, list: &[Beacon], scent: &[f64], live: &[u32], mut dirty: Vec<usize>) {
+        dirty.sort_unstable();
+        dirty.dedup();
+        for &c in &dirty {
+            self.cells[c].sort_unstable_by_key(|&i| self.order[i as usize]);
+        }
+        self.refresh(list, scent, Some(live), dirty);
+    }
+
     /// Whether this is, node for node, the index a build from `list` and `scent` makes.
     #[cfg(test)]
     pub(crate) fn same_as(&self, list: &[Beacon], scent: &[f64], width: u32, depth: u32, voxel_m: f64) -> bool {
@@ -217,7 +246,22 @@ impl BeaconGrid {
 
     /// [`BeaconGrid::same_as`] with the entries out of the bounds marked ([`BeaconGrid::build_live`]).
     pub(crate) fn same_as_live(&self, list: &[Beacon], scent: &[f64], live: Option<&[u32]>, width: u32, depth: u32, voxel_m: f64) -> bool {
-        let fresh = BeaconGrid::build_live(list, scent, live, width, depth, voxel_m);
+        let fresh = if self.order.is_empty() {
+            BeaconGrid::build_live(list, scent, live, width, depth, voxel_m)
+        } else {
+            // Build independently in source order, then express its cell indices in the
+            // storage slots used by the cache being checked.
+            let mut slots: Vec<_> = (0..list.len()).collect();
+            slots.sort_unstable_by_key(|&i| self.order[i]);
+            let ordered: Vec<_> = slots.iter().map(|&i| list[i]).collect();
+            let shares: Vec<_> = slots.iter().map(|&i| scent[i]).collect();
+            let live: Vec<_> = slots.iter().map(|&i| live.unwrap()[i]).collect();
+            let mut fresh = BeaconGrid::build_live(&ordered, &shares, Some(&live), width, depth, voxel_m);
+            for i in fresh.cells.iter_mut().flatten() {
+                *i = slots[*i as usize] as u32;
+            }
+            fresh
+        };
         let bits = |a: &Agg| (a.lo.map(f64::to_bits), a.hi.map(f64::to_bits), a.max_share.to_bits(), a.sum_share.to_bits(), a.count);
         fresh.cells == self.cells
             && fresh.dims == self.dims
@@ -279,7 +323,7 @@ impl BeaconGrid {
                     continue;
                 }
                 out.push((level, i));
-                out.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+                out.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| if self.order.is_empty() { a.1.cmp(&b.1) } else { self.order[a.1].cmp(&self.order[b.1]) }));
                 out.truncate(limit);
             }
             return;

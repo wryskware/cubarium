@@ -18,7 +18,7 @@ fn open() -> Option<Gpu> {
 const DIMS: (u32, u32, u32) = (64, 32, 64);
 
 /// A trunk 3 tall under a 3 × 3 crown (cells 3..12).
-fn lib() -> (ShapeLib, u32) {
+pub(super) fn lib() -> (ShapeLib, u32) {
     let mut lib = ShapeLib::new(KeyLayout { materials: 8, bands: 4, wilt_levels: 5, warm: 7, lip_material: 6 });
     let mut cells: Vec<ShapeCell> = (0..3).map(|dy| ShapeCell { offset: [0, dy, 0], tag: 0x00, material: 1, rank: 0 }).collect();
     for dx in -1..=1 {
@@ -31,7 +31,7 @@ fn lib() -> (ShapeLib, u32) {
 }
 
 /// A settled stand at `(x, z)` shading the columns within 2 of it.
-fn stand(slot: u32, shape: u32, x: u32, z: u32) -> GpuInstance {
+pub(super) fn stand(slot: u32, shape: u32, x: u32, z: u32) -> GpuInstance {
     let look = pack_look(0, 0, false, false);
     let mut r = GpuInstance {
         slot,

@@ -34,9 +34,12 @@ def counts(**over):
     return c
 
 
-def write_arm(out, arm, frame_ms, passes, **count_over):
+def write_arm(out, arm, frame_ms, passes, before=None, **count_over):
+    # `before`: the counted frame before the timed window traced (by default as the one after).
+    c = counts(**count_over)
     line = {'frames': 100, 'frame_gpu_ms': frame_ms, 'terrain_shade_ms': 0.0, 'plant_pass_ms': 0.0,
-            'figure_pass_ms': 0.0, 'passes': passes, 'counts': counts(**count_over)}
+            'figure_pass_ms': 0.0, 'passes': passes, 'counts': c,
+            'hardware_sun_before': c['hardware_sun'] if before is None else before}
     # The log as the bench writes it: the example's stderr and stdout together, one LIGHT_FRAME line.
     (out / f'{arm}.log').write_text('hosted_vram: paused at tick 3\nLIGHT_BEGIN\nLIGHT_FRAME ' + json.dumps(line) + '\n== running 30 s\n')
 
@@ -54,6 +57,30 @@ class Reduce(unittest.TestCase):
                     bench.reduce(out)
                 self.assertIn(f'{marched}.log', str(caught.exception))
                 self.assertFalse((out / 'light.json').exists(), 'a refused reduction still wrote its result')
+
+    def test_a_sun_arm_whose_hardware_sun_came_up_mid_run_is_refused(self):
+        # REVIEW-RENDER-FIX (the wave review's finding 10): the counted frame after the run
+        # traced, the one before the timed window marched: part of the window marched, so its
+        # means are mixed. Refused for every traced arm; `no_shadow` (no sun) may march in both.
+        for late in ('lit', 'no_ao', 'terrain_sun'):
+            with self.subTest(late=late), tempfile.TemporaryDirectory() as temp:
+                out = Path(temp)
+                for arm in bench.ARMS:
+                    write_arm(out, arm, 8.0, {'free_shade': 1.0}, before=(arm != late), hardware_sun=(arm != 'no_shadow'))
+                with self.assertRaises(RuntimeError) as caught:
+                    bench.reduce(out)
+                self.assertIn(f'{late}.log', str(caught.exception))
+                self.assertFalse((out / 'light.json').exists(), 'a refused reduction still wrote its result')
+        # A log from before the check (no `hardware_sun_before`) proves nothing either.
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            for arm in bench.ARMS:
+                write_arm(out, arm, 8.0, {'free_shade': 1.0})
+            text = (out / 'lit.log').read_text().replace('"hardware_sun_before": true, ', '').replace(', "hardware_sun_before": true', '')
+            self.assertNotIn('hardware_sun_before', text, 'fixture: the key removed')
+            (out / 'lit.log').write_text(text)
+            with self.assertRaises(RuntimeError):
+                bench.reduce(out)
 
     def test_the_arm_without_shadows_may_march_and_a_frame_that_shaded_nothing_is_refused(self):
         # `no_shadow` compiles the sun out: it traces nothing, and that is no fault.
@@ -120,6 +147,11 @@ class Names(unittest.TestCase):
         read = set(re.findall(r'c\["([a-z_]+)"\]', script)) | set(re.findall(r'\["counts"\]\["([a-z_]+)"\]', script))
         self.assertTrue(read, 'the script reads no count: the pattern is stale')
         self.assertEqual(read - written, set(), 'the bench reads counts the example never writes (a KeyError after the whole run)')
+        # The line's own fields the bench reads beside the counts: the example's `metric` keys.
+        metric = re.search(r'let metric = json!\(\{(.*?)\}\);', example, re.S).group(1)
+        fields = set(re.findall(r'data\.get\("([a-z_]+)"\)', script))
+        self.assertIn('hardware_sun_before', fields, 'the bench no longer reads the sun before the window: the pattern is stale')
+        self.assertEqual(fields - set(re.findall(r'"([a-z_]+)":', metric)), set(), 'the bench reads line fields the example never writes')
         # The passes the example's `mean` looks up must be hosted's names (it panics otherwise),
         # and the plant parts' names, inserted into the same map, must not shadow one of them.
         passes = rust_strings(hosted, r'pub const PASS_NAMES: \[&str; \d+\] = \[(.*?)\];')
