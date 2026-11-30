@@ -6,6 +6,9 @@ rust-version = "1.98"
 publish = false
 description = "GPU-WATER-D: the water's substep loop (rain, evaporation, infiltration, fall, the virtual pipes, the local exchange, the spring's share) as wgpu compute in u32 fixed point, resident on the GPU with one readback a tick into the world's own water (scoping note option D); `world.water_backend = \"gpu\"`."
 
+[features]
+profile = ["cubarium-voxel/profile"]
+
 [dependencies]
 anyhow = { workspace = true }
 bytemuck = "1"

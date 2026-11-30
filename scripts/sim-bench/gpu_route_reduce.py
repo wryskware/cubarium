@@ -188,7 +188,16 @@ def main():
             print(f"\n{'GPU leg (mean over its GPU ticks)':52s} {'all':>8s} {'slice':>8s} {'other':>8s}")
             for k in GPU_KEYS:
                 print(f"{k:52s} {gm[k]:8.3f} {(gs or {}).get(k, float('nan')):8.3f} {(go or {}).get(k, float('nan')):8.3f}")
-            print(f"{'WaterLeg - leg_wall_ms (unclocked CPU bookkeeping)':52s} {a.get('WaterLeg', 0.0) - gm['leg_wall_ms']:8.3f}")
+            if "gpu.follow" in a:
+                # Weather contains Rain/Begin/SkyTops. Follow contains write_journal.
+                # Scatter and leg_wall span multiple rows and are excluded from this sum.
+                leaves = ("gpu.follow", "gpu.rooms", "gpu.weather", "gpu.submit_map", "gpu.frozen_swap",
+                          "gpu.unpack", "gpu.infil_columns", "gpu.mirror", "gpu.seal", "gpu.settle",
+                          "Drain", "WaterTable", "Spring", "Outlet")
+                accounted = sum(a.get(k, 0.0) for k in leaves) + gm["upload_ms"] + gm["readback_wait_ms"]
+                print(f"{'WaterLeg residual (call boundaries and cleanup)':52s} {a['WaterLeg'] - accounted:8.3f}")
+            else:
+                print(f"{'WaterLeg - leg_wall_ms (unclocked CPU bookkeeping)':52s} {a.get('WaterLeg', 0.0) - gm['leg_wall_ms']:8.3f}")
 
         print("\n10 slowest ticks (phases >= 0.5 ms, tick order; GPU wait where the GPU ran):")
         for t in sorted(ticks, key=lambda t: t["ms"], reverse=True)[:10]:

@@ -507,9 +507,9 @@ impl BeforeWater {
     }
 
     pub fn read(&mut self, w: &mut World, read: impl FnOnce(&World)) {
-        self.swap(w);
+        crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
         read(w);
-        self.swap(w);
+        crate::voxel_spot!("gpu.frozen_swap", { self.swap(w) });
     }
 }
 
@@ -521,7 +521,7 @@ fn remember(before: &mut Option<&mut BeforeWater>, i: usize, old: f64, units: u3
 
 pub fn writes_for_upload(w: &mut World, since: Option<(u64, u64)>, mut before: Option<&mut BeforeWater>) -> Writes {
     let Some(since) = since else { return Writes::All };
-    let Some(changes) = w.free.journal().changes_since(since) else { return Writes::All };
+    let Some(changes) = crate::voxel_spot!("gpu.write_journal", { w.free.journal().changes_since(since) }) else { return Writes::All };
     // GPU-WATER-FIX: the exact cells when every write since the key went through the cell log
     // (`FreeWater::log_take`): a tick's lake drain, outlet, spring and spills, not their bricks.
     if let Some(log) = w.free.log_take() {
