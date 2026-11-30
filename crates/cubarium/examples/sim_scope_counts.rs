@@ -13,6 +13,8 @@
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `save_out=DIR` writes the whole world, plants and animals there
 //! after the counted window (before `bio` and `serial`), for comparing saved state.
+//! `verify_water=1 save_out=DIR` runs the four dry/downpour and active/plane cases
+//! sequentially at one thread count. Each reloads the fixture and writes its own files.
 //! `force_plane=1` walks the whole plane in the CPU water passes.
 //! `force_written=1` checks every sleeping column against its stored fills.
 
@@ -454,11 +456,31 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let save = PathBuf::from(arg(&args, "save").expect("save=DIR"));
-    let get = |k: &str, d: u64| arg(&args, k).map_or(d, |s| s.parse::<u64>().expect(k));
+    if arg(&args, "verify_water").as_deref() != Some("1") {
+        return run(&args);
+    }
+    let root = PathBuf::from(arg(&args, "save_out").expect("verify_water needs save_out=DIR"));
+    let threads = arg(&args, "threads").unwrap_or_else(|| "8".into());
+    let common: Vec<_> = args.into_iter().filter(|s| {
+        !["save_out=", "rain=", "force_plane="].iter().any(|key| s.starts_with(key))
+    }).collect();
+    for rain in ["dry", "steady"] {
+        for (name, force) in [("active", 0), ("plane", 1)] {
+            let dir = root.join(format!("{name}-{rain}-{threads}"));
+            let mut args = common.clone();
+            args.extend([format!("rain={rain}"), format!("force_plane={force}"), format!("save_out={}", dir.display())]);
+            run(&args)?;
+        }
+    }
+    Ok(())
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let save = PathBuf::from(arg(args, "save").expect("save=DIR"));
+    let get = |k: &str, d: u64| arg(args, k).map_or(d, |s| s.parse::<u64>().expect(k));
     let threads = get("threads", 8) as usize;
     let (warm, ticks, serial) = (get("warm", 40), get("ticks", 80), get("serial", 0));
-    let raining = arg(&args, "rain").as_deref() == Some("steady");
+    let raining = arg(args, "rain").as_deref() == Some("steady");
 
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
@@ -472,10 +494,10 @@ fn main() -> Result<()> {
         s.enabled = true;
         // `still_head=X` (cells) and `still_speed=X` (m/s): the sleeping water's stillness
         // tolerances, for counting what a wider one would put to sleep.
-        if let Some(v) = arg(&args, "still_head") {
+        if let Some(v) = arg(args, "still_head") {
             s.still_head_cells = v.parse().expect("still_head");
         }
-        if let Some(v) = arg(&args, "still_speed") {
+        if let Some(v) = arg(args, "still_speed") {
             s.still_speed_m_per_s = v.parse().expect("still_speed");
         }
         sim.world_mut().set_water_sleep(s);
@@ -502,7 +524,7 @@ fn main() -> Result<()> {
     // two builds' results bit for bit (hash the world, flora and fauna files).
     water_counts(&sim);
     awake_classes(&sim);
-    if let Some(dir) = arg(&args, "save_out") {
+    if let Some(dir) = arg(args, "save_out") {
         cubarium_session::store::save_whole(std::path::Path::new(&dir), sim.world(), sim.flora(), sim.fauna())?;
         println!("saved the world at tick {} to {dir}", sim.world().tick());
     }
