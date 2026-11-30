@@ -369,3 +369,70 @@ fn load_maps_an_old_save_settles_its_fields_as_before_and_steps() {
 }
 
 
+
+/// **Measurement, not a check** (ignored; run by hand): what each part of LOAD-MAPS adds to a
+/// big world's animal save. `CUBARIUM_LOAD_MAPS_FIXTURE` names a whole save's directory (World
+/// 5: `runs/sim-bench/fixtures/world5-162129` in the main checkout) and
+/// `CUBARIUM_LOAD_MAPS_TICKS` the ticks at which to measure (comma separated, ascending). At
+/// each: the animal file decoded and compressed, the cue payload (`ambient_cues`) whole and per
+/// field (cells, the gap and value bytes, each alone compressed), each value byte plane alone
+/// compressed, and, at the last, the water map's share (the same save once a dig on the live
+/// world drops the held map from it).
+#[test]
+#[ignore = "a measurement on a big fixture, run by hand"]
+fn load_maps_measure_world_save_parts() {
+    use cubarium_voxel::savefile::{compress, decompress};
+    let Ok(dir) = std::env::var("CUBARIUM_LOAD_MAPS_FIXTURE") else { return };
+    let ticks: Vec<u64> = std::env::var("CUBARIUM_LOAD_MAPS_TICKS").unwrap_or_else(|_| "0".into()).split(',').map(|t| t.trim().parse().unwrap()).collect();
+    let file = |prefix: &str| {
+        let e = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_str().unwrap().starts_with(prefix)).unwrap();
+        let raw = std::fs::read(&e).unwrap();
+        (raw.len(), decompress(&raw).unwrap().into_owned())
+    };
+    let started = std::time::Instant::now();
+    let (_, w) = file("world-");
+    let (_, f) = file("flora-");
+    let (fauna_file, a) = file("fauna-");
+    let world = World::load(&w).unwrap();
+    let flora = cubarium_voxel_flora::snapshot::decode_in_world(&f, &world).unwrap();
+    let mut fauna = saved::decode_fauna_in_world(&a, &world).unwrap();
+    saved::restore(&mut fauna, &[]).unwrap();
+    eprintln!("MEASURE fixture animal file {fauna_file} B compressed, {} B decoded; loaded in {:.0?}", a.len(), started.elapsed());
+    let first = fauna.save();
+    eprintln!("MEASURE this code's save before any Sim: {} B decoded, {} B compressed", first.len(), compress(&first).len());
+    let mut sim = Sim::ambient(world, flora, fauna, SimConfig { threads: 4, overlap: true, water_every: 1 });
+    eprintln!("MEASURE assembled at {:.0?}", started.elapsed());
+    let mut at = 0u64;
+    for &t in &ticks {
+        while at < t {
+            sim.step();
+            at += 1;
+        }
+        let save = sim.fauna().save();
+        let cues = cubarium_voxel::statecodec::encode(&sim.senses().unwrap().snapshot());
+        eprintln!("MEASURE tick +{t} ({:.0?}): animal save {} B decoded, {} B compressed; water map held: {:?}; ambient_cues {} B raw, {} B alone compressed",
+            started.elapsed(), save.len(), compress(&save).len(), water_read_through(sim.fauna()).is_some(), cues.len(), compress(&cues).len());
+        let snap = serde_json::to_value(sim.senses().unwrap().snapshot()).unwrap();
+        let bytes_of = |v: &serde_json::Value| -> Vec<u8> { v.as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect() };
+        for name in ["detritus", "fungal", "film"] {
+            let gaps = bytes_of(&snap[name]["levels"]["gaps"]);
+            let values = bytes_of(&snap[name]["levels"]["values"]);
+            let n = values.len() / 8;
+            let planes: Vec<usize> = (0..8).map(|p| if n == 0 { 0 } else { compress(&values[p * n..(p + 1) * n]).len() }).collect();
+            eprintln!("MEASURE   {name}: {n} cells; gaps {} B ({} compressed), values {} B ({} compressed); value planes low..high compressed {planes:?}",
+                gaps.len(), compress(&gaps).len(), values.len(), compress(&values).len());
+        }
+        eprintln!("MEASURE   trends {} B", bytes_of(&snap["trends"]).len());
+    }
+    let with = sim.fauna().save();
+    let d = doc(sim.fauna());
+    let facts = field(field(field(&d, "maps").unwrap_or(&ciborium::Value::Null), "water").unwrap_or(&ciborium::Value::Null), "facts").and_then(|v| v.as_bytes().map(|b| b.len()));
+    let (x, z) = (0, 0);
+    let top = (0..sim.world().config().height).rev().find(|&y| sim.world().view().material_at(x, y, z) != Material::Air);
+    if let Some(y) = top {
+        sim.world_mut().apply(WorldCommand::SetMaterial { x: i64::from(x), y, z, material: Material::Air });
+    }
+    let without = sim.fauna().save();
+    eprintln!("MEASURE water map facts {facts:?} B raw; save with map {} B decoded / {} B compressed, without (after a dig) {} / {}",
+        with.len(), compress(&with).len(), without.len(), compress(&without).len());
+}
