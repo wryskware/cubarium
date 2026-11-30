@@ -765,6 +765,7 @@ impl LiveGrid {
         // The splices' boxes are kept whatever follows: the records already describe the
         // list after them, so a fallback below compares against those.
         let mut spliced: Vec<(i64, i64, i64)> = Vec::new();
+        cubarium_voxel::voxel_seq!(spots, "grid.diff_stands");
         let listed = touched.as_ref().and_then(|t| {
             if let Some(sp) = &t.splices {
                 spliced = self.diff_spliced(fv, sp)?;
@@ -786,6 +787,7 @@ impl LiveGrid {
             },
         };
         boxes.append(&mut spliced);
+        cubarium_voxel::voxel_seq_next!(spots, "grid.mark_dirty");
         // The dirty columns.
         self.mask.resize(plane, false);
         let mut dirty: Vec<usize> = Vec::new();
@@ -839,6 +841,7 @@ impl LiveGrid {
         // Who reaches the dirty columns, ascending: the plant layer's reach index.
         // Marked in a bit per stand and read back in order: a growing plant step dirties
         // thousands of columns, each listing the same few dozen stands.
+        cubarium_voxel::voxel_seq_next!(spots, "grid.stands_near");
         let mut marks = vec![0u64; fv.stands.len().div_ceil(64)];
         for &col in &dirty {
             let (x, z) = ((col % width as usize) as i64, (col / width as usize) as u32);
@@ -865,6 +868,7 @@ impl LiveGrid {
         // Ground: the pools' tops in place while no pool's cells moved (only the listed
         // entries when the stands were), else the runs re-indexed and the columns whose runs
         // moved re-laid.
+        cubarium_voxel::voxel_seq_next!(spots, "grid.ground");
         let in_place = match touched.as_ref().filter(|_| by_list && ground_listed) {
             Some(t) => match self.ground_touched(view, fv, density, t.ground) {
                 Some(moved) => {
@@ -935,6 +939,12 @@ impl LiveGrid {
             return true;
         }
         self.relaid += dirty.len() as u64;
+        cubarium_voxel::voxel_seq_next!(spots, "grid.relay");
+        #[cfg(feature = "profile")]
+        {
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridColumnsRelaid, dirty.len() as u64);
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridStandsRelaid, near.len() as u64);
+        }
         // Re-lay the stand classes over the stand-dirty columns, then every dirty column's
         // pools.
         let height = c.height as usize;
