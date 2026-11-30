@@ -7,10 +7,6 @@ mod live_warm_contract;
 mod shader_inline;
 mod window_present;
 
-// The source-under-test modules use crate-root paths, as in the library.
-#[cfg(not(feature = "rtx"))]
-pub use shader_inline::*;
-
 mod core_3070_independent;
 mod rb_untangle_mesh_core;
 
