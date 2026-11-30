@@ -45,8 +45,9 @@ impl Head {
     fn depths(&self) -> u32 {
         self.words[3]
     }
-    fn fade(&self) -> u32 {
-        self.words[18]
+    /// The codes' first and second bits (a bit a texel each).
+    fn codes(&self) -> [u32; 2] {
+        [self.words[18], self.words[21]]
     }
     fn valid(&self) -> u32 {
         self.words[19]
@@ -164,10 +165,13 @@ fn with_the_map_on_the_march_draws_its_picture_and_the_map_answers_most_asks() {
 }
 
 /// **A map that is unsure everywhere draws the switch-off picture byte for byte** (each ask
-/// casts today's ray along the map's sun, the renderer's): every tile invalid; every texel's
-/// line crossing a part-way cell; built under another shown top. None answers an ask, yet each
-/// ask is put to it. And **one that says lit everywhere loses the shadows**: the reader takes
-/// what the map says. On the mesh primary (counted) and the ray primary.
+/// casts today's ray along the map's sun, the renderer's): every tile invalid; built under
+/// another shown top. Neither answers an ask, yet each ask is put to it. **One whose every
+/// texel knows nothing clear** (SUN-MAP-SHARE: code 3, as a part-way cell on its line makes
+/// it) draws that picture too and answers fewer asks than the map it was: none lit, and a
+/// shadow only by a cell read from the world. And **one that says lit everywhere loses the
+/// shadows**: the reader takes what the map says. On the mesh primary (counted) and the ray
+/// primary.
 #[test]
 fn an_unsure_map_draws_the_switch_off_picture_and_a_lit_one_loses_the_shadows() {
     let Some(mut rig) = rig() else { return };
@@ -181,28 +185,36 @@ fn an_unsure_map_draws_the_switch_off_picture_and_a_lit_one_loses_the_shadows() 
         let shot = |rig: &Rig, core: &mut RenderCore, look: CoreLook| if counted { mesh_shot(rig, core, &scene, view, look) } else { rig.shot(core, view, look) };
         let off = shot(&rig, &mut core, look);
         settled(&rig, &mut core, &|rig, core| shot(rig, core, on(look)));
+        let whole = if counted { check_asks(&core.work_counts(&rig.gpu).unwrap(), "the map whole", false).1 } else { 0 };
         let (head, saved) = Head::read(&rig, &core);
         let region = |at: u32, n: u32| saved[at as usize..(at + n) as usize].to_vec();
         let n = head.texels();
-        for case in ["no tile valid", "every line fading", "another shown top"] {
+        for case in ["no tile valid", "nothing known clear", "another shown top"] {
             // Each overwrite stands while the map is at rest: the core rewrites a region only
             // for tiles it rebuilds, and its header only when the header changes.
-            let (at, words) = match case {
-                "no tile valid" => (head.valid(), vec![0; head.valid_words() as usize]),
-                "every line fading" => (head.fade(), vec![u32::MAX; (n / 32) as usize]),
-                _ => ((fine_sun::WORLD_HEADER + 20) as u32, vec![head.top() - 1]),
+            let writes = match case {
+                "no tile valid" => vec![(head.valid(), vec![0; head.valid_words() as usize])],
+                "nothing known clear" => head.codes().map(|at| (at, vec![u32::MAX; (n / 32) as usize])).to_vec(),
+                _ => vec![((fine_sun::WORLD_HEADER + 20) as u32, vec![head.top() - 1])],
             };
-            let before = region(at, words.len() as u32);
-            write(&rig, &core, at, &words);
+            for (at, words) in &writes {
+                write(&rig, &core, *at, words);
+            }
             let on_pic = shot(&rig, &mut core, on(look));
             assert_eq!(core.work_counts(&rig.gpu).unwrap().sun_map, sun_map::Counts::default(), "{primary}, {case}: fixture: the map rebuilt over the overwrite");
             assert_eq!(differing(&on_pic, &off), 0, "{primary}, {case}: the unsure map's picture differs from the switch-off one");
             if counted {
                 let c = core.work_counts(&rig.gpu).unwrap();
                 let (asks, mapped) = check_asks(&c, case, false);
-                assert!(asks > 0 && mapped == 0, "{primary}, {case}: {mapped} of {asks} asks answered");
+                if case == "nothing known clear" {
+                    assert!(asks > 0 && mapped < whole, "{primary}, {case}: {mapped} of {asks} asks answered, {whole} by the map as built");
+                } else {
+                    assert!(asks > 0 && mapped == 0, "{primary}, {case}: {mapped} of {asks} asks answered");
+                }
             }
-            write(&rig, &core, at, &before);
+            for (at, words) in &writes {
+                write(&rig, &core, *at, &region(*at, words.len() as u32));
+            }
         }
         // Lit everywhere: every depth a miss.
         write(&rig, &core, head.depths(), &vec![u32::MAX; (n / 2) as usize]);

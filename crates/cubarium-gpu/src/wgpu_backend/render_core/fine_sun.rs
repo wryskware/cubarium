@@ -40,14 +40,17 @@ pub(super) const BASE_WORDS: u32 = (HEIGHTS_AT / 4) as u32 + MAP * MAP / 2 + sup
 /// word 40 (f32 texels/voxel). Word 41 is voxels/depth unit (f32), 65535 is a miss.
 /// A depth is dot(origin-P, sun) of the point where the texel's line enters its first whole
 /// caster, to half a quantization unit.
-/// 42 and 43 are absolute word offsets of the fade and valid masks, least significant
-/// bit first in row-major order, per texel and per 32×32 tile. 44 is the exclusive shown top
-/// the map was built under (SUN-MAP-JOIN: published again so the reader can refuse a map of
-/// another cut; a cut change also replaces the front bank with one of no valid tile, the same
-/// frame). 45 is the absolute word offset of the near mask, a bit a texel as the fade mask
-/// (SUN-MAP-EDGES: some line through the texel's own square passes a cell that stops any sun
-/// in front of the plane the texel's line lands on; both banks' near masks lie past both
-/// banks, so words 42 and 43 keep their places).
+/// 42 and 43 are absolute word offsets of the texels' first code bits and of the valid mask,
+/// least significant bit first in row-major order, per texel and per 32×32 tile. 44 is the
+/// exclusive shown top the map was built under (SUN-MAP-JOIN: published again so the reader
+/// can refuse a map of another cut; a cut change also replaces the front bank with one of no
+/// valid tile, the same frame). 45 is the absolute word offset of the texels' second code
+/// bits, a bit a texel as the first (both banks' lie past both banks, so words 42 and 43 keep
+/// their places). A texel's code (SUN-MAP-SHARE; first bit + 2 x second) says what of its own
+/// square is clear of cells that stop any sun: 0 all in front of the plane its line lands on,
+/// 1 or 2 what is in front of that plane and level with or sunward of the cell the line
+/// landed from along the first or second of the two other axes, 3 nothing known (the texel
+/// answers no ask lit; a shadow is still answered, by a cell read from the world).
 /// Use the receiver's unwrapped lap. A lookup outside the window is unsure.
 /// `sun_map::Window::words` writes these words and `rcore.wgsl`'s `sm*` accessors read them;
 /// `sun_map::tests::the_header_words_the_builder_writes_are_the_words_the_reader_reads`

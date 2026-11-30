@@ -74,11 +74,14 @@ pub struct World {
     /// The exclusive shown top (the slicer's cut): cells at or above it are open to the sun.
     pub top: i32,
     pub cells: Vec<f32>,
+    /// Which 4^3 and 16^3 bricks hold a cell that stops any sun (the brick images), made when
+    /// first asked for and dropped by [`World::set`].
+    masks: std::cell::OnceCell<[Vec<bool>; 2]>,
 }
 
 impl World {
     pub fn new(w: i32, h: i32, d: i32, wrap_z: bool) -> Self {
-        Self { w, h, d, wrap_z, top: h, cells: vec![0.0; (w * h * d) as usize] }
+        Self { w, h, d, wrap_z, top: h, cells: vec![0.0; (w * h * d) as usize], masks: Default::default() }
     }
     fn index(&self, c: I3) -> usize {
         let z = if self.wrap_z { c[2].rem_euclid(self.d) } else { c[2] };
@@ -87,6 +90,7 @@ impl World {
     pub fn set(&mut self, c: I3, opacity: f32) {
         let i = self.index(c);
         self.cells[i] = opacity;
+        self.masks = Default::default();
     }
     fn off_z(&self, z: i32) -> bool {
         !self.wrap_z && (z < 0 || z >= self.d)
@@ -98,20 +102,28 @@ impl World {
         }
         self.cells[self.index(c)]
     }
-    /// A brick's mask: whether any cell of the `b`^3 brick holding `c` stops any sun, the cut
-    /// not looked at (the brick images know nothing of it).
+    /// A brick's mask: whether any cell of the `b`^3 brick (4 or 16) holding `c` stops any
+    /// sun, the cut not looked at (the brick images know nothing of it).
     fn brick(&self, c: I3, b: i32) -> bool {
-        let lo = [c[0].rem_euclid(self.w) / b * b, c[1] / b * b, if self.wrap_z { c[2].rem_euclid(self.d) } else { c[2] } / b * b];
-        for z in lo[2]..(lo[2] + b).min(self.d) {
-            for y in lo[1]..(lo[1] + b).min(self.h) {
-                for x in lo[0]..(lo[0] + b).min(self.w) {
-                    if self.cells[self.index([x, y, z])] > 0.0 {
-                        return true;
+        let masks = self.masks.get_or_init(|| {
+            [4, 16].map(|b| {
+                let n = [(self.w + b - 1) / b, (self.h + b - 1) / b, (self.d + b - 1) / b];
+                let mut mask = vec![false; (n[0] * n[1] * n[2]) as usize];
+                for z in 0..self.d {
+                    for y in 0..self.h {
+                        for x in 0..self.w {
+                            if self.cells[((z * self.h + y) * self.w + x) as usize] > 0.0 {
+                                mask[((z / b * n[1] + y / b) * n[0] + x / b) as usize] = true;
+                            }
+                        }
                     }
                 }
-            }
-        }
-        false
+                mask
+            })
+        });
+        let n = [(self.w + b - 1) / b, (self.h + b - 1) / b];
+        let z = if self.wrap_z { c[2].rem_euclid(self.d) } else { c[2] };
+        masks[usize::from(b == 16)][((z / b * n[1] + c[1] / b) * n[0] + c[0].rem_euclid(self.w) / b) as usize]
     }
 
     /// `rcSun`'s march: the share of the sun that reaches `p` on the boundary of (or in) open
@@ -211,19 +223,112 @@ impl Frame {
     }
 }
 
+/// The rules that answer more, each one idea of SUN-MAP-SHARE, so that the share each wins
+/// can be counted on the same worlds. [`Rules::NOW`] is what the shaders do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// The builder: a cell stands in a texel's square only where its own shadow (its
+    /// projection along the sun) meets the square, not wherever its box of reach does.
+    pub square: bool,
+    /// The builder and the reader: a texel whose square holds casters in front of its
+    /// landing plane, none of them level with or sunward of the landing cell along one other
+    /// axis, says so (`Texel::pair`), and its reader calls lit a ray that starts level with or
+    /// sunward of the landing cell along that axis too (an inner corner of the ground). The
+    /// device then keeps two bits a texel ([`Texel::code`]) and no fade bit: a part-way cell
+    /// on a line only stops its texel calling light, and a shadow's witness needs no clear line.
+    pub corners: bool,
+    /// The reader: an asker whose own cell is a whole caster is shadowed (the ray's first
+    /// read).
+    pub own: bool,
+}
+impl Rules {
+    /// The reader and builder of 5fad0fe43 (SUN-MAP-EDGES).
+    pub const FIRST: Rules = Rules { square: false, corners: false, own: false };
+    pub const NOW: Rules = Rules { square: false, corners: true, own: false };
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Texel {
     pub depth: u32,
+    /// A cell part way in or out lies on the line before its first whole caster.
     pub fade: bool,
+    /// A cell that stops any sun stands in the texel's square in front of the plane its line
+    /// lands on (anywhere, for a line that lands on nothing).
     pub near: bool,
+    /// Whether no such cell is level with or sunward of the landing cell along the first and
+    /// along the second of the two axes other than the landing plane's (both true where
+    /// `near` is clear).
+    pub pair: [bool; 2],
+}
+impl Texel {
+    /// The two bits the device keeps beside the depth: 0 the square is clear in front of the
+    /// landing plane, 1 clear in front of it level with or sunward of the landing cell along
+    /// the first other axis, 2 along the second, 3 nothing is known clear (or the line fades).
+    pub fn code(self) -> u32 {
+        if self.fade {
+            3
+        } else if !self.near {
+            0
+        } else if self.pair[0] {
+            1
+        } else if self.pair[1] {
+            2
+        } else {
+            3
+        }
+    }
+    /// The texel the device's depth and two bits stand for.
+    pub fn of_code(depth: u32, code: u32) -> Self {
+        Self { depth, fade: false, near: code != 0, pair: [code <= 1, code == 0 || code == 2] }
+    }
 }
 
-/// How far (voxels, along each world axis) round a texel's line the near bit looks: as far as
-/// a line through the texel's own square can lie from the one through its centre (half a
-/// texel along U and along V), so that the nearest texel's line is within it of any asker's.
-pub fn reach(frame: &Frame) -> V3 {
-    std::array::from_fn(|a| SM_REACH / frame.pitch * (frame.u[a].abs() + frame.v[a].abs()) + SM_REACH_F32)
+/// How far round a texel's line its builder looks: `rw` (voxels, along each world axis) as
+/// far as a line through the texel's own square can lie from the one through its centre (half
+/// a texel along U and along V), so that the nearest texel's line is within it of any asker's;
+/// and the square itself (`half` its side, voxels) on the map's own axes.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    pub rw: V3,
+    u: V3,
+    v: V3,
+    half: f32,
+    pub rules: Rules,
 }
+pub fn reach(frame: &Frame) -> Reach {
+    reach_by(frame, Rules::NOW)
+}
+pub fn reach_by(frame: &Frame, rules: Rules) -> Reach {
+    let rw = std::array::from_fn(|a| SM_REACH / frame.pitch * (frame.u[a].abs() + frame.v[a].abs()) + SM_REACH_F32);
+    Reach { rw, u: frame.u, v: frame.v, half: SM_REACH / frame.pitch + SM_REACH_F32, rules }
+}
+impl Reach {
+    /// The reach `k` times as long.
+    pub fn scaled(mut self, k: f32) -> Self {
+        self.rw = self.rw.map(|r| k * r);
+        self.half *= k;
+        self
+    }
+    /// `smInSquare`: whether cell `n`'s shadow along the sun meets the square round the line
+    /// through `q`: along U and along V the cell's centre is within half the cell's extent
+    /// and half the square's side of the line.
+    fn holds(&self, n: I3, q: V3) -> bool {
+        if !self.rules.square {
+            return true;
+        }
+        let rel: V3 = std::array::from_fn(|a| n[a] as f32 + 0.5 - q[a]);
+        let wide = |e: V3| 0.5 * (e[0].abs() + e[1].abs() + e[2].abs()) + self.half;
+        dot(rel, self.u).abs() <= wide(self.u) && dot(rel, self.v).abs() <= wide(self.v)
+    }
+}
+
+/// `smDrop`: the sets of axes (bit `s` of `seen`: the set `s`) with axis `a` taken out of each.
+fn drop_axis(seen: u32, a: usize) -> u32 {
+    let keep = [0x55, 0x33, 0x0f][a];
+    (seen & keep) | ((seen >> (1 << a)) & keep)
+}
+/// The sets of axes that do not hold axis `a`.
+const WITHOUT: [u32; 3] = [0x55, 0x33, 0x0f];
 
 /// One axis's two neighbours of a box on the line, and when each is within reach: the offset
 /// (cells), and the times from and until which the line is within reach of the plane between.
@@ -314,7 +419,10 @@ fn brick_box(wd: &World, c: I3, b: i32) -> (I3, I3) {
 
 /// `smRay`: the texel whose line starts at `o` on the sun-side plane and runs along `d` (away
 /// from the sun). `skip` walks empty bricks at once, as the shader does.
-pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) -> Texel {
+pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, reach: &Reach, skip: bool) -> Texel {
+    let rw = reach.rw;
+    let rules = reach.rules;
+    let moves: [bool; 3] = std::array::from_fn(|a| d[a].abs() > 1e-7);
     let inv = rcp(d);
     let st = sign(d);
     let top = world.top;
@@ -348,23 +456,27 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) ->
     let mut t = enter;
     let mut b = bounds(o, d, inv, st, c);
     // A reach of a voxel or more looks past a cell's neighbours: no texel is sure.
-    let mut out = Texel { depth: MISS, fade: false, near: rw.iter().any(|&r| r >= 1.0) };
-    // The least index along each axis (in the line's direction) of a cell within reach that
-    // stops any sun, and whether there is one.
-    let mut least = [i32::MAX; 3];
-    let mut any = false;
-    let (mut hit_axis, mut hit_index, mut t_stop) = (0, 0, 0.0);
+    let mut never = rw.iter().any(|&r| r >= 1.0);
+    let (mut depth, mut fade) = (MISS, false);
+    // The cells within reach that stop any sun, as sets of axes: bit `s` of `seen` says one
+    // was found that is ahead of `held` (further from the sun; off it, on an axis the line
+    // keeps its place on) along just the axes of set `s`, and level with or sunward of it
+    // along the others. `held` is the cell the line is in, and from its landing on the cell
+    // it landed from: as the line steps along an axis, a cell that was ahead on it is level.
+    let mut seen = 0u32;
+    let mut held = c;
+    let (mut hit_axis, mut t_stop) = (0, 0.0);
     let mut known = [i32::MIN; 3];
     while t < leave && c[1] >= -1 && (world.wrap_z || (c[2] >= -1 && c[2] <= world.d)) {
         let inside = c[1] >= 0 && c[1] < top && !world.off_z(c[2]);
-        let looking = out.depth == MISS || t < t_stop;
-        if skip && inside && out.depth == MISS {
+        let looking = depth == MISS || t < t_stop;
+        if skip && inside && depth == MISS {
             let brick = [c[0].rem_euclid(world.w) >> 2, c[1] >> 2, if world.wrap_z { c[2].rem_euclid(world.d) } else { c[2] } >> 2];
             if brick != known {
                 let mut size = 0;
-                if !world.brick(c, 16) && (out.near || walk.clear(c, 16, t)) {
+                if !world.brick(c, 16) && (never || walk.clear(c, 16, t)) {
                     size = 16;
-                } else if !world.brick(c, 4) && (out.near || walk.clear(c, 4, t)) {
+                } else if !world.brick(c, 4) && (never || walk.clear(c, 4, t)) {
                     size = 4;
                 }
                 if size != 0 {
@@ -385,25 +497,42 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) ->
         let exit = next_axis(b);
         let next = b[exit];
         let op = if inside { world.opacity(c) } else { 0.0 };
-        if op >= 1.0 && out.depth == MISS {
-            let units = (t / depth_unit).round();
-            // A depth past the range would be read as another: never sure.
-            if units > 65534.0 {
-                out.near = true;
+        if depth == MISS {
+            // The sets follow the line to this cell, or at a landing to the one before it.
+            let mut at = c;
+            if op >= 1.0 {
+                at[axis] -= st[axis];
             }
-            out.depth = units.clamp(0.0, 65534.0) as u32;
-            hit_axis = axis;
-            hit_index = c[axis] * st[axis];
-            t_stop = t + w[axis];
+            for a in 0..3 {
+                if at[a] != held[a] {
+                    seen = drop_axis(seen, a);
+                }
+            }
+            held = at;
+            if op >= 1.0 {
+                let units = (t / depth_unit).round();
+                // A depth past the range would be read as another: never sure.
+                if units > 65534.0 {
+                    never = true;
+                }
+                depth = units.clamp(0.0, 65534.0) as u32;
+                hit_axis = axis;
+                t_stop = t + w[axis];
+            } else if op > 0.0 {
+                fade = true;
+                // The device keeps no fade bit: the line's own part-way cell is one found
+                // level with the line on every axis.
+                if rules.corners {
+                    never = true;
+                }
+            }
         }
-        if op > 0.0 && op < 1.0 && out.depth == MISS {
-            out.fade = true;
-        }
-        if looking && !out.near {
+        if looking && !never {
             // The cells within reach of the line while it is in `c`, but the one it came from
             // and the one it goes to (each looked at as the line's own).
             let behind: V3 = std::array::from_fn(|a| b[a] - inv[a].abs());
             let s = sides(o, d, st, c, [c[0] + 1, c[1] + 1, c[2] + 1], b, behind, rw, w);
+            let q: V3 = std::array::from_fn(|a| o[a] + t * d[a]);
             for i in 1..27 {
                 let pick = [i % 3, i / 3 % 3, i / 9];
                 let (mut from, mut until) = (t, next);
@@ -424,17 +553,24 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) ->
                 if alone == 1 && ((pick[axis] == 2 && d[axis].abs() > 1e-7) || (pick[exit] == 1 && d[exit].abs() > 1e-7)) {
                     continue;
                 }
-                if world.opacity(n) > 0.0 {
-                    any = true;
+                if world.opacity(n) > 0.0 && reach.holds(n, q) {
+                    let mut ahead = 0;
                     for a in 0..3 {
-                        least[a] = least[a].min(n[a] * st[a]);
+                        if if moves[a] { (n[a] - held[a]) * st[a] > 0 } else { n[a] != held[a] } {
+                            ahead |= 1 << a;
+                        }
+                    }
+                    seen |= 1 << ahead;
+                    // One level with the line on every axis: nothing is clear.
+                    if rules.corners && ahead == 0 {
+                        never = true;
                     }
                 }
             }
         }
         // Past the first whole caster nothing more is asked of the line once it has gone its
         // reach beyond the plane it landed on.
-        if out.depth != MISS && next >= t_stop {
+        if depth != MISS && next >= t_stop {
             break;
         }
         c[exit] += st[exit];
@@ -445,10 +581,21 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) ->
         t = next;
         axis = exit;
     }
-    if out.depth == MISS {
-        out.near |= any;
+    let mut out = Texel { depth, fade, near: true, pair: [false; 2] };
+    if never {
+        return out;
+    }
+    if depth == MISS {
+        out.near = seen != 0;
     } else {
-        out.near |= least[hit_axis] < hit_index;
+        // In front of the landing plane: not ahead of the cell landed from along its axis.
+        let front = seen & WITHOUT[hit_axis];
+        let other = [[1, 2], [0, 2], [0, 1]][hit_axis];
+        out.near = front != 0;
+        out.pair = [front & WITHOUT[other[0]] == 0, front & WITHOUT[other[1]] == 0];
+    }
+    if !out.near {
+        out.pair = [true; 2];
     }
     out
 }
@@ -456,24 +603,41 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) ->
 pub struct Map {
     pub frame: Frame,
     pub texels: Vec<Texel>,
+    /// The rules its texels were built by, and are read by.
+    pub rules: Rules,
 }
 
 pub fn build(world: &World, frame: Frame, skip: bool) -> Map {
     build_reach(world, frame, skip, reach(&frame))
 }
 
-pub fn build_reach(world: &World, frame: Frame, skip: bool, rw: V3) -> Map {
+pub fn build_reach(world: &World, frame: Frame, skip: bool, reach: Reach) -> Map {
     let d = frame.sun.map(|x| -x);
     let mut texels = Vec::with_capacity((frame.side[0] * frame.side[1]) as usize);
     for y in 0..frame.side[1] {
         for x in 0..frame.side[0] {
-            texels.push(line(world, frame.start([x, y]), d, frame.depth_unit, rw, skip));
+            texels.push(line(world, frame.start([x, y]), d, frame.depth_unit, &reach, skip));
         }
     }
-    Map { frame, texels }
+    Map { frame, texels, rules: reach.rules }
 }
 
 impl Frame {
+    /// How many lattice planes the point texel `q`'s line reaches at `depth` lies on, as the
+    /// reader tells it (within the depth's rounding and its `f32` allowance). On two or
+    /// three (a cell's edge or corner) two walks of the line may enter the caster through
+    /// either face, and their codes then speak of different landing planes; the reader asks
+    /// a ray to be in front of them all.
+    pub fn lands_on(&self, q: [u32; 2], depth: u32) -> usize {
+        let o = self.start(q);
+        let back = depth as f32 * self.depth_unit;
+        (0..3)
+            .filter(|&a| {
+                let h = o[a] - back * self.sun[a];
+                (h - h.round()).abs() <= (0.5 * self.depth_unit + SM_TOL) * self.sun[a].abs() + 0.002
+            })
+            .count()
+    }
     /// Where texel `q`'s line starts on the sun-side plane (`sunMapBuild`'s `origin`).
     pub fn start(&self, q: [u32; 2]) -> V3 {
         let (a, b) = ((q[0] as f32 + 0.5) / self.pitch, (q[1] as f32 + 0.5) / self.pitch);
@@ -487,21 +651,22 @@ pub struct Lazy<'a> {
     pub world: &'a World,
     pub frame: Frame,
     pub skip: bool,
+    pub rules: Rules,
     kept: std::cell::RefCell<std::collections::HashMap<[i32; 2], Texel>>,
 }
 
 impl<'a> Lazy<'a> {
-    pub fn new(world: &'a World, frame: Frame, skip: bool) -> Self {
-        Self { world, frame, skip, kept: Default::default() }
+    pub fn new(world: &'a World, frame: Frame, skip: bool, rules: Rules) -> Self {
+        Self { world, frame, skip, rules, kept: Default::default() }
     }
     pub fn at(&self, q: [i32; 2]) -> Texel {
         *self.kept.borrow_mut().entry(q).or_insert_with(|| {
             let f = &self.frame;
-            line(self.world, f.start([q[0] as u32, q[1] as u32]), f.sun.map(|x| -x), f.depth_unit, reach(f), self.skip)
+            line(self.world, f.start([q[0] as u32, q[1] as u32]), f.sun.map(|x| -x), f.depth_unit, &reach_by(f, self.rules), self.skip)
         })
     }
     pub fn read(&self, p: V3, cell: I3) -> Read {
-        read_at(&self.frame, &|q| self.at(q), self.world, p, cell)
+        read_at(&self.frame, &|q| self.at(q), self.world, p, cell, self.rules)
     }
     pub fn built(&self) -> usize {
         self.kept.borrow().len()
@@ -551,12 +716,12 @@ impl Map {
         self.read_why(world, p, cell).said
     }
     pub fn read_why(&self, world: &World, p: V3, cell: I3) -> Read {
-        read_at(&self.frame, &|q| self.at(q), world, p, cell)
+        read_at(&self.frame, &|q| self.at(q), world, p, cell, self.rules)
     }
 }
 
 /// `rcSunMap` on frame `f` whose texel `q` is `at(q)`.
-pub fn read_at(f: &Frame, at: &dyn Fn([i32; 2]) -> Texel, world: &World, p: V3, cell: I3) -> Read {
+pub fn read_at(f: &Frame, at: &dyn Fn([i32; 2]) -> Texel, world: &World, p: V3, cell: I3, rules: Rules) -> Read {
     let rel: V3 = std::array::from_fn(|i| p[i] - f.origin[i]);
     let t = [dot(rel, f.u) * f.pitch - 0.5, dot(rel, f.v) * f.pitch - 0.5];
     let i0 = [t[0].floor(), t[1].floor()];
@@ -570,11 +735,13 @@ pub fn read_at(f: &Frame, at: &dyn Fn([i32; 2]) -> Texel, world: &World, p: V3, 
     let i0 = [i0[0] as i32, i0[1] as i32];
     let near = [i0[0] + i32::from(fr[0] >= 0.5), i0[1] + i32::from(fr[1] >= 0.5)];
     // Lit: the nearest texel's line, and all within reach of it, clear in front of the
-    // plane it lands on, and the ray in front of that plane from its own cell on, or
-    // from the next or the one after with the cells before it open.
+    // plane it lands on (or, by its code, in front of it level with or sunward of the
+    // landing cell along one other axis), and the ray in that clear space from its own cell
+    // on, or from the next or the one after with the cells before it open.
     let tx = at(near);
+    let code = if rules.corners { tx.code() } else if tx.fade || tx.near { 3 } else { 0 };
     let mut lit = if tx.fade { L_FADE } else { L_NEAR };
-    if !tx.fade && !tx.near {
+    if code != 3 {
         if tx.depth == MISS {
             return Read { said: 1, lit: 0, dark: 0 };
         }
@@ -584,15 +751,30 @@ pub fn read_at(f: &Frame, at: &dyn Fn([i32; 2]) -> Texel, world: &World, p: V3, 
         let m = h.map(f32::round);
         let on: [bool; 3] = std::array::from_fn(|a| (h[a] - m[a]).abs() <= (0.5 * unit + SM_TOL) * f.sun[a].abs() + 0.002);
         let front = |c: I3| (0..3).all(|a| !on[a] || if f.sun[a] > 0.0 { c[a] >= m[a] as i32 } else { c[a] < m[a] as i32 });
-        lit = L_PLANE;
-        if on.iter().any(|&x| x) {
-            lit = L_BEHIND;
+        let ons = on.iter().filter(|&&x| x).count();
+        // The other axis the code names, and the landing cell's place on it: known where the
+        // depth lies on one lattice plane alone (the landing plane's axis is then that one).
+        let mut usable = ons > 0;
+        let mut level = (0, 0, 0.0);
+        if code != 0 {
+            let hit = on.iter().position(|&x| x).unwrap_or(0);
+            let axis = [[1, 2], [0, 2], [0, 1]][hit][code as usize - 1];
+            usable = ons == 1 && f.sun[hit].abs() > 1e-7;
+            level = (axis, h[axis].floor() as i32, f.sun[axis]);
+        }
+        let beside = |c: I3| {
+            let (a, g, s) = level;
+            code == 0 || if s.abs() > 1e-7 { if s > 0.0 { c[a] >= g } else { c[a] <= g } } else { c[a] == g }
+        };
+        lit = if code != 0 { L_NEAR } else { L_PLANE };
+        if usable {
+            lit = if code != 0 { L_NEAR } else { L_BEHIND };
             let st = sign(f.sun);
             let r = rcp(f.sun);
             let mut c = cell;
             let mut t_max = bounds(p, f.sun, r, st, cell);
             for i in 0..3 {
-                if front(c) {
+                if front(c) && beside(c) {
                     return Read { said: 1, lit: 0, dark: 0 };
                 }
                 if i == 2 || world.opacity(c) > 0.0 {
@@ -604,9 +786,14 @@ pub fn read_at(f: &Frame, at: &dyn Fn([i32; 2]) -> Texel, world: &World, p: V3, 
             }
         }
     }
+    // Dark: the asker's own cell a whole caster (the ray's first read), or
+    if rules.own && world.opacity(cell) >= 1.0 {
+        return Read { said: 0, lit, dark: 0 };
+    }
     // Dark: a whole caster on the asker's own line, where the map says one is.
+    // a whole caster on the asker's own line, where the map says one is.
     let quad = [at(i0), at([i0[0] + 1, i0[1]]), at([i0[0], i0[1] + 1]), at([i0[0] + 1, i0[1] + 1])];
-    if quad.iter().any(|q| q.fade) {
+    if !rules.corners && quad.iter().any(|q| q.fade) {
         return Read { said: -1, lit, dark: D_FADE };
     }
     let reach = SUN_MARCH as f32 / (f.sun[0].abs() + f.sun[1].abs() + f.sun[2].abs()) - 2.0;
@@ -1203,6 +1390,48 @@ pub(crate) mod tests {
         eprintln!("the strip's {in_strip} lit texels: the four-texel reader called {old_dark} shadowed, this reader {new_wrong}");
     }
 
+    /// Whether texel `a` is unlike the texel a walk of every cell builds: a depth within one
+    /// unit of it (or the deeper of the two marked near: a caster the line clips by less than
+    /// `f32` tells), the same fade bit, and, where the line lands on one lattice plane alone
+    /// (`planes`, [`Frame::lands_on`]), no more called clear than at a reach 2 % shorter
+    /// (`less`) and no less than at one 2 % longer (`more`).
+    pub(crate) fn unlike(a: &Texel, less: &Texel, more: &Texel, planes: usize) -> bool {
+        if a.depth.abs_diff(less.depth) > 1 {
+            return !(if a.depth > less.depth { a.near } else { less.near });
+        }
+        let clear = |t: &Texel| [!t.near, t.pair[0], t.pair[1]];
+        let (a_clear, less_clear, more_clear) = (clear(a), clear(less), clear(more));
+        a.fade != less.fade || (planes == 1 && (0..3).any(|i| (a_clear[i] && !less_clear[i]) || (more_clear[i] && !a_clear[i])))
+    }
+
+    /// The texels of `map` unlike the cell walk's at 0.98 and 1.02 of its reach ([`unlike`]).
+    fn unlike_the_cell_walk<'a>(world: &World, map: &'a Map) -> Vec<(usize, &'a Texel, Texel, Texel)> {
+        let (frame, rw) = (map.frame, reach_by(&map.frame, map.rules));
+        let (less, more) = (build_reach(world, frame, false, rw.scaled(0.98)), build_reach(world, frame, false, rw.scaled(1.02)));
+        (0..map.texels.len())
+            .filter(|&i| {
+                let q = [i as u32 % frame.side[0], i as u32 / frame.side[0]];
+                unlike(&map.texels[i], &less.texels[i], &more.texels[i], frame.lands_on(q, less.texels[i].depth))
+            })
+            .map(|i| (i, &map.texels[i], less.texels[i], more.texels[i]))
+            .collect()
+    }
+
+    /// Whether the device's texel `dev` (its depth and its code: [`Texel::of_code`]) is unlike
+    /// the model's: a depth within one unit (or the deeper of the two not clear in front of
+    /// its plane) and, where the line lands on one lattice plane alone (`planes`,
+    /// [`Frame::lands_on`]), no more called clear than the model does at a reach 2 % shorter
+    /// (`less`), and, where the model at a reach 2 % longer (`more`) calls anything clear,
+    /// something called clear too (all in front of the plane where the model does).
+    pub(crate) fn unlike_coded(dev: &Texel, less: &Texel, more: &Texel, planes: usize) -> bool {
+        if dev.depth.abs_diff(less.depth) > 1 {
+            return !(if dev.depth > less.depth { dev.near } else { less.near });
+        }
+        let clear = |t: &Texel| [!t.near && !t.fade, t.pair[0] && !t.fade, t.pair[1] && !t.fade];
+        let (ours, theirs) = (clear(dev), clear(less));
+        planes == 1 && ((0..3).any(|i| ours[i] && !theirs[i]) || (more.code() == 0 && dev.code() != 0) || (more.code() != 3 && dev.code() == 3))
+    }
+
     /// Random worlds asked whole: every face texel's centre and points in the air. Returns
     /// this reader's tally and the four-texel reader's on the faces. The walk that skips empty
     /// bricks is held against the walk of every cell on `compare` rounds in six.
@@ -1232,16 +1461,8 @@ pub(crate) mod tests {
                 // passes it has it within reach), and a cell at the very edge of the reach may
                 // fall either side: the near bits lie between the cell walk's at a reach 2 %
                 // shorter and 2 % longer.
-                let rw = reach(&frame);
-                let (less, more) = (build_reach(&world, frame, false, rw.map(|r| 0.98 * r)), build_reach(&world, frame, false, rw.map(|r| 1.02 * r)));
-                let unlike = |a: &Texel, less: &Texel, more: &Texel| {
-                    if a.depth.abs_diff(less.depth) > 1 {
-                        return !(if a.depth > less.depth { a.near } else { less.near });
-                    }
-                    a.fade != less.fade || (less.near && !a.near) || (a.near && !more.near)
-                };
-                let differ = map.texels.iter().zip(less.texels.iter().zip(&more.texels)).filter(|(a, (less, more))| unlike(a, less, more)).count();
-                assert_eq!(differ, 0, "round {round}: the brick-skipping walk built {differ} texels unlike the cell walk");
+                let differ = unlike_the_cell_walk(&world, &map);
+                assert!(differ.is_empty(), "round {round}: the brick-skipping walk built {} texels unlike the cell walk, the first {:?}", differ.len(), &differ[..differ.len().min(3)]);
             }
             for a in asks(&world, 4, frame.sun, &mut rng) {
                 let ray = world.ray(a.p, a.cell, frame.sun);
@@ -1343,13 +1564,18 @@ pub(crate) mod tests {
 
     /// Rounds of every world kind and frame kind: each ask read from the built map and held
     /// against the ray. Returns the tally of every ask and, by class, of the asks.
-    pub(crate) fn search(seed: u64, rounds: usize, sizes: &[(i32, i32, i32)]) -> (Tally, [Tally; 4], [Tally; 9]) {
+    pub(crate) fn search(seed: u64, rounds: usize, sizes: &[(i32, i32, i32)], rules: Rules) -> (Tally, [Tally; 4], [Tally; 9]) {
         let mut rng = Rng(seed);
         let (mut all, mut classes, mut kinds) = (Tally::default(), <[Tally; 4]>::default(), <[Tally; 9]>::default());
         for round in 0..rounds {
             let (kind, frames) = (round % KINDS.len(), (round / KINDS.len() + round) % FRAMES.len());
             let r = round_of(&mut rng, kind, frames, sizes[round % sizes.len()], None);
-            let map = build(&r.world, r.frame, true);
+            let map = build_reach(&r.world, r.frame, true, reach_by(&r.frame, rules));
+            if round % 5 == 0 {
+                // The walk that skips empty bricks builds what the walk of every cell does.
+                let differ = unlike_the_cell_walk(&r.world, &map);
+                assert!(differ.is_empty(), "round {round}: {}: the brick-skipping walk built {} texels unlike the cell walk, the first (texel, it, the cell walk at 0.98 and 1.02 of the reach): {:?}", r.what, differ.len(), &differ[..differ.len().min(3)]);
+            }
             let mut here = Tally::default();
             for a in &r.asks {
                 let ray = r.world.ray(a.p, a.cell, r.frame.sun);
@@ -1385,27 +1611,58 @@ pub(crate) mod tests {
     /// Small worlds, so that it stays a test.
     #[test]
     fn a_sure_answer_equals_the_ray_on_the_shapes_that_could_break_it() {
-        let (all, classes, kinds) = search(0x0dd_ba11, 54, &[(14, 9, 10), (12, 8, 12), (16, 10, 8)]);
+        let (all, classes, kinds) = search(0x0dd_ba11, 54, &[(14, 9, 10), (12, 8, 12), (16, 10, 8)], Rules::NOW);
         report(&all, &classes, &kinds);
         assert_eq!(all.wrongs(), 0, "{:?}", all.wrong);
         assert!(all.asks > 50_000 && classes.iter().all(|c| c.asks > 500) && kinds.iter().all(|k| k.answered > 0), "fixture: a class or a kind of world went unasked");
     }
 
-    /// The search at length: `SUN_MAP_SEARCH` rounds (default 540) from seed `SUN_MAP_SEED`.
+    fn env(name: &str, or: u64) -> u64 {
+        std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+    }
+    /// The rules `SUN_MAP_RULES` names, a comma between sets: `first` (5fad0fe43's), `now`
+    /// (the shaders', the default), or ideas joined by `+` on the first (`square`, `corners`,
+    /// `own`: `corners+square`).
+    fn rules_of_env() -> Vec<(String, Rules)> {
+        let named = |name: &str| match name {
+            "first" => Rules::FIRST,
+            "now" => Rules::NOW,
+            ideas => Rules { square: ideas.contains("square"), corners: ideas.contains("corners"), own: ideas.contains("own") },
+        };
+        std::env::var("SUN_MAP_RULES").unwrap_or_else(|_| "now".into()).split(',').map(|n| (n.to_string(), named(n))).collect()
+    }
+
+    /// The search at length: `SUN_MAP_SEARCH` rounds (default 540) under each of the rules
+    /// `SUN_MAP_RULES` names, shared out over `SUN_MAP_THREADS` threads (default 4), thread
+    /// `i` from seed `SUN_MAP_SEED` + `i`.
     #[test]
     #[ignore = "study: run by name"]
     fn study_the_search_at_length() {
-        let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
-        let (all, classes, kinds) = search(env("SUN_MAP_SEED", 0x5ea_5ca1e), env("SUN_MAP_SEARCH", 540) as usize, &[(24, 12, 16), (20, 14, 20), (28, 10, 12), (16, 16, 16)]);
-        report(&all, &classes, &kinds);
-        assert_eq!(all.wrongs(), 0);
+        let (seed, rounds, threads) = (env("SUN_MAP_SEED", 0x5ea_5ca1e), env("SUN_MAP_SEARCH", 540), env("SUN_MAP_THREADS", 4).max(1));
+        let mut wrong = 0;
+        for (name, rules) in rules_of_env() {
+            let parts: Vec<_> = std::thread::scope(|s| {
+                let runs: Vec<_> = (0..threads).map(|i| s.spawn(move || search(seed + i, (rounds / threads) as usize, &[(24, 12, 16), (20, 14, 20), (28, 10, 12), (16, 16, 16)], rules))).collect();
+                runs.into_iter().map(|run| run.join().expect("a thread of the search")).collect()
+            });
+            let (mut all, mut classes, mut kinds) = (Tally::default(), <[Tally; 4]>::default(), <[Tally; 9]>::default());
+            for (a, c, k) in &parts {
+                all.add(a);
+                classes.iter_mut().zip(c).for_each(|(sum, t)| sum.add(t));
+                kinds.iter_mut().zip(k).for_each(|(sum, t)| sum.add(t));
+            }
+            eprintln!("rules {name}:");
+            report(&all, &classes, &kinds);
+            wrong += all.wrongs();
+        }
+        assert_eq!(wrong, 0);
     }
 
     /// A window of the device's size over World 5's size: 4096 texels a side at `pitch` a
     /// voxel under the shown top 256, round a focus `lap` laps along a ring 32 cells round
     /// (the world's cells repeat: the map's lines, depths and `f32` are the device's). The
     /// texels are built as they are asked for.
-    pub(crate) fn device_scale(rng: &mut Rng, kind: usize, sun: V3, pitch: f32, lap: i32) -> (Tally, [Tally; 4], usize) {
+    pub(crate) fn device_scale(rng: &mut Rng, kind: usize, sun: V3, pitch: f32, lap: i32, rules: Rules) -> (Tally, [Tally; 4], usize) {
         let (w, d) = (32, 32);
         let low = world_of(kind, rng, w, 24, d, true);
         let mut world = World::new(w, 256, d, true);
@@ -1420,10 +1677,10 @@ pub(crate) mod tests {
         let shift = [lap * w, 0, lap * d];
         let focus = [16.0 + shift[0] as f32, 12.0, 16.0 + shift[2] as f32];
         let frame = Frame::fit(sun, focus, pitch, 4096, 256);
-        let map = Lazy::new(&world, frame, true);
+        let map = Lazy::new(&world, frame, true, rules);
         let (mut all, mut classes) = (Tally::default(), <[Tally; 4]>::default());
         for a in asks(&world, 4, sun, rng) {
-            if !rng.one_in(3) {
+            if !rng.one_in(6) {
                 continue;
             }
             let p: V3 = std::array::from_fn(|i| a.p[i] + shift[i] as f32);
@@ -1437,25 +1694,33 @@ pub(crate) mod tests {
         (all, classes, map.built())
     }
 
-    /// The device's two suns of the World 5 finding (38.4 and 13.5 degrees up) and lower ones,
-    /// at the device's scale, laps 0 and 4 (the far side of a 2048-cell stretch).
+    /// The device's suns of the World 5 finding (38.4, 42.4 and 13.5 degrees up) and lower
+    /// ones, at the device's scale, laps 0 and 4 (the far side of a 2048-cell stretch), under
+    /// each of the rules `SUN_MAP_RULES` names: the same worlds and asks for each.
     #[test]
     #[ignore = "study: run by name"]
     fn study_the_device_scale() {
-        let mut rng = Rng(0xd0_0dad);
-        let mut total = Tally::default();
-        for (sun, pitch) in [([-0.4013063, 0.62125605, -0.67304844], 8.0), ([0.6987402, 0.23414724, -0.6759713], 8.0), ([-0.5044966, 0.6740986, -0.53951293], 4.0), ([0.9, 0.105, 0.42], 8.0), ([0.7, 0.05, -0.71], 4.0), ([1.0, 0.0349, 0.0], 8.0)] {
-            for kind in [0, 2, 5, 7] {
-                let lap = [0, 4][kind % 2];
-                let (all, classes, built) = device_scale(&mut rng, kind, sun, pitch, lap);
-                eprintln!("{} degrees up, pitch {pitch}, lap {lap}, {}: {built} texels built; {}", unit(sun)[1].asin().to_degrees(), KINDS[kind], all.line());
-                eprintln!("    turned to the sun: {}", classes[FACING].line());
-                total.add(&all);
+        let mut wrong = 0;
+        for (name, rules) in rules_of_env() {
+            let mut rng = Rng(0xd0_0dad);
+            let (mut total, mut facing) = (Tally::default(), Tally::default());
+            for (sun, pitch) in [([-0.4013063, 0.62125605, -0.67304844], 8.0), ([0.6987402, 0.23414724, -0.6759713], 8.0), ([-0.5044966, 0.6740986, -0.53951293], 4.0), ([0.9, 0.105, 0.42], 8.0), ([0.7, 0.05, -0.71], 4.0), ([1.0, 0.0349, 0.0], 8.0)] {
+                let (mut here, mut here_facing) = (Tally::default(), Tally::default());
+                for kind in [0, 2, 5, 7] {
+                    let (all, classes, _) = device_scale(&mut rng, kind, sun, pitch, [0, 4][kind % 2], rules);
+                    here.add(&all);
+                    here_facing.add(&classes[FACING]);
+                }
+                eprintln!("rules {name}, {:.1} degrees up, pitch {pitch}: {}\n    turned to the sun: {}", unit(sun)[1].asin().to_degrees(), here.line(), here_facing.line());
+                total.add(&here);
+                facing.add(&here_facing);
             }
+            eprintln!("rules {name}, all suns: {}\n    turned to the sun: {}", total.line(), facing.line());
+            for w in &total.wrong {
+                eprintln!("WRONG: {w}");
+            }
+            wrong += total.wrongs();
         }
-        for w in &total.wrong {
-            eprintln!("WRONG: {w}");
-        }
-        assert_eq!(total.wrongs(), 0);
+        assert_eq!(wrong, 0);
     }
 }

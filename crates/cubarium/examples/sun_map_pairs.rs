@@ -210,8 +210,8 @@ fn main() -> Result<()> {
         note(format!("  on: sun rays (asks cast): terrain first pass {}, second pass {}, plants {}", c.shade_suns, c.extra_suns, c.plant_suns));
         note(format!("  on: {}", reads(&c)));
         note(whys(&c));
-        if let Some([all, hits, fade, near]) = core.sun_map_texels(gpu)? {
-            note(format!("  on: the map's {all} texels: {hits} lines meet a whole caster, {fade} carry the fade bit, {near} the near bit"));
+        if let Some([all, hits, first, second, never]) = core.sun_map_texels(gpu)? {
+            note(format!("  on: the map's {all} texels: {hits} lines meet a whole caster; clear in front of the landing plane {}, only beside an inner corner {} and {} (first and second other axis), nothing known clear {never}", all - first - second - never, first, second));
         }
         note(format!("  on: device bytes of rcExtra and the fine sun {} (+{} for the world map)", core.fine_sun_bytes(), core.fine_sun_bytes() - fine_off));
         let focus = [camera.focus[0].rem_euclid(wf) as u32, camera.focus[2].rem_euclid(df) as u32];

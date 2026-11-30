@@ -238,15 +238,16 @@ fn rcFineSun(p0: vec3<f32>) -> f32 {
 // width); 28..30 the unit vector toward the sun it was built for, 31..33 and 34..36 its axes
 // across (U, V), 37..39 its origin (the lower corner on its sun-side plane), all f32; 40 its
 // texels a voxel along U and V, 41 voxels a depth unit (f32; 65535 is no caster); 42 and 43
-// the words its fade bits (one a texel) and valid bits (one a 32 x 32 tile) start at, least
-// bit first in row order; 44 the exclusive shown top it was built under; 45 the word its
-// near bits (one a texel, as the fade bits) start at. A texel's depth is where the line
-// through its centre, walked from the sun-side plane by `rcSun`'s cell rules (`rcOpacity`),
-// first enters a whole caster (through a face of it: the plane the line lands on); its fade
-// bit says a cell that lets part of the sun through lies on that line before it; its near bit
-// (SUN-MAP-EDGES) says that some line through the texel's own square passes, or passes within
-// f32 of, a cell that stops any sun in front of that plane (anywhere, for a line that lands
-// on nothing).
+// the words the first bits of its codes (one a texel) and its valid bits (one a 32 x 32
+// tile) start at, least bit first in row order; 44 the exclusive shown top it was built
+// under; 45 the word the second bits of its codes start at (as the first). A texel's depth is
+// where the line through its centre, walked from the sun-side plane by `rcSun`'s cell rules
+// (`rcOpacity`), first enters a whole caster (through a face of it: the plane the line lands
+// on). Its code (SUN-MAP-SHARE; `rcore_sunmap_build.wgsl`) says what is clear of every cell
+// that stops any sun, over all the lines through the texel's own square (and within f32 of
+// it): 0 all that is in front of that plane (everything, for a line that lands on nothing);
+// 1 or 2 what is in front of it and level with or sunward of the cell the line landed from
+// along the first or the second of the two other axes; 3 nothing is known clear.
 const SM_AT = 24u;
 const SM_MISS = 65535u;
 const SM_TILE = 32u;
@@ -265,18 +266,21 @@ fn smDepth(t: vec2<u32>, w: u32) -> u32 {
     let word = rcExtra[rcExtra[SM_AT + 3u] + i / 2u];
     return select(word & 0xFFFFu, word >> 16u, (i & 1u) == 1u);
 }
-fn smFade(t: vec2<u32>, w: u32) -> bool {
+fn smCodeFirst(t: vec2<u32>, w: u32) -> u32 {
     let i = t.y * w + t.x;
-    return ((rcExtra[rcExtra[SM_AT + 18u] + i / 32u] >> (i % 32u)) & 1u) != 0u;
+    return (rcExtra[rcExtra[SM_AT + 18u] + i / 32u] >> (i % 32u)) & 1u;
 }
 fn smValid(t: vec2<u32>, w: u32) -> bool {
     let i = (t.y / SM_TILE) * (w / SM_TILE) + t.x / SM_TILE;
     return ((rcExtra[rcExtra[SM_AT + 19u] + i / 32u] >> (i % 32u)) & 1u) != 0u;
 }
-fn smNear(t: vec2<u32>, w: u32) -> bool {
+fn smCodeSecond(t: vec2<u32>, w: u32) -> u32 {
     let i = t.y * w + t.x;
-    return ((rcExtra[rcExtra[SM_AT + 21u] + i / 32u] >> (i % 32u)) & 1u) != 0u;
+    return (rcExtra[rcExtra[SM_AT + 21u] + i / 32u] >> (i % 32u)) & 1u;
 }
+fn smCode(t: vec2<u32>, w: u32) -> u32 { return smCodeFirst(t, w) | (smCodeSecond(t, w) << 1u); }
+fn smOf(v: vec3<i32>, i: i32) -> i32 { return select(select(v.z, v.y, i == 1), v.x, i == 0); }
+fn smOfF(v: vec3<f32>, i: i32) -> f32 { return select(select(v.z, v.y, i == 1), v.x, i == 0); }
 
 // The sun asks this invocation put to the map, and those it answered (the passes' counters).
 var<private> RC_SM_ASKS: u32;
@@ -285,8 +289,8 @@ var<private> RC_SM_MAPPED: u32;
 // found (the passes' counters, `SunMapReads`): 0..2 the ray lit (0 the point outside the
 // window, not in its cell, under another top, or the nearest texel's tile not valid; 1 the
 // nearest texel not sure of its square; 2 the ray not in front of the plane that texel lands
-// on), 3..6 the ray dark (3 the point outside, or a texel's tile not valid or its line
-// through a part-way cell; 4 the caster the map sees past the ray's reach; 5 the cell the
+// on), 3..6 the ray dark (3 the point outside, or a texel's tile not valid; 4 the caster
+// the map sees past the ray's reach; 5 the cell the
 // map points at not a whole caster; 6 no cell to read: the caster too near, the witness at
 // a cell's edge, or no depth), 7 part light. `RC_SM_WHY` is the last ask's (the ray lit:
 // bits 0..1; dark: bits 2..3).
@@ -322,16 +326,21 @@ fn smWitness(p: vec3<f32>, sun: vec3<f32>, dp: f32, depth: f32, unit: f32) -> ve
 
 // What the map says of the sun at world point `p` in (or on a face of) open cell `cell`, the
 // cell `rcSun`'s ray leaves from: 1 lit, 0 shadowed, -1 unsure. A sure answer is the ray's:
-// - Lit, from the texel nearest `p` alone: its line, and every line through its square
-//   (`p`'s own among them), meets nothing that stops any sun in front of the plane it lands
-//   on (no fade bit, no near bit), and the ray is in front of that plane: from `cell` on, so
-//   that every cell it walks is one of those, or from the next cell or the one after, the
-//   cells before read here and open (a face just under a ledge's lit top). The plane is the
+// - Lit, from the texel nearest `p` alone, by its code. Code 0: its line, and every line
+//   through its square (`p`'s own among them), meets nothing that stops any sun in front of
+//   the plane it lands on, and the ray is in front of that plane: from `cell` on, so that
+//   every cell it walks is one of those, or from the next cell or the one after, the cells
+//   before read here and open (a face just under a ledge's lit top). The plane is the
 //   lattice plane the texel's depth lies on; where the depth lies on two (within its
-//   rounding), the ray must be in front of both.
+//   rounding), the ray must be in front of both. Code 1 or 2 (SUN-MAP-SHARE): cells do stand
+//   in front of that plane, but none level with or sunward of the cell the line landed from
+//   along one other axis (the code says which), so a ray that is in front of the plane and
+//   level with or sunward of that cell along that axis walks clear of them all: a ray only
+//   goes sunward on every axis. That cell's place on the axis is read off the landing point,
+//   so this needs the depth to lie on one lattice plane alone.
 // - Shadowed: a cell on `p`'s own ray, at a depth the map gives, is read and is a whole
-//   caster (`smWitness`): the map says where to look, the world says what is there. The
-//   depths tried: the four texels round `p` blended (one face seen by all four), the nearest
+//   caster (`smWitness`): the map says where to look, the world says what is there, so a
+//   texel's code is not asked. The depths tried: the four texels round `p` blended (one face seen by all four), the nearest
 //   alone, then each of the four half a texel deeper (four that see different casters).
 // Four texels that agree are not enough (the answer this replaced): the lit points round a
 // point are not convex, so four shadowed texels that see two casters can stand round a strip
@@ -359,9 +368,9 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
         let q0 = vec2<u32>(i0);
         let qn = q0 + vec2<u32>(f >= vec2(0.5));
         let rawN = smDepth(qn, size.x);
-        if (smValid(qn, size.x)) { whyLit = 1u; }
-        if (smValid(qn, size.x) && !smFade(qn, size.x) && !smNear(qn, size.x)) {
-            whyLit = 2u;
+        let code = smCode(qn, size.x);
+        if (smValid(qn, size.x)) { whyLit = select(1u, 2u, code == 0u); }
+        if (smValid(qn, size.x) && code != 3u) {
             if (rawN == SM_MISS) {
                 res = 1;
             } else {
@@ -372,14 +381,33 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
                 let mi = vec3<i32>(m);
                 let on = abs(h - m) <= (0.5 * unit + SM_TOL) * abs(sun) + 0.002;
                 let up = sun > vec3(0.0);
-                if (any(on)) {
+                let ons = i32(on.x) + i32(on.y) + i32(on.z);
+                // The other axis a code 1 or 2 names, the landing cell's place on it and the
+                // sun's way along it.
+                var usable = ons > 0;
+                var side = 0;
+                var sideAt = 0;
+                var sideSun = 0.0;
+                if (code != 0u) {
+                    let hit = select(select(2, 1, on.y), 0, on.x);
+                    side = select(select(2, 1, hit == 2), select(0, 1, hit == 0), code == 1u);
+                    usable = ons == 1 && abs(smOfF(sun, hit)) > 1e-7;
+                    sideAt = i32(floor(smOfF(h, side)));
+                    sideSun = smOfF(sun, side);
+                }
+                if (usable) {
                     // `rcSun`'s own first steps.
                     let st = vec3<i32>(sign(sun));
                     let rcp = rcRcp(sun);
                     var c = cell;
                     var tMax = rcBounds(p, sun, rcp, st, cell);
                     for (var i = 0; i < 3; i++) {
-                        if (all(select((c < mi), (c >= mi), up) | !on)) {
+                        var beside = true;
+                        if (code != 0u) {
+                            let ca = smOf(c, side);
+                            beside = select(ca == sideAt, select(ca <= sideAt, ca >= sideAt, sideSun > 0.0), abs(sideSun) > 1e-7);
+                        }
+                        if (beside && all(select((c < mi), (c >= mi), up) | !on)) {
                             res = 1;
                             break;
                         }
@@ -401,7 +429,7 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
             var raws: array<f32, 4>;
             for (var j = 0u; j < 4u; j++) {
                 let q = q0 + vec2(j & 1u, j >> 1u);
-                if (!smValid(q, size.x) || smFade(q, size.x)) { sure = false; }
+                if (!smValid(q, size.x)) { sure = false; }
                 let raw = smDepth(q, size.x);
                 if (raw == SM_MISS) { hits = false; }
                 raws[j] = select(f32(raw) * unit, -1.0, raw == SM_MISS);

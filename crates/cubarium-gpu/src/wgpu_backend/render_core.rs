@@ -501,7 +501,7 @@ impl SunMapReads {
         "lit: the point is outside the window, not in its cell, or its tile is not built",
         "lit: the nearest texel is not sure of its square",
         "lit: the ray is not in front of the plane the nearest texel lands on",
-        "dark: the point is outside the window, or a tile is not built, or a line fades",
+        "dark: the point is outside the window, or a tile is not built",
         "dark: the caster the map sees is past the ray's reach",
         "dark: the cell the map points at is not a whole caster",
         "dark: no cell to read (the caster too near, a cell's edge, no depth)",
@@ -2278,9 +2278,10 @@ impl RenderCore {
     }
 
     /// SUN-MAP-EDGES: the world sun map's texels as the frame just drawn read them, counted:
-    /// (all, those whose line meets a whole caster, those with the fade bit, those with the
-    /// near bit: a lit answer needs neither bit). Reads the map back; for capture tools.
-    pub fn sun_map_texels(&self, gpu: &Gpu) -> Result<Option<[u64; 4]>> {
+    /// all, those whose line meets a whole caster, and those of code 1, 2 and 3 (SUN-MAP-SHARE:
+    /// clear only beside an inner corner along the first or the second other axis; nothing
+    /// known clear). Reads the map back; for capture tools.
+    pub fn sun_map_texels(&self, gpu: &Gpu) -> Result<Option<[u64; 5]>> {
         let buf = &self.fine_sun.buffer;
         let head = super::life_feed::read_words(gpu, buf, (fine_sun::HEADER_WORDS * 4) as u64)?;
         let h = &head[fine_sun::WORLD_HEADER..fine_sun::WORLD_HEADER + sun_map::HEADER];
@@ -2289,9 +2290,10 @@ impl RenderCore {
         }
         let all = super::life_feed::read_words(gpu, buf, buf.size())?;
         let n = u64::from(h[1]) * u64::from(h[2]);
-        let bits = |at: u32| all[at as usize..at as usize + (n / 32) as usize].iter().map(|w| u64::from(w.count_ones())).sum::<u64>();
+        let words = |at: u32| &all[at as usize..at as usize + (n / 32) as usize];
+        let coded = |first: bool, second: bool| words(h[18]).iter().zip(words(h[21])).map(|(a, b)| u64::from((if first { *a } else { !*a } & if second { *b } else { !*b }).count_ones())).sum::<u64>();
         let hits = all[h[3] as usize..h[3] as usize + (n / 2) as usize].iter().map(|w| u64::from(w & 0xFFFF != 0xFFFF) + u64::from(w >> 16 != 0xFFFF)).sum();
-        Ok(Some([n, hits, bits(h[18]), bits(h[21])]))
+        Ok(Some([n, hits, coded(true, false), coded(false, true), coded(true, true)]))
     }
 
     pub fn fine_sun_bytes(&self) -> u64 {

@@ -1,14 +1,21 @@
-// Each workgroup owns one complete row of a 32 × 32 tile, including its fade and near words.
-// jobs starts with the two bank descriptors: each public rcExtra header (the shown top its
-// word 20, the near bits' first word its word 21).
+// Each workgroup owns one complete row of a 32 × 32 tile, including the two words of its
+// texels' codes. jobs starts with the two bank descriptors: each public rcExtra header (the
+// shown top its word 20, the codes' second bits' first word its word 21).
 //
-// SUN-MAP-EDGES: a texel is more than the line through its centre. Its near bit says whether,
-// within `rw` voxels of that line along each world axis (as far as a line through the texel's
-// own square lies from it, so the nearest texel's line is that near any asker's own), a cell that stops any sun stands in front of the plane the line
-// lands on: the lattice plane of the face through which it enters its first whole caster.
-// Where the bit is clear, every line that near meets nothing in front of that plane, and the
-// reader may call a point in front of it lit (`rcore.wgsl` `rcSunMap`). `sun_map/model.rs` is
-// this walk on the CPU, step for step.
+// SUN-MAP-EDGES: a texel is more than the line through its centre. Its builder looks at
+// every cell that stops any sun within `rw` voxels of that line along each world axis (as far
+// as a line through the texel's own square lies from it, so the nearest texel's line is that
+// near any asker's own), from the sun-side plane to where the line has gone its reach past
+// the plane it lands on: the lattice plane of the face through which it enters its first
+// whole caster.
+// SUN-MAP-SHARE: the texel's code (two bits) says what of that square is clear, for the
+// reader to call a ray lit (`rcore.wgsl` `rcSunMap`): 0 no such cell stands in front of the
+// landing plane; 1 or 2 some do, but none of them level with or sunward of the cell the line
+// landed from along the first or the second of the two other axes (the inner corner of a
+// step: the riser's cells are in front of the tread's plane, and all of them behind the
+// tread's first column); 3 nothing is known clear (a cell level with the line every way, a
+// part-way cell on the line itself, a reach of a voxel or more, a depth past the range).
+// `sun_map/model.rs` is this walk on the CPU, step for step.
 @group(1) @binding(24) var<storage, read> smJobs: array<u32>;
 var<workgroup> smRow: array<u32, 32>;
 
@@ -21,9 +28,15 @@ fn smVector(i: u32) -> vec3<f32> {
     return bitcast<vec3<f32>>(vec3(smJobs[i], smJobs[i+1u], smJobs[i+2u]));
 }
 
-fn smOf(v: vec3<i32>, i: i32) -> i32 { return select(select(v.z, v.y, i == 1), v.x, i == 0); }
-fn smOfF(v: vec3<f32>, i: i32) -> f32 { return select(select(v.z, v.y, i == 1), v.x, i == 0); }
 fn smOfB(v: vec3<bool>, i: i32) -> bool { return select(select(v.z, v.y, i == 1), v.x, i == 0); }
+
+// Sets of axes as bits (bit `s` of `seen`: the set `s`, its bit `a` axis `a`): the sets that
+// do not hold axis `a`, and each set with axis `a` taken out.
+fn smWithout(a: i32) -> u32 { return select(select(0x0fu, 0x33u, a == 1), 0x55u, a == 0); }
+fn smDrop(seen: u32, a: i32) -> u32 {
+    let keep = smWithout(a);
+    return (seen & keep) | ((seen >> (1u << u32(a))) & keep);
+}
 
 struct SmBox {
     lo: vec3<i32>,
@@ -52,12 +65,13 @@ fn smBrick(c: vec3<i32>, B: i32) -> SmBox {
 // its speed on the axis; on an axis it keeps its place on, always or never). A neighbour of
 // the box across one, two or three planes is within reach while the line is within `rw` of
 // all of them at once.
-// - B = 1: x is 1 where a neighbour cell stops any sun (`rcOpacity`), yzw the least index of
-//   such cells along each axis in the line's direction. The cell the line came from (across
-//   axis `came`) and the one it goes to (across `exit`) are not looked at here: the walk
-//   looks at each as the line's own.
-// - B > 1: x is 1 where a neighbour brick below the shown top holds anything (`mask`).
-fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i32>, ahead: vec3<f32>, behind: vec3<f32>, t0: f32, t1: f32, B: i32, rw: vec3<f32>, w: vec3<f32>, came: i32, exit: i32, top: i32) -> vec4<i32> {
+// - B = 1: the neighbour cells that stop any sun (`rcOpacity`), as sets of axes: bit `s` is
+//   set where one is ahead of cell `held` (further from the sun; off it, on an axis the line
+//   keeps its place on) along just the axes of set `s`. The cell the line came from (across axis
+//   `came`) and the one it goes to (across `exit`) are not looked at here: the walk looks at
+//   each as the line's own.
+// - B > 1: 1 where a neighbour brick below the shown top holds anything (`mask`).
+fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i32>, ahead: vec3<f32>, behind: vec3<f32>, t0: f32, t1: f32, B: i32, rw: vec3<f32>, w: vec3<f32>, came: i32, exit: i32, top: i32, held: vec3<i32>) -> u32 {
     let moves = abs(d) > vec3(1e-7);
     let nearHi = vec3<f32>(hi) - o < rw;
     let nearLo = o - vec3<f32>(lo) < rw;
@@ -72,8 +86,7 @@ fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i
     let ok1 = (from1 <= vec3(t1)) & (until1 >= vec3(t0));
     let ok2 = (from2 <= vec3(t1)) & (until2 >= vec3(t0));
     let mask = BIT_SOLID | BIT_SUN;
-    var found = 0;
-    var least = vec3(0x7fffffff);
+    var found = 0u;
     for (var ix = 0; ix < 3; ix++) {
         if ((ix == 1 && !ok1.x) || (ix == 2 && !ok2.x)) { continue; }
         for (var iy = 0; iy < 3; iy++) {
@@ -81,7 +94,7 @@ fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i
             for (var iz = 0; iz < 3; iz++) {
                 if ((iz == 1 && !ok1.z) || (iz == 2 && !ok2.z)) { continue; }
                 let pick = vec3(ix, iy, iz);
-                if (all(pick == vec3(0)) || (B > 1 && found != 0)) { continue; }
+                if (all(pick == vec3(0)) || (B > 1 && found != 0u)) { continue; }
                 let is1 = pick == vec3(1);
                 let is2 = pick == vec3(2);
                 let fro = select(select(vec3(-SM_BIG), from2, is2), from1, is1);
@@ -93,8 +106,8 @@ fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i
                     if (alone == 1 && ((smOf(pick, came) == 2 && smOfB(moves, came)) || (smOf(pick, exit) == 1 && smOfB(moves, exit)))) { continue; }
                     let n = lo + off;
                     if (rcOpacity(n) > 0.0) {
-                        found = 1;
-                        least = min(least, n * st);
+                        let far = select(n != held, (n - held) * st > vec3(0), moves);
+                        found |= 1u << (u32(far.x) | (u32(far.y) << 1u) | (u32(far.z) << 2u));
                     }
                 } else {
                     // A cell of the neighbour brick: just past this one's face on each axis
@@ -103,13 +116,13 @@ fn smAround(o: vec3<f32>, d: vec3<f32>, st: vec3<i32>, lo: vec3<i32>, hi: vec3<i
                     if (rep.y >= 0 && rep.y < top && !offZ(rep.z)) {
                         var bits = 0u;
                         if (B == 16) { bits = textureLoad(brick2, rcB2(rep), 0).r; } else { bits = textureLoad(brick1, rcB1(rep), 0).r; }
-                        if ((bits & mask) != 0u) { found = 1; }
+                        if ((bits & mask) != 0u) { found = 1u; }
                     }
                 }
             }
         }
     }
-    return vec4(found, least);
+    return found;
 }
 
 // Whether the line may skip the `B`^3 brick holding `c` (itself empty) from `t`: no brick it
@@ -121,11 +134,11 @@ fn smClear(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, st: vec3<i32>, c: vec3<i3
     let ahead = select(vec3(SM_BIG), (vec3<f32>(select(b.lo, b.hi, fwd)) - o) * inv, moves);
     let behind = select(vec3(-SM_BIG), (vec3<f32>(select(b.hi, b.lo, fwd)) - o) * inv, moves);
     let t1 = min(ahead.x, min(ahead.y, ahead.z));
-    return smAround(o, d, st, b.lo, b.hi, ahead, behind, t, t1, B, rw, w, 0, 0, top).x == 0;
+    return smAround(o, d, st, b.lo, b.hi, ahead, behind, t, t1, B, rw, w, 0, 0, top, c) == 0u;
 }
 
 // The texel of the line from `o` (on the sun-side plane) along `d` (away from the sun): the
-// depth of its first whole caster, bit 16 its fade bit, bit 17 its near bit.
+// depth of its first whole caster, bits 16 and 17 its code.
 fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 {
     let inv = rcRcp(d);
     let st = vec3<i32>(sign(d));
@@ -155,15 +168,14 @@ fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 
     var t = enter;
     var bounds = rcBounds(o, d, inv, st, c);
     var depth = 65535u;
-    var fade = 0u;
     // A reach of a voxel or more looks past a cell's neighbours: no texel is sure.
-    var near = select(0u, 1u, any(rw >= vec3(1.0)));
-    // The least index along each axis (in the line's direction) of a cell within reach that
-    // stops any sun, and whether there is one.
-    var least = vec3(0x7fffffff);
-    var some = false;
+    var never = any(rw >= vec3(1.0));
+    // The cells found in the square, as sets of axes (`smAround`), against `held`: the cell
+    // the line is in, and from its landing on the cell it landed from. As the line steps
+    // along an axis, a cell that was ahead on it is level with it.
+    var seen = 0u;
+    var held = c;
     var hitAxis = 0;
-    var hitIndex = 0;
     var tStop = 0.0;
     var known = vec3(-1);
     let mask = BIT_SOLID | BIT_SUN;
@@ -174,8 +186,8 @@ fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 
             let brick = rcB1(c);
             if (any(brick != known)) {
                 var size = 0;
-                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u && (near != 0u || smClear(o, d, inv, st, c, 16, t, rw, w, top))) { size = 16; }
-                else if ((textureLoad(brick1, brick, 0).r & mask) == 0u && (near != 0u || smClear(o, d, inv, st, c, 4, t, rw, w, top))) { size = 4; }
+                if ((textureLoad(brick2, rcB2(c), 0).r & mask) == 0u && (never || smClear(o, d, inv, st, c, 16, t, rw, w, top))) { size = 16; }
+                else if ((textureLoad(brick1, brick, 0).r & mask) == 0u && (never || smClear(o, d, inv, st, c, 4, t, rw, w, top))) { size = 4; }
                 if (size != 0) {
                     let skip = rcSkip(o, d, inv, st, c, size);
                     c = skip.c;
@@ -194,22 +206,31 @@ fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 
         var opacity = 0.0;
         if (inside) { opacity = rcOpacity(c); }
         if (depth == 65535u) {
+            // The sets follow the line to this cell, or at a landing to the one before it.
+            var here = c;
+            if (opacity >= 1.0) { here -= select(vec3(0), st, vec3(axis) == vec3(0, 1, 2)); }
+            let moved = here != held;
+            if (moved.x) { seen = smDrop(seen, 0); }
+            if (moved.y) { seen = smDrop(seen, 1); }
+            if (moved.z) { seen = smDrop(seen, 2); }
+            held = here;
             if (opacity >= 1.0) {
                 let units = round(t / unit);
                 // A depth past the range would be read as another: never sure.
-                if (units > 65534.0) { near = 1u; }
+                if (units > 65534.0) { never = true; }
                 depth = u32(clamp(units, 0.0, 65534.0));
                 hitAxis = axis;
-                hitIndex = smOf(c * st, axis);
                 tStop = t + smOfF(w, axis);
-            } else if (opacity > 0.0) { fade = 1u; }
-        }
-        if (looking && near == 0u) {
-            let found = smAround(o, d, st, c, c + vec3(1), bounds, bounds - abs(inv), t, next, 1, rw, w, axis, exit, top);
-            if (found.x != 0) {
-                some = true;
-                least = min(least, found.yzw);
+            } else if (opacity > 0.0) {
+                // A part-way cell on the line itself: one found level with it every way.
+                never = true;
             }
+        }
+        if (looking && !never) {
+            let found = smAround(o, d, st, c, c + vec3(1), bounds, bounds - abs(inv), t, next, 1, rw, w, axis, exit, top, held);
+            seen |= found;
+            // One level with the line on every axis: nothing is clear.
+            if ((found & 1u) != 0u) { never = true; }
         }
         // Past the first whole caster nothing more is asked of the line once it has gone its
         // reach beyond the plane it landed on.
@@ -222,10 +243,19 @@ fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 
         t = next;
         axis = exit;
     }
-    if (depth == 65535u) {
-        if (some) { near = 1u; }
-    } else if (smOf(least, hitAxis) < hitIndex) { near = 1u; }
-    return depth | (fade << 16u) | (near << 17u);
+    var code = 3u;
+    if (!never) {
+        if (depth == 65535u) {
+            if (seen == 0u) { code = 0u; }
+        } else {
+            // In front of the landing plane: not ahead of the cell landed from along its axis.
+            let front = seen & smWithout(hitAxis);
+            if (front == 0u) { code = 0u; }
+            else if ((front & smWithout(select(0, 1, hitAxis == 0))) == 0u) { code = 1u; }
+            else if ((front & smWithout(select(2, 1, hitAxis == 2))) == 0u) { code = 2u; }
+        }
+    }
+    return depth | (code << 16u);
 }
 
 @compute @workgroup_size(32)
@@ -250,13 +280,14 @@ fn sunMapBuild(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
         rcExtra[smJobs[h+3u] + pixel / 2u] = (smRow[lane] & 65535u) | (smRow[lane+1u] << 16u);
     }
     if (lane == 0u) {
-        var fades = 0u;
-        var nears = 0u;
+        // The codes' first bits a word, their second bits another.
+        var firsts = 0u;
+        var seconds = 0u;
         for (var i = 0u; i < 32u; i++) {
-            fades |= ((smRow[i] >> 16u) & 1u) << i;
-            nears |= ((smRow[i] >> 17u) & 1u) << i;
+            firsts |= ((smRow[i] >> 16u) & 1u) << i;
+            seconds |= ((smRow[i] >> 17u) & 1u) << i;
         }
-        rcExtra[smJobs[h+18u] + pixel / 32u] = fades;
-        rcExtra[smJobs[h+21u] + pixel / 32u] = nears;
+        rcExtra[smJobs[h+18u] + pixel / 32u] = firsts;
+        rcExtra[smJobs[h+21u] + pixel / 32u] = seconds;
     }
 }

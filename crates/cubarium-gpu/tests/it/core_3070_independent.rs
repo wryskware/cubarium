@@ -101,8 +101,18 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("smUnit", shader!("rcore"), None),
     ("smTop", shader!("rcore"), None),
     ("smDepth", shader!("rcore"), None),
-    ("smFade", shader!("rcore"), None),
     ("smValid", shader!("rcore"), None),
+    // SUN-MAP-EDGES and SUN-MAP-SHARE: the map's reader checks a shadow by a cell read from
+    // the world (smWitness, rcOpacity), reads a texel's code (two bits) and picks
+    // an axis of a vector (smOf, smOfF); rcSun counts why the map was unsure (smWhy).
+    ("smCodeFirst", shader!("rcore"), None),
+    ("smCodeSecond", shader!("rcore"), None),
+    ("smCode", shader!("rcore"), None),
+    ("smOf", shader!("rcore"), None),
+    ("smOfF", shader!("rcore"), None),
+    ("smWitness", shader!("rcore"), None),
+    ("smWhy", shader!("rcore"), None),
+    ("rcOpacity", shader!("rcore"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
@@ -111,6 +121,8 @@ const TIP_GLOBALS: &[(&str, &str)] = &[
     ("RC_SUN_N", shader!("rcore")),
     ("RC_SM_ASKS", shader!("rcore")),
     ("RC_SM_MAPPED", shader!("rcore")),
+    ("RC_SM_WHY", shader!("rcore")),
+    ("RC_SM_WHYS", shader!("rcore")),
 ];
 /// Module constants only the rewrite's helpers use, declared verbatim in the tip arm the same
 /// way (SUN-MAP-READ's map read).
@@ -121,6 +133,7 @@ const TIP_CONSTS: &[(&str, &str)] = &[
     ("SM_GRAZE", shader!("rcore")),
     ("SM_TOL", shader!("rcore")),
     ("SM_BAND", shader!("rcore")),
+    ("SM_IN", shader!("rcore")),
 ];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).

@@ -2,8 +2,8 @@
 //!
 //! `sun_map/model.rs` is the builder, the reader and the ray on the CPU, and its own tests hold
 //! the rule on random worlds. These tie the device to it and to the march:
-//! - the device builds the texels the model builds (depths, fade bits, near bits), so the
-//!   model's rule is the shaders';
+//! - the device builds the texels the model builds (depths and codes), so the model's rule
+//!   is the shaders';
 //! - the smallest world the four-texel reader was wrong on (a strip of light between two
 //!   casters' shadows, narrower than a map texel) draws as the march draws it;
 //! - a low sun draws as the march draws it;
@@ -86,10 +86,10 @@ fn frame_of(head: &Head) -> model::Frame {
     model::Frame { sun: f(4), u: f(7), v: f(10), origin: f(13), pitch: f32::from_bits(head.words[16]), depth_unit: f32::from_bits(head.words[17]), side: [head.words[1], head.words[2]] }
 }
 
-/// Texel `i` of the device's map as it was read back.
+/// Texel `i` of the device's map as it was read back: its depth and its code's two bits.
 fn texel_of(head: &Head, all: &[u32], i: u32) -> model::Texel {
-    let bit = |at: u32| (all[(at + i / 32) as usize] >> (i % 32)) & 1 != 0;
-    model::Texel { depth: (all[(head.words[3] + i / 2) as usize] >> ((i % 2) * 16)) & 65535, fade: bit(head.words[18]), near: bit(head.words[21]) }
+    let bit = |at: u32| (all[(at + i / 32) as usize] >> (i % 32)) & 1;
+    model::Texel::of_code((all[(head.words[3] + i / 2) as usize] >> ((i % 2) * 16)) & 65535, bit(head.words[18]) | (bit(head.words[21]) << 1))
 }
 
 /// The share of the frame's sun asks the map answered: (asks, answered).
@@ -106,16 +106,19 @@ fn answered(core: &RenderCore, rig: &Rig) -> (u32, u32) {
 /// sparse cells and pillars on brick corners and across the seam) under three suns (the rig's
 /// noon, the slit's, the finding's low sun): every third texel each way of the device's map
 /// against `model::line` on the device's own window. The model's own allowance between its
-/// two walks holds here too: a depth within one unit (or the deeper of two marked near: a
-/// caster the line clips by less than `f32` tells), the same fade bit, and a near bit between
-/// the model's at a reach 2 % shorter and 2 % longer. Rejects a build shader that drifts from
-/// the model the property test runs on (a near bit not set where a caster stands within the
-/// texel's square is a wrong lit answer waiting).
+/// two walks holds here too: a depth within one unit (or the deeper of two not called clear:
+/// a caster the line clips by less than `f32` tells), and a code that calls clear no more
+/// than the model does at a reach 2 % shorter and, where the model calls anything clear at a
+/// reach 2 % longer, calls something clear too (all of it where the model does). Rejects a
+/// build shader that drifts from the model the property test runs on (a code that calls
+/// clear a square a caster stands in is a wrong lit answer waiting), and one that never
+/// finds an inner corner (codes 1 and 2: the pillars stand on the floor).
 #[test]
 fn the_device_builds_the_texels_the_model_builds() {
     let Some(mut rig) = rig() else { return };
     let view = CoreCamera::orthographic([20.0, 2.0, 12.0], 0.0, 90.0, 16.0).view(PIC);
     let look = mesh(SunPath::March);
+    let mut corners = 0;
     for (what, scene) in [("slits", slits()), ("sparse", sparse())] {
         rig.load(&scene);
         let noon = rig.r.look().sun;
@@ -135,17 +138,13 @@ fn the_device_builds_the_texels_the_model_builds() {
                     let (a, b) = ((x as f32 + 0.5) / frame.pitch, (y as f32 + 0.5) / frame.pitch);
                     let o: [f32; 3] = std::array::from_fn(|i| frame.origin[i] + a * frame.u[i] + b * frame.v[i]);
                     let dev = texel_of(&head, &all, y * frame.side[0] + x);
-                    let less = model::line(&world, o, d, frame.depth_unit, rw.map(|r| 0.98 * r), false);
-                    let more = model::line(&world, o, d, frame.depth_unit, rw.map(|r| 1.02 * r), false);
+                    let less = model::line(&world, o, d, frame.depth_unit, &rw.scaled(0.98), false);
+                    let more = model::line(&world, o, d, frame.depth_unit, &rw.scaled(1.02), false);
                     seen += 1;
                     hits += u32::from(dev.depth != model::MISS);
                     nears += u32::from(dev.near);
-                    let bad = if dev.depth.abs_diff(less.depth) > 1 {
-                        !(if dev.depth > less.depth { dev.near } else { less.near })
-                    } else {
-                        dev.fade != less.fade || (less.near && !dev.near) || (dev.near && !more.near)
-                    };
-                    if bad {
+                    corners += u32::from(dev.code() == 1 || dev.code() == 2);
+                    if model::tests::unlike_coded(&dev, &less, &more, frame.lands_on([x, y], less.depth)) {
                         unlike.push(((x, y), dev, less, more));
                     }
                 }
@@ -156,6 +155,7 @@ fn the_device_builds_the_texels_the_model_builds() {
         }
         rig.no_errors();
     }
+    assert!(corners > 0, "fixture: no texel of any map carries an inner corner's code");
 }
 
 /// **The strip of light between two shadows draws as the march draws it.** The slits under
@@ -188,7 +188,7 @@ fn a_strip_of_light_between_two_shadows_draws_as_the_march_draws_it() {
         assert_eq!(frame.pitch, 8.0, "slit {i}: fixture: the map's texels a voxel");
         let world = world_of(&scene, head.words[20] as i32);
         let texels_of_map = (0..frame.side[0] * frame.side[1]).map(|t| texel_of(&head, &all, t)).collect();
-        let map = model::Map { frame, texels: texels_of_map };
+        let map = model::Map { frame, texels: texels_of_map, rules: model::Rules::NOW };
         for (p, cell) in texels {
             assert_eq!(world.ray(p, cell, frame.sun), 1.0, "slit {i}: fixture: the strip's texel at {p:?} is not lit");
             for z in [p[2] - 0.25, p[2] + 0.25] {

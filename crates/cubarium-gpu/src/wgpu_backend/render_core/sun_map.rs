@@ -240,8 +240,8 @@ impl Bank {
                         min += a.min(b);
                         max += a.max(b);
                     }
-                    // A texel's near bit looks half its diagonal round its line: a cell
-                    // changes the texels a texel past its own projection too.
+                    // A texel's code looks half a texel round its line: a cell changes the
+                    // texels a texel past its own projection too.
                     let (min, max) = (min * w.pitch - 1.0, max * w.pitch + 1.0);
                     ((min / TILE as f32).floor() as i32).clamp(0, count)..((max / TILE as f32).ceil() as i32).clamp(0, count)
                 };
@@ -693,17 +693,20 @@ mod tests {
             assert_eq!(f(reader_word(rcore, "smPitch")), w.pitch);
             assert_eq!(f(reader_word(rcore, "smUnit")), w.depth_unit);
             assert_eq!(h[reader_word(rcore, "smTop") as usize], w.top, "word 44: the shown top");
-            // The depths, then the fade bits, then the valid bits, each where the reader looks.
+            // The depths, then the codes' first bits, then the valid bits, each where the
+            // reader looks; the codes' second bits past both banks.
             let n = w.side * w.side;
+            let stride = n / 2 + n / 32 + (n / (TILE * TILE)).div_ceil(32);
             let depths = h[reader_word(rcore, "smDepth") as usize];
-            assert_eq!(depths, fine_sun::BASE_WORDS + bank as u32 * (n / 2 + n / 32 + (n / (TILE * TILE)).div_ceil(32)));
-            assert_eq!(h[reader_word(rcore, "smFade") as usize], depths + n / 2);
+            assert_eq!(depths, fine_sun::BASE_WORDS + bank as u32 * stride);
+            assert_eq!(h[reader_word(rcore, "smCodeFirst") as usize], depths + n / 2);
             assert_eq!(h[reader_word(rcore, "smValid") as usize], depths + n / 2 + n / 32);
+            assert_eq!(h[reader_word(rcore, "smCodeSecond") as usize], fine_sun::BASE_WORDS + 2 * stride + bank as u32 * (n / 32));
         }
         // The build shader's copy: `HEADER` words a bank, the jobs after both.
         assert!(build.contains(&format!("(job >> 31u) * {HEADER}u")), "the build's bank stride is not {HEADER}");
         assert!(build.contains(&format!("smJobs[{}u + group.x]", 2 * HEADER)), "the build's jobs do not start at {}", 2 * HEADER);
-        for (word, what) in [(1, "width"), (3, "depths"), (4, "sun"), (7, "u"), (10, "v"), (13, "origin"), (16, "pitch"), (17, "unit"), (18, "fade"), (20, "top")] {
+        for (word, what) in [(1, "width"), (3, "depths"), (4, "sun"), (7, "u"), (10, "v"), (13, "origin"), (16, "pitch"), (17, "unit"), (18, "the codes' first bits"), (20, "top"), (21, "the codes' second bits")] {
             assert!(build.contains(&format!("h+{word}u")), "the build no longer reads its {what} at word {word}");
         }
     }
