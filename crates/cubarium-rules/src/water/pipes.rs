@@ -69,6 +69,7 @@
 //! own cells and its own two faces). No value depends on which thread computed it or in what
 //! order, so the serial and pooled drivers agree **to the bit**.
 
+use super::sleep::{ColumnSet, columns};
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU8, AtomicU32};
 
@@ -275,6 +276,7 @@ pub struct Surface<'a> {
 /// state: every entry is written before it is read inside one step.
 #[derive(Clone, Default)]
 pub struct PipeScratch {
+    previous: ColumnSet,
     eta: Vec<f64>,
     avail: Vec<f64>,
     top: Vec<u32>,
@@ -293,6 +295,7 @@ impl PipeScratch {
     fn ensure(&mut self, plane: usize) {
         if self.eta.len() != plane {
             *self = PipeScratch {
+                previous: ColumnSet::default(),
                 eta: vec![0.0; plane],
                 avail: vec![0.0; plane],
                 top: vec![0; plane],
@@ -383,7 +386,26 @@ pub fn step(
         ..
     } = s;
     let mut rep = PipeReport::default();
-    let deepest = scan(exec, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
+    let mut plan = sleep.as_deref_mut().and_then(|s| s.columns.take());
+    if let Some(plan) = plan.as_mut() {
+        if !plan.dense && !plan.flow_checked {
+            for c in 0..plane {
+                if qx[c] != 0.0 || qz[c] != 0.0 { plan.set.insert(c); }
+            }
+        }
+        if !plan.dense {
+            sc.previous.departed(plan.set, |c| {
+                sc.on[c] = 0;
+                sc.nx[c] = 0.0;
+                sc.nz[c] = 0.0;
+                sc.sx[c] = 0;
+                sc.sz[c] = 0;
+                sc.lam[c] = 1.0;
+            });
+        }
+    }
+    let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
+    let deepest = scan(exec, selected, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
     let fastest = speed.max(math::sqrt(GRAVITY * deepest * p.voxel_m));
     let want = dt * fastest / (p.cfl * p.voxel_m);
     let steps = if want > 1.0 {
@@ -394,14 +416,26 @@ pub fn step(
     let sub = dt / f64::from(steps);
     rep.steps = steps;
     for k in 0..steps {
+        let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
+        let visits = selected.map_or(plane as u64, ColumnSet::len);
         if k > 0 {
-            scan(exec, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
+            scan(exec, selected, grid, &*free, &*wet, soil, sky, &*qx, &*qz, sc, p, sleep.as_deref());
         }
-        let fast = faces(exec, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
+        let fast = faces(exec, selected, grid, soil, sky, &*qx, &*qz, sc, p, sub, sleep.is_some());
         rep.speed = rep.speed.max(fast);
-        limit(exec, grid, sc, p, sub);
-        apply(exec, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep, jm);
+        limit(exec, selected, grid, sc, p, sub);
+        let arrived = apply(exec, selected, grid, free, wet, sky, qx, qz, sc, p, sub, sleep.as_deref_mut(), &mut rep, jm);
+        if let Some(plan) = plan.as_mut() {
+            plan.visits.pipes += 4 * visits;
+            for c in arrived { plan.set.include(grid, c); }
+        }
     }
+    if let Some(p) = plan.as_ref().filter(|p| !p.dense) {
+        sc.previous.clone_from(p.set);
+    } else {
+        sc.previous.all(plane);
+    }
+    if let Some(sp) = sleep { sp.columns = plan; }
     rep
 }
 
@@ -419,7 +453,7 @@ fn floor_mat(soil: &[u128], words: usize, c: usize, b: u32) -> u8 {
 /// (PIPES-SCAN). Returns the deepest active column's depth, cells.
 #[allow(clippy::too_many_arguments)]
 fn scan(
-    exec: &Exec<'_>,
+    exec: &Exec<'_>, selected: Option<&ColumnSet>,
     grid: Grid,
     free: &[f64],
     wet: &[u128],
@@ -439,7 +473,7 @@ fn scan(
     let on: &[AtomicU8] = AtomicU8::from_mut_slice(&mut sc.on);
     let parts = exec.columns(plane, |cols| {
         let mut deepest = 0.0f64;
-        for c in cols {
+        for c in columns(selected, cols) {
             // A **dormant** sleeper (asleep, and the exchange does not look at it) takes no
             // part and no face of it is computed (`DORMANT`): its water is a fixed point of its
             // faces, or shared by its pool (LAKE-SLEEP), so its stack is not even read.
@@ -483,7 +517,7 @@ fn scan(
 /// side takes part or either side has no sky run. Returns the fastest face's `|u| + sqrt(g h)`.
 #[allow(clippy::too_many_arguments)]
 fn faces(
-    exec: &Exec<'_>,
+    exec: &Exec<'_>, selected: Option<&ColumnSet>,
     grid: Grid,
     soil: &[u128],
     sky: &[u32],
@@ -525,7 +559,7 @@ fn faces(
     let speed = |q: f64, h: f64| if h > 0.0 { q.abs() / h + math::sqrt(GRAVITY * h) } else { 0.0 };
     let parts = exec.columns(plane, |cols| {
         let mut fastest = 0.0f64;
-        for c in cols {
+        for c in columns(selected, cols) {
             let (e, w) = east_west(width, c);
             let (mut q, mut st) = (0.0, 0u8);
             if width > 1 && takes_part(on[c], on[e]) && sky[c] < height && sky[e] < height {
@@ -583,7 +617,7 @@ fn line(own: f64, before: f64, after: f64) -> f64 {
 
 /// **Limiter**: per column, the factor its outflows are scaled by so that one step never
 /// takes more than its water over retention.
-fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: f64) {
+fn limit(exec: &Exec<'_>, selected: Option<&ColumnSet>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: f64) {
     let (plane, width) = (grid.plane(), grid.width);
     let k = dt / (p.voxel_m * p.voxel_m);
     let PipeScratch {
@@ -592,7 +626,7 @@ fn limit(exec: &Exec<'_>, grid: Grid, sc: &mut PipeScratch, p: &PipeParams, dt: 
     let (avail, nx, nz): (&[f64], &[f64], &[f64]) = (avail, nx, nz);
     let lam = F64s::new(lam);
     exec.columns(plane, |cols| {
-        for c in cols {
+        for c in columns(selected, cols) {
             let (_, w) = east_west(width, c);
             let mut out = 0.0;
             if nx[c] > 0.0 {
@@ -689,7 +723,7 @@ impl Column<'_, '_> {
 /// each column keeps its two owned faces' limited discharge.
 #[allow(clippy::too_many_arguments)]
 fn apply(
-    exec: &Exec<'_>,
+    exec: &Exec<'_>, selected: Option<&ColumnSet>,
     grid: Grid,
     free: &mut [f64],
     wet: &mut [u128],
@@ -702,7 +736,7 @@ fn apply(
     sleep: Option<&mut SleepPass<'_>>,
     rep: &mut PipeReport,
     jm: super::Marks<'_>,
-) {
+) -> Vec<usize> {
     let (plane, width, words, height) = (grid.plane(), grid.width, grid.mask_words(), grid.height);
     let k = dt / (p.voxel_m * p.voxel_m);
     let (eta, top, on, lam, nx, nz) = (&sc.eta[..], &sc.top[..], &sc.on[..], &sc.lam[..], &sc.nx[..], &sc.nz[..]);
@@ -722,7 +756,10 @@ fn apply(
         let mut delta = 0isize;
         let mut moved = 0.0;
         let mut unplaced = Vec::new();
-        for (j, c) in cols.enumerate() {
+        let mut arrived = Vec::new();
+        let start = cols.start;
+        for c in columns(selected, cols) {
+            let j = c - start;
             let (e, w) = east_west(width, c);
             let mut out = 0.0;
             let mut surf = 0.0;
@@ -800,6 +837,7 @@ fn apply(
             if out == 0.0 && surf == 0.0 && nl == 0 {
                 continue;
             }
+            let was_dry = selected.is_some() && wet[j * words..(j + 1) * words].iter().all(|&m| m == 0);
             let mut col = Column {
                 free: &free,
                 words: &mut wet[j * words..(j + 1) * words],
@@ -820,6 +858,7 @@ fn apply(
             for &(row, v) in &lips[..nl] {
                 left += col.add(row, v);
             }
+            if was_dry && col.delta > 0 { arrived.push(c); }
             delta += col.delta;
             moved += out;
             if left > 0.0 {
@@ -837,11 +876,14 @@ fn apply(
                 }
             }
         }
-        (delta, moved, unplaced)
+        (delta, moved, unplaced, arrived)
     });
-    for (d, m, u) in parts {
+    let mut arrivals = Vec::new();
+    for (d, m, u, a) in parts {
+        arrivals.extend(a);
         rep.wet += d;
         rep.moved += m;
         rep.unplaced.extend(u);
     }
+    arrivals
 }

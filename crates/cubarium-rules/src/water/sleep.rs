@@ -239,6 +239,7 @@ pub(super) fn columns(set: Option<&ColumnSet>, range: core::ops::Range<usize>) -
 pub struct ColumnPass<'a> {
     pub(super) set: &'a mut ColumnSet,
     pub(super) dense: bool,
+    pub(super) flow_checked: bool,
     pub(super) visits: &'a mut ColumnVisits,
 }
 
@@ -302,6 +303,7 @@ pub struct Sleep {
     /// still make its neighbours look after it has disappeared from the current wet set.
     wet: Vec<u32>,
     asleep_cells: u64,
+    flow_checked: bool,
     active: ColumnSet,
     previous: ColumnSet,
     force_plane: bool,
@@ -447,6 +449,7 @@ impl Sleep {
             run: vec![0; plane],
             wet: vec![0; plane],
             asleep_cells: 0,
+            flow_checked: false,
             active: ColumnSet::default(),
             previous: ColumnSet::default(),
             force_plane: self.force_plane,
@@ -598,6 +601,16 @@ impl Sleep {
         woken: &[u32],
         drifted: &[u32],
     ) {
+        self.after_fall_with_faces(exec, grid, layout, wet, woken, drifted, None);
+    }
+
+    /// A saved face can still carry discharge after its column dries. Discover its owner
+    /// during the same wet-mask walk so the pipes can retire that discharge.
+    pub fn after_fall_with_faces<L: Layout>(
+        &mut self, exec: &Exec<'_>, grid: Grid, layout: L, wet: &[u128],
+        woken: &[u32], drifted: &[u32], faces: Option<(&[f64], &[f64])>,
+    ) {
+        self.flow_checked = faces.is_some();
         let plane = grid.plane();
         self.stats.substeps += 1;
         for &col in woken {
@@ -635,6 +648,7 @@ impl Sleep {
             let (mut wet_n, mut asleep_n, mut cells, mut asleep_cells) = (0u64, 0u64, 0u64, 0u64);
             for k in words {
                 let mut moving = 0u64;
+                let mut flowing = 0u64;
                 for col in k * 64..((k + 1) * 64).min(plane) {
                     let n: u32 = layout.column(wet, col).iter().map(|m| m.count_ones()).sum();
                     let a = asleep[col] != 0;
@@ -646,6 +660,9 @@ impl Sleep {
                     if (n != 0 && !a) || drying[col].load(Relaxed) != 0 {
                         moving |= 1 << (col % 64);
                     }
+                    if faces.is_some_and(|(x, z)| x.get(col).is_some_and(|&q| q != 0.0) || z.get(col).is_some_and(|&q| q != 0.0)) {
+                        flowing |= 1 << (col % 64);
+                    }
                     cells += u64::from(n);
                     wet_n += u64::from(n != 0);
                     if a {
@@ -653,18 +670,20 @@ impl Sleep {
                         asleep_cells += u64::from(n);
                     }
                 }
-                masks.push(moving);
+                masks.push((moving, flowing));
             }
             (masks, wet_n, asleep_n, cells, asleep_cells)
         });
         let mut base = 0;
+        let mut flows = Vec::new();
         for (masks, w, a, cells, asleep_cells) in parts {
             self.stats.wet += w;
             self.stats.asleep += a;
             self.stats.wet_cells += cells;
             self.asleep_cells += asleep_cells;
             sleeping += a;
-            for mut bits in masks {
+            for (mut bits, flowing) in masks {
+                if flowing != 0 { flows.push((base / 64, flowing)); }
                 while bits != 0 {
                     let col = base + bits.trailing_zeros() as usize;
                     self.active.include(grid, col);
@@ -684,6 +703,7 @@ impl Sleep {
         // A former head in the new outer ring must lose its old mark too.
         self.previous.departed(&self.active, |col| self.heads[col] = 0);
         for col in looked { self.active.include(grid, col); }
+        for (k, bits) in flows { self.active.words[k] |= bits; }
         self.previous.departed(&self.active, |col| {
             self.woke[col] = 0;
             self.gave[col] = 0;
@@ -716,7 +736,7 @@ impl Sleep {
     /// its own `woke`, `gave` and `took` to theirs.
     pub fn pass_more(&mut self) -> SleepPass<'_> {
         SleepPass {
-            columns: Some(ColumnPass { set: &mut self.active, dense: self.force_plane, visits: &mut self.work.visits }),
+            columns: Some(ColumnPass { set: &mut self.active, dense: self.force_plane, flow_checked: self.flow_checked, visits: &mut self.work.visits }),
             asleep: &self.asleep,
             heads: &self.heads,
             woke: &mut self.woke,

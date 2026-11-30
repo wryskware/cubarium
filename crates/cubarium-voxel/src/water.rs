@@ -1207,12 +1207,13 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
         let phase = (state.stats.substeps % 4) as usize;
         state.work.fill_reads[phase] = reads + std::mem::take(&mut w.water_sleep.draw_reads);
         state.work.pools_shared[phase] = 0;
+        let faces = w.config.pipes.enabled.then(|| (&w.pipe_flow.x[..], &w.pipe_flow.z[..]));
         with_exec(plane, threads, |exec| {
             if grid.mask_words() == 1 {
-                state.after_fall(&exec, grid, cubarium_rules::water::One, masks, &woken, &drifted);
+                state.after_fall_with_faces(&exec, grid, cubarium_rules::water::One, masks, &woken, &drifted, faces);
             } else {
                 let layout = cubarium_rules::water::Stride(grid.mask_words());
-                state.after_fall(&exec, grid, layout, masks, &woken, &drifted);
+                state.after_fall_with_faces(&exec, grid, layout, masks, &woken, &drifted, faces);
             }
         });
         w.water_sleep.checked = true;
@@ -1249,6 +1250,11 @@ impl World {
     /// Fill reads and pool reductions in the last four substeps.
     pub fn water_sleep_work(&self) -> cubarium_rules::water::sleep::SleepWork {
         self.water_sleep.state.work
+    }
+
+    /// Select the CPU column traversal for comparison runs.
+    pub fn force_water_plane(&mut self, force: bool) {
+        self.water_sleep.state.force_plane(force);
     }
 
     /// Reference path for comparing sleep checks against a full read of every sleeper.
@@ -2014,6 +2020,9 @@ fn exchange_run(
     // pipes look again (a stack read through such a gap would see the column's water above it
     // as falling, and a shaft over a cave would never level).
     if pipes_on {
+        if sleeping {
+            for &col in &spring_cols { w.water_sleep.state.include_delivery(grid, col); }
+        }
         crate::voxel_phase!(ExchangePipes, { pipes_phase(w, pipes, threads, sleeping) });
         if sleeping {
             for &c in &spring_cols {
@@ -2253,6 +2262,7 @@ fn pipes_phase(
     // A column full to the ceiling: what it could not take goes to the nearest room, as a
     // terrain edit's displaced water does. Debited once, upstream, so placed once here.
     let height = w.config.height as usize;
+    if sleeping && !rep.unplaced.is_empty() { w.water_sleep.state.include_plane(); }
     for (col, cells) in rep.unplaced {
         let from = (height - 1) * plane + col as usize;
         spill_to_nearest_void(w, from, cells * voxel(w));
