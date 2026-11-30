@@ -707,12 +707,15 @@ def nearest_cells(v):
     return max(1, math.floor(v + 0.5))
 
 
-def true_box(objs, dims, vox):
+def true_box(objs, dims, vox, own=False):
     """SIZE-TRUE: the cells (per axis, a `range` of i, j, k) a body of the sim's `dims`
     (length, width, height in metres) fills, rounded to the nearest whole cells: along its
     length and width as many as the dimension rounds to, centred as nearly as whole cells
     allow on the middle of the built model's extent; up from the ground (k = 0) as many as
-    its height rounds to."""
+    its height rounds to. `own` (a pose of the body, `FOUNDER_POSES`): each dimension no
+    more than the built pose's own extent (its height over the ground line), so a pose
+    smaller than the standing body (the hunker, its shield down) is its own size, not the
+    standing body's box filled by the half-voxel rule."""
     lo, hi = [math.inf] * 3, [-math.inf] * 3
     for ob in objs:
         if not any(animal_role(A.slot_of(m.name)) for m in ob.data.materials):
@@ -721,6 +724,9 @@ def true_box(objs, dims, vox):
             for a in range(3):
                 lo[a] = min(lo[a], v.co[a])
                 hi[a] = max(hi[a], v.co[a])
+    if own:
+        dims = [min(dims[0], hi[0] - lo[0]), min(dims[1], hi[1] - lo[1]),
+                min(dims[2], max(hi[2], 0.0) - max(lo[2], 0.0))]
     box = []
     for a in range(2):
         n = nearest_cells(dims[a] / vox)
@@ -742,7 +748,8 @@ def founder_bin_box(f, n, objs, vox):
         return None
     s0 = (f["body_min"] / f["body_max"]) ** (1.0 / 3.0)
     s = s0 + (1.0 - s0) * n / (BINS - 1)
-    return true_box(objs, [f[k] * s for k in ("adult_length_m", "adult_width_m", "adult_height_m")], vox)
+    return true_box(objs, [f[k] * s for k in ("adult_length_m", "adult_width_m", "adult_height_m")], vox,
+                    own=f["name"] in FOUNDER_POSES)
 
 
 def animal_cells(objs, vox, floor=0):
@@ -1211,6 +1218,15 @@ def main():
             manifest["detail"][sp["name"]] = {"bytes": size, "steps": meta} | (
                 {"states": states} if len(states) > 1 else {})
             print(f"{vox} m {sp['name']}: {len(meta)} steps, {size} bytes", flush=True)
+        # the founders' poses first: a founder's state rig reads its pose's freshly written
+        # `.cvm` (`STATE_RIGS`), so one `--only frondgrazer,frondgrazer-hunker` pass is
+        # whole; their manifest entries go in after the founders', where they always were
+        posed = []
+        for name, base in FOUNDER_POSES.items():
+            f = next((f for f in src["founders"] if f["name"] == base), None)
+            if (ONLY and name not in ONLY) or f is None or name not in A.REF:
+                continue
+            posed.append((name, base, bake_animal(dict(f, name=name), vox, out_dir)))
         for f in src["founders"]:
             if (ONLY and f["name"] not in ONLY) or f["name"] not in A.REF or f["name"] in AS_SPECIMEN:
                 continue
@@ -1222,11 +1238,7 @@ def main():
                 manifest["specimens"][f["name"]] = file  # gallery alias; never overwrite the bins
             manifest["detail"][f["name"]] = {"bytes": size, "bins": meta}
             print(f"{vox} m {f['name']}: {len(meta)} bins, {size} bytes", flush=True)
-        for name, base in FOUNDER_POSES.items():
-            f = next((f for f in src["founders"] if f["name"] == base), None)
-            if (ONLY and name not in ONLY) or f is None or name not in A.REF:
-                continue
-            file, size, meta, _ = bake_animal(dict(f, name=name), vox, out_dir)
+        for name, base, (file, size, meta, _) in posed:
             manifest["specimens"][name] = file
             manifest["detail"][name] = {"bytes": size, "bins": meta}
             print(f"{vox} m {name}: {base}'s pose, {len(meta)} bins, {size} bytes", flush=True)
