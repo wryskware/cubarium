@@ -2060,6 +2060,10 @@ mod stall_tests;
 mod pool_tests;
 
 #[cfg(test)]
+#[path = "render_core/plant_pool_independent.rs"]
+mod pool_independent;
+
+#[cfg(test)]
 #[path = "life_claim_tests.rs"]
 mod claim_tests;
 

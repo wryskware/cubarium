@@ -401,3 +401,6 @@ fn the_check_counts_the_storage_buffers_a_stage_reaches() {
     let (lines, _) = report(&[("wide".to_owned(), source)], &[]);
     assert_eq!(lines, vec![format!("storage buffers: wide wide: {} > {STORAGE_BUFFERS}", STORAGE_BUFFERS + 1)]);
 }
+
+#[path = "single_exit_tests/guard_independent.rs"]
+mod guard_independent;
