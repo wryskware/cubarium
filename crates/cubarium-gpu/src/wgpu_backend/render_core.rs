@@ -35,6 +35,7 @@ pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
 pub mod fine_sun;
+pub mod sun_map;
 pub mod life;
 mod layer_b;
 pub mod particles;
@@ -185,6 +186,8 @@ pub struct CoreLook {
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
+    /// Build the world sun depth map before shading.
+    pub sun_map: bool,
 }
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
@@ -291,6 +294,7 @@ impl Default for CoreLook {
             water_screen: None,
             water_weather: None,
             sun: SunPath::March,
+            sun_map: false,
         }
     }
 }
@@ -472,6 +476,7 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
+    pub sun_map: sun_map::Counts,
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
     /// the extra pass, sun queries.
     pub main: u32,
@@ -674,6 +679,7 @@ pub struct RenderCore {
     sky_cut: skycut::SkyCut,
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
+    sun_map: Option<Box<sun_map::SunMap>>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -1482,6 +1488,7 @@ impl RenderCore {
             split_plants: true,
             sky_cut,
             fine_sun,
+            sun_map: None,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -1499,6 +1506,7 @@ impl RenderCore {
 
     /// Rebuild the whole brick hierarchy from the uploaded cells; its GPU time, ms.
     pub fn rebuild_bricks(&mut self, gpu: &Gpu) -> Result<Option<f64>> {
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
         self.mesh_stale_under(None);
         self.water_layer.mark_stale();
         let all = self.bricks.dims1;
@@ -1515,6 +1523,7 @@ impl RenderCore {
     /// [`Self::update_tiles`], told what the terrain did under the tiles
     /// ([`Self::record_tiles_with`]).
     pub fn update_tiles_with(&mut self, gpu: &Gpu, tiles: &[TileBox], terrain: TerrainChange<'_>) -> Result<Option<f64>> {
+        self.sun_changes(Some(tiles), terrain);
         match self.tile_regions(tiles) {
             Some(regions) => {
                 self.mesh_stale_under(Some(tiles));
@@ -2079,6 +2088,7 @@ impl RenderCore {
         let p = self.life.work_counts(gpu)?;
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         Ok(WorkCounts {
+            sun_map: self.sun_map.as_ref().map_or_else(Default::default, |m| m.counts),
             main: m[0],
             listed: m[1],
             shade_suns: m[2],
@@ -2415,6 +2425,7 @@ impl RenderCore {
     /// timing slot is given back.
     pub fn timed_discarded(&mut self) {
         self.timing.discard();
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
     }
 
     /// Whether the targets were made anew.
@@ -2574,6 +2585,19 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
+        if look.sun_map != self.sun_map.is_some() {
+            let bytes = if look.sun_map { sun_map::SunMap::extra_bytes(sun_map::SunMap::side(&renderer.params())) } else { 0 };
+            self.fine_sun.world_room(gpu, bytes);
+            self.sun_map = if look.sun_map {
+                match sun_map::SunMap::new(gpu, renderer, &self.fine_sun.buffer, &self.bricks) {
+                    Ok(map) => Some(Box::new(map)),
+                    Err(error) => { self.fine_sun.world_room(gpu, 0); return Err(error); }
+                }
+            } else { None };
+            let (cells, _) = self.sky_cut.cells();
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells, &self.fine_sun.buffer);
+            if let Some(mesh) = &mut self.mesh { mesh.set_extra(gpu, &self.fine_sun.buffer); }
+        }
         let rebuilt = self.ensure_targets(gpu, size);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
@@ -2706,7 +2730,14 @@ impl RenderCore {
             self.life.fine = Some(frame);
         }
         let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
+        if let Some(map) = &mut self.sun_map && self.fine_sun.casters_changed(casting) {
+            map.all(sun_map::PLANT);
+        }
         self.fine_sun.write(gpu, window, casting);
+        if let Some(map) = &mut self.sun_map {
+            let header = map.record(gpu, encoder, renderer, view, size, shown_top, plan_only, &self.fine_sun.buffer);
+            self.fine_sun.world_header(gpu, &header);
+        }
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
@@ -3160,6 +3191,7 @@ impl RenderCore {
     /// meshes stale. A tile whose cells changed only in water or appearance never sends the
     /// mesh primary back to its classes, however many tiles there are.
     pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
+        self.sun_changes(tiles, terrain);
         let all = [((0, 0, 0), self.bricks.dims1)];
         let regions = tiles.and_then(|t| self.tile_regions(t));
         match mesh {
@@ -3184,12 +3216,34 @@ impl RenderCore {
         }
     }
 
+    fn sun_changes(&mut self, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        let Some(map) = &mut self.sun_map else { return };
+        let dims = self.world_size;
+        match tiles {
+            Some(tiles) => for t in tiles {
+                let b = skycut::CellBox { x:t.x.clone(), y:0..dims.1, z:t.z.clone() };
+                map.dirty(&b,dims,self.wrap_z,if matches!(terrain,TerrainChange::Unknown) { sun_map::TERRAIN } else { sun_map::PLANT });
+            },
+            None => map.all(sun_map::TERRAIN),
+        }
+        if let TerrainChange::Cells(boxes) = terrain {
+            for b in boxes { map.dirty(b,dims,self.wrap_z,sun_map::TERRAIN); }
+        }
+    }
+
     /// **RENDER-FEED: what the GPU world's columns tell the core** (RF-SWITCH, the plan's §4.4):
     /// the water surfaces over `water` are rebuilt (`None`: all of them, `mark_stale`), and the
     /// slicer's sky fan follows `terrain` as a patch's would. The bricks are not touched: the
     /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
     /// [`Self::bricks`]), and the meshes are the pack thread's.
     pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        if let Some(map) = &mut self.sun_map {
+            match terrain {
+                TerrainChange::Unknown => map.all(sun_map::TERRAIN),
+                TerrainChange::Cells(boxes) => for b in boxes { map.dirty(b,self.world_size,self.wrap_z,sun_map::TERRAIN); },
+                TerrainChange::None => {}
+            }
+        }
         match water {
             None => self.water_layer.mark_stale(),
             Some([]) => {}
@@ -3269,6 +3323,7 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
@@ -3328,7 +3383,7 @@ impl RenderCore {
                 Ok(())
             }
             Err(e) => {
-                self.timing.discard();
+                self.timed_discarded();
                 Err(e)
             }
         }

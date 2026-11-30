@@ -430,6 +430,14 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 
 // --- the sun, over the same bricks ---------------------------------------------------------
 
+// Shared with the sun depth builder. The march need only look up a size after a plant blocks.
+fn rcOpaqueMark(v: vec4<u32>, part: i32) -> bool {
+    return part == LOG || (part == ANIMAL_INTERIM && !softMark(v));
+}
+fn rcCastingPlant(v: vec4<u32>, part: i32, c: vec3<i32>) -> bool {
+    return part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v));
+}
+
 // `sunReaches` (world.wgsl) with empty bricks skipped and the slicer's cut open: 1 where the
 // sun reaches world point `p` on the boundary of open cell `cell`, 0 where anything opaque
 // is in the way, a plant cell part way in or out letting through what its size does not
@@ -477,8 +485,8 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             if (!rcHidden(c)) { through = 0.0; break; }
         } else {
             let part = partOf(v);
-            if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
-            if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
+            if (rcOpaqueMark(v, part)) { through = 0.0; break; }
+            if (rcCastingPlant(v, part, c)) {
                 through *= 1.0 - rcPlantSize(c);
                 if (through <= 0.0) { through = 0.0; break; }
             }
