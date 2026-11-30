@@ -8,7 +8,7 @@
 //! ```text
 //! gpu_water_probe save=DIR arm=NAME backend=cpu|gpu [threads=10] [rain=dry|steady|none]
 //!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
-//!     [save_out=DIR]
+//!     [save_out=DIR] [set=KNOB=VALUE ...]
 //! ```
 //!
 //! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`. SIM-BENCH: each
@@ -21,6 +21,8 @@
 //! run for, taken over), and `save_out` writes the stepped world whole at the end.
 
 #![recursion_limit = "256"]
+
+mod bench_knobs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -174,8 +176,11 @@ fn main() -> Result<()> {
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
     let t_load = Instant::now();
-    let prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
+    let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
     let load_s = t_load.elapsed().as_secs_f64();
+    // SIM-BENCH preparation checks for this capability before staging an arm with sets.
+    const BENCH_PROBE_SET_V1: &str = "overrides";
+    let overrides = bench_knobs::apply(&mut prepared, &args)?;
     let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
     create::set_water_every(&mut sim, exec.water_every);
     create::open_closed_outlet(&mut sim);
@@ -192,7 +197,7 @@ fn main() -> Result<()> {
             "sim_threads": sim.config().threads, "overlap": sim.config().overlap,
             "size": [c.width, c.height, c.depth], "tick": sim.world().tick(), "load_s": load_s, "rain": rain,
             "substeps": c.water_substeps, "slow_water_every": c.slow_water_every,
-            "profile_kernels": std::env::var("CUBARIUM_WATER_GPU_PROFILE").ok()})
+            (BENCH_PROBE_SET_V1): overrides, "profile_kernels": std::env::var("CUBARIUM_WATER_GPU_PROFILE").ok()})
     );
     let step = |sim: &mut Sim| {
         match rain.as_str() {
@@ -278,7 +283,7 @@ fn main() -> Result<()> {
             "tick_ms": tick_stats(&all_tick_ms), "phase_order": phase_order, "threads": threads, "water_leg": p("WaterLeg"), "fauna": p("FaunaStep"),
             "flora": p("FloraStep"), "measured_ticks": measured, "wall_s": wall, "load_s": load_s, "warm_s": warm_s,
             "phases_ms_per_tick": per, "gpu": all.json(), "gpu_off": sim.water_backend().is_off(),
-            "device": sim.water_backend().device()})
+            "device": sim.water_backend().device(), (BENCH_PROBE_SET_V1): overrides})
     );
     // FIRST-TICK: the stepped world written whole, to compare the saved state of two builds.
     if let Some(out) = arg(&args, "save_out") {
