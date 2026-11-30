@@ -143,6 +143,18 @@ struct History {
     scratch: Vec<u32>,
 }
 
+/// Only present between discovery and exchange. A wholesale rewrite invalidates the list.
+#[derive(Debug)]
+struct AfterFallWrites(Mutex<Option<Vec<usize>>>);
+
+impl cubarium_rules::water::marks::ColumnWrites for AfterFallWrites {
+    fn record(&self, col: usize) {
+        if let Some(cols) = self.0.lock().unwrap().as_mut() {
+            cols.push(col);
+        }
+    }
+}
+
 /// **One channel's change journal** ([`crate::water_journal`]).
 #[derive(Debug)]
 pub struct WaterJournal {
@@ -153,6 +165,7 @@ pub struct WaterJournal {
     cols: Vec<AtomicU32>,
     /// Free water only. Independent of render journal seals, unfitted on load and clone.
     written: Vec<AtomicU16>,
+    after_fall: Option<AfterFallWrites>,
     /// A pending "everything changed".
     all: AtomicBool,
     history: Mutex<History>,
@@ -166,6 +179,7 @@ impl Default for WaterJournal {
             shift: 0,
             cols: Vec::new(),
             written: Vec::new(),
+            after_fall: None,
             all: AtomicBool::new(false),
             history: Mutex::new(History::default()),
         }
@@ -227,6 +241,7 @@ impl WaterJournal {
         }
         self.all.store(false, Relaxed);
         self.written.clear();
+        self.after_fall = None;
     }
 
     /// The marks the column phases write ([`Marks`]); nothing while unfitted.
@@ -234,7 +249,11 @@ impl WaterJournal {
         if self.cols.is_empty() {
             Marks::none()
         } else {
-            Marks::new(&self.cols, self.shift, self.shape.height as usize).track(&self.written)
+            let marks = Marks::new(&self.cols, self.shift, self.shape.height as usize).track(&self.written);
+            match &self.after_fall {
+                Some(writes) => marks.listen(writes),
+                None => marks,
+            }
         }
     }
 
@@ -262,6 +281,9 @@ impl WaterJournal {
 
     /// Mark everything.
     pub fn mark_all(&self) {
+        if let Some(writes) = &self.after_fall {
+            *writes.0.lock().unwrap() = None;
+        }
         self.all.store(true, Relaxed);
         for col in &self.written { col.store(Marks::WRITTEN, Relaxed); }
     }
@@ -600,6 +622,15 @@ impl FreeWater {
         self.journal.fit(config);
     }
 
+    pub(crate) fn watch_after_fall(&mut self) {
+        self.journal.after_fall = Some(AfterFallWrites(Mutex::new(Some(Vec::new()))));
+    }
+
+    /// None if cloned or invalidated since the fall. The exchange then covers the plane.
+    pub(crate) fn take_after_fall(&mut self) -> Option<Vec<usize>> {
+        self.journal.after_fall.take()?.0.into_inner().unwrap()
+    }
+
     pub(crate) fn track_sleep(&mut self, force_written: bool) {
         if force_written {
             self.journal.written.clear();
@@ -636,6 +667,7 @@ impl FreeWater {
     /// next CPU sleep check must read the columns again, including on a standalone upload.
     pub(crate) fn cells_for_gpu_snap(&mut self) -> &mut [f64] {
         self.journal.written.clear();
+        self.journal.after_fall = None;
         self.log.ok = false;
         &mut self.cells
     }

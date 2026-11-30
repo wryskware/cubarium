@@ -22,6 +22,9 @@
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
 //! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
 //! `serial`), for comparing two builds' worlds file by file.
+//! `verify_water=1 save_out=DIR` runs the four dry/downpour and active/plane cases
+//! sequentially at one thread count. Each reloads the fixture and writes its own files.
+//! `force_plane=1` walks the whole plane in the CPU water passes.
 //! `force_written=1` checks every sleeping column against its stored fills.
 
 #![recursion_limit = "256"]
@@ -273,6 +276,7 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
     profile::reset();
     let mut act = cubarium_voxel_fauna::act_profile::Window::default();
     let s0 = sim.world().water_sleep_stats();
+    let before = sim.world().water_sleep_work().visits;
     let mut max_reads = [0; 4];
     let mut due_sum: BTreeMap<String, u64> = BTreeMap::new();
     let (mut wall, mut cpu) = ([0.0f64; 2], [0.0f64; 2]);
@@ -462,6 +466,10 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
         d(s0.skipped_cells, s1.skipped_cells) / subs
     );
     let work = sim.world().water_sleep_work();
+    let v = work.visits;
+    println!("water column visits/tick: pipes {:.0} rule {:.0} confined-head {:.0} sleep-update {:.0} clears {:.0}",
+        d(before.pipes, v.pipes) / t, d(before.rule, v.rule) / t, d(before.head, v.head) / t,
+        d(before.update, v.update) / t, d(before.clears, v.clears) / t);
     println!("sleep checks in the last four substeps: fill reads {:?}, pools shared {:?}",
         work.fill_reads, work.pools_shared);
     println!("sleep checks: maximum fill reads by substep over the window {max_reads:?}");
@@ -475,13 +483,33 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let save = PathBuf::from(arg(&args, "save").expect("save=DIR"));
-    let get = |k: &str, d: u64| arg(&args, k).map_or(d, |s| s.parse::<u64>().expect(k));
+    if arg(&args, "verify_water").as_deref() != Some("1") {
+        return run(&args);
+    }
+    let root = PathBuf::from(arg(&args, "save_out").expect("verify_water needs save_out=DIR"));
+    let threads = arg(&args, "threads").unwrap_or_else(|| "8".into());
+    let common: Vec<_> = args.into_iter().filter(|s| {
+        !["save_out=", "rain=", "force_plane="].iter().any(|key| s.starts_with(key))
+    }).collect();
+    for rain in ["dry", "steady"] {
+        for (name, force) in [("active", 0), ("plane", 1)] {
+            let dir = root.join(format!("{name}-{rain}-{threads}"));
+            let mut args = common.clone();
+            args.extend([format!("rain={rain}"), format!("force_plane={force}"), format!("save_out={}", dir.display())]);
+            run(&args)?;
+        }
+    }
+    Ok(())
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let save = PathBuf::from(arg(args, "save").expect("save=DIR"));
+    let get = |k: &str, d: u64| arg(args, k).map_or(d, |s| s.parse::<u64>().expect(k));
     let threads = get("threads", 8) as usize;
     let (warm, ticks, serial) = (get("warm", 40), get("ticks", 80), get("serial", 0));
     let slice_work = get("slice_work", 0) != 0;
     let schedule = get("schedule", 0) != 0;
-    let raining = arg(&args, "rain").as_deref() == Some("steady");
+    let raining = arg(args, "rain").as_deref() == Some("steady");
     let oracle = get("oracle", 0) != 0;
     profile::oracle::set(oracle);
 
@@ -489,7 +517,7 @@ fn main() -> Result<()> {
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
     let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
-    if let Some(n) = arg(&args, "slices") {
+    if let Some(n) = arg(args, "slices") {
         let mut c = prepared.flora.config().clone();
         c.plant_slices = n.parse().expect("slices");
         prepared.flora.replace_config(c).map_err(anyhow::Error::msg)?;
@@ -499,18 +527,19 @@ fn main() -> Result<()> {
         s.enabled = true;
         // `still_head=X` (cells) and `still_speed=X` (m/s): the sleeping water's stillness
         // tolerances, for counting what a wider one would put to sleep.
-        if let Some(v) = arg(&args, "still_head") {
+        if let Some(v) = arg(args, "still_head") {
             s.still_head_cells = v.parse().expect("still_head");
         }
-        if let Some(v) = arg(&args, "still_speed") {
+        if let Some(v) = arg(args, "still_speed") {
             s.still_speed_m_per_s = v.parse().expect("still_speed");
         }
         prepared.world.set_water_sleep(s);
     }
-    bench_knobs::apply(&mut prepared, &args)?;
+    bench_knobs::apply(&mut prepared, args)?;
     let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
     create::set_water_every(&mut sim, exec.water_every);
     create::open_closed_outlet(&mut sim);
+    sim.world_mut().force_water_plane(get("force_plane", 0) != 0);
     sim.world_mut().force_water_written(get("force_written", 0) != 0);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
     let c = sim.world().config().clone();
@@ -528,7 +557,7 @@ fn main() -> Result<()> {
     plant_counts(&sim);
     animal_counts(&sim, &mut BTreeMap::new(), true);
     window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" }, slice_work, schedule);
-    if let Some(dir) = arg(&args, "save_out") {
+    if let Some(dir) = arg(args, "save_out") {
         cubarium_session::store::save_whole(std::path::Path::new(&dir), sim.world(), sim.flora(), sim.fauna())?;
         println!("saved the world at tick {} to {dir}", sim.world().tick());
     }
