@@ -28,12 +28,12 @@ use crate::wgpu_backend::render_core::{MESH_4X, SunPath, TerrainChange, WorkCoun
 
 /// The world sun map's header as the core published it in `rcExtra`.
 #[derive(Clone, Copy, Debug)]
-struct Head {
-    words: [u32; sun_map::HEADER],
+pub(super) struct Head {
+    pub(super) words: [u32; sun_map::HEADER],
 }
 
 impl Head {
-    fn read(rig: &Rig, core: &RenderCore) -> (Head, Vec<u32>) {
+    pub(super) fn read(rig: &Rig, core: &RenderCore) -> (Head, Vec<u32>) {
         let buf = &core.fine_sun.buffer;
         let all = read_words(&rig.gpu, buf, buf.size()).unwrap();
         let words = all[fine_sun::WORLD_HEADER..fine_sun::WORLD_HEADER + sun_map::HEADER].try_into().unwrap();
@@ -64,13 +64,13 @@ fn write(rig: &Rig, core: &RenderCore, at: u32, words: &[u32]) {
 }
 
 /// The same look with the world sun map on.
-fn on(look: CoreLook) -> CoreLook {
+pub(super) fn on(look: CoreLook) -> CoreLook {
     CoreLook { sun_map: true, ..look }
 }
 
 /// Draw `view` with the map on until the map is whole for it, then once more at rest (no tile
 /// rebuilt: checked), and return that picture. At most 24 frames (a 2048 map is 8 budgets).
-fn settled(rig: &Rig, core: &mut RenderCore, shot: &dyn Fn(&Rig, &mut RenderCore) -> Shot) -> Shot {
+pub(super) fn settled(rig: &Rig, core: &mut RenderCore, shot: &dyn Fn(&Rig, &mut RenderCore) -> Shot) -> Shot {
     for _ in 0..24 {
         shot(rig, core);
         if core.sun_map_settled() == Some(true) {
@@ -94,11 +94,11 @@ fn views() -> Vec<(&'static str, CoreView)> {
     ]
 }
 
-fn mesh(sun: SunPath) -> CoreLook {
+pub(super) fn mesh(sun: SunPath) -> CoreLook {
     CoreLook { primary: MESH_4X, sun, life: false, water: false, aa: Antialias::None, ..CoreLook::default() }
 }
 
-fn differing(a: &Shot, b: &Shot) -> usize {
+pub(super) fn differing(a: &Shot, b: &Shot) -> usize {
     (0..a.surface.len()).filter(|&p| step(&a.rgba, &b.rgba, p) > 0).count()
 }
 

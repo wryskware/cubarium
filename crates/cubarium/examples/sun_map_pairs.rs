@@ -15,6 +15,7 @@
 //! - the pictures: pixels that differ between off and on, and the largest channel step.
 //!
 //! Counts, no timings. Writes `OUT/<view>-off.png`, `OUT/<view>-on.png`, `OUT/counts.txt`.
+//! `SUN_PAIRS_VIEWS=near,far` draws only the views named.
 
 use std::path::{Path, PathBuf};
 
@@ -148,7 +149,13 @@ fn main() -> Result<()> {
     let noon = cubarium_gpu::weather::Weather { sun_elevation: 55f32.to_radians(), ..cubarium_gpu::weather::Weather::CLEAR_NOON };
     note(format!("world {}x{}x{}, picture {}x{}, the near focus at the stand ({cx}, {ground}, {cz}); the save's sun {low:?}", p.width, p.height, p.depth, size.0, size.1));
     let fine_off = core.fine_sun_bytes();
+    // `SUN_PAIRS_VIEWS=near,far`: only those views (each keeps its own clock), the counts then
+    // in `counts-<views>.txt`.
+    let only = std::env::var("SUN_PAIRS_VIEWS").ok();
     for (i, (name, camera, high)) in [("near", &near, true), ("far", &far, true), ("low-sun", &near, false)].into_iter().enumerate() {
+        if only.as_ref().is_some_and(|o| !o.split(',').any(|v| v == name)) {
+            continue;
+        }
         if high {
             sink.renderer_mut().set_weather(noon);
         } else {
@@ -184,6 +191,9 @@ fn main() -> Result<()> {
         note(format!("  on: settled after {frames} frames; at rest the map rebuilt {:?}", c.sun_map));
         note(format!("  on: sun rays (asks cast): terrain first pass {}, second pass {}, plants {}", c.shade_suns, c.extra_suns, c.plant_suns));
         note(format!("  on: {}", reads(&c)));
+        if let Some([all, hits, fade, near]) = core.sun_map_texels(gpu)? {
+            note(format!("  on: the map's {all} texels: {hits} lines meet a whole caster, {fade} carry the fade bit, {near} the near bit"));
+        }
         note(format!("  on: device bytes of rcExtra and the fine sun {} (+{} for the world map)", core.fine_sun_bytes(), core.fine_sun_bytes() - fine_off));
         let focus = [camera.focus[0].rem_euclid(wf) as u32, camera.focus[2].rem_euclid(df) as u32];
         core.update_tiles_with(gpu, &[TileBox { x: focus[0]..focus[0] + 1, z: focus[1]..focus[1] + 1 }], TerrainChange::Unknown)?;
@@ -199,6 +209,6 @@ fn main() -> Result<()> {
         // Back to the off state for the next view's first frames.
         core.render(gpu, renderer, &v, look_off, size)?;
     }
-    std::fs::write(out.join("counts.txt"), &log)?;
+    std::fs::write(out.join(only.map_or("counts.txt".into(), |o| format!("counts-{o}.txt"))), &log)?;
     Ok(())
 }

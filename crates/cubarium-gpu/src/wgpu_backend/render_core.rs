@@ -2225,6 +2225,23 @@ impl RenderCore {
         self.sun_map.as_ref().map(|m| m.settled())
     }
 
+    /// SUN-MAP-EDGES: the world sun map's texels as the frame just drawn read them, counted:
+    /// (all, those whose line meets a whole caster, those with the fade bit, those with the
+    /// near bit: a lit answer needs neither bit). Reads the map back; for capture tools.
+    pub fn sun_map_texels(&self, gpu: &Gpu) -> Result<Option<[u64; 4]>> {
+        let buf = &self.fine_sun.buffer;
+        let head = super::life_feed::read_words(gpu, buf, (fine_sun::HEADER_WORDS * 4) as u64)?;
+        let h = &head[fine_sun::WORLD_HEADER..fine_sun::WORLD_HEADER + sun_map::HEADER];
+        if self.sun_map.is_none() || h[0] == 0 {
+            return Ok(None);
+        }
+        let all = super::life_feed::read_words(gpu, buf, buf.size())?;
+        let n = u64::from(h[1]) * u64::from(h[2]);
+        let bits = |at: u32| all[at as usize..at as usize + (n / 32) as usize].iter().map(|w| u64::from(w.count_ones())).sum::<u64>();
+        let hits = all[h[3] as usize..h[3] as usize + (n / 2) as usize].iter().map(|w| u64::from(w & 0xFFFF != 0xFFFF) + u64::from(w >> 16 != 0xFFFF)).sum();
+        Ok(Some([n, hits, bits(h[18]), bits(h[21])]))
+    }
+
     pub fn fine_sun_bytes(&self) -> u64 {
         self.fine_sun.bytes()
     }
