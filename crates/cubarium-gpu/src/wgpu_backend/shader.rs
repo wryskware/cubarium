@@ -330,13 +330,19 @@ pub fn parse_inline(setting: &str) -> Option<Vec<String>> {
 
 /// What the inlining setting adds to the disk pipeline cache's key: nothing when off.
 pub fn inline_cache_suffix() -> String {
+    inline_cache_suffix_for(super::inline::VERSION)
+}
+
+/// [`inline_cache_suffix`] as an inliner of `version` would write it (its tests check that a
+/// new version partitions the cache).
+pub fn inline_cache_suffix_for(version: u32) -> String {
     let mut suffix = match inline_keep() {
         None => String::new(),
         Some(keep) => {
             let when: Vec<String> = inline_when().iter().map(usize::to_string).collect();
             format!(
                 "-inline{}-{}{}",
-                super::inline::VERSION,
+                version,
                 if keep.is_empty() { "all".to_owned() } else { keep.join("+") },
                 if when.is_empty() { String::new() } else { format!("@{}", when.join("+")) }
             )
