@@ -308,6 +308,30 @@ impl Bodies<'_, '_> {
         T: Send,
         F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
     {
+        self.each_body_batched(core, threads, false, each)
+    }
+
+    /// [`Bodies::each_body`] split into several batches a worker ([`JOB_BATCHING`]), for a pass
+    /// whose bodies cost unevenly (the act's motion and plans, the parents' site queries, the
+    /// circadian rest asks): a worker that finishes its batch takes the next, so the pass is not
+    /// as long as its heaviest single split (FAUNA-FLOOR). Only the split changes: every body is
+    /// still visited once on the same frozen view, and the outputs come back sorted by
+    /// `(body id, sequence)`, so the result is [`Bodies::each_body`]'s.
+    pub(crate) fn each_body_balanced<T, F>(&mut self, core: &FaunaCore, threads: usize, each: F) -> Vec<(u64, T)>
+    where
+        T: Send,
+        F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
+    {
+        self.each_body_batched(core, threads, true, each)
+    }
+
+    fn each_body_batched<T, F>(&mut self, core: &FaunaCore, threads: usize, balanced: bool, each: F) -> Vec<(u64, T)>
+    where
+        T: Send,
+        F: Fn(&See<'_>, &mut Animal, &mut Emit<'_, T>) + Send + Sync,
+    {
+        #[cfg(not(feature = "parallel"))]
+        let _ = balanced;
         *self.sync = RosterSync::ComponentsAhead;
         let fz = See::frozen(core, &self.roster);
         let fz = &fz;
@@ -334,7 +358,11 @@ impl Bodies<'_, '_> {
                 let parts: bevy_utils::Parallel<Vec<(u64, u32, T)>> = bevy_utils::Parallel::default();
                 let each = &each;
                 let parts_ref = &parts;
-                self.query.par_iter_mut().for_each(move |(id, mut body, listed, _)| {
+                let mut pass = self.query.par_iter_mut();
+                if balanced {
+                    pass = pass.batching_strategy(JOB_BATCHING);
+                }
+                pass.for_each(move |(id, mut body, listed, _)| {
                     if listed.0 {
                         parts_ref.scope(|local| each(fz, &mut body.0, &mut Emit { id: id.0, seq: 0, out: local }));
                     }
@@ -1243,3 +1271,7 @@ pub fn heap_bytes(world: &EcsWorld, r: &mut cubarium_voxel::memory::Report, p: &
         column!(Brain, "brain_slots");
     }
 }
+
+#[cfg(test)]
+#[path = "balanced_pass_tests.rs"]
+mod balanced_pass_tests;

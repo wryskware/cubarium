@@ -897,7 +897,7 @@ pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>,
         }
     }
     let threads = fauna.pool_threads.max(1);
-    let made = bodies.each_body(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, LaySite>| {
+    let made = bodies.each_body_balanced(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, LaySite>| {
         let sc = body::effective_config(&fz.config, a);
         let rule = sc.reproduction;
         timed!(BirthEligibility, eligibility_tick(a, &sc, &rule));
