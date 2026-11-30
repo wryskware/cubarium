@@ -907,7 +907,7 @@ pub fn finish_columns(w: &mut World, pending: Pending, infil: &Infiltration, out
                 continue;
             }
             let v = f64::from(got) * unit;
-            let taken = w.soil.add(&mats, infil.runs[e] as usize, 0, v);
+            let taken = w.soil.add_at(&mats, infil.runs[e] as usize, 0, v, Some(w.soil.soil_col(col)));
             let back = v - taken;
             if back > 0.0 {
                 let i = infil.rows[e] as usize * plane + col;

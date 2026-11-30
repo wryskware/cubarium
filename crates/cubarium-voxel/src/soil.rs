@@ -519,9 +519,14 @@ impl Soil {
         if !self.journal.marks().is_on() {
             return;
         }
+        self.mark_layer_in_column(self.col_of(r), r, k);
+    }
+
+    #[inline]
+    fn mark_layer_in_column(&self, col: usize, r: usize, k: usize) {
         let slot = &self.slots[r];
         let (low, high) = self.geo().layer_rows(slot.run, k, slot.layers as usize);
-        self.journal.mark_rows(self.col_of(r), low, high);
+        self.journal.mark_rows(col, low, high);
     }
 
     /// The buckets of `material` under `config`, every layer empty.
@@ -912,11 +917,20 @@ impl Soil {
     /// Add at most `vol` m³ to layer `k` of run `r`, to its room. Returns what it took.
     #[inline]
     pub(crate) fn add(&mut self, m: &Materials, r: usize, k: usize, vol: f64) -> f64 {
+        self.add_at(m, r, k, vol, None)
+    }
+
+    /// When the caller is already walking columns it can name the changed column
+    /// directly, saving the reverse lookup of the run in the slot layout.
+    #[inline]
+    pub(crate) fn add_at(&mut self, m: &Materials, r: usize, k: usize, vol: f64, col: Option<usize>) -> f64 {
         let g = self.geo();
         let got = g.add_raw(m, &mut self.slots[r], k, vol);
         if got > 0.0 {
             g.mark(m, &mut self.slots[r]);
-            self.mark_layer(r, k);
+            if self.journal.marks().is_on() {
+                self.mark_layer_in_column(col.unwrap_or_else(|| self.col_of(r)), r, k);
+            }
         }
         got
     }
