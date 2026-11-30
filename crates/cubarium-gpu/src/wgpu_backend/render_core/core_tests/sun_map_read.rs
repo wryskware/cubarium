@@ -380,6 +380,70 @@ fn after_each_change_the_maps_picture_is_the_marchs_from_the_next_frame() {
     rig.no_errors();
 }
 
+/// **The plants, figures and water read the one map.** `far_split.rs`'s grove under its roof
+/// (the plant pass's cells; the roof's shadow falls on part of it), a pond beside it and three
+/// one-voxel animals, two in the roof's shadow and one in the sun; the ray primary and the
+/// app's mesh, life and water on. With the map on (whole), the picture is the switch-off one
+/// within [`ALLOWED`] pixels and the plant shade puts its asks to the map, which answers most;
+/// and a map that says lit everywhere lights plant pixels: the plant pass reads the core's
+/// `rcExtra`, not a copy (SUN-MAP-JOIN's rebind of Life's camera group).
+#[test]
+fn the_plants_figures_and_water_read_the_one_map() {
+    use super::far_split::{UPRIGHT, grove, load_plants, plant_rig, tile};
+    use crate::figures::{CLASS_TORSO, FigureFrame, FigureInstance, FigureVoxel, PaletteEntry};
+    let Some(mut rig) = plant_rig(false) else { return };
+    let (mut scene, cells) = grove(true);
+    for x in 36..40 {
+        for z in 0..4 {
+            water(&mut scene, x, 2, z, 1.0);
+        }
+    }
+    assert!(rig.r.put_figure_models(0, &[FigureVoxel::new([0; 3], 0, CLASS_TORSO, false, 63, 0)]));
+    let still = [0.0; 4];
+    let tiles = [
+        tile(0, [12.5, 3.0, 8.5], UPRIGHT, [0.0, 0.5, 0.0], 1.0, still),
+        tile(0, [16.5, 3.0, 10.5], UPRIGHT, [0.0, 0.5, 0.0], 1.0, still),
+        tile(0, [30.5, 3.0, 16.5], UPRIGHT, [0.0, 0.5, 0.0], 1.0, still),
+    ];
+    rig.r.set_figures(FigureFrame {
+        figures: tiles.iter().enumerate().map(|(i, &a)| FigureInstance { id: i as u64 + 1, a, b: None, weight_b: 0.0, alpha: 1.0, highlight: 0.0 }).collect(),
+        palette: vec![PaletteEntry { base: [0.7, 0.1, 0.03], emit: None }],
+        ..Default::default()
+    });
+    load_plants(&mut rig, &scene, &cells);
+    let views = [
+        ("grove under the roof, straight down", CoreCamera::orthographic([20.0, 3.0, 12.0], 0.0, 90.0, 30.0).view(PIC)),
+        ("grove and pond, perspective", CoreCamera::perspective([24.0, 3.0, 10.0], 200.0, 35.0, 40.0, 30.0).view(PIC)),
+    ];
+    let looks = [("ray", CoreLook { life: true, water: true, aa: Antialias::None, ..CoreLook::default() }), ("app mesh", CoreLook { sun: SunPath::March, ..CoreLook::app() })];
+    for (primary, look) in looks {
+        let mut core = rig.core();
+        core.set_counting(&rig.gpu, true);
+        let mesh = primary != "ray";
+        for (what, view) in &views {
+            let at = format!("{primary}, {what}");
+            let shot = |rig: &Rig, core: &mut RenderCore, look: CoreLook| if mesh { mesh_shot(rig, core, &scene, view, look) } else { rig.shot(core, view, look) };
+            let off = shot(&rig, &mut core, look);
+            let on_pic = settled(&rig, &mut core, &|rig, core| shot(rig, core, on(look)));
+            let d = differing(&on_pic, &off);
+            let r = core.work_counts(&rig.gpu).unwrap().sun_map_read;
+            eprintln!("{at}: {d} pixels differ; asks {r:?}");
+            assert!(d <= ALLOWED, "{at}: with the map on the picture differs from off at {d} pixels");
+            assert!(on_pic.surface.iter().any(|s| kind(*s) == 2), "{at}: fixture: no plant in view");
+            assert!(r.plant_asks > 0 && r.plant_mapped * 10 >= r.plant_asks * 9, "{at}: the plant shade's map answered {} of {} asks", r.plant_mapped, r.plant_asks);
+            // Lit everywhere: the roof's shadow on the plants goes (the plant pass reads it).
+            let (head, saved) = Head::read(&rig, &core);
+            let depths = saved[head.depths() as usize..(head.depths() + head.texels() / 2) as usize].to_vec();
+            write(&rig, &core, head.depths(), &vec![u32::MAX; depths.len()]);
+            let lit = shot(&rig, &mut core, on(look));
+            let plants_lit = (0..lit.surface.len()).filter(|&p| kind(on_pic.surface[p]) == 2 && step(&lit.rgba, &on_pic.rgba, p) > 0).count();
+            assert!(plants_lit >= 10, "{at}: a map that says lit everywhere changes {plants_lit} plant pixels: the plant pass does not read it");
+            write(&rig, &core, head.depths(), &depths);
+        }
+        rig.no_errors();
+    }
+}
+
 /// The hardware sun (`mesh_rtx.wgsl`'s `rcSun`) reads the map as the march's does.
 #[cfg(feature = "rtx")]
 mod traced {
