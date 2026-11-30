@@ -114,14 +114,27 @@ func refresh() -> void:
 		_keep_focus = ""
 		if keep_focus != null and keep_focus.has_meta("slot_action"):
 			_keep_focus = keep_focus.get_meta("slot_action")
-	if _name.text == "" or shell.saves.exists(_name.text):
-		_name.text = shell.saves.next_name()
 	if shell.saves.has_method("list_send"):
 		_listing = shell.saves.list_send(shell.session)
 		_take_listing()
 	else:
 		_listing = -2
 		_show(shell.saves.list(shell.session))
+
+
+## The name box's offer, when it is empty or names a save already there: the first
+## "Snapshot N" the listing does not hold. Taken from the listing, not asked of the disk on the
+## app's thread (REVIEW-APP-FIX).
+func _offer_name(slots: Array) -> void:
+	var listed := {}
+	for s in slots:
+		listed[s.get("name", "")] = true
+	if _name.text != "" and not listed.has(_name.text):
+		return
+	var n := 1
+	while listed.has("Snapshot %d" % n):
+		n += 1
+	_name.text = "Snapshot %d" % n
 
 
 ## The listing asked for by `refresh`, once it has been read.
@@ -136,6 +149,7 @@ func _take_listing() -> void:
 
 
 func _show(slots: Array) -> void:
+	_offer_name(slots)
 	var focus_meta := _keep_focus
 	_keep_focus = ""
 	var has_world: bool = shell.has_world()

@@ -996,17 +996,25 @@ func capture_async(target_size: Vector2i, done: Callable) -> void:
 		done.call(_capture_from(plan, frame_image()))
 		return
 	var rid := _rd_texture.texture_rd_rid
-	var w := _display_size.x
-	var h := _display_size.y
-	var arrived := func(data: PackedByteArray) -> void:
-		var image: Image = null
-		if data.size() == w * h * 4:
-			image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
-		done.call(_capture_from(plan, image))
+	# Static, so it is safe to call after this view is freed (a quit), with `done` checked.
+	var arrived := WorldView._capture_arrived.bind(_display_size.x, _display_size.y, plan, done)
 	capture_reads += 1
 	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
 		capture_reads -= 1
 		done.call(_capture_from(plan, frame_image()))
+
+
+## A `capture_async` readback has come back: `done` gets the plan's picture, or null when the
+## readback failed or brought the wrong number of bytes (the save keeps the thumbnail it has
+## rather than a black one). Nothing when `done`'s owner has been freed: the readback can come
+## back after the shell and this view went (REVIEW-APP-FIX).
+static func _capture_arrived(data: PackedByteArray, w: int, h: int, plan: Dictionary, done: Callable) -> void:
+	if not done.is_valid():
+		return
+	if data.size() != w * h * 4:
+		done.call(null)
+		return
+	done.call(_capture_from(plan, Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)))
 
 
 ## Where a capture of `target_size` takes its pixels from: the picture's size `fit` and
@@ -1039,7 +1047,7 @@ func _capture_plan(target_size: Vector2i) -> Dictionary:
 ## The plan's picture taken from `image` (a frame) in bulk: its rows copied whole into a
 ## strip, then each of its columns from the strip, one blit per row and column (no per-pixel
 ## script work). Black where the picture shows nothing, and all black with no frame.
-func _capture_from(plan: Dictionary, image: Image) -> Image:
+static func _capture_from(plan: Dictionary, image: Image) -> Image:
 	var out_size: Vector2i = plan["size"]
 	var out := Image.create_empty(out_size.x, out_size.y, false, Image.FORMAT_RGBA8)
 	out.fill(Color.BLACK)
