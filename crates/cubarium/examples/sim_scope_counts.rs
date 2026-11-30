@@ -508,7 +508,12 @@ fn main() -> Result<()> {
     if oracle {
         for &c in profile::oracle::Check::ALL {
             let [n, d] = profile::oracle::read(c);
-            if n > 0 {
+            if n > 0 && c == profile::oracle::Check::WaterChoice {
+                // Not an oracle: M5's rule against the one it replaced (ORACLE-CHECK).
+                let [pairs, gap, old_only, new_only] = profile::oracle::water_walk_gap();
+                println!("compare {:<23} checks {n:>7}  differed {d} (M5's water by walk against the old straight-line pick; \
+                    old minus new steps {gap} over {pairs} pairs, old only {old_only}, new only {new_only})", c.name());
+            } else if n > 0 {
                 println!("oracle {:<24} checks {n:>7}  disagreed {d}", c.name());
             }
         }

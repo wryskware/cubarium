@@ -1294,6 +1294,9 @@ fn field_walk<L: crate::own::Rules + ?Sized>(
         let old_steps = old.and_then(|s| graph.face(s)).and_then(|j| graph.path(from, j, bound)).map(|p| (p.len() - 1) as u32);
         let new_steps = path.as_ref().map(|p| (p.len() - 1) as u32);
         cubarium_voxel::profile::oracle::water_choice(old == new, old_steps, new_steps);
+        // ORACLE-CHECK: the walk the snail reads against a search from it alone.
+        let rebuilt = field.rebuilt_steps(from, land, bound, &shunned);
+        cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::WaterWalk, rebuilt == new_steps);
     }
     #[cfg(not(feature = "profile"))]
     let _ = fv;
