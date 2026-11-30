@@ -13,6 +13,7 @@ mod fine_detail_contract;
 mod landform_composition;
 mod lend;
 mod map_indep;
+mod old_tag_damage_indep;
 mod organism_budget;
 mod pipes;
 mod pipes_interfaces;

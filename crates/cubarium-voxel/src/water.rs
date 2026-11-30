@@ -7156,6 +7156,9 @@ mod water_columns_indep_tests;
 #[cfg(test)]
 #[path = "water_active_indep_tests.rs"]
 mod water_active_indep_tests;
+#[cfg(test)]
+#[path = "water_unread_indep_tests.rs"]
+mod water_unread_indep_tests;
 
 /// Retained allocation capacities; observation only.
 impl crate::memory::HeapBytes for PipeFlow {

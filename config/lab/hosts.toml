@@ -121,6 +121,36 @@ python = "python3"
 speed = 1.0
 enabled = true
 
+[hosts.wardian]
+idle_overcommit = true
+# The display PC (config/hosts/wardian.env): Ryzen 5 5600, 6 cores / 12 threads, one 32 MB L3;
+# 15 GB; RTX 3070 8 GB at PCI 09:00 (probed 2026-11-30). Wrysk, 2026-11-30: "that machine is like
+# fully unused so you can use all the cores for labd". The Cubarium screensaver
+# (cubarium.service) is off by default; when it runs, external_load leaves its CPU alone and GPU
+# admission sees its VRAM in live free VRAM.
+kind = "ssh"
+gpu_lanes = ["3070"]
+gpu_pci_buses = { "3070" = "0000:09:00" }   # nvidia-smi PCI bus ID
+# Always budget-shared: vram_gb required; combined peaks + 3 GiB reserve fit free VRAM.
+gpu_share_max = 3
+address = "wardian.local"   # login shell is fish: labd always sends `bash -s` scripts
+arch = "x86_64"
+cpus = 12
+groups = "auto"
+l3_mb = [32]
+tools = []                  # the probe adds labd's rust after `lab bootstrap wardian`, and nextest once installed
+mem_gb = 15
+max_mem_gb = 12
+max_cpu_fraction = 1.0
+reserve_cpus = 0
+idle = true
+external_load = true
+launcher = "auto"           # setsid until linger is enabled there
+root = "~/cubarium-train/lab"   # labd writes only here
+python = "python3"
+speed = 1.0
+enabled = true
+
 [ec2]
 # docs/graviton-training.md. A launch needs `lab approve ec2 ID --max-hours H --max-usd D`
 # every time; labd calls `down` when the queue drains or a limit is hit.

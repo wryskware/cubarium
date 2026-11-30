@@ -70,7 +70,15 @@ pub(crate) struct BeaconGrid {
 impl BeaconGrid {
     /// The index of `list` with each flower's share in `scent` (1 where it has none), on a
     /// world of `width × depth` columns of `voxel_m`.
+    #[cfg(test)]
     pub(crate) fn build(list: &[Beacon], scent: &[f64], width: u32, depth: u32, voxel_m: f64) -> BeaconGrid {
+        BeaconGrid::build_live(list, scent, None, width, depth, voxel_m)
+    }
+
+    /// [`BeaconGrid::build`] where `live[i] == u32::MAX` marks entry `i` out of the bounds
+    /// (BEACON-PATCH: a beacon dropped out since the list was built is filed in its cell but
+    /// bounds nothing, so the nodes are the ones a build from the live entries alone makes).
+    pub(crate) fn build_live(list: &[Beacon], scent: &[f64], live: Option<&[u32]>, width: u32, depth: u32, voxel_m: f64) -> BeaconGrid {
         let cell_m = f64::from(CELL) * voxel_m;
         let nx = (width.div_ceil(CELL) as usize).max(1);
         let nz = (depth.div_ceil(CELL) as usize).max(1);
@@ -90,7 +98,7 @@ impl BeaconGrid {
             g.cells[c].push(i as u32);
         }
         let all: Vec<usize> = (0..g.cells.len()).collect();
-        g.refresh(list, scent, all);
+        g.refresh(list, scent, live, all);
         g
     }
 
@@ -102,13 +110,16 @@ impl BeaconGrid {
 
     /// The cells `dirty` (any order, repeats harmless) and every node over them, read
     /// again from their beacons.
-    fn refresh(&mut self, list: &[Beacon], scent: &[f64], mut dirty: Vec<usize>) {
+    fn refresh(&mut self, list: &[Beacon], scent: &[f64], live: Option<&[u32]>, mut dirty: Vec<usize>) {
         dirty.sort_unstable();
         dirty.dedup();
         for &c in &dirty {
             let mut a = EMPTY;
             for &i in &self.cells[c] {
                 let i = i as usize;
+                if live.is_some_and(|l| l[i] == u32::MAX) {
+                    continue;
+                }
                 let b = &list[i];
                 let p = [b.x, b.y_m, b.z];
                 for axis in 0..3 {
@@ -166,7 +177,14 @@ impl BeaconGrid {
     /// After an edit of the list: every kept beacon renumbered by `remap` (old index → new,
     /// `u32::MAX` gone, ascending where kept), the beacons `added` (new indices) filed, and
     /// the shares of `rescored` (new indices) read again; `list` and `scent` are the list now.
+    #[cfg(test)]
     pub(crate) fn patch(&mut self, list: &[Beacon], scent: &[f64], remap: Option<&[u32]>, added: &[u32], rescored: &[u32]) {
+        self.patch_live(list, scent, None, remap, added, rescored);
+    }
+
+    /// [`BeaconGrid::patch`] with the entries out of the bounds marked ([`BeaconGrid::build_live`]);
+    /// an entry dropping out or coming back is `rescored`.
+    pub(crate) fn patch_live(&mut self, list: &[Beacon], scent: &[f64], live: Option<&[u32]>, remap: Option<&[u32]>, added: &[u32], rescored: &[u32]) {
         let mut dirty: Vec<usize> = Vec::new();
         if let Some(remap) = remap {
             for (c, cell) in self.cells.iter_mut().enumerate() {
@@ -188,16 +206,29 @@ impl BeaconGrid {
             dirty.push(c);
         }
         dirty.extend(rescored.iter().map(|&i| self.cell_of(&list[i as usize])));
-        self.refresh(list, scent, dirty);
+        self.refresh(list, scent, live, dirty);
     }
 
     /// Whether this is, node for node, the index a build from `list` and `scent` makes.
+    #[cfg(test)]
     pub(crate) fn same_as(&self, list: &[Beacon], scent: &[f64], width: u32, depth: u32, voxel_m: f64) -> bool {
-        let fresh = BeaconGrid::build(list, scent, width, depth, voxel_m);
+        self.same_as_live(list, scent, None, width, depth, voxel_m)
+    }
+
+    /// [`BeaconGrid::same_as`] with the entries out of the bounds marked ([`BeaconGrid::build_live`]).
+    pub(crate) fn same_as_live(&self, list: &[Beacon], scent: &[f64], live: Option<&[u32]>, width: u32, depth: u32, voxel_m: f64) -> bool {
+        let fresh = BeaconGrid::build_live(list, scent, live, width, depth, voxel_m);
         let bits = |a: &Agg| (a.lo.map(f64::to_bits), a.hi.map(f64::to_bits), a.max_share.to_bits(), a.sum_share.to_bits(), a.count);
         fresh.cells == self.cells
             && fresh.dims == self.dims
             && fresh.levels.iter().zip(&self.levels).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| bits(x) == bits(y)))
+    }
+
+    /// Test plumbing (BEACON-PATCH independent tests): each level's node grid size, the nodes,
+    /// and each cell's entries, as they stand.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> (&[(usize, usize)], &[Vec<Agg>], &[Vec<u32>]) {
+        (&self.dims, &self.levels, &self.cells)
     }
 
     fn root(&self) -> Option<(usize, usize)> {
