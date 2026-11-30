@@ -347,6 +347,13 @@ here, dated, quoted and at the modality Wrysk used; how agents work does not bel
 - **GPU water's 64-bit maths by hand on 32-bit halves** (2026-11-03, after two driver u64 miscompiles in two days,
   the 5090's min/div and the 3070's floored subtraction, the latter flooding wardian): "yeah do 1" — no native u64
   in the water's kernels, so no card or driver's emulation can be trusted wrong.
+- **GPU water need not repeat itself** (2026-11-30, told that the GPU water gives about 4,000 of 98,304 cells
+  different after one tick between two identical runs on one world): "gpu water doesnt need to be deterministic
+  as long as its \"correct\", ie, no clearly incorrect behavior at the larger scale." So the GPU water is
+  held to being right at scale (water conserved, levels and flows that look and behave right), not to
+  bit-identical runs; tests of it compare against the physics and the CPU water within a tolerance, never one
+  GPU run against another bit for bit. (My reading: this is about the GPU water; nothing was said about the CPU
+  water or the rest of the sim.)
 
 - **Plant pace stays** (2026-10-09): about 10 h real at 1× (one game year) to establish. "you dont
   really see changes in a 5 minute window watching it, but you do see changes as you glance at it
