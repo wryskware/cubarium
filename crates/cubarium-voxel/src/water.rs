@@ -1171,6 +1171,8 @@ fn with_exec<R>(plane: usize, threads: usize, f: impl FnOnce(Exec<'_>) -> R) -> 
 /// contiguous words for every column at every height: free water and its wet set alone.
 fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     ensure_sets(w);
+    // A caller can run consecutive falls without an exchange. Rediscover those writes.
+    w.free.take_after_fall();
     let sleeping = sleep_begin(w);
     let grid = w.config.water_grid();
     let plane = grid.plane();
@@ -1216,6 +1218,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
                 state.after_fall_with_faces(&exec, grid, layout, masks, &woken, &drifted, faces);
             }
         });
+        w.free.watch_after_fall();
         w.water_sleep.checked = true;
         w.water_sleep.threads = threads;
     }
@@ -1986,6 +1989,7 @@ fn exchange_run(
     let spring_cols = crate::voxel_phase!(ExchangeSpring, {
         if pipes_on { spring_substep(w) } else { Vec::new() }
     });
+    let written = w.free.take_after_fall();
     if w.wet.len() == 0 {
         if pipes_on {
             w.pipe_flow.clear();
@@ -2019,6 +2023,14 @@ fn exchange_run(
     // cave mouth's cell out from under a standing column; the next fall refills it before the
     // pipes look again (a stack read through such a gap would see the column's water above it
     // as falling, and a shaft over a cave would never level).
+    if sleeping {
+        match written {
+            Some(cols) => {
+                for col in cols { w.water_sleep.state.include_delivery(grid, col); }
+            }
+            None => w.water_sleep.state.include_plane(),
+        }
+    }
     if pipes_on {
         if sleeping {
             for &col in &spring_cols { w.water_sleep.state.include_delivery(grid, col); }

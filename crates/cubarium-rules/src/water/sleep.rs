@@ -479,7 +479,7 @@ impl Sleep {
         self.force_plane = force;
     }
 
-    /// A spring delivered after the fall, before the pipes.
+    /// A column written after the fall and its four possible exchange neighbours.
     pub fn include_delivery(&mut self, grid: Grid, col: usize) {
         self.active.include(grid, col);
     }
