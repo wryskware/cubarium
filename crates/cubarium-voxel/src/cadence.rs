@@ -13,13 +13,12 @@
 //! | residue | piece | period (default) |
 //! |---|---|---|
 //! | odd | the plant slices (`cubarium-voxel-flora`) | 2 |
-//! | 0 | the weather's minute, the session's vitals (second and minute) | 1200, 20 |
+//! | 0 | the larva field and the colony phase ([`LARVA`]), the weather's minute, the session's vitals (second and minute) | 200, 1200, 20 |
 //! | 2, 12 | the animals' cue field ([`FAUNA_FIELD`]) | 10 |
 //! | 4 | the slow water phases ([`SLOW_WATER`]) | 20 water steps |
 //! | 6 | the walking graphs' water read ([`ROUTE_WATER`]) | 20 |
 //! | 8 | the observer's publication ([`PUBLISH`]) | 20 |
 //! | 10 | the colonists' terrain flush ([`COLONY_FLUSH`]) | 20 |
-//! | 14 | the larva field and the colony phase ([`LARVA`]) | 200 |
 //! | 16 | the colonists' scavenge pass ([`SCAVENGE`]) | 100 |
 //! | 18 | the colonists' wall wear ([`WEAR`]) | 200 |
 //!
@@ -27,6 +26,11 @@
 //! every period above is a multiple of 10 or 20, so distinct residues mod 20 (and the cue field
 //! off the other pieces' residues mod 10) keep them apart. A knob that sets another period can
 //! bring two together again; nothing breaks, they only share a tick.
+//!
+//! Residue 0 keeps the pieces that were left where they were: the larva field and the colony
+//! phase on its clock (their schedule is the larva clock's, which the layer's tests and its
+//! design notes count from tick 0), and the weather's and the vitals' small reads. Every other
+//! piece moved off it.
 
 /// The animals' cue field (`cubarium-voxel-fauna`'s `step::field`, every `UPDATE_TICKS`).
 pub const FAUNA_FIELD: u64 = 2;
@@ -39,8 +43,9 @@ pub const ROUTE_WATER: u64 = 6;
 pub const PUBLISH: u64 = 8;
 /// The colonists' terrain flush (`SettlementConfig::edit_period_s`).
 pub const COLONY_FLUSH: u64 = 10;
-/// The larva field (`Larva::step_s`) and the colony phase that runs on its clock.
-pub const LARVA: u64 = 14;
+/// The larva field (`Larva::step_s`) and the colony phase that runs on its clock: left on the
+/// old schedule, the other pieces moved off it.
+pub const LARVA: u64 = 0;
 /// The colonists' scavenge pass (`scavenge_period_s`).
 pub const SCAVENGE: u64 = 16;
 /// The colonists' wall wear (`wear_period_s`).
@@ -137,8 +142,8 @@ mod tests {
         ];
         for t in 0..12_000u64 {
             let due: Vec<usize> = (0..pieces.len()).filter(|&i| on_phase(t, pieces[i].0, pieces[i].1)).collect();
-            // The weather's minute and the vitals' share residue 0 on purpose (both small).
-            let shared_zero = due.iter().all(|&i| pieces[i].1 == 0);
+            // Residue 0's pieces share it on purpose (the module note).
+            let shared_zero = due.iter().all(|&i| pieces[i].1 % 20 == 0);
             assert!(due.len() <= 1 || shared_zero, "tick {t}: {due:?} meet");
         }
     }

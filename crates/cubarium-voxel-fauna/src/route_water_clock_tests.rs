@@ -76,8 +76,10 @@ fn flooded_lineages(fauna: &Fauna, dry: &World, wet: &World) -> Vec<Founder> {
 }
 
 /// The layer tick of the first water read: the graphs are built at tick 0 off the live world,
-/// and the shared list is first read when they are next asked.
-const FIRST_READ: u64 = 1;
+/// and the shared list is first read when they are next asked. TICK-TAILS: a tick on the water
+/// clock's phase (`cubarium_voxel::cadence::ROUTE_WATER`), so the clock next turns over a whole
+/// period later.
+const FIRST_READ: u64 = cubarium_voxel::cadence::ROUTE_WATER;
 
 /// Every lineage's graph, built on the dry world at tick 0 and caught up on the first water
 /// read (taken at `FIRST_READ`, one lineage resolving a tick); then the flood. Returns the

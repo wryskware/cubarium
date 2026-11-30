@@ -6047,12 +6047,16 @@ fn prepare_splice(view: &VoxelView<'_>, l0: &route_l0::RouteL0, slot: usize, old
 /// wade depth of all. FAUNA-MAPS M3: read again once `route_water_every_s` has passed since
 /// the last read (on the layer's clock; at one tick or less, every tick, as before), or when
 /// the last read does not cover `wade`. A new terrain's list is read on its first use.
+/// TICK-TAILS: "passed" is a period of the schedule turning over on its own phase
+/// ([`cubarium_voxel::cadence::ROUTE_WATER`]), so the read falls on the same ticks whenever the
+/// world was loaded, and off the other periodic pieces' ticks.
 fn route_water_due(w: &RouteWaterCache, config: &FaunaConfig, now: (u64, u64), wade: f64) -> bool {
     let every = cubarium_voxel::ticks_at_least_one(config.teachers.route_water_every_s);
+    let period = |t: u64| cubarium_voxel::cadence::period_of(t, every, cubarium_voxel::cadence::ROUTE_WATER);
     let stale = match w.read {
         None => true,
         Some(at) if every <= 1 => at != now,
-        Some((_, at)) => now.1 < at || now.1 - at >= every,
+        Some((_, at)) => now.1 < at || period(now.1) != period(at),
     };
     stale || w.water.over() > wade || (w.water.cap() < wade && wade.is_finite())
 }

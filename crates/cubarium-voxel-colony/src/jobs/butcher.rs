@@ -396,7 +396,8 @@ pub(crate) fn push(state: &mut ColonyState, kind: DesignationKind, tick: u64, pr
 pub(crate) fn scavenge_due(knobs: &SettlementConfig, state: &ColonyState, tick: u64) -> bool {
     let wm = &knobs.wood_meat;
     let period = SettlementConfig::ticks(wm.scavenge_period_s, TICK_HZ).max(1);
-    wm.scavenge_radius_m > 0.0 && !state.stores.0.is_empty() && tick % period == 0
+    // TICK-TAILS: on its own phase (`cubarium_voxel::cadence::SCAVENGE`).
+    wm.scavenge_radius_m > 0.0 && !state.stores.0.is_empty() && cubarium_voxel::cadence::on_phase(tick, period, cubarium_voxel::cadence::SCAVENGE)
 }
 
 /// **The scavenge pass** (module note; serial, before the assignment pass, on its period): open

@@ -1043,19 +1043,26 @@ fn a_haul_to_an_unreachable_store_is_not_picked_up_over_and_over() {
 fn a_first_flush_after_idle_waits_for_a_divisible_tick() {
     let period = 7;
     let (mut sim, _) = colony_sim(32, &[], knobs(period, 20), ScheduleMode::Static);
+    // TICK-TAILS: the flush's tick is the edit period's phase (`cadence::COLONY_FLUSH`), no
+    // longer a multiple of it; the request is made off that tick.
+    use cubarium_voxel::cadence::{COLONY_FLUSH, next_on_phase, on_phase};
     for _ in 0..3 {
         sim.step();
     }
+    while on_phase(sim.world().tick(), period, COLONY_FLUSH) {
+        sim.step();
+    }
+    let due = next_on_phase(sim.world().tick(), period, COLONY_FLUSH);
     let cell = [9, TOP, 4];
     let op = colony::request_cell(sim.fauna_mut(), [cell[0] + 64, cell[1], cell[2]], Material::Soil, Material::Air, None).unwrap();
-    while sim.world().tick() < period {
+    while sim.world().tick() < due {
         sim.step();
         assert!(!colony::commit_pass(sim.fauna()).flushed);
         assert_eq!(material(&sim, cell), Material::Soil);
     }
     sim.step();
     let receipt = colony::take_receipt(sim.fauna_mut(), op).unwrap();
-    assert_eq!(receipt.tick, period);
+    assert_eq!(receipt.tick, due);
     assert!(matches!(receipt.outcome, Outcome::Committed(_)));
     assert_eq!(material(&sim, cell), Material::Air);
     let bad = colony::request_cell(sim.fauna_mut(), [41, 6, 4], Material::Air, Material::Air, None).unwrap();
