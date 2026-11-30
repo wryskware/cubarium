@@ -153,8 +153,12 @@ var pending_load := ""
 var pending_autosave := ""
 var queued_load := ""
 var pending_thumbnail := {}
-## A thumbnail for `pending_thumbnail` is being read back from the GPU (APP-SAVE-STALL).
+## A thumbnail for `pending_thumbnail` is being read back from the GPU (APP-SAVE-STALL): the
+## number of that reading and the frame it was asked on. One not back within THUMB_WAIT_FRAMES
+## is given up, and does nothing if it comes later (REVIEW-APP-FIX).
 var _thumbnail_reading := false
+var _thumbnail_read := 0
+var _thumbnail_read_frame := 0
 ## The thumbnail write for the autosave in flight on the save files' thread (its job id; 0 none).
 var _thumbnail_job := 0
 ## Numbers the manual saves, so a thumbnail arriving late finds its own (APP-SAVE-STALL).
@@ -162,6 +166,8 @@ var _save_serial := 0
 var thumbnail_handoff := {}
 var quit_after_save := false
 var quit_save_done := false
+## `quit_hook` has been called: no thumbnail work starts or lands after it (REVIEW-APP-FIX).
+var quit_called := false
 ## The view's frame generation when the picked world's founding began (UI-LOAD).
 var _found_frame = null
 var _hovered := -1
@@ -783,6 +789,7 @@ func _process(delta: float) -> void:
 	if quit_after_save and busy() == "":
 		if quit_save_done or not has_world():
 			quit_after_save = false
+			quit_called = true
 			quit_hook.call()
 		else:
 			_request_autosave("quit")
@@ -1449,6 +1456,7 @@ func _autosave_failed(reason: String, text: String) -> void:
 func quit_unsaved() -> void:
 	quit_after_save = false
 	quit_save_done = false
+	quit_called = true
 	quit_hook.call()
 
 
@@ -1547,24 +1555,36 @@ func _on_file_done(r: Dictionary) -> void:
 
 ## A thumbnail follows a completed save once its current world is visible; saving and
 ## quitting keep progressing independently of the renderer.
+## None is started once the app is quitting: the quit tears down the view and the shell, and a
+## readback in flight would come back to them freed (REVIEW-APP-FIX).
 func _refresh_autosave_thumbnail() -> void:
-	if pending_thumbnail.is_empty():
+	if pending_thumbnail.is_empty() or quit_after_save or quit_called:
 		return
 	var path: String = pending_thumbnail["path"]
 	if String(session.home()) != path or session.status().get("generation", -1) != pending_thumbnail["generation"] or not DirAccess.dir_exists_absolute(path):
 		pending_thumbnail = {}
 		return
+	if _thumbnail_reading and Engine.get_process_frames() - _thumbnail_read_frame > THUMB_WAIT_FRAMES:
+		push_warning("An autosave thumbnail did not come back from the GPU; asking again.")
+		_thumbnail_reading = false
 	if busy() != "" or _thumbnail_reading:
 		return
 	var asked := pending_thumbnail
+	_thumbnail_read += 1
+	var read := _thumbnail_read
 	_thumbnail_reading = true
-	if not _capture_thumbnail(func(image: Image): _on_autosave_thumbnail(asked, image)):
+	_thumbnail_read_frame = Engine.get_process_frames()
+	if not _capture_thumbnail(func(image: Image): _on_autosave_thumbnail(asked, image, read)):
 		_thumbnail_reading = false
 
 
-## The thumbnail asked for `asked` has come back: written into the autosave off the app's
-## thread, if that autosave is still the one wanted and still the running world's.
-func _on_autosave_thumbnail(asked: Dictionary, image: Image) -> void:
+## The thumbnail asked for `asked` (reading number `read`; -1: whichever is current) has come
+## back: written into the autosave off the app's thread, if that autosave is still the one
+## wanted and still the running world's, the app is not quitting and the readback brought a
+## picture (a failed one leaves the autosave's thumbnail as it is).
+func _on_autosave_thumbnail(asked: Dictionary, image: Image, read := -1) -> void:
+	if read >= 0 and read != _thumbnail_read:
+		return
 	_thumbnail_reading = false
 	if pending_thumbnail != asked:
 		return
@@ -1572,7 +1592,9 @@ func _on_autosave_thumbnail(asked: Dictionary, image: Image) -> void:
 	var path: String = asked["path"]
 	if String(session.home()) != path or session.status().get("generation", -1) != asked["generation"]:
 		return
-	_thumbnail_job = saves.files.submit({"kind": "thumb", "dir": path, "image": image})
+	if quit_after_save or quit_called or image == null or image.is_empty():
+		return
+	_thumbnail_job = saves.files.submit(saves.thumb_job(path, image))
 
 
 func request_quit() -> void:

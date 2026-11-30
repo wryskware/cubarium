@@ -204,7 +204,9 @@ func test_capture() -> void:
 	view._image = null
 	var none := []
 	view.capture_async(Vector2i(32, 16), func(image: Image): none.append(image))
-	check(none.size() == 1 and none[0].get_pixel(16, 8) == Color.BLACK, "capture_async with no frame: a black picture, as capture gives")
+	# REVIEW-APP-FIX: with no frame there is no picture to hand on (it was a black one, which
+	# then replaced a save's good thumbnail).
+	check(none.size() == 1 and none[0] == null, "capture_async with no frame: answered once, with no picture")
 	view.queue_free()
 	await process_frame
 
