@@ -437,3 +437,70 @@ fn life_cells_bin_by_brick_in_order() {
     assert!(LifeBins::build(&gpu, dims, &[LifeCell { cell: 9 * 5 * 17, ..cells[0] }]).is_err());
     assert!(LifeBins::build(&gpu, dims, &[LifeCell { slot: 1 << 20, ..cells[0] }]).is_err());
 }
+
+// --- PRESENTER-QUIET: kept bind groups follow every resource they bind ------------------------
+
+/// **The compose's and the scrub's kept groups follow a new volume, new bins and a new canopy
+/// plane; the same inputs again make no group.** A feed warmed on volume A with world 1's bins
+/// and canopy (A then equals the §4.2 rule); then a fresh sentinel-filled volume B scrubbed in
+/// one lap and composed must equal the rule too (a scrub group kept over A reads A, finds
+/// nothing stale and leaves B untouched; a compose group kept over A writes A); then bins and a
+/// canopy of world 2 over the same lanes, scrubbed and composed into B, must equal the rule of
+/// world 1's lanes with world 2's life and canopy (a kept "feed compose" group would still
+/// read world 1's). Guards PRESENTER-QUIET's caches (`compose.rs`'s `ComposeGroups`).
+#[test]
+fn kept_compose_and_scrub_groups_follow_every_replaced_resource() {
+    let Some(gpu) = device() else { return };
+    let dims = (20, 9, 17);
+    let world = scene(dims, 31);
+    let bins = LifeBins::build(&gpu, dims, &world.life).expect("bins");
+    let canopy = canopy_texture(&gpu, &world);
+    let mut feed = loaded(&gpu, &world, false);
+    let all = feed.bricks();
+    let vol_a = volume(&gpu, dims);
+    sentinel(&gpu, &vol_a, dims);
+    frame(&gpu, |e, up| {
+        feed.record_scrub(&gpu, e, up, &vol_a, &bins, Some(&canopy), 5).expect("scrubbed");
+        feed.record_compose(&gpu, e, up, &vol_a, &bins, Some(&canopy), COMPOSE_BUDGET).expect("composed");
+    });
+    let want = reference(&world, true);
+    assert_eq!(feed.read_volume(&gpu, &vol_a).unwrap(), want, "warm, volume A");
+
+    // The same inputs again: every group kept.
+    let before = gpu.creation_counts().bind_groups;
+    frame(&gpu, |e, up| {
+        feed.record_scrub(&gpu, e, up, &vol_a, &bins, Some(&canopy), 5).expect("scrubbed");
+        feed.record_compose(&gpu, e, up, &vol_a, &bins, Some(&canopy), COMPOSE_BUDGET).expect("composed");
+    });
+    assert_eq!(gpu.creation_counts().bind_groups - before, 0, "the same inputs made bind groups");
+
+    // A new volume: one whole scrub lap marks every brick stale, the compose rewrites them.
+    let vol_b = volume(&gpu, dims);
+    sentinel(&gpu, &vol_b, dims);
+    frame(&gpu, |e, up| {
+        feed.record_scrub(&gpu, e, up, &vol_b, &bins, Some(&canopy), all).expect("scrubbed");
+        feed.record_compose(&gpu, e, up, &vol_b, &bins, Some(&canopy), COMPOSE_BUDGET).expect("composed");
+    });
+    assert_eq!(feed.read_volume(&gpu, &vol_b).unwrap(), want, "volume B");
+    assert_eq!(feed.read_volume(&gpu, &vol_a).unwrap(), want, "volume A untouched");
+
+    // New bins and a new canopy plane over the same lanes.
+    let world2 = scene(dims, 32);
+    let mixed = World { dims, terrain: world.terrain.clone(), marks: world.marks.clone(), life: world2.life.clone(), canopy: world2.canopy.clone() };
+    let want2 = reference(&mixed, true);
+    assert_ne!(want2, want, "fixture: world 2's life and canopy change the picture");
+    let bins2 = LifeBins::build(&gpu, dims, &mixed.life).expect("bins");
+    let canopy2 = canopy_texture(&gpu, &mixed);
+    frame(&gpu, |e, up| {
+        feed.record_scrub(&gpu, e, up, &vol_b, &bins2, Some(&canopy2), all).expect("scrubbed");
+        feed.record_compose(&gpu, e, up, &vol_b, &bins2, Some(&canopy2), COMPOSE_BUDGET).expect("composed");
+    });
+    assert_eq!(feed.read_volume(&gpu, &vol_b).unwrap(), want2, "volume B with world 2's bins and canopy");
+    // Back to no bins and no canopy (the hosted feed's inputs): terrain and marks alone.
+    let bare = World { dims, terrain: world.terrain.clone(), marks: world.marks.clone(), life: Vec::new(), canopy: world.canopy.clone() };
+    frame(&gpu, |e, up| {
+        feed.record_scrub(&gpu, e, up, &vol_b, None, None, all).expect("scrubbed");
+        feed.record_compose(&gpu, e, up, &vol_b, None, None, COMPOSE_BUDGET).expect("composed");
+    });
+    assert_eq!(feed.read_volume(&gpu, &vol_b).unwrap(), reference(&bare, false), "volume B without bins or canopy");
+}

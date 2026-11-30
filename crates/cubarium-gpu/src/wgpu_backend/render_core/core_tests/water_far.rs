@@ -1075,3 +1075,7 @@ fn screen_water_keeps_small_buffers_and_switching_to_traced_grows_before_drawing
     assert_eq!(core.water_layer.extra_list_bytes(), None);
     rig.no_errors();
 }
+
+// TERRAIN-GROUPS-TESTS: lent floors with the saved sample groups against the regrouping reference.
+#[path = "terrain_groups_water.rs"]
+mod terrain_groups_water;

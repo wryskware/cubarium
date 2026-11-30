@@ -618,7 +618,7 @@ impl FeedWorld {
     /// **One frame of the GPU world**, submitted at once (module header). `carried`: this
     /// frame's upload carried the renderer's waiting pack (the flip). `core`: the free camera's
     /// render core, when there is one. `now`: the frame clock, seconds.
-    pub(super) fn frame(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer, mut core: Option<&mut RenderCore>, carried: bool, now: f64) -> Result<FeedFrame> {
+    pub(super) fn frame(&mut self, gpu: &Gpu, renderer: &mut VoxelRenderer, mut core: Option<&mut RenderCore>, carried: bool, now: f64, uploads: &mut Option<wgpu::CommandBuffer>) -> Result<FeedFrame> {
         let mut out = FeedFrame::default();
         // APP-STALL: this frame's CPU time, metered (`feed_cpu`) under CUBARIUM_FRAME_LOG.
         let metered = cpu_meter_on();
@@ -703,7 +703,7 @@ impl FeedWorld {
             }
             let expand_at = std::time::Instant::now();
             self.life.set_revision_frame_budget(Some(plant_budget(self.other_ms)));
-            self.life.record_expand(gpu, &mut encoder, None)?;
+            self.life.advance_expansion(gpu, &mut encoder, None)?;
             expand_ms = expand_at.elapsed().as_secs_f64() * 1e3;
             if !self.life.staging_revision() && self.fine_building.is_some() {
                 self.fine_plants = self.fine_building.take();
@@ -832,7 +832,7 @@ impl FeedWorld {
         // Submitted whatever happened: what was recorded has advanced (the scatter's batches,
         // the sky's cursor) and must run.
         let recorded_ms = began.elapsed().as_secs_f64() * 1e3;
-        gpu.queue.submit([encoder.finish()]);
+        gpu.queue.submit(uploads.take().into_iter().chain([encoder.finish()]));
         self.other_ms = (began.elapsed().as_secs_f64() * 1e3 - expand_ms).max(0.0);
         if metered {
             let wall_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();

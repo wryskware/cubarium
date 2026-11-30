@@ -182,6 +182,8 @@ fn the_gpu_backend_runs_in_both_schedules_with_one_weather() {
             cpu.step();
             gpu.step();
             assert_eq!(gpu.water_backend().ran, GpuRan::Yes, "{name} tick {t}: the GPU did not step the water");
+            assert!(!gpu.ecs().contains_resource::<cubarium_voxel_sim::LaggedWorld>());
+            assert_eq!(gpu.water_backend().last.as_ref().unwrap().overlapped_read, config.overlap);
             books(gpu.world(), &format!("{name} tick {t}"));
         }
         let last = gpu.water_backend().last.as_ref().expect("a GPU tick's numbers");

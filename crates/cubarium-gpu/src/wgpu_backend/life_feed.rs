@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[path = "render_core/plant_ranges.rs"]
 mod ranges;
 #[path = "render_core/plant_shader.rs"]
-mod plant_shader;
+pub(crate) mod plant_shader;
 #[path = "render_core/plant_meter.rs"]
 mod plant_meter;
 #[path = "render_core/plant_occupancy.rs"]
@@ -678,7 +678,6 @@ pub struct LifeFeed {
     slots: u32,
     /// Sum of the live slots' shape cells: no expansion writes more.
     bound: u64,
-    pending: Vec<GpuInstance>,
     dirty_bricks: Vec<u32>,
     instances: wgpu::Buffer,
     slot_cap: u32,
@@ -714,6 +713,8 @@ pub struct LifeFeed {
     picks: PlantPickMap,
     byte_pages: BTreeSet<u32>,
     pipelines: Pipelines,
+    pass_groups: dispatch::PlantGroups,
+    job_buffers: JobBuffers,
     groups: Option<Groups>,
     dirty_group: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup)>,
     colours: Colours,
@@ -831,6 +832,34 @@ fn filled(gpu: &Gpu, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> Re
     Ok(buffer)
 }
 
+/// Storage for encoder-ordered job uploads. Shaders reading the entire binding must
+/// receive an explicit job count or an exactly sized binding.
+#[derive(Clone, Default)]
+struct JobBuffer(Option<wgpu::Buffer>);
+
+impl JobBuffer {
+    fn reserve(&mut self, gpu: &Gpu, label: &str, bytes: u64) -> &wgpu::Buffer {
+        if self.0.as_ref().is_none_or(|buf| buf.size() < bytes) {
+            let limit = u64::from(gpu.device.limits().max_storage_buffer_binding_size);
+            let capacity = bytes.next_power_of_two().min(limit).max(bytes);
+            self.0 = Some(storage(gpu, label, capacity, wgpu::BufferUsages::empty()));
+        }
+        self.0.as_ref().unwrap()
+    }
+}
+
+#[derive(Clone, Default)]
+struct JobBuffers(HashMap<&'static str, JobBuffer>);
+
+impl JobBuffers {
+    fn stage(&mut self, gpu: &Gpu, staging: &mut Staging, label: &'static str, bytes: &[u8]) -> wgpu::Buffer {
+        // Some kernels still bind an empty list as one vec4 and read zero items.
+        let buf = self.0.entry(label).or_default().reserve(gpu, label, (bytes.len() as u64).max(16));
+        staging.put(bytes, buf);
+        buf.clone()
+    }
+}
+
 /// One recording's uploads: bytes laid end to end, each copied to its place in the encoder.
 #[derive(Default)]
 struct Staging {
@@ -857,14 +886,40 @@ impl Staging {
         if self.bytes.is_empty() {
             return Ok(());
         }
-        let src = filled(
-            gpu,
-            "life staging",
-            &self.bytes,
-            wgpu::BufferUsages::COPY_SRC,
-        )?;
+        // Small plant uploads recur throughout a frame. Reuse a mapped source only after
+        // its own encoder was submitted and its copy finished. A dropped encoder simply
+        // drops its source. Large one-off uploads never enter the pool.
+        let len = self.bytes.len() as u64;
+        let reusable = len <= 128 * 1024;
+        let src = if reusable {
+            let mut free = gpu.plant_staging.lock().unwrap();
+            let found = free.iter().enumerate().filter(|(_, b)| b.size() >= len)
+                .min_by_key(|(_, b)| b.size()).map(|(i, _)| i);
+            let ready = found.map(|i| free.swap_remove(i));
+            drop(free);
+            let src = ready.unwrap_or_else(|| gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("life staging"), size: len.next_power_of_two().max(512),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::MAP_WRITE,
+                mapped_at_creation: true,
+            }));
+            src.slice(..len).get_mapped_range_mut()?.copy_from_slice(&self.bytes);
+            src.unmap();
+            src
+        } else {
+            filled(gpu, "life staging", &self.bytes, wgpu::BufferUsages::COPY_SRC)?
+        };
         for (at, to, dst, size) in self.copies {
             encoder.copy_buffer_to_buffer(&src, at, &to, dst, size);
+        }
+        if reusable {
+            let pool = std::sync::Arc::downgrade(&gpu.plant_staging);
+            let ready = src.clone();
+            encoder.map_buffer_on_submit(&src, wgpu::MapMode::Write, .., move |result| {
+                if result.is_ok() && let Some(pool) = pool.upgrade() {
+                    let mut free = pool.lock().unwrap();
+                    if free.len() < 32 { free.push(ready); }
+                }
+            });
         }
         Ok(())
     }
@@ -928,7 +983,6 @@ impl LifeFeed {
             changing: HashMap::new(),
             slots: 0,
             bound: 0,
-            pending: Vec::new(),
             dirty_bricks: Vec::new(),
             instances: storage(gpu, "life instances", 128, wgpu::BufferUsages::empty()),
             slot_cap: 1,
@@ -965,6 +1019,8 @@ impl LifeFeed {
             picks: Default::default(),
             byte_pages: Default::default(),
             pipelines,
+            pass_groups: Default::default(),
+            job_buffers: Default::default(),
             groups: None,
             dirty_group: None,
             colours: Colours {
@@ -1074,7 +1130,6 @@ impl LifeFeed {
             let r = self.record(slot);
             self.bound += self.cells_of(&r);
             self.before.entry(slot).or_insert(r);
-            self.pending.push(r);
             self.force_geometry.insert(slot);
         }
         self.groups = None;
@@ -1156,7 +1211,6 @@ impl LifeFeed {
             let r = if returns(&old, r, window) { return_from(&old, r) } else { *r };
             if r != old {
                 self.set_slot(r);
-                self.pending.push(r);
             }
         }
     }
@@ -1178,7 +1232,6 @@ impl LifeFeed {
                 ..GpuInstance::default()
             };
             self.set_slot(r);
-            self.pending.push(r);
         }
     }
 
@@ -1216,6 +1269,7 @@ impl LifeFeed {
     /// then gives it to another stand, once its own clock, which never runs ahead of the
     /// frame clock, has passed the same window ([`LifeTiming::window`] of the same config).
     pub fn expire(&mut self, now: f32) {
+        if self.changing.is_empty() && !self.revisions_owed() { return; }
         let _p = plant_meter::part("expire");
         let due = if self.must_queue(0) { None } else { Some(self.expire_due(now)) };
         match due {
@@ -1366,7 +1420,7 @@ impl LifeFeed {
 
     /// Grow the buffers to what the pending changes need; rebuilds the bind groups when any
     /// moved.
-    fn ensure(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+    fn ensure(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, ups: u32) {
         let mut moved = self.groups.is_none();
         if self.slots > self.slot_cap {
             let cap = self.slots.next_power_of_two().max(1024);
@@ -1421,7 +1475,6 @@ impl LifeFeed {
         if need * 16 > self.bin_cells.size() {
             grow(&mut self.bin_cells, "life bin cells", (need + need / 4).max(4096) * 16, wgpu::BufferUsages::empty(), encoder);
         }
-        let ups = self.pending.len() as u32;
         if ups > self.upload_cap {
             let cap = ups.max(self.upload_cap * 3 / 2).max(1024);
             self.upload = storage(
@@ -1539,6 +1592,11 @@ impl LifeFeed {
         }
     }
 
+    fn needs_batch(&self, dirty: Option<&wgpu::Buffer>) -> bool {
+        self.stale || self.colours.row_of_dirty.is_some() || self.colours.rows_dirty.is_some()
+            || !self.before.is_empty() || (dirty.is_some() && !self.dirty_bricks.is_empty())
+    }
+
     /// **The expansion**, into `encoder`: this frame's changed records into their slots, the
     /// bricks of every changed instance's old and new footprint and halo into `dirty` (RF-WORLD's dirty
     /// bits, one per brick in u32 words; `None`: not marked), and, when anything changed,
@@ -1548,35 +1606,30 @@ impl LifeFeed {
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         dirty: Option<&wgpu::Buffer>,
-    ) -> Result<LifeOut> {
+        before: &[(u32, GpuInstance)],
+    ) -> Result<()> {
         self.update = PlantUpdate::default();
-        let colours = self.colours.row_of_dirty.is_some() || self.colours.rows_dirty.is_some();
-        if !self.stale
-            && !colours
-            && self.pending.is_empty()
-            && (self.dirty_bricks.is_empty() || dirty.is_none())
-        {
-            self.dirty_bricks.clear();
-            return Ok(self.out());
-        }
         let meter = plant_meter::Sample::begin(gpu,encoder,"expand");
         let _p = plant_meter::part("batch_captures");
-        let old = self.before.clone();
-        let captures = self.plan_captures();
+        let captures = self.plan_captures(before);
         drop(_p);
         let _p = plant_meter::part("batch_plan");
-        let work = self.plan_update(old, &captures);
+        let work = self.plan_update(before, &captures, dirty.is_some());
         drop(_p);
         let _p = plant_meter::part("batch_record");
         anyhow::ensure!(u64::from(self.ranges.cells.top) <= MAX_DRAWN_CELLS, "plant ranges exceed the visibility index");
 
-        self.ensure(gpu, encoder);
+        let ups = before.len() as u32;
+        self.ensure(gpu, encoder, ups);
         let mut staging = Staging::default();
         if self.revision == 0 {
             staging.put_at(bytemuck::bytes_of(&0x50414745u32), &self.bins, u64::from(self.bricks())*8);
         }
         self.flush_colours(&mut staging);
-        let ups = self.flush_pending(&mut staging);
+        // The planner already owns one entry per changed slot. Scatter the final
+        // record of each, regardless of how many times it was written before this batch.
+        let records: Vec<_> = before.iter().map(|&(slot, _)| self.record(slot)).collect();
+        staging.put(bytemuck::cast_slice(&records), &self.upload);
         let listed = self.flush_bricks(gpu, dirty, &mut staging);
         let params = Params {
             width: self.dims.0,
@@ -1613,6 +1666,7 @@ impl LifeFeed {
         plant_meter::storage(uploaded, &[&self.instances, &self.offsets, &self.cells,
             &self.original, &self.cell_keys, &self.prev_keys, &self.cell_edges, &self.bins, &self.bin_cells]);
         staging.record(gpu, encoder)?;
+        plant_meter::count("#expand_passes", usize::from(!captures.is_empty()) + usize::from(ups > 0) + usize::from(listed > 0));
         if !captures.is_empty() {
             let job_words: Vec<[u32; 4]> = captures.iter().map(|c| c.0).collect();
             let jobs = filled(
@@ -1680,7 +1734,7 @@ impl LifeFeed {
         self.stale = false;
         self.revision += 1;
         self.published_slots = self.slots;
-        Ok(self.out())
+        Ok(())
     }
 
     /// **Fade captures** ("Nothing pops", §2.5): each slot written since the last expansion
@@ -1693,13 +1747,11 @@ impl LifeFeed {
     /// settles, goes or starts afresh drops its region; one resent within the same change
     /// keeps it. Returns the capture jobs: (slot, the old region's first row plus one or 0,
     /// the new region's first row, the new `t0` as bits), each with its new record.
-    fn plan_captures(&mut self) -> Vec<([u32; 4], GpuInstance)> {
-        let mut befores: Vec<(u32, GpuInstance)> = self.before.drain().collect();
-        befores.sort_unstable_by_key(|b| b.0);
+    fn plan_captures(&mut self, before: &[(u32, GpuInstance)]) -> Vec<([u32; 4], GpuInstance)> {
         let fade = self.timing.window();
         let mut jobs = Vec::new();
         let mut frees = Vec::new();
-        for (slot, old) in befores {
+        for &(slot, old) in before {
             let new = self.record(slot);
             let had = self.captures.get(&slot).copied();
             let live = new.alive() && !settled(&new);
@@ -1758,23 +1810,6 @@ impl LifeFeed {
     /// Slots with captured fade starts.
     pub fn captured(&self) -> usize {
         self.captures.len()
-    }
-
-    /// The pending records, last write per slot winning, into the upload buffer; how many.
-    fn flush_pending(&mut self, staging: &mut Staging) -> u32 {
-        if self.pending.is_empty() {
-            return 0;
-        }
-        let mut last: HashMap<u32, usize> = HashMap::with_capacity(self.pending.len());
-        for (i, r) in self.pending.iter().enumerate() {
-            last.insert(r.slot, i);
-        }
-        let mut keep: Vec<usize> = last.into_values().collect();
-        keep.sort_unstable();
-        let records: Vec<GpuInstance> = keep.into_iter().map(|i| self.pending[i]).collect();
-        self.pending.clear();
-        staging.put(bytemuck::cast_slice(&records), &self.upload);
-        records.len() as u32
     }
 
     /// The dirty brick list, deduplicated, into its buffer; how many (0 with no `dirty`).

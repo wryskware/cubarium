@@ -5324,7 +5324,7 @@ fn stands_near_mouth(
     let (w, d) = (view.config.width, view.config.depth);
     let mut near: Vec<u32> = Vec::new();
     for &(cx, cz) in cols {
-        near.extend_from_slice(fv.stands_near(cx, cz, w, d)?);
+        near.extend(fv.stands_near(cx, cz, w, d)?);
     }
     near.sort_unstable();
     near.dedup();

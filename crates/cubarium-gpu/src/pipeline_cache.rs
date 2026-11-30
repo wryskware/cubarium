@@ -660,8 +660,8 @@ pub(crate) fn file_name(key: &str, uuid: Option<[u8; 16]>) -> String {
 /// The disk cache's file name and envelope key: wgpu's adapter key, extended with the
 /// shader inlining setting when it is on (SHADER-INLINE), so pipelines built from inlined
 /// modules never share a file with ones built from the WGSL as written. [`file_name`] adds
-/// the driver's cache UUID.
-pub(crate) fn disk_key(info: &wgpu::AdapterInfo) -> Option<String> {
+/// the driver's cache UUID. Public for the integration tests' cache-key contract.
+pub fn disk_key(info: &wgpu::AdapterInfo) -> Option<String> {
     Some(wgpu::util::pipeline_cache_key(info)? + &crate::wgpu_backend::shader::inline_cache_suffix())
 }
 

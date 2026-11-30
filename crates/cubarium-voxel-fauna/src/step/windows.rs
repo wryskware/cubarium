@@ -82,14 +82,15 @@ pub(crate) fn controllers(
     // ECS-S8b: they read the frozen view and write side state and the books, in an apply over
     // it (`Bodies::frozen_lane`); the side writes are on the bodies when it closes.
     bodies.frozen_lane(fauna, |fauna| {
-        crate::perception::sense_pass(fauna, view, sky.clock_on, sky.daylight, threads);
+        cubarium_voxel::voxel_spot!("windows.sense_pass", { crate::perception::sense_pass(fauna, view, sky.clock_on, sky.daylight, threads) });
         // CONTRACTS: the calls emitted since the last tick, heard by their own range, asleep too.
-        crate::calls::hear(fauna, view);
-        crate::places::refresh(fauna, view, &flora.view(), sky);
+        cubarium_voxel::voxel_spot!("windows.calls_hear", { crate::calls::hear(fauna, view) });
+        cubarium_voxel::voxel_spot!("windows.places_refresh", { crate::places::refresh(fauna, view, &flora.view(), sky) });
     });
     // VH-TEACH: the den route fields the observations' `Reach.den` reads, current with the
     // route graphs as last built (no graph is built here).
-    crate::pack::warm_den_paths(fauna);
+    cubarium_voxel::voxel_spot!("windows.den_paths", { crate::pack::warm_den_paths(fauna) });
+    cubarium_voxel::voxel_seq!(spots, "windows.due_and_flags");
     let animals: &[Animal] = bodies.roster();
     let due: Vec<usize> = animals
         .iter()
@@ -122,8 +123,11 @@ pub(crate) fn controllers(
     let wants_tail: Vec<bool> = {
         let tap = fauna.tap.is_some();
         let mut w = vec![false; animals.len()];
-        for &i in &due {
-            w[i] = tap || fauna.controllers.reads_tail(animals[i].id);
+        // SIM-SMALL: with no tail reader in the table (brains parked) no body is looked up.
+        if tap || fauna.controllers.any_reads_tail() {
+            for &i in &due {
+                w[i] = tap || fauna.controllers.reads_tail(animals[i].id);
+            }
         }
         w
     };
@@ -164,7 +168,7 @@ pub(crate) fn controllers(
     // only while a controller consumes its fan, and lend them to the parallel readers.
     let blooms = due.iter().any(|&i| full_observation[i] && animals[i].founder
         .is_some_and(|f| fauna.config.founder(f).flight.is_some()))
-        .then(|| crate::flight::Blooms::bucketed(view, &fv, fauna.config.maps.bloom_block_m));
+        .then(|| cubarium_voxel::voxel_spot!("windows.blooms", { crate::flight::Blooms::bucketed(view, &fv, fauna.config.maps.bloom_block_m) }));
     let mut held = senses.as_deref_mut().and_then(|s| s.take_cone());
     // The predation occupancy is read only while a hunter is in the world.
     let hunters_here = animals
@@ -176,9 +180,11 @@ pub(crate) fn controllers(
             .any(|&i| uses_cone(i) && animals[i].founder.is_some_and(|f| f.manifest().cone_range_m > 0.0));
     let mut live = std::mem::take(&mut fauna.grid_scratch);
     let flat = observers && held.is_none();
+    cubarium_voxel::voxel_seq_next!(spots, "windows.live_refresh");
     if predators || flat {
         live.refresh(view, &fv, &fauna.view_of(animals), threads, (flat, predators));
     }
+    cubarium_voxel::voxel_seq_next!(spots, "windows.observe_and_decide");
     let predation_occupancy =
         predators.then(|| crate::senses::Occ::Live(live.view(view, crate::senses::Flavour::Volume)));
     let cone_occupancy = if !observers {

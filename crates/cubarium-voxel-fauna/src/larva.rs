@@ -746,7 +746,10 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
     // Each vine host's leafy faces, in one pass over the cover (only when one is due).
     let mut vine_faces: BTreeMap<VineId, Vec<(VineFace, f64)>> = BTreeMap::new();
     let due = |fauna: &FaunaCore, lineage: Founder| {
-        fauna.config.founder(lineage).larva.is_some_and(|t| fauna.tick % cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)) == 0)
+        fauna.config.founder(lineage).larva.is_some_and(|t| {
+            // TICK-TAILS: on the larva clock's own phase (`cubarium_voxel::cadence::LARVA`).
+            cubarium_voxel::cadence::on_phase(fauna.tick, cubarium_voxel::ticks_at_least_one(t.step_s.max(DT)), cubarium_voxel::cadence::LARVA)
+        })
     };
     let any_vine_due = keys.iter().any(|k| {
         matches!(k, LarvaHost::Vine(_)) && fauna.larvae.hosts.get(k).is_some_and(|h| due(fauna, h.lineage))

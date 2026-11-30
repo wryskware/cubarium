@@ -21,8 +21,9 @@
 //! window aside: the live grid covers the whole ring, which a windowed build's observers
 //! read the same). Exact: no knob.
 
-use std::collections::HashMap;
 use std::ops::Range;
+
+use rustc_hash::FxHashMap;
 
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_flora::{FaceLayer, FloraView, Ground, MAX_FOLIAGE_LAYERS, Site, Species, TouchCursor};
@@ -142,12 +143,17 @@ impl Slab {
 /// re-lays only the bodies that moved.
 #[derive(Clone, Debug, Default)]
 struct Bodies {
-    /// Nonempty cells only; the dense occupancy byte remains the query path.
-    count: HashMap<usize, u8>,
+    /// Nonempty cells only; the dense occupancy byte remains the query path. FxHash: the
+    /// keys are cell indices, hashed on the sim path every stage (SIM-SMALL).
+    count: FxHashMap<usize, u8>,
     /// Sorted by id (the animals are).
     slabs: Vec<Slab>,
     /// Scratch: the stage's slabs.
     next: Vec<Slab>,
+    /// Scratch: a moved slab's columns before and after, kept between stages so that a
+    /// body's move allocates nothing (SIM-SMALL).
+    was: Vec<(i64, i64)>,
+    now: Vec<(i64, i64)>,
 }
 
 impl Bodies {
@@ -160,11 +166,13 @@ impl Bodies {
     /// Add or take away one slab's bodies, cell by cell, and set each cell's bits from its
     /// count.
     fn apply(&mut self, cells: &mut [u8], c: &cubarium_voxel::Config, slab: &Slab, add: bool, bits: (u8, u8)) {
-        let mut columns = Vec::new();
+        let mut columns = std::mem::take(&mut self.was);
+        columns.clear();
         slab.for_each_column(c, |x, z| columns.push((x, z)));
-        for col in columns {
+        for &col in &columns {
             self.apply_column(cells, c, slab, col, add, bits);
         }
+        self.was = columns;
     }
 
     /// A body moved from slab `o` to slab `n`: when both span the same layers, only the
@@ -175,7 +183,9 @@ impl Bodies {
             self.apply(cells, c, n, true, bits);
             return;
         }
-        let (mut was, mut now) = (Vec::new(), Vec::new());
+        let (mut was, mut now) = (std::mem::take(&mut self.was), std::mem::take(&mut self.now));
+        was.clear();
+        now.clear();
         o.for_each_column(c, |x, z| was.push((x, z)));
         n.for_each_column(c, |x, z| now.push((x, z)));
         was.sort_unstable();
@@ -190,6 +200,7 @@ impl Bodies {
                 self.apply_column(cells, c, n, col, true, bits);
             }
         }
+        (self.was, self.now) = (was, now);
     }
 
     fn apply_column(
@@ -754,6 +765,7 @@ impl LiveGrid {
         // The splices' boxes are kept whatever follows: the records already describe the
         // list after them, so a fallback below compares against those.
         let mut spliced: Vec<(i64, i64, i64)> = Vec::new();
+        cubarium_voxel::voxel_seq!(spots, "grid.diff_stands");
         let listed = touched.as_ref().and_then(|t| {
             if let Some(sp) = &t.splices {
                 spliced = self.diff_spliced(fv, sp)?;
@@ -775,6 +787,7 @@ impl LiveGrid {
             },
         };
         boxes.append(&mut spliced);
+        cubarium_voxel::voxel_seq_next!(spots, "grid.mark_dirty");
         // The dirty columns.
         self.mask.resize(plane, false);
         let mut dirty: Vec<usize> = Vec::new();
@@ -828,12 +841,13 @@ impl LiveGrid {
         // Who reaches the dirty columns, ascending: the plant layer's reach index.
         // Marked in a bit per stand and read back in order: a growing plant step dirties
         // thousands of columns, each listing the same few dozen stands.
+        cubarium_voxel::voxel_seq_next!(spots, "grid.stands_near");
         let mut marks = vec![0u64; fv.stands.len().div_ceil(64)];
         for &col in &dirty {
             let (x, z) = ((col % width as usize) as i64, (col / width as usize) as u32);
             match fv.stands_near(x, z, c.width, c.depth) {
                 Some(s) => {
-                    for &si in s {
+                    for si in s {
                         marks[si as usize / 64] |= 1 << (si % 64);
                     }
                 }
@@ -854,6 +868,7 @@ impl LiveGrid {
         // Ground: the pools' tops in place while no pool's cells moved (only the listed
         // entries when the stands were), else the runs re-indexed and the columns whose runs
         // moved re-laid.
+        cubarium_voxel::voxel_seq_next!(spots, "grid.ground");
         let in_place = match touched.as_ref().filter(|_| by_list && ground_listed) {
             Some(t) => match self.ground_touched(view, fv, density, t.ground) {
                 Some(moved) => {
@@ -924,6 +939,12 @@ impl LiveGrid {
             return true;
         }
         self.relaid += dirty.len() as u64;
+        cubarium_voxel::voxel_seq_next!(spots, "grid.relay");
+        #[cfg(feature = "profile")]
+        {
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridColumnsRelaid, dirty.len() as u64);
+            cubarium_voxel::profile::add(cubarium_voxel::profile::Count::GridStandsRelaid, near.len() as u64);
+        }
         // Re-lay the stand classes over the stand-dirty columns, then every dirty column's
         // pools.
         let height = c.height as usize;
@@ -1648,6 +1669,9 @@ mod wrap_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "sim_small_grid_indep_tests.rs"]
+mod sim_small_grid_indep_tests;
 #[cfg(test)]
 #[path = "live_grid_clock_tests.rs"]
 mod clock_tests;

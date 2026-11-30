@@ -9,7 +9,8 @@
 //! value per cell) stay compact: positional bytes inside the named envelope ([`compact`]: the
 //! plant layer's per-cell `ground` and `sky` and its ground-cover field's cells and seeds); a
 //! change to a compact value's element type is a layout change, so a bump. The world layer
-//! (voxels, water) is not on this codec at all.
+//! (voxels, water) is on it too since WORLD-SAVE ([`crate::snapshot`]), its per-cell arrays raw
+//! binary entries.
 //!
 //! ## What a change to a saved struct needs (the tolerance rules)
 //!

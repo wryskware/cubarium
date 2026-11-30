@@ -691,6 +691,10 @@ func _process(_delta: float) -> void:
 		return
 	if _founding:
 		_follow_founding()
+	# Hidden (left, or closed over a founded world with its cards kept), the cards are not
+	# looked at: the next frame shown reads them again. Leaving cancels any drawing.
+	if not visible:
+		return
 	if saved_maps():
 		return
 	if _cards.is_empty():

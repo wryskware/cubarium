@@ -224,7 +224,7 @@ fn stem_touched(view: &VoxelView<'_>, fv: &FloraView<'_>, a: &Animal, shape: Sha
     };
     match fv.stands_near(cx.rem_euclid(i64::from(c.width)), cz, c.width, c.depth) {
         Some(near) => {
-            for &k in near {
+            for k in near {
                 consider(&fv.stands[k as usize]);
             }
         }
@@ -2866,7 +2866,7 @@ pub(super) fn to_mother<L: crate::own::Rules + ?Sized>(
         let col = ((x / v).floor() as i64).rem_euclid(i64::from(c.width));
         let row = if c.topology.wraps_z() { c.wrap().z((z / v).floor() as i64).unwrap() } else { (z / v).floor().clamp(0.0, f64::from(c.depth.saturating_sub(1))) as u32 };
         match fv.stands_near(col, row, c.width, c.depth) {
-            Some(near) => near.iter().for_each(|&k| consider(&fv.stands[k as usize])),
+            Some(near) => near.for_each(|k| consider(&fv.stands[k as usize])),
             None => fv.stands.iter().for_each(&mut consider),
         }
         best

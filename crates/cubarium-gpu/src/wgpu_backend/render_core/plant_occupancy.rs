@@ -13,11 +13,19 @@ pub struct PlantOccupancy {
     pipe: wgpu::ComputePipeline,
     resolve: super::plant_resolve::PlantResolve,
     published: Vec<u32>,
+    dims_buf: Option<wgpu::Buffer>,
+    jobs: JobBuffer,
+    group: Option<OccupancyGroup>,
     last_lit: Option<bool>,
     pages: BTreeMap<u32, u32>,
     slots: Spans,
     canopy_marks: HashMap<u32, HashSet<u32>>,
     changed: BTreeSet<u32>,
+}
+
+struct OccupancyGroup {
+    buffers: [wgpu::Buffer; 4],
+    group: wgpu::BindGroup,
 }
 
 fn texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
@@ -39,7 +47,7 @@ impl PlantOccupancy {
         let atlas = texture(gpu, 1, 1);
         let view = atlas.create_view(&Default::default());
         Self { dims, atlas, view, pipe, resolve: super::plant_resolve::PlantResolve::new(gpu, dims),
-            published: Vec::new(), last_lit: None, pages: Default::default(), slots: Default::default(),
+            published: Vec::new(), dims_buf: None, jobs: JobBuffer::default(), group: None, last_lit: None, pages: Default::default(), slots: Default::default(),
             canopy_marks: Default::default(), changed: Default::default() }
     }
 
@@ -139,23 +147,34 @@ impl PlantOccupancy {
             }
             self.view = new.create_view(&Default::default());
             self.atlas = new;
+            self.group = None;
         }
         let (w,h,d) = self.dims;
-        let dims = filled(gpu,"plant light dimensions",bytemuck::cast_slice(&[w,h,d,0]),wgpu::BufferUsages::UNIFORM)?;
+        if self.dims_buf.is_none() {
+            self.dims_buf = Some(filled(gpu, "plant light dimensions", bytemuck::cast_slice(&[w,h,d,0]), wgpu::BufferUsages::UNIFORM)?);
+        }
         for chunk in jobs.chunks(gpu.device.limits().max_compute_workgroups_per_dimension as usize) {
-            let list = filled(gpu,"plant light page updates",bytemuck::cast_slice(chunk),wgpu::BufferUsages::STORAGE)?;
-            let buffers = [&dims, &list, &feed.bins, &feed.bin_cells, marks];
-            let mut entries: Vec<_> = buffers.iter().enumerate().map(|(i,b)| wgpu::BindGroupEntry {
-                binding: i as u32, resource: b.as_entire_binding(),
-            }).collect();
-            entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.view) });
-            let group = gpu.bind_group(&wgpu::BindGroupDescriptor { label: Some("plant light pages"),
-                layout: &self.pipe.get_bind_group_layout(0), entries: &entries });
+            let bytes = bytemuck::cast_slice(chunk);
+            let list = self.jobs.reserve(gpu, "plant light page updates", bytes.len() as u64);
+            let mut staging = Staging::default();
+            staging.put(bytes, list);
+            staging.record(gpu, encoder)?;
+            let key = [list, &feed.bins, &feed.bin_cells, marks];
+            if self.group.as_ref().is_none_or(|g| g.buffers.each_ref() != key) {
+                let buffers = [self.dims_buf.as_ref().unwrap(), list, &feed.bins, &feed.bin_cells, marks];
+                let mut entries: Vec<_> = buffers.iter().enumerate().map(|(i,b)| wgpu::BindGroupEntry {
+                    binding: i as u32, resource: b.as_entire_binding(),
+                }).collect();
+                entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.view) });
+                let group = gpu.bind_group(&wgpu::BindGroupDescriptor { label: Some("plant light pages"),
+                    layout: &self.pipe.get_bind_group_layout(0), entries: &entries });
+                self.group = Some(OccupancyGroup { buffers: key.map(Clone::clone), group });
+            }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("publish plant light pages"), timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipe);
-            pass.set_bind_group(0,&group,&[]);
+            pass.set_bind_group(0,&self.group.as_ref().unwrap().group,&[]);
             pass.dispatch_workgroups(chunk.len() as u32,1,1);
         }
         if let Some(m) = meter { m.finish(gpu, encoder, count); }

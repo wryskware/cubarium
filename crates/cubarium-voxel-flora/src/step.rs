@@ -363,7 +363,8 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // PLANT-SPREAD F: a spread step lists the ground it moves from here.
     let listing = crate::spread::GroundListing::begin(!act.is_all());
     // PLANT-SPREAD C: a spread step tracks its edits of the stand list from here.
-    flora.spread_edits = (!act.is_all()).then(|| crate::spread::StandEdits::new_par(&act, &flora.stands, threads));
+    // PLANT-SPREAD G: the slice's stands read off the column index kept from the last step.
+    flora.spread_edits = cubarium_voxel::voxel_spot!("plant.spread_edits_begin", { (!act.is_all()).then(|| spread_edits_begin(flora, world, &act, threads)) });
     // The stocks decomposition is allowed to draw on: what each site held when the tick
     // started, taken before anything at all moves. Litter, dead wood and carrion deposited
     // by this tick's drownings, senescence and deaths are eligible from the next tick, per
@@ -371,7 +372,8 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = act.ground_par(&flora.ground, threads);
+    let mine_ground = cubarium_voxel::voxel_spot!("plant.act_ground", { act.ground(&flora.ground) });
+    cubarium_voxel::voxel_seq!(spots, "plant.pre_lists");
     // Every entry of its own slice may move (decomposition, the film, its stands' growth on
     // their own sites, all of them passes over the slice); the rest are marked as written.
     flora.ground_moves.clear();
@@ -394,6 +396,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
             carrion: g.carrion,
         })
         .collect();
+    cubarium_voxel::voxel_seq_next!(spots, "plant.prep_phases");
     let pruned_ground = cubarium_voxel::voxel_phase!(Prune, { prune_unsupported(flora, world, &act, &mine_ground) });
     cubarium_voxel::voxel_phase!(SkyCache, { refresh_sky_cache(flora, world) });
     // The latticevines: whole, or on a spread step those rooted in the slice (PLANT-SPREAD F).
@@ -439,15 +442,16 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt) });
     });
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
         let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        let reads = crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt);
+        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt) });
         (reads, crate::groundcover::receivers(config, field))
     });
+    cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
     let field_covers = crate::groundcover_spread::receiver_covers(&flora.field);
     // PLANT-SPREAD F: what this part moved of the ground (the drowned stands' remains, all
     // through the marked writes) is listed now, for the readers beside the plant reads; the
@@ -502,7 +506,7 @@ impl PlantStep {
         self.film_open = film_open;
         self.field_light = field_light;
         cubarium_voxel::voxel_phase!(Drink, {
-            drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act)
+            cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act) })
         });
     }
 }
@@ -514,7 +518,7 @@ fn drink_close(flora: &mut Flora, step: &mut PlantStep, target: &mut Target<'_>,
     flora.sky = std::mem::take(&mut step.sky);
     let mut scratch = std::mem::take(&mut step.scratch);
     step.moisture = cubarium_voxel::voxel_phase!(Drink, {
-        drink_settle(flora, target, threads, &mut scratch)
+        cubarium_voxel::voxel_spot!("drink.settle", { drink_settle(flora, target, threads, &mut scratch) })
     });
     flora.drink.0 = scratch;
 }
@@ -542,7 +546,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // (`design/handoffs/voxel-lifespan-defence-2026-09-25.md`, B). Nothing in the step
     // before this reads it; the animals' reads beside the plant reads see it as the last
     // step left it.
-    decay_defences(flora, dt, &act);
+    cubarium_voxel::voxel_spot!("plant.decay_defences", { decay_defences(flora, dt, &act) });
     let substrate =
         cubarium_voxel::voxel_phase!(Feed, { feed(flora, world, &moisture, threads, dt, &act) });
     // Runner daughters' support, out of their parents' reserves, before either grows.
@@ -556,8 +560,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         None => flora.tick,
         Some(map) => flora.tick.saturating_sub(u64::from(act.index()) * u64::from(flora.config.step_every.max(1)) / u64::from(map.count())),
     };
-    cubarium_voxel::voxel_phase!(Cover, { crate::cover::grow(flora, world, climate, span, bloom_tick) });
-    list_faces(flora);
+    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick) }) });
+    cubarium_voxel::voxel_spot!("plant.list_faces", { list_faces(flora) });
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
         cubarium_voxel::voxel_phase!(Grow, {
@@ -577,17 +581,32 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     let cols = cubarium_voxel::voxel_phase!(SeedBank, {
         let c = world.config();
         let scratch = flora.column_scratch.take();
-        let mut cols = crate::columns::StandColumns::for_step_reusing(flora.config.column_index, &flora.stands, c.width, c.depth, scratch);
+        let mut cols = match (scratch, flora.spread_edits.as_mut()) {
+            // PLANT-SPREAD G: the index the step began with, repaired by the step's own edits.
+            (Some(mut cols), Some(edits)) if cols.sync == crate::columns::ColumnSync::Live && cols.dims() == (c.width, c.depth) => {
+                cols.repair_ranges(&flora.stands, &mut edits.dirty);
+                debug_assert!(cols.is_fresh(&flora.stands), "the repaired column index is a fresh build's");
+                cols.settled = false;
+                cols.settle_touched = flora.config.column_index == crate::ColumnIndex::Settle;
+                Some(cols)
+            }
+            (scratch, _) => crate::columns::StandColumns::for_step_reusing(flora.config.column_index, &flora.stands, c.width, c.depth, scratch),
+        };
+        // From here the step's edits are noted for the next step's repair.
+        if let (Some(cols), Some(edits)) = (cols.as_mut(), flora.spread_edits.as_mut()) {
+            cols.sync = crate::columns::ColumnSync::Live;
+            edits.dirty.clear();
+        }
         crate::seeds::seed_bank(flora, world, span, &act, cols.as_mut());
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
-        crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref())
+        cubarium_voxel::voxel_spot!("propagate.stands", { crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref()) })
     });
     // Its lists kept for the next step's (PLANT-SPREAD D).
     flora.column_scratch = cols;
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
-    cubarium_voxel::voxel_phase!(Propagate, { crate::groundcover_spread::step(flora, world, span, dt) });
+    cubarium_voxel::voxel_phase!(Propagate, { cubarium_voxel::voxel_spot!("propagate.field", { crate::groundcover_spread::step(flora, world, span, dt) }) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe. A spread step's (PLANT-SPREAD C) by the
     // runs it moved, its own slice's stands all read afresh.
@@ -601,6 +620,14 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
             moved.extend(listing.end());
             list_ground(flora, moved);
             publish_spliced(flora, world, true, true, false);
+            // PLANT-SPREAD G: the column index carried to the next step with the slabs this
+            // step edited after the seed bank's repair.
+            let token = columns_token(flora);
+            if let (Some(cols), Some(edits)) = (flora.column_scratch.as_mut(), flora.spread_edits.as_mut())
+                && cols.sync == crate::columns::ColumnSync::Live
+            {
+                cols.sync = crate::columns::ColumnSync::Carried { token, dirty: std::mem::take(&mut edits.dirty) };
+            }
             flora.spread_edits = None;
         }
     });
@@ -612,6 +639,43 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         add(Count::Stands, flora.stands.len() as u64);
         add(Count::GroundSites, flora.ground.len() as u64);
     }
+}
+
+/// PLANT-SPREAD G: what vouches that the stand list is the one a spread step ended on: the
+/// crowns' generation and spread epoch (every edit of the list outside a plant step refreshes
+/// them) and the list's length.
+fn columns_token(flora: &Flora) -> (u64, u64, usize) {
+    (flora.crowns.generation(), flora.crowns.spread_epoch(), flora.stands.len())
+}
+
+/// **A spread step's tracked edits, begun** (PLANT-SPREAD C, G): the slice's stands found
+/// through the column index the last spread step carried, repaired by the slabs it edited
+/// since, or built whole when nothing vouches for it; by one pass over the list without one
+/// (`column_index = off`, a stand off the world). The index is kept live for the seed bank.
+fn spread_edits_begin(flora: &mut Flora, world: &World, act: &Active, threads: usize) -> crate::spread::StandEdits {
+    let c = world.config();
+    let token = columns_token(flora);
+    let cols = if flora.config.column_index == crate::ColumnIndex::Off {
+        None
+    } else {
+        match flora.column_scratch.take() {
+            Some(mut cols) if cols.dims() == (c.width, c.depth) && matches!(&cols.sync, crate::columns::ColumnSync::Carried { token: t, .. } if *t == token) => {
+                let crate::columns::ColumnSync::Carried { mut dirty, .. } = std::mem::replace(&mut cols.sync, crate::columns::ColumnSync::Stale) else {
+                    unreachable!("matched as carried")
+                };
+                cols.repair_ranges(&flora.stands, &mut dirty);
+                debug_assert!(cols.is_fresh(&flora.stands), "the carried column index, repaired, is a fresh build's");
+                Some(cols)
+            }
+            scratch => crate::columns::StandColumns::rebuild_from(&flora.stands, c.width, c.depth, scratch),
+        }
+    };
+    let mine = act.stands_indexed(&flora.stands, cols.as_ref(), threads);
+    flora.column_scratch = cols.map(|mut cols| {
+        cols.sync = crate::columns::ColumnSync::Live;
+        cols
+    });
+    crate::spread::StandEdits::with_mine(act, &flora.stands, mine)
 }
 
 /// PLANT-SPREAD F: ground sites a spread step moved, onto the change list (each once).
@@ -769,7 +833,7 @@ fn prune_unsupported(flora: &mut Flora, world: &World, act: &Active, mine_ground
             }
         }
         *stands = kept;
-        crate::spread::removed(spread_edits, &gone);
+        crate::spread::removed(spread_edits, stands, &gone);
     }
 
     if mine_ground.iter().all(|&i| supported(&ground[i as usize].site)) {
@@ -981,7 +1045,7 @@ fn drown(flora: &mut Flora, world: &World, threads: usize, act: &Active) {
         die(config, &view, &stands[i], ground, ledger, DeathCause::Drowned, death_log);
     }
     remove_at(stands, &doomed);
-    crate::spread::removed(spread_edits, &doomed);
+    crate::spread::removed(spread_edits, stands, &doomed);
     settle_places_in(config, stands, ledger, act, spread_edits);
 }
 
@@ -1203,7 +1267,7 @@ fn light_per_stand(
         let mut near = vec![false; stands.len()];
         let cols = mine.iter().map(|&i| stands[i as usize].site).chain(film.iter().copied());
         for site in cols {
-            for &j in crowns.near_column(stands.len(), w, d, site.x, site.z)? {
+            for j in crowns.near_column(stands.len(), w, d, i64::from(site.x), site.z)? {
                 near[j as usize] = true;
             }
         }
@@ -3830,7 +3894,7 @@ fn grow(
         die(config, &view, &stands[si], ground, ledger, cause, death_log);
     }
     remove_at(stands, &dead);
-    crate::spread::removed(spread_edits, &dead);
+    crate::spread::removed(spread_edits, stands, &dead);
     // Growth moved the crowns and deaths emptied places: each face's plants by height.
     settle_places_in(config, stands, ledger, act, spread_edits);
     for site in sown_sites {
@@ -6292,18 +6356,23 @@ mod tests {
         let read: Vec<Stand> = flora.stands.clone();
         let mut edits = crate::spread::StandEdits::new(&Active::all(), &flora.stands);
         let mut epochs = 0;
+        let mut birth_id = flora.ledger.births;
         for round in 0..24 {
             let n = flora.stands.len();
             let gone: Vec<usize> = (0..n).filter(|_| rng.unit() < 0.04).collect();
             let removed: Vec<Stand> = gone.iter().map(|&i| flora.stands[i]).collect();
             remove_at(&mut flora.stands, &gone);
-            edits.removed(&gone);
+            edits.removed(&flora.stands, &gone);
             let grown: Vec<std::ops::Range<usize>> = (0..flora.stands.len()).filter(|_| rng.unit() < 0.05).map(|i| i..i + 1).collect();
             for r in &grown {
                 flora.stands[r.start].wood *= 1.3;
             }
             edits.reread(grown);
             let back: Vec<Stand> = removed.into_iter().filter(|_| rng.unit() < 0.6).map(|mut s| {
+                birth_id += 1;
+                s.id = birth_id;
+                // Some recruits change the occupied face in the same column.
+                if birth_id % 2 == 0 { s.site.y ^= 1; }
                 s.wood *= 0.8;
                 s
             }).collect();
@@ -7166,7 +7235,7 @@ mod torus_tests {
                     let (nx, nz) = a.config().wrap().col(x + 4, i64::from(z) + 3).unwrap();
                     let near = |flora: &Flora, x, z| {
                         let v = flora.view();
-                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().iter().map(|&i| flora.stands[i as usize].id).collect();
+                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().map(|i| flora.stands[i as usize].id).collect();
                         ids.sort_unstable();
                         ids
                     };
