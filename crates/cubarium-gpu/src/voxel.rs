@@ -1217,6 +1217,18 @@ pub const CANOPY_STEPS: usize = 4;
 /// Where each plane starts in a staging buffer ([`VoxelRenderer::offsets`]).
 
 impl VoxelParams {
+    /// **These parameters once the GPU world owns life** (RF-SWITCH 3,
+    /// [`crate::wgpu_backend::voxel::VoxelRenderer::take_feed_life`]): the plant pass, where
+    /// there is one, draws the GPU expansion ([`crate::plants::PlantMotion::feed_life`], so
+    /// a render core is built with `FEED_LIFE`). The one rule both a fed world and the app's
+    /// warm-up of its render core apply (WARM-KEY), so the two keys cannot drift apart.
+    pub fn with_feed_life(mut self) -> Self {
+        if let Some(m) = self.plants.as_mut() {
+            m.feed_life = true;
+        }
+        self
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if !self.torus_haze_start_worlds.is_finite() || self.torus_haze_start_worlds < 0.0 {
             bail!("torus_haze_start_worlds must be finite and nonnegative");

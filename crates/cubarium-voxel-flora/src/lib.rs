@@ -140,6 +140,8 @@ mod first_tick_lookup_indep_tests;
 #[cfg(test)]
 mod review_sim_fix_tests;
 #[cfg(test)]
+mod oracle_check_tests;
+#[cfg(test)]
 mod review_sim_fix_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
@@ -5490,18 +5492,63 @@ impl CrownCache {
         true
     }
 
+    /// This cache against `whole`, a refresh from nothing, **as its readers read it**
+    /// (ORACLE-CHECK). A consumer's withdrawal between plant steps ([`Flora::take_mycelium`])
+    /// moves a stand's wood without a splice, so its crown stays as it was until a step or a
+    /// command next reads that stand; [`FloraView::cached_crown`] never hands such a crown
+    /// out (it no longer [`Crown::matches`]), and its reach footprint, kept with it, only
+    /// lists the stand at more columns than its crown now reaches, which every reader of
+    /// [`FloraView::stands_near`] filters by the crown's own layers. So: every crown in its
+    /// stand's place; a crown a reader can get equal to the rebuilt one; each column's stands
+    /// ascending, holding every stand the rebuilt column holds, and others only where their
+    /// crown is one no reader gets. `None` when so, else the first difference.
     fn diff(&self, whole: &Self, stands: &[Stand]) -> Option<String> {
         if self.wrap() != whole.wrap() || self.indexed != whole.indexed || self.reach.len() != whole.reach.len() {
             return Some("reach index dimensions or stand count differ".into());
         }
+        let mut unread = vec![false; stands.len()];
         for (i, s) in stands.iter().enumerate() {
-            if self.reach.crown(i, s.site.x) != whole.reach.crown(i, s.site.x) {
-                return Some(format!("crown {i} differs"));
+            let (kept, fresh) = (self.reach.crown(i, s.site.x), whole.reach.crown(i, s.site.x));
+            let (Some(kept), Some(fresh)) = (kept, fresh) else {
+                if kept.is_some() != fresh.is_some() {
+                    return Some(format!("crown {i} is missing on one side"));
+                }
+                continue;
+            };
+            if (kept.site, kept.place) != (fresh.site, fresh.place) {
+                return Some(format!("crown {i} is another stand's: {:?} {:?} for {:?} {:?}", kept.site, kept.place, s.site, s.place));
+            }
+            if kept.matches(s) && kept.voxel_bits == fresh.voxel_bits {
+                if kept != fresh {
+                    return Some(format!("crown {i} differs"));
+                }
+            } else {
+                unread[i] = true;
             }
         }
-        for i in 0..self.width as usize * self.depth as usize {
-            if self.reach.column(Some(i)).ne(whole.reach.column(Some(i))) {
-                return Some(format!("reach index differs at column {i}"));
+        for c in 0..self.width as usize * self.depth as usize {
+            let mut kept = self.reach.column(Some(c)).peekable();
+            let mut last = None;
+            for want in whole.reach.column(Some(c)).map(Some).chain([None]) {
+                while let Some(&j) = kept.peek() {
+                    if last.is_some_and(|l| j <= l) {
+                        return Some(format!("reach index at column {c} is out of order at stand {j}"));
+                    }
+                    if want.is_some_and(|w| j > w) {
+                        break;
+                    }
+                    kept.next();
+                    last = Some(j);
+                    if Some(j) == want {
+                        break;
+                    }
+                    if !unread[j as usize] {
+                        return Some(format!("reach index at column {c} lists stand {j}, whose crown does not reach it"));
+                    }
+                }
+                if let Some(w) = want.filter(|&w| last != Some(w)) {
+                    return Some(format!("reach index at column {c} misses stand {w}"));
+                }
             }
         }
         None
