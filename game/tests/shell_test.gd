@@ -327,6 +327,8 @@ func run() -> void:
 	f.store_string(text)
 	f.close()
 	main.slots.refresh()
+	# APP-SAVE-STALL: the page's listing is read off the app's thread and arrives a frame or so later.
+	await until(func(): return main.slots._rows.has("Old"), 10.0)
 	var old = main.saves.list(main.session).filter(func(s): return s["name"] == "Old")
 	check(old.size() == 1 and not old[0]["loadable"], "an older-version save is listed, not loadable")
 	var row = main.slots._rows.get("Old")
