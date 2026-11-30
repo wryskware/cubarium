@@ -14,7 +14,11 @@
 //! - the picture with the map on is the picture with it off, pixel for pixel (the march's).
 //!
 //! The oracle is the march, compiled from the same source with the map's one call put out
-//! of reach (as `sun_map_device.rs`'s oracle is), so its answer never reads the map.
+//! of reach (as `sun_map_device.rs`'s oracle is), so its answer never reads the map, and made
+//! to walk every cell (`SKIP` off). Where the march that skips empty bricks (the renderer's)
+//! differs from that walk and the map sides with the walk, the ask is reported apart: the
+//! picture would change with the map on there, but the cause is the skip (`rcSkip`), not the
+//! map.
 //! GPU only; skips without an adapter.
 #![forbid(unsafe_code)]
 
@@ -136,18 +140,24 @@ fn asks(scene: &Scene) -> (Vec<([f32; 3], [i32; 3])>, Vec<([f32; 3], [i32; 3])>)
 
 /// Each ask's answers on the device: `[map, march, opacity of its own cell, its own cell
 /// terrain (1) or not (0)]`. The map is `rcSunMap`; the march is `rcSun` with the map's call
-/// replaced by none, its ray cast along the map's sun.
+/// replaced by none, its ray cast along the map's sun, skipping empty bricks as the renderer's
+/// does ([`probe_by`] with `every_cell` walks every cell instead).
 fn probe(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])]) -> Vec<[f32; 4]> {
+    probe_by(rig, c, asks, false)
+}
+
+fn probe_by(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])], every_cell: bool) -> Vec<[f32; 4]> {
     let core_src = core::source().unwrap();
     let ask = "let mapped = smOn();";
     assert_eq!(core_src.matches(ask).count(), 1, "rcSun no longer asks the map as the oracle expects");
     let src = format!(
         "{}\n{}",
         core_src.replacen(ask, "let mapped = false; L = smSun();", 1),
-        r#"
+        String::from(r#"
 @group(2) @binding(24) var<storage,read_write> smProbeAsks: array<vec4<f32>>;
 @compute @workgroup_size(64) fn sunMapProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
+    EVERY_CELL
     let i = gid.x;
     if (i < arrayLength(&smProbeAsks) / 2u) {
         let p = smProbeAsks[2u * i].xyz;
@@ -158,7 +168,8 @@ fn probe(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])]) -> Vec<[f32; 
         if (cell.y >= 0 && cell.y < TOP && !offZ(cell.z) && solidV(at(cell.x, cell.y, cell.z))) { terrain = 1.0; }
         smProbeAsks[2u * i] = vec4(f32(m), ray, rcOpacity(cell), terrain);
     }
-}"#
+}"#)
+        .replace("EVERY_CELL", if every_cell { "SKIP = false;" } else { "" })
     );
     let p = rig.r.params();
     let constants = core::life::module_constants(&src, core::Specialization(core::CorePipelines::spec_of(&p)), p.wrap_z).unwrap();
@@ -236,6 +247,7 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
     ];
     let mut failures = Vec::new();
     let mut ends = Vec::new();
+    let mut skips = Vec::new();
     let (mut lit, mut dark, mut own) = (0, 0, 0);
     for (name, sun) in suns {
         set_sun(&mut rig, sun);
@@ -249,18 +261,18 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
         }
         // The map now stands over the straight-down view's window, the whole scene.
         let got = probe(&rig, &core, &asked);
-        for (&(p, cell), &[m, ray, opacity, terrain]) in asked.iter().zip(&got) {
+        let walked = probe_by(&rig, &core, &asked, true);
+        for ((&(p, cell), &[m, ray, opacity, terrain]), every) in asked.iter().zip(&got).zip(&walked) {
+            let walk = every[1];
             lit += usize::from(m == 1.0);
             dark += usize::from(m == 0.0);
-            let wrong = (m == 1.0 && ray < 1.0) || (m == 0.0 && ray > 0.0);
+            let wrong = (m == 1.0 && walk < 1.0) || (m == 0.0 && walk > 0.0);
             let whole_own = terrain == 0.0 && opacity >= 1.0;
             own += usize::from(whole_own);
             if wrong || (whole_own && m != 0.0) || (terrain == 1.0 && m == 1.0) {
-                if failures.len() < 12 {
-                    failures.push(format!("{name}: ask {p:?} from {cell:?}: map {m}, march {ray}, own cell opacity {opacity}, terrain {terrain}"));
-                } else {
-                    failures.push(String::new());
-                }
+                failures.push(format!("{name}: ask {p:?} from {cell:?}: map {m}, march {walk} (skipping bricks {ray}), own cell opacity {opacity}, terrain {terrain}"));
+            } else if (m == 1.0 && ray < 1.0) || (m == 0.0 && ray > 0.0) {
+                skips.push(format!("{name}: ask {p:?} from {cell:?}: map {m}, the march walking every cell {walk}, skipping empty bricks {ray}"));
             }
         }
         for (&(p, cell), &[m, ray, ..]) in strip_end.iter().zip(&probe(&rig, &core, &strip_end)) {
@@ -270,8 +282,17 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
         }
     }
     rig.no_errors();
-    eprintln!("sure answers: {lit} lit, {dark} dark of {} asks under {} suns; {own} asks from inside a whole non-terrain cell", asked.len(), suns.len());
+    eprintln!("sure answers: {lit} lit, {dark} dark of {} asks under each of {} suns; {own} asks from inside a whole non-terrain cell", asked.len(), suns.len());
     assert!(failures.is_empty(), "{} failures: {:#?}", failures.len(), &failures[..failures.len().min(13)]);
     assert!(lit > 0 && dark > 0 && own > 0, "fixture: the map answered nothing one way, or no ask stood in a whole non-terrain cell");
-    assert!(ends.is_empty(), "the map answers {} asks at the strip's end against the march: {:#?}", ends.len(), &ends[..ends.len().min(6)]);
+    eprintln!("asks at the strip's end answered against the march: {}; sure answers the skipping march alone differs from: {}", ends.len(), skips.len());
+    assert!(
+        ends.is_empty() && skips.is_empty(),
+        "{} asks at the strip's end answered against the march (it stops past the end, lit): {:#?}\n{} sure answers are the march's walking every cell but not the march that skips empty bricks (`rcSkip` takes the cell past a brick as floor(o + d t): a ray that starts on a cell's face, moving down that axis, is put a cell off): {:#?}",
+        ends.len(),
+        &ends[..ends.len().min(4)],
+        skips.len(),
+        &skips[..skips.len().min(4)]
+    );
 }
+

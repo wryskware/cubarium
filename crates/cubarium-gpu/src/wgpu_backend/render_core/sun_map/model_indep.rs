@@ -616,3 +616,4 @@ fn the_readers_unnamed_numbers_are_the_models() {
         assert!(model.contains(ours), "model.rs no longer reads `{ours}` (the shader's `{shader}`)");
     }
 }
+
