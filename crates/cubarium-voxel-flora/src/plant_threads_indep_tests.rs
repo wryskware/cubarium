@@ -142,8 +142,9 @@ const fn at(x: u32, y: u32, z: u32) -> Site {
 ///   bank C's.
 /// - **hop 2**: A (x 5) can only reach x 7; B (x 10) only x 8, whose box (7..=9) holds it.
 /// - **across a torus's wrap**: B (x 10) tries x 11, whose box (9..=13, i.e. 9, 10, 11, 0,
-///   1) holds the litter A (x 2) lost on x 1, three columns from B the short way round. The
-///   world is one row deep and wraps in z, so the box meets its own row again (deduplicated).
+///   1) holds the litter A (x 2) lost on x 1, three columns from B the short way round. Only
+///   row z 0 has soil; the world is four rows deep (a torus's least) and wraps in z, so a box
+///   five rows deep meets row z 0 twice (deduplicated).
 /// - **against a ring's z wall**: the case along z in a world one column wide (every box
 ///   wider than the world in x): A on the wall row z 0 can only try z 1 (z -1 is outside);
 ///   B (z 4) tries z 3, whose box (z 1..=5) holds that litter.
@@ -211,7 +212,7 @@ const SPORE_CASES: &[SporeCase] = &[
         name: "across a torus's wrap",
         topology: Topology::Torus,
         width: 12,
-        depth: 1,
+        depth: 4,
         hop: 1,
         radius: 2,
         dark: false,
@@ -491,8 +492,8 @@ fn one_vine_owning_nearly_every_face_and_a_vine_dug_out_mid_clock() {
 /// dig, after every tick, chained and overlapped.
 #[test]
 fn sliced_stepping_with_a_reload_a_dig_and_a_clone_is_the_serial_loops_stepping() {
-    let ev = Events { reload: Some(30), dig: Some((45, (4, 2, 9))), clone: Some(60) };
-    let ticks = 80;
+    let ev = Events { reload: Some(70), dig: Some((95, (4, 2, 9))), clone: Some(120) };
+    let ticks = 160;
     for slices in [40, 4] {
         for planned in [false, true] {
             let label = format!("{slices} slices, {}", if planned { "overlapped" } else { "chained" });
@@ -507,7 +508,7 @@ fn sliced_stepping_with_a_reload_a_dig_and_a_clone_is_the_serial_loops_stepping(
                 let (_, got, twin) = drive(slices_world(slices), planned, threads, mode, ticks, ev);
                 let arm = format!("slices {label}, {mode:?} at {threads} threads");
                 same(&arm, &want, &got, 0);
-                same(&format!("{arm}, the clone"), &want, &twin, 60);
+                same(&format!("{arm}, the clone"), &want, &twin, 120);
             }
         }
     }

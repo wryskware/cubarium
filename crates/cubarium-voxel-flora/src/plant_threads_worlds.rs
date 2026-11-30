@@ -316,7 +316,7 @@ fn dump_saved_bytes_for_the_old_new_check() {
         }
         for slices in [40, 4] {
             let (mut world, mut flora) = slices_world(slices);
-            for t in 1..=80 {
+            for t in 1..=160 {
                 tick(&mut flora, &mut world, planned, 8);
                 line(&format!("slices={slices} planned={planned}"), t, &snap(&flora, &world));
             }
