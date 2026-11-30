@@ -429,6 +429,11 @@ impl SunMap {
     pub(super) fn all(&mut self, cause: u8) {
         self.schedule.all(cause);
     }
+    /// One bank, every tile of it built and none owed (see `RenderCore::sun_map_settled`).
+    pub(super) fn settled(&self) -> bool {
+        let s = &self.schedule;
+        s.banks[1 - s.front].is_none() && s.banks[s.front].as_ref().is_some_and(|b| b.pending == [0; 4])
+    }
     pub(super) fn dirty(&mut self, b: &CellBox, dims: (u32, u32, u32), wrap_z: bool, cause: u8) {
         for bank in self.schedule.banks.iter_mut().flatten() {
             bank.dirty(b, dims, wrap_z, cause);
@@ -600,6 +605,84 @@ mod tests {
         s.advance(later, 1, &mut jobs);
         assert_eq!(s.banks[s.front].as_ref().unwrap().valid, [1]);
         assert_eq!(s.banks[s.front].as_ref().unwrap().window.top, 3);
+    }
+
+    /// The word an `rcore.wgsl` accessor `fn {name}(` reads, past `SM_AT`: the number after
+    /// `SM_AT + ` (or `smVec(`) in its body, 0 for a body reading `rcExtra[SM_AT]` alone.
+    fn reader_word(src: &str, name: &str) -> u32 {
+        let start = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("rcore.wgsl has no fn {name}"));
+        let end = src[start..].find("\n}").unwrap_or_else(|| src[start..].find('\n').unwrap());
+        let line_end = src[start..].find('\n').unwrap();
+        // A one-line accessor ends at its line; a longer one at its closing brace.
+        let body = if src[start..start + line_end].trim_end().ends_with('}') { &src[start..start + line_end] } else { &src[start..start + end] };
+        let num = |after: &str| -> Option<u32> {
+            let at = body.find(after)? + after.len();
+            Some(body[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap())
+        };
+        num("SM_AT + ").or_else(|| num("smVec(")).unwrap_or_else(|| {
+            assert!(body.contains("rcExtra[SM_AT]"), "{name}: no header word in {body:?}");
+            0
+        })
+    }
+
+    /// SUN-MAP-JOIN: **the header words the builder writes are the words the reader reads.**
+    /// A window of distinct values, written by [`Window::words`] (the only Rust writer), read
+    /// back word by word where each `sm*` accessor of `rcore.wgsl` reads it, and where the
+    /// build shader reads its own copy (`rcore_sunmap_build.wgsl`, `HEADER` words a bank).
+    /// Fails if either side moves a word, the reader's base drifts from
+    /// `fine_sun::WORLD_HEADER`, its tile from [`TILE`], or the shown top (word 44) is dropped.
+    #[test]
+    fn the_header_words_the_builder_writes_are_the_words_the_reader_reads() {
+        let rcore = include_str!("../../../shaders/rcore.wgsl");
+        let build = include_str!("../../../shaders/rcore_sunmap_build.wgsl");
+        let konst = |name: &str| -> u32 {
+            let at = rcore.find(&format!("const {name} = ")).unwrap() + name.len() + 9;
+            rcore[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap()
+        };
+        assert_eq!(konst("SM_AT") as usize, fine_sun::WORLD_HEADER);
+        assert_eq!(konst("SM_TILE"), TILE);
+        assert_eq!(konst("SM_MISS"), 65535, "the builder's miss (`smRay`'s 65535u)");
+        let w = Window {
+            sun: [0.1, 0.9, 0.2],
+            u: [0.3, 0.0, -0.4],
+            v: [0.5, 0.6, 0.7],
+            origin: [11.0, 12.0, 13.0],
+            pitch: 4.0,
+            depth_unit: 0.125,
+            side: 128,
+            top: 37,
+        };
+        for bank in [0, 1] {
+            let h = w.words(bank);
+            let f = |i: u32| f32::from_bits(h[i as usize]);
+            let vec = |name: &str| {
+                let i = reader_word(rcore, name);
+                [f(i), f(i + 1), f(i + 2)]
+            };
+            assert_eq!(h[reader_word(rcore, "smOn") as usize], 1);
+            // smSize reads two words: across, then down.
+            let size = reader_word(rcore, "smSize") as usize;
+            assert_eq!([h[size], h[size + 1]], [w.side, w.side]);
+            assert_eq!(vec("smSun"), w.sun);
+            assert_eq!(vec("smU"), w.u);
+            assert_eq!(vec("smV"), w.v);
+            assert_eq!(vec("smOrigin"), w.origin);
+            assert_eq!(f(reader_word(rcore, "smPitch")), w.pitch);
+            assert_eq!(f(reader_word(rcore, "smUnit")), w.depth_unit);
+            assert_eq!(h[reader_word(rcore, "smTop") as usize], w.top, "word 44: the shown top");
+            // The depths, then the fade bits, then the valid bits, each where the reader looks.
+            let n = w.side * w.side;
+            let depths = h[reader_word(rcore, "smDepth") as usize];
+            assert_eq!(depths, fine_sun::BASE_WORDS + bank as u32 * (n / 2 + n / 32 + (n / (TILE * TILE)).div_ceil(32)));
+            assert_eq!(h[reader_word(rcore, "smFade") as usize], depths + n / 2);
+            assert_eq!(h[reader_word(rcore, "smValid") as usize], depths + n / 2 + n / 32);
+        }
+        // The build shader's copy: `HEADER` words a bank, the jobs after both.
+        assert!(build.contains(&format!("(job >> 31u) * {HEADER}u")), "the build's bank stride is not {HEADER}");
+        assert!(build.contains(&format!("smJobs[{}u + group.x]", 2 * HEADER)), "the build's jobs do not start at {}", 2 * HEADER);
+        for (word, what) in [(1, "width"), (3, "depths"), (4, "sun"), (7, "u"), (10, "v"), (13, "origin"), (16, "pitch"), (17, "unit"), (18, "fade"), (20, "top")] {
+            assert!(build.contains(&format!("h+{word}u")), "the build no longer reads its {what} at word {word}");
+        }
     }
 
     #[test]

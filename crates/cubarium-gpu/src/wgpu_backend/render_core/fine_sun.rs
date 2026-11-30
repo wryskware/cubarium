@@ -214,7 +214,6 @@ fn round_span(spans: &[(f32, f32)], period: f32) -> (f32, f32) {
 /// The buffer, the map it is copied from, and what was last written.
 pub(crate) struct FineSun {
     pub(crate) buffer: wgpu::Buffer,
-    base: Option<wgpu::Buffer>,
     map: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
     world: [u32; 3],
@@ -242,27 +241,24 @@ impl FineSun {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let view = map.create_view(&Default::default());
-        let mut sun = FineSun { buffer, base: None, map, view, world, hidden: Vec::new(), casting_plants: Vec::new(), hidden_owed: false, header: [0; HEADER_WORDS], header_written: false };
+        let mut sun = FineSun { buffer, map, view, world, hidden: Vec::new(), casting_plants: Vec::new(), hidden_owed: false, header: [0; HEADER_WORDS], header_written: false };
         sun.header[1] = MAP;
         sun.header[2] = MAP;
         sun.header[3] = (HEIGHTS_AT / 4) as u32;
         sun
     }
 
-    /// Resize rcExtra only at the switch. The small buffer is kept for existing life
-    /// groups, which consume its fine prefix; its world-map header stays disabled.
+    /// Make rcExtra anew with `bytes` of world sun map past the fine sun's words (0: none),
+    /// at the world sun map's switch only. Every group that binds it is made again by the
+    /// caller (SUN-MAP-JOIN: the core's, Life's and the mesh core's), so no copy of the old
+    /// buffer is kept; this frame's [`Self::write`] and [`Self::record_copy`] fill the new one.
     pub(super) fn world_room(&mut self, gpu: &Gpu, bytes: u64) {
-        if bytes == 0 {
-            self.buffer = self.base.take().unwrap();
-        } else {
-            let buffer = gpu.buffer(&wgpu::BufferDescriptor {
-                label: Some("core fine and world sun"),
-                size: u64::from(BASE_WORDS)*4 + bytes,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            self.base = Some(std::mem::replace(&mut self.buffer, buffer));
-        }
+        self.buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some(if bytes == 0 { "core fine sun" } else { "core fine and world sun" }),
+            size: u64::from(BASE_WORDS) * 4 + bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         self.header[WORLD_HEADER..].fill(0);
         self.header_written = false;
         self.hidden_owed = true;
@@ -283,7 +279,7 @@ impl FineSun {
 
     /// The device bytes it holds.
     pub(crate) fn bytes(&self) -> u64 {
-        self.buffer.size() + self.base.as_ref().map_or(0, wgpu::Buffer::size) + u64::from(MAP) * u64::from(MAP) * 2
+        self.buffer.size() + u64::from(MAP) * u64::from(MAP) * 2
     }
 
     /// The cells (world cells, any order) that read as open from now on; the same set again
@@ -320,9 +316,7 @@ impl FineSun {
             self.casting_plants.clear();
             self.casting_plants.extend_from_slice(casting_plants);
             if !casting_plants.is_empty() {
-                for buffer in std::iter::once(&self.buffer).chain(&self.base) {
-                    gpu.queue.write_buffer(buffer, u64::from(head[23]) * 4, bytemuck::cast_slice(casting_plants));
-                }
+                gpu.queue.write_buffer(&self.buffer, u64::from(head[23]) * 4, bytemuck::cast_slice(casting_plants));
             }
         }
         head[4] = self.hidden.len() as u32;
@@ -345,31 +339,25 @@ impl FineSun {
             }
         }
         if !self.header_written || head != self.header {
-            for buffer in std::iter::once(&self.buffer).chain(&self.base) {
-                gpu.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&head[..WORLD_HEADER]));
-            }
+            gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head[..WORLD_HEADER]));
             self.header = head;
             self.header_written = true;
         }
         if std::mem::take(&mut self.hidden_owed) && !self.hidden.is_empty() {
-            for buffer in std::iter::once(&self.buffer).chain(&self.base) {
-                gpu.queue.write_buffer(buffer, (HEADER_WORDS * 4) as u64, bytemuck::cast_slice(&self.hidden));
-            }
+            gpu.queue.write_buffer(&self.buffer, (HEADER_WORDS * 4) as u64, bytemuck::cast_slice(&self.hidden));
         }
     }
 
     /// Copy the drawn map into the buffer's heights.
     pub(crate) fn record_copy(&self, encoder: &mut wgpu::CommandEncoder) {
-        for buffer in std::iter::once(&self.buffer).chain(&self.base) {
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo { texture: &self.map, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly },
-                wgpu::TexelCopyBufferInfo {
-                    buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: HEIGHTS_AT, bytes_per_row: Some(MAP * 2), rows_per_image: Some(MAP) },
-                },
-                wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
-            );
-        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &self.map, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: HEIGHTS_AT, bytes_per_row: Some(MAP * 2), rows_per_image: Some(MAP) },
+            },
+            wgpu::Extent3d { width: MAP, height: MAP, depth_or_array_layers: 1 },
+        );
     }
 }
 

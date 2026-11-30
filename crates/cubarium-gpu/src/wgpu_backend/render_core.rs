@@ -478,6 +478,9 @@ pub struct SunMapReads {
     pub shade_mapped: u32,
     pub extra_asks: u32,
     pub extra_mapped: u32,
+    /// SUN-MAP-JOIN: the plant shade's (`rcore_plant.wgsl` `PL_N_MAP_ASKS`, `PL_N_MAPPED`).
+    pub plant_asks: u32,
+    pub plant_mapped: u32,
 }
 
 /// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
@@ -1426,10 +1429,7 @@ impl RenderCore {
         )]);
         let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, p.wrap_z, (&l1.view, &l2.view))?;
         let (cells, sky_cut_gen) = sky_cut.cells();
-        #[allow(unused_mut)]
-        let mut fine_sun = fine_sun::FineSun::new(gpu, [p.width, p.height, p.depth]);
-        #[cfg(test)]
-        core_tests::sun_map_read::make_room(gpu, &mut fine_sun);
+        let fine_sun = fine_sun::FineSun::new(gpu, [p.width, p.height, p.depth]);
         let cam_group = Self::cam_group_of(gpu, &cam_layout, &cam_buffer, (&l1.view, &l2.view), &cells, &fine_sun.buffer);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
@@ -2133,7 +2133,7 @@ impl RenderCore {
             glyph_laps: laps.1,
             life: self.life.last_draws,
             hardware_sun: self.hardware_sun_drawn(),
-            sun_map_read: SunMapReads { shade_asks: m[24], shade_mapped: m[25], extra_asks: m[26], extra_mapped: m[27] },
+            sun_map_read: SunMapReads { shade_asks: m[24], shade_mapped: m[25], extra_asks: m[26], extra_mapped: m[27], plant_asks: p[8], plant_mapped: p[9] },
             water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })
     }
@@ -2217,6 +2217,14 @@ impl RenderCore {
     }
 
     /// MODELS-SHADOW: the device bytes of the fine sun map and its buffer.
+    /// SUN-MAP-JOIN: with the world sun map on (`CoreLook::sun_map`), whether it holds every
+    /// tile of its window for the frame just drawn (no second map sweeping in, nothing owed),
+    /// so the next frame at rest rebuilds nothing; `None` with it off. For tests and capture
+    /// tools that want the map whole before they take a picture.
+    pub fn sun_map_settled(&self) -> Option<bool> {
+        self.sun_map.as_ref().map(|m| m.settled())
+    }
+
     pub fn fine_sun_bytes(&self) -> u64 {
         self.fine_sun.bytes()
     }
@@ -2605,15 +2613,22 @@ impl RenderCore {
         if look.sun_map != self.sun_map.is_some() {
             let bytes = if look.sun_map { sun_map::SunMap::extra_bytes(sun_map::SunMap::side(&renderer.params())) } else { 0 };
             self.fine_sun.world_room(gpu, bytes);
+            let mut failed = None;
             self.sun_map = if look.sun_map {
                 match sun_map::SunMap::new(gpu, renderer, &self.fine_sun.buffer, &self.bricks) {
                     Ok(map) => Some(Box::new(map)),
-                    Err(error) => { self.fine_sun.world_room(gpu, 0); return Err(error); }
+                    Err(error) => { self.fine_sun.world_room(gpu, 0); failed = Some(error); None }
                 }
             } else { None };
-            let (cells, _) = self.sky_cut.cells();
+            // SUN-MAP-JOIN: `rcExtra` is a new buffer; every group that binds it (the core's,
+            // Life's for plants, figures, fine models and the live fine pass, the mesh core's
+            // for terrain and water) is made again over it, so all read the one map.
+            let (cells, generation) = self.sky_cut.cells();
             self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells, &self.fine_sun.buffer);
+            self.sky_cut_gen = generation;
+            self.life.set_extra(gpu, &self.fine_sun.buffer, &cells, generation);
             if let Some(mesh) = &mut self.mesh { mesh.set_extra(gpu, &self.fine_sun.buffer); }
+            if let Some(error) = failed { return Err(error); }
         }
         let rebuilt = self.ensure_targets(gpu, size);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));

@@ -43,6 +43,10 @@ const PL_N_HIDDEN = 4u;    // shade: samples behind the core's surface
 const PL_N_TEXELS = 5u;    // shade: distinct texels shaded
 const PL_N_SUNS = 6u;      // shade: sun queries
 const PL_N_SHOWN = 7u;     // shade: pixels a plant covers
+// SUN-MAP-JOIN: of the shade's sun asks, those put to the world sun map and those it answered
+// (`rcore.wgsl` `rcSunMap`; zero with the map off).
+const PL_N_MAP_ASKS = 8u;
+const PL_N_MAPPED = 9u;
 
 fn plantTally(i: u32, k: u32) {
     if (plantCount.on != 0u && k != 0u) { atomicAdd(&plantCount.n[i], k); }
@@ -372,7 +376,11 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
     var out = vec4(bitcast<vec3<u32>>(rgb), plantPackLight(RC_EMIT));
     if (!drawn) { out.x = PLANT_JOB_HOLE; }
     plantJobs.job[index] = PlantJob(out);
-    if (plantCount.on != 0u) { plantTally(PL_N_SUNS, RC_SUNS); }
+    if (plantCount.on != 0u) {
+        plantTally(PL_N_SUNS, RC_SUNS);
+        plantTally(PL_N_MAP_ASKS, RC_SM_ASKS);
+        plantTally(PL_N_MAPPED, RC_SM_MAPPED);
+    }
 }
 
 @fragment
@@ -420,6 +428,8 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
     if (plantCount.on != 0u) {
         plantTally(PL_N_SUNS, RC_SUNS);
         plantTally(PL_N_SHOWN, select(0u, 1u, cover > 0.0));
+        plantTally(PL_N_MAP_ASKS, RC_SM_ASKS);
+        plantTally(PL_N_MAPPED, RC_SM_MAPPED);
     }
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);

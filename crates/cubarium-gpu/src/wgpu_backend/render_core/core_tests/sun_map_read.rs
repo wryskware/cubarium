@@ -1,323 +1,86 @@
 //! SUN-MAP-READ: every sun ask reads the world sun map first (`rcore.wgsl` `rcSunMap`, read by
 //! both `rcSun`s) and casts today's ray only where the map is unsure.
 //!
-//! The map itself is SUN-MAP-BUILD's; these tests do not wait for it. They fabricate one in
-//! `rcExtra` by its header contract (`fine_sun.rs` `WORLD_HEADER`) from the march's own cell
-//! rules (`rcCaster`, which `rcSun` walks): each texel's depth is where the line through its
-//! centre, walked from the sun-side plane, first enters a whole caster. Everything that knows
-//! the header's layout on this side is [`Head`] (and the `sm*` accessors in `rcore.wgsl`), so
-//! joining the build means replacing [`Head`] and [`Fab`] with its `Window` and `SunMap`.
+//! SUN-MAP-JOIN: the map is the real one, SUN-MAP-BUILD's (`CoreLook::sun_map` on: the build
+//! pass `rcore_sunmap_build.wgsl` over the world volume, kept by `sun_map::SunMap`), on the
+//! builder's own fixture (`hw_sun.rs` `stoppers()`). Its header is read back from `rcExtra`
+//! where the core published it ([`Head`], words `fine_sun::WORLD_HEADER..`, the layout
+//! `sun_map::tests::the_header_words_the_builder_writes_are_the_words_the_reader_reads`
+//! pins), only to find the regions the unsure cases overwrite.
 //!
-//! Oracles: the switch-off picture of the same view (the reader must not change it beyond the
-//! few pixels the hardware-sun tests already allow, 10), and the counters' own bookkeeping
-//! (every mesh-pass sun ask is put to the map while it is on). A map that is unsure everywhere
-//! must draw the switch-off picture byte for byte (the cast is today's ray), and one that says
-//! lit everywhere must lose the shadows (the reader uses what the map says).
+//! Oracles: the switch-off picture of the same view and world (the reader must not change it
+//! beyond the few pixels the hardware-sun tests already allow, 10), and the counters' own
+//! bookkeeping (every mesh-pass sun ask is put to the map while it is on). A map that is unsure
+//! everywhere must draw the switch-off picture byte for byte (the cast is today's ray), one that
+//! says lit everywhere must lose the shadows (the reader uses what the map says), and after a
+//! change to the world, the very next frame must draw the switch-off picture of the changed
+//! world (stale shadows or stale light are the failure).
 //!
 //! GPU only; skips without an adapter. The hardware sun's case needs `--features rtx` and a
 //! device with ray queries.
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
-
+use super::hw_sun::stoppers;
 use super::mesh_glyphs::{mesh_shot, stamp};
 use super::*;
-use crate::wgpu_backend::render_core::{MESH_4X, SunPath, WorkCounts, fine_sun::FineSun};
+use crate::wgpu_backend::life_feed::read_words;
+use crate::wgpu_backend::render_core::{MESH_4X, SunPath, TerrainChange, WorkCounts, fine_sun, sun_map};
 
-thread_local! {
-    /// Words of room [`make_room`] gives the next core's `rcExtra` past the fine sun's.
-    static ROOM: Cell<u64> = const { Cell::new(0) };
-}
-
-/// `RenderCore::new`'s test hook: a core made while [`ROOM`] is set gets an `rcExtra` that
-/// long past its own words (before any pass binds it), for a fabricated map.
-pub(crate) fn make_room(gpu: &Gpu, sun: &mut FineSun) {
-    let words = ROOM.with(Cell::get);
-    if words == 0 {
-        return;
-    }
-    let size = sun.buffer.size() + words * 4;
-    sun.buffer = gpu.buffer(&wgpu::BufferDescriptor {
-        label: Some("core fine sun and a fabricated world sun map"),
-        size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-}
-
-type V = [f32; 3];
-fn vdot(a: V, b: V) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn vcross(a: V, b: V) -> V {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-fn vunit(v: V) -> V {
-    let l = vdot(v, v).sqrt();
-    v.map(|x| x / l)
-}
-
-/// The world sun map's header as `rcore.wgsl`'s `sm*` accessors read it, words 24..44 of
-/// `rcExtra` (SUN-MAP-BUILD's `Window::words` for bank 0 writes the same).
+/// The world sun map's header as the core published it in `rcExtra`.
 #[derive(Clone, Copy, Debug)]
 struct Head {
-    side: u32,
-    /// The word the depths start at: the fade bits follow them, then the valid bits.
-    depths: u32,
-    sun: V,
-    u: V,
-    v: V,
-    origin: V,
-    /// Texels a voxel along U and V.
-    pitch: f32,
-    /// Voxels a depth unit.
-    unit: f32,
-    top: u32,
+    words: [u32; sun_map::HEADER],
 }
 
 impl Head {
-    const AT: u64 = 24;
-    const WORDS: usize = 21;
-
+    fn read(rig: &Rig, core: &RenderCore) -> (Head, Vec<u32>) {
+        let buf = &core.fine_sun.buffer;
+        let all = read_words(&rig.gpu, buf, buf.size()).unwrap();
+        let words = all[fine_sun::WORLD_HEADER..fine_sun::WORLD_HEADER + sun_map::HEADER].try_into().unwrap();
+        (Head { words }, all)
+    }
     fn texels(&self) -> u32 {
-        self.side * self.side
+        self.words[1] * self.words[2]
+    }
+    fn depths(&self) -> u32 {
+        self.words[3]
     }
     fn fade(&self) -> u32 {
-        self.depths + self.texels() / 2
+        self.words[18]
     }
     fn valid(&self) -> u32 {
-        self.fade() + self.texels() / 32
+        self.words[19]
     }
     fn valid_words(&self) -> u32 {
-        (self.texels() / (32 * 32)).div_ceil(32)
+        (self.texels() / (sun_map::TILE * sun_map::TILE)).div_ceil(32)
     }
-    /// The words the map takes past `depths`.
-    fn room(side: u32) -> u64 {
-        let n = u64::from(side) * u64::from(side);
-        n / 2 + n / 32 + (n / 1024).div_ceil(32)
-    }
-
-    fn words(&self, on: bool) -> [u32; Self::WORDS] {
-        let mut h = [0u32; Self::WORDS];
-        h[0] = u32::from(on);
-        h[1] = self.side;
-        h[2] = self.side;
-        h[3] = self.depths;
-        for (i, a) in [self.sun, self.u, self.v, self.origin].into_iter().enumerate() {
-            for k in 0..3 {
-                h[4 + 3 * i + k] = a[k].to_bits();
-            }
-        }
-        h[16] = self.pitch.to_bits();
-        h[17] = self.unit.to_bits();
-        h[18] = self.fade();
-        h[19] = self.valid();
-        h[20] = self.top;
-        h
-    }
-
-    /// A window over the world's box `lo..hi` (unwrapped coordinates) for the unit sun `sun`,
-    /// `side` texels square at the finest power-of-two pitch up to 16 texels a voxel that
-    /// holds the box, its plane a voxel above the box's highest point toward the sun.
-    fn fit(sun: V, lo: V, hi: V, side: u32, top: u32, depths: u32) -> Head {
-        let sun = vunit(sun);
-        let u = vunit(vcross(sun, [0.0, 1.0, 0.0]));
-        let v = vcross(sun, u);
-        let mut min = [f32::INFINITY; 3];
-        let mut max = [f32::NEG_INFINITY; 3];
-        for i in 0..8 {
-            let p = [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
-            for (k, axis) in [u, v, sun].into_iter().enumerate() {
-                min[k] = min[k].min(vdot(p, axis));
-                max[k] = max[k].max(vdot(p, axis));
-            }
-        }
-        let span = (max[0] - min[0]).max(max[1] - min[1]) + 2.0;
-        let pitch = (side as f32 / span).log2().floor().exp2().min(16.0);
-        assert!(pitch >= 1.0, "fixture: a {side} map cannot hold the box at a texel a voxel");
-        let far = max[2] + 1.0;
-        let origin = std::array::from_fn(|k| (min[0] - 1.0) * u[k] + (min[1] - 1.0) * v[k] + far * sun[k]);
-        let unit = (far - min[2] + 2.0) / 65534.0;
-        Head { side, depths, sun, u, v, origin, pitch, unit, top }
+    fn top(&self) -> u32 {
+        self.words[20]
     }
 }
 
-/// The fabricator: `rcCaster`'s rules along each texel's line.
-const FABRICATE: &str = r#"
-@group(1) @binding(24) var<storage, read> fabHead: array<u32>;
-
-fn fabVec(i: u32) -> vec3<f32> {
-    return bitcast<vec3<f32>>(vec3(fabHead[i], fabHead[i + 1u], fabHead[i + 2u]));
+fn write(rig: &Rig, core: &RenderCore, at: u32, words: &[u32]) {
+    rig.gpu.queue.write_buffer(&core.fine_sun.buffer, u64::from(at) * 4, bytemuck::cast_slice(words));
 }
 
-// The first whole caster's depth (units; 65535 none) on the line through map texel `q`, and
-// at bit 16 whether a cell letting part of the sun through lies on it: `rcCaster` cell by cell
-// from the shown top down, each crossing taken from the cell's own faces (no running sums).
-fn fabLine(q: vec2<u32>) -> u32 {
-    let k = bitcast<f32>(fabHead[16]);
-    let unit = bitcast<f32>(fabHead[17]);
-    let top = i32(fabHead[20]);
-    let uv = (vec2<f32>(q) + 0.5) / k;
-    let o = fabVec(13u) + uv.x * fabVec(7u) + uv.y * fabVec(10u);
-    let d = -fabVec(4u);
-    let st = select(vec3(-1), vec3(1), d > vec3(0.0));
-    var t = (f32(top) - o.y) / d.y;
-    let start = o + d * t;
-    // Walking toward minus, a point on a boundary lies in the lower cell.
-    var c = select(vec3<i32>(floor(start)), vec3<i32>(ceil(start)) - vec3(1), d < vec3(0.0));
-    c.y = top - 1;
-    var depth = 65535u;
-    var fade = 0u;
-    for (var i = 0; i < 4096 && c.y >= 0; i++) {
-        var a = 0.0;
-        if (!offZ(c.z)) { a = rcCaster(c); }
-        if (a >= 1.0 && depth == 65535u) { depth = u32(clamp(round(t / unit), 0.0, 65534.0)); }
-        if (a > 0.0 && a < 1.0) { fade = 1u; }
-        let far = vec3<f32>(c + select(vec3(0), vec3(1), st > vec3(0)));
-        var nx = 1e30;
-        var ny = 1e30;
-        var nz = 1e30;
-        if (d.x != 0.0) { nx = (far.x - o.x) / d.x; }
-        if (d.y != 0.0) { ny = (far.y - o.y) / d.y; }
-        if (d.z != 0.0) { nz = (far.z - o.z) / d.z; }
-        if (nx <= ny && nx <= nz) {
-            t = nx; c.x += st.x;
-        } else if (ny <= nz) {
-            t = ny; c.y += st.y;
-        } else {
-            t = nz; c.z += st.z;
+/// The same look with the world sun map on.
+fn on(look: CoreLook) -> CoreLook {
+    CoreLook { sun_map: true, ..look }
+}
+
+/// Draw `view` with the map on until the map is whole for it, then once more at rest (no tile
+/// rebuilt: checked), and return that picture. At most 24 frames (a 2048 map is 8 budgets).
+fn settled(rig: &Rig, core: &mut RenderCore, shot: &dyn Fn(&Rig, &mut RenderCore) -> Shot) -> Shot {
+    for _ in 0..24 {
+        shot(rig, core);
+        if core.sun_map_settled() == Some(true) {
+            let at_rest = shot(rig, core);
+            let c = core.work_counts(&rig.gpu).unwrap().sun_map;
+            assert_eq!(c, sun_map::Counts::default(), "the map at rest rebuilt tiles");
+            return at_rest;
         }
     }
-    return depth | (fade << 16u);
-}
-
-// One thread a run of 32 texels of a row: its 16 depth words and its fade word.
-@compute @workgroup_size(64)
-fn smFabricate(@builtin(global_invocation_id) gid: vec3<u32>) {
-    setWorld();
-    let w = fabHead[1];
-    let runs = w / 32u;
-    if (gid.x >= runs * fabHead[2]) { return; }
-    let y = gid.x / runs;
-    let x0 = (gid.x % runs) * 32u;
-    var flags = 0u;
-    var low = 0u;
-    for (var i = 0u; i < 32u; i++) {
-        let r = fabLine(vec2(x0 + i, y));
-        flags |= (r >> 16u) << i;
-        let depth = r & 0xFFFFu;
-        if ((i & 1u) == 0u) {
-            low = depth;
-        } else {
-            rcExtra[fabHead[3] + (y * w + x0 + i) / 2u] = low | (depth << 16u);
-        }
-    }
-    rcExtra[fabHead[18] + (y * w + x0) / 32u] = flags;
-}
-"#;
-
-const SIDE: u32 = 2048;
-
-/// A fabricated map in a core's `rcExtra` (made with [`ROOM`] set: [`core_with_room`]).
-struct Fab {
-    head: Head,
-}
-
-impl Fab {
-    /// Fabricate the map of `rig`'s world as it stands under its sun, every tile valid, over
-    /// the box the views see (half a lap either side in x and z), and switch it on.
-    fn build(rig: &Rig, core: &RenderCore) -> Fab {
-        let p = rig.r.params();
-        let base = (core.fine_sun.buffer.size() / 4 - Head::room(SIDE)) as u32;
-        let (w, h, d) = (p.width as f32, p.height as f32, p.depth as f32);
-        let head = Head::fit(rig.r.sun_direction(), [-0.5 * w, 0.0, -0.5 * d], [1.5 * w, h, 1.5 * d], SIDE, p.height, base);
-        let gpu = &rig.gpu;
-        let src = super::super::source().unwrap().replace("var<storage, read> rcExtra:", "var<storage, read_write> rcExtra:") + FABRICATE;
-        let constants = super::super::life::module_constants(&src, crate::wgpu_backend::shader::Specialization(super::super::CorePipelines::spec_of(&p)), p.wrap_z).unwrap();
-        let constants: Vec<_> = constants.iter().map(|(s, v)| (s.as_str(), *v)).collect();
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fabricated world sun map"), source: wgpu::ShaderSource::Wgsl(src.into()) });
-        let cs = wgpu::ShaderStages::COMPUTE;
-        let layout = super::super::layout(gpu, "fabricated world sun map", &[super::super::entry(10, super::super::storage_buffer(false), cs), super::super::entry(24, super::super::storage_buffer(true), cs)]);
-        let (world_layout, world_group) = rig.r.world_inputs().expect("a walk frame drawn");
-        let pipe = super::super::compute(gpu, "fabricated world sun map", &module, "smFabricate", &[Some(world_layout), Some(&layout)], &constants);
-        let words = gpu.buffer(&wgpu::BufferDescriptor { label: Some("fabricated map header"), size: (Head::WORDS * 4) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        gpu.queue.write_buffer(&words, 0, bytemuck::cast_slice(&head.words(true)));
-        let group = super::super::group(gpu, "fabricated world sun map", &layout, &[(10, core.fine_sun.buffer.as_entire_binding()), (24, words.as_entire_binding())]);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipe);
-            pass.set_bind_group(0, world_group, &[0]);
-            pass.set_bind_group(1, &group, &[]);
-            pass.dispatch_workgroups((SIDE / 32 * SIDE).div_ceil(64), 1, 1);
-        }
-        gpu.queue.submit([encoder.finish()]);
-        let fab = Fab { head };
-        fab.valid(rig, core, true);
-        fab.switch(rig, core, true);
-        fab
-    }
-
-    fn words(&self, rig: &Rig, core: &RenderCore, at: u32, words: &[u32]) {
-        rig.gpu.queue.write_buffer(&core.fine_sun.buffer, u64::from(at) * 4, bytemuck::cast_slice(words));
-    }
-    /// Every tile valid, or none.
-    fn valid(&self, rig: &Rig, core: &RenderCore, on: bool) {
-        self.words(rig, core, self.head.valid(), &vec![if on { u32::MAX } else { 0 }; self.head.valid_words() as usize]);
-    }
-    /// The header written, the map on or off (before each frame: the fine sun writes its own
-    /// header only when it changes, which a still fixture's does not after its first frame;
-    /// a map so overwritten answers nothing, which the counters show).
-    fn switch(&self, rig: &Rig, core: &RenderCore, on: bool) {
-        self.head_as(rig, core, self.head, on);
-    }
-    fn head_as(&self, rig: &Rig, core: &RenderCore, head: Head, on: bool) {
-        rig.gpu.queue.write_buffer(&core.fine_sun.buffer, Head::AT * 4, bytemuck::cast_slice(&head.words(on)));
-    }
-}
-
-/// A core whose `rcExtra` has room for a [`SIDE`] map.
-fn core_with_room(rig: &Rig) -> RenderCore {
-    ROOM.with(|r| r.set(Head::room(SIDE)));
-    let core = rig.core();
-    ROOM.with(|r| r.set(0));
-    core
-}
-
-/// The floor with what stops the sun (RENDER-TESTS-A's `hw_sun.rs` fixture, the same cells):
-/// a canopy of crown cells whose hash lets some sun through, crowns on the floor, a trunk, a
-/// log, interim animals (one soft-marked), a run of crown hearts across a chunk border, trunks
-/// across the ring's seam, a sprout and terrain pillars.
-fn stoppers() -> Scene {
-    let mut s = Scene::empty().floor();
-    for x in 18..23 {
-        for z in 9..14 {
-            stamp(&mut s, x, 7, z, PART_CROWN, (x + 2 * z) as u8 % 4, 0.5);
-        }
-    }
-    for (x, z) in [(10, 6), (11, 6), (10, 7)] {
-        stamp(&mut s, x, 2, z, PART_CROWN, 1, 0.5);
-    }
-    for y in 2..7 {
-        stamp(&mut s, 20, y, 11, PART_TRUNK, 0, 0.0);
-    }
-    for x in 26..29 {
-        stamp(&mut s, x, 2, 15, PART_LOG, 0, 0.0);
-    }
-    stamp(&mut s, 30, 2, 8, PART_ANIMAL_INTERIM, 3, 0.0);
-    stamp(&mut s, 31, 2, 8, PART_ANIMAL_INTERIM, 0, 0.2);
-    for x in 14..18 {
-        stamp(&mut s, x, 4, 16, PART_CROWN_HEART, 0, 0.0);
-    }
-    for x in [38, 39, 0, 1] {
-        stamp(&mut s, x, 3, 18, PART_TRUNK, 0, 0.0);
-    }
-    stamp(&mut s, 24, 2, 9, PART_SPROUT, 0, 0.0);
-    for y in 2..6 {
-        s.solid(6, y, 14, 2);
-        s.solid(33, y, 4, 3);
-    }
-    s
+    panic!("the world sun map did not settle in 24 frames");
 }
 
 /// `hw_sun.rs`'s views of the stoppers.
@@ -356,13 +119,13 @@ fn check_asks(c: &WorkCounts, what: &str, fine: bool) -> (u32, u32) {
         assert_eq!(r.shade_asks, c.shade_suns, "{what}: shade asks put to the map ({r:?}, {} suns)", c.shade_suns);
         assert!(r.extra_asks >= c.extra_suns && r.extra_asks <= suns, "{what}: extra asks {r:?} against {} suns and {} probes", c.extra_suns, c.probes);
     }
-    assert!(r.shade_mapped <= r.shade_asks && r.extra_mapped <= r.extra_asks, "{what}: {r:?}");
-    (r.shade_asks + r.extra_asks, r.shade_mapped + r.extra_mapped)
+    assert!(r.shade_mapped <= r.shade_asks && r.extra_mapped <= r.extra_asks && r.plant_mapped <= r.plant_asks, "{what}: {r:?}");
+    (r.shade_asks + r.extra_asks + r.plant_asks, r.shade_mapped + r.extra_mapped + r.plant_mapped)
 }
 
-/// The stoppers' views under `look`: switch off, then on. Each view's on picture differs from
-/// its off picture at no more than [`ALLOWED`] pixels, and over the views the map answers at
-/// least nine asks in ten. Returns (asks, answered).
+/// The stoppers' views under `look`: switch off, then on (the map whole for each view). Each
+/// view's on picture differs from its off picture at no more than [`ALLOWED`] pixels, and over
+/// the views the map answers at least nine asks in ten. Returns (asks, answered).
 fn off_and_on(rig: &mut Rig, core: &mut RenderCore, scene: &Scene, look: CoreLook) -> (u32, u32) {
     core.set_counting(&rig.gpu, true);
     let mut offs = Vec::new();
@@ -370,11 +133,9 @@ fn off_and_on(rig: &mut Rig, core: &mut RenderCore, scene: &Scene, look: CoreLoo
         offs.push(mesh_shot(rig, core, scene, &view, look));
         assert_eq!(core.work_counts(&rig.gpu).unwrap().sun_map_read, Default::default(), "the map off, asks counted");
     }
-    let fab = Fab::build(rig, core);
     let (mut asks, mut mapped, mut rows) = (0, 0, Vec::new());
     for ((what, view), off) in views().into_iter().zip(&offs) {
-        fab.switch(rig, core, true);
-        let on = mesh_shot(rig, core, scene, &view, look);
+        let on = settled(rig, core, &|rig, core| mesh_shot(rig, core, scene, &view, on(look)));
         let (a, m) = check_asks(&core.work_counts(&rig.gpu).unwrap(), what, false);
         asks += a;
         mapped += m;
@@ -384,7 +145,6 @@ fn off_and_on(rig: &mut Rig, core: &mut RenderCore, scene: &Scene, look: CoreLoo
     assert!(bad.is_empty(), "views where the map's picture differs from the march's at over {ALLOWED} pixels: {bad:?} (all, (view, pixels, asks, answered): {rows:?})");
     assert!(asks > 0 && mapped * 10 >= asks * 9, "the map answered {mapped} of {asks} sun asks (rows {rows:?})");
     eprintln!("sun asks answered by the map: {mapped} of {asks} ({rows:?})");
-    fab.switch(rig, core, false);
     rig.no_errors();
     (asks, mapped)
 }
@@ -399,7 +159,7 @@ fn with_the_map_on_the_march_draws_its_picture_and_the_map_answers_most_asks() {
     let Some(mut rig) = rig() else { return };
     let scene = stoppers();
     rig.load(&scene);
-    let mut core = core_with_room(&rig);
+    let mut core = rig.core();
     off_and_on(&mut rig, &mut core, &scene, mesh(SunPath::March));
 }
 
@@ -414,37 +174,39 @@ fn an_unsure_map_draws_the_switch_off_picture_and_a_lit_one_loses_the_shadows() 
     let scene = stoppers();
     rig.load(&scene);
     for (primary, look) in [("mesh", mesh(SunPath::March)), ("ray", CoreLook { life: false, water: false, aa: Antialias::None, ..CoreLook::default() })] {
-        let mut core = core_with_room(&rig);
+        let mut core = rig.core();
         core.set_counting(&rig.gpu, true);
         let counted = primary == "mesh";
         let (_, view) = &views()[1];
-        let shot = |rig: &Rig, core: &mut RenderCore| if counted { mesh_shot(rig, core, &scene, view, look) } else { rig.shot(core, view, look) };
-        let off = shot(&rig, &mut core);
-        let fab = Fab::build(&rig, &core);
-        let n = fab.head.texels();
+        let shot = |rig: &Rig, core: &mut RenderCore, look: CoreLook| if counted { mesh_shot(rig, core, &scene, view, look) } else { rig.shot(core, view, look) };
+        let off = shot(&rig, &mut core, look);
+        settled(&rig, &mut core, &|rig, core| shot(rig, core, on(look)));
+        let (head, saved) = Head::read(&rig, &core);
+        let region = |at: u32, n: u32| saved[at as usize..(at + n) as usize].to_vec();
+        let n = head.texels();
         for case in ["no tile valid", "every line fading", "another shown top"] {
-            let mut head = fab.head;
-            match case {
-                "no tile valid" => fab.valid(&rig, &core, false),
-                "every line fading" => fab.words(&rig, &core, fab.head.fade(), &vec![u32::MAX; (n / 32) as usize]),
-                _ => head.top -= 1,
-            }
-            fab.head_as(&rig, &core, head, true);
-            let on = shot(&rig, &mut core);
-            assert_eq!(differing(&on, &off), 0, "{primary}, {case}: the unsure map's picture differs from the switch-off one");
+            // Each overwrite stands while the map is at rest: the core rewrites a region only
+            // for tiles it rebuilds, and its header only when the header changes.
+            let (at, words) = match case {
+                "no tile valid" => (head.valid(), vec![0; head.valid_words() as usize]),
+                "every line fading" => (head.fade(), vec![u32::MAX; (n / 32) as usize]),
+                _ => ((fine_sun::WORLD_HEADER + 20) as u32, vec![head.top() - 1]),
+            };
+            let before = region(at, words.len() as u32);
+            write(&rig, &core, at, &words);
+            let on_pic = shot(&rig, &mut core, on(look));
+            assert_eq!(core.work_counts(&rig.gpu).unwrap().sun_map, sun_map::Counts::default(), "{primary}, {case}: fixture: the map rebuilt over the overwrite");
+            assert_eq!(differing(&on_pic, &off), 0, "{primary}, {case}: the unsure map's picture differs from the switch-off one");
             if counted {
                 let c = core.work_counts(&rig.gpu).unwrap();
                 let (asks, mapped) = check_asks(&c, case, false);
                 assert!(asks > 0 && mapped == 0, "{primary}, {case}: {mapped} of {asks} asks answered");
             }
-            // Back to a sure map for the next case.
-            fab.valid(&rig, &core, true);
-            Fab::build(&rig, &core);
+            write(&rig, &core, at, &before);
         }
         // Lit everywhere: every depth a miss.
-        fab.words(&rig, &core, fab.head.depths, &vec![u32::MAX; (n / 2) as usize]);
-        fab.switch(&rig, &core, true);
-        let lit = shot(&rig, &mut core);
+        write(&rig, &core, head.depths(), &vec![u32::MAX; (n / 2) as usize]);
+        let lit = shot(&rig, &mut core, on(look));
         let lost = differing(&lit, &off);
         assert!(lost >= 50, "{primary}: a map that says lit everywhere changes only {lost} pixels: the reader ignores it");
         rig.no_errors();
@@ -478,36 +240,144 @@ fn the_fine_models_shadow_multiplies_in_first_with_the_map_on() {
     let now = LodLook { fade_s: 0.0, ..LodLook::default() };
     let view = CoreCamera::orthographic([16.0, 2.0, 12.0], 0.0, PITCH_MAX, 24.0).view(PIC);
     for (primary, look) in [("ray", CoreLook::default()), ("app mesh", CoreLook::app())] {
-        let mut core = core_with_room(&rig);
+        let mut core = rig.core();
         core.set_counting(&rig.gpu, true);
         let mesh = matches!(look.primary, Primary::Mesh { .. });
-        let shot = |rig: &Rig, core: &mut RenderCore| if mesh { mesh_shot(rig, core, &scene, &view, look) } else { rig.shot(core, &view, look) };
+        let shot = |rig: &Rig, core: &mut RenderCore, look: CoreLook| if mesh { mesh_shot(rig, core, &scene, &view, look) } else { rig.shot(core, &view, look) };
         core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models: vec![tall.clone()], ..Default::default() })).unwrap();
         core.set_fine_instances(box_at.clone(), now, Some(0));
-        let off = shot(&rig, &mut core);
-        let fab = Fab::build(&rig, &core);
-        let on = shot(&rig, &mut core);
-        let d = differing(&on, &off);
+        let off = shot(&rig, &mut core, look);
+        let on_pic = settled(&rig, &mut core, &|rig, core| shot(rig, core, on(look)));
+        let d = differing(&on_pic, &off);
         assert!(d <= ALLOWED, "{primary}: with the map on the picture differs from off at {d} pixels");
         if mesh {
             let (asks, mapped) = check_asks(&core.work_counts(&rig.gpu).unwrap(), primary, true);
             assert!(asks > 0 && mapped * 10 >= asks * 9, "{primary}: the map answered {mapped} of {asks}");
         }
-        // The fine sun writes its whole header again for the change (the map's words with it):
-        // a frame for that, then the map's header again.
         core.set_fine_instances(vec![], now, Some(0));
-        let _ = shot(&rig, &mut core);
-        fab.switch(&rig, &core, true);
-        let bare = shot(&rig, &mut core);
-        let shaded = (0..on.surface.len()).filter(|&p| on.surface[p] == bare.surface[p] && step(&on.rgba, &bare.rgba, p) > 4).count();
+        let bare = settled(&rig, &mut core, &|rig, core| shot(rig, core, on(look)));
+        let shaded = (0..on_pic.surface.len()).filter(|&p| on_pic.surface[p] == bare.surface[p] && step(&on_pic.rgba, &bare.rgba, p) > 4).count();
         assert!(shaded >= 20, "{primary}: with the map on the building shades only {shaded} pixels of what shows in both");
         // The pillar's shadow: a map that says lit everywhere changes the floor.
-        fab.words(&rig, &core, fab.head.depths, &vec![u32::MAX; (fab.head.texels() / 2) as usize]);
-        fab.switch(&rig, &core, true);
-        let lit = shot(&rig, &mut core);
+        let (head, _) = Head::read(&rig, &core);
+        write(&rig, &core, head.depths(), &vec![u32::MAX; (head.texels() / 2) as usize]);
+        let lit = shot(&rig, &mut core, on(look));
         assert!(differing(&lit, &bare) >= 20, "{primary}: fixture: the pillar casts nothing the map answers");
         rig.no_errors();
     }
+}
+
+/// **After a change, the very next frame is the march's picture of the changed world.** Two
+/// cores over one world: one with the map on (kept whole between changes), one with it off.
+/// After each change (a dig, a plant born, a plant dying, a plant moved, the sun stepped, the
+/// slicer stepped, the world loaded again), every frame until the map is whole again, and the
+/// first at rest, the map's picture differs from the march's of the same world at no more than
+/// [`ALLOWED`] pixels: a tile the change touched is rebuilt or left invalid (a ray), never read
+/// stale. The sun step is the one change the design lets show for a sweep (STEP4-SCOPE section
+/// 2: "shadows follow the sun in sub-texel steps"): the map answers, and casts its unsure rays,
+/// along the sun it was built for until the new map is swapped in, so during that sweep the
+/// picture may differ from the march's under the new sun by no more than the march's own
+/// pictures under the old and the new sun differ (plus [`ALLOWED`]); after it, [`ALLOWED`].
+#[test]
+fn after_each_change_the_maps_picture_is_the_marchs_from_the_next_frame() {
+    let Some(mut rig) = rig() else { return };
+    let mut scene = stoppers();
+    rig.load(&scene);
+    let mut with = rig.core();
+    let mut without = rig.core();
+    with.set_counting(&rig.gpu, true);
+    let look = mesh(SunPath::March);
+    let view = CoreCamera::perspective([20.0, 3.0, 12.0], 30.0, 45.0, 40.0, 22.0).view(PIC);
+    let cut_view = CoreView { slice: Some(5), ..view };
+    settled(&rig, &mut with, &|rig, core| mesh_shot(rig, core, &scene, &view, on(look)));
+    let mut rebuilt_after = Vec::new();
+    for change in ["dig", "plant born", "plant dies", "plant moves", "sun step", "slicer step", "world load"] {
+        let mut v = view;
+        let mut step_moves = 0;
+        let mut tiles: Vec<TileBox> = Vec::new();
+        let mut plant = false;
+        match change {
+            // A pillar cell under the canopy's light, and a terrain cell of the pillar at x 33.
+            "dig" => {
+                scene.cells[idx(33, 5, 4)] = Default::default();
+                scene.cells[idx(6, 5, 14)] = Default::default();
+                tiles = vec![TileBox { x: 33..34, z: 4..5 }, TileBox { x: 6..7, z: 14..15 }];
+            }
+            "plant born" => {
+                for y in 2..7 {
+                    stamp(&mut scene, 15, y, 8, PART_TRUNK, 0, 0.0);
+                }
+                tiles = vec![TileBox { x: 15..16, z: 8..9 }];
+                plant = true;
+            }
+            "plant dies" => {
+                for y in 2..7 {
+                    scene.cells[idx(20, y, 11)] = Default::default();
+                }
+                tiles = vec![TileBox { x: 20..21, z: 11..12 }];
+                plant = true;
+            }
+            "plant moves" => {
+                for y in 2..7 {
+                    scene.cells[idx(15, y, 8)] = Default::default();
+                    stamp(&mut scene, 17, y, 6, PART_TRUNK, 0, 0.0);
+                }
+                tiles = vec![TileBox { x: 15..16, z: 8..9 }, TileBox { x: 17..18, z: 6..7 }];
+                plant = true;
+            }
+            "sun step" => {
+                let before = mesh_shot(&rig, &mut without, &scene, &v, look);
+                let mut l = rig.r.look();
+                let s = l.sun;
+                // About 0.6 degrees round the vertical: a few hours of the 1x clock at once.
+                let (c, sn) = (0.01f32.cos(), 0.01f32.sin());
+                l.sun = [s[0] * c - s[2] * sn, s[1], s[0] * sn + s[2] * c];
+                rig.r.force_look_for_test(l);
+                rig.target.draw(&rig.gpu, &mut rig.r, ()).unwrap();
+                let after = mesh_shot(&rig, &mut without, &scene, &v, look);
+                step_moves = differing(&before, &after);
+                assert!(step_moves > 0, "fixture: the sun step moves nothing");
+            }
+            "slicer step" => v = cut_view,
+            _ => {}
+        }
+        if change == "world load" {
+            rig.load(&scene);
+            for c in [&mut with, &mut without] {
+                c.rebuild_bricks(&rig.gpu).unwrap();
+            }
+        } else if !tiles.is_empty() {
+            rig.load(&scene);
+            let terrain = if plant { TerrainChange::None } else { TerrainChange::Unknown };
+            for c in [&mut with, &mut without] {
+                c.update_tiles_with(&rig.gpu, &tiles, terrain.clone()).unwrap();
+            }
+        }
+        let mut worst = Vec::new();
+        let mut frames = 0;
+        let edge = change == "sun step";
+        loop {
+            let on_pic = mesh_shot(&rig, &mut with, &scene, &v, on(look));
+            let c = with.work_counts(&rig.gpu).unwrap();
+            let off = mesh_shot(&rig, &mut without, &scene, &v, look);
+            let d = differing(&on_pic, &off);
+            let whole = with.sun_map_settled() == Some(true);
+            worst.push(d);
+            frames += 1;
+            if frames == 1 {
+                rebuilt_after.push((change, c.sun_map));
+            }
+            let bound = if edge && !whole { step_moves + ALLOWED } else { ALLOWED };
+            assert!(d <= bound, "{change}: frame {frames} after it, the map's picture differs from the march's at {d} pixels (bound {bound}; counts {:?})", c.sun_map);
+            if whole && c.sun_map == sun_map::Counts::default() {
+                break;
+            }
+            assert!(frames < 40, "{change}: the map did not come to rest in 40 frames");
+        }
+        eprintln!("{change}: {frames} frames to rest, differing pixels by frame {worst:?}");
+    }
+    eprintln!("tiles rebuilt on the first frame after each change: {rebuilt_after:?}");
+    rig.no_errors();
 }
 
 /// The hardware sun (`mesh_rtx.wgsl`'s `rcSun`) reads the map as the march's does.
@@ -540,7 +410,7 @@ mod traced {
         let scene = stoppers();
         let mut rig = leafy_rig(gpu);
         load_leafy(&mut rig, &scene);
-        let mut core = core_with_room(&rig);
+        let mut core = rig.core();
         let pipes = RtxPipelines::build(&rig.gpu, core.mesh_pipelines()).expect("hardware sun pipelines");
         core.set_hardware_sun(&rig.gpu, pipes).expect("hand in the hardware sun");
         for sun in [SunPath::Hardware, SunPath::HardwarePlantMarch] {
