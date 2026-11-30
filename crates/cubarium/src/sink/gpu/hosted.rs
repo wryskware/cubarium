@@ -941,7 +941,8 @@ pub const PASS_NAMES: [&str; 29] = [
 
 /// STEP4-MEASURE: [`HostedStats::plant_passes`]' names: of `free_plants`, the visibility pass
 /// (its GPU cull inside), and the shade's plan, jobs and full-screen shade (0 where a part did
-/// not run).
+/// not run). `free_plant_cull` is a part of `free_plant_vis`: the other four add up to
+/// `free_plants`; leave the cull out of any sum.
 pub const PLANT_PASS_NAMES: [&str; 5] = ["free_plant_vis", "free_plant_cull", "free_plant_plan", "free_plant_jobs", "free_plant_shade"];
 
 /// What the free camera's cursor is over ([`Hosted::free_pick`]).
@@ -3482,7 +3483,9 @@ impl Hosted {
 
     /// STEP4-MEASURE, **tools only**: count the work of the next free frame the presenter
     /// submits (`RenderCore::set_counting`); [`Self::free_take_counts`] hands the counts over.
-    /// The presenter waits on the GPU to read them: never the app's call.
+    /// The presenter waits on the GPU to read them: never the app's call. The request waits for
+    /// the next frame the presenter draws: over a paused world with a still camera nothing is
+    /// drawn, so a tool moves the camera (as `hosted_vram` does) to be answered.
     pub fn free_count_next(&self) {
         self.shared.count_ask.store(true, Ordering::SeqCst);
     }
