@@ -140,7 +140,20 @@ pub fn decode_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Flora> {
     decode_with_world(bytes, Some(world))
 }
 
+/// **The decode before LOAD-EQUAL**: [`decode`] with the cover's working indexes left for the
+/// plants' first step, so its face lookups take the unindexed path (FIRST-TICK's face map,
+/// every flower face its own bloom). No load reads a layer so any more; for the tests of
+/// that path.
+#[doc(hidden)]
+pub fn decode_unindexed(bytes: &[u8]) -> anyhow::Result<Flora> {
+    decode_with(bytes, None, false)
+}
+
 fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flora> {
+    decode_with(bytes, world, true)
+}
+
+fn decode_with(bytes: &[u8], world: Option<&World>, index: bool) -> anyhow::Result<Flora> {
     use cubarium_voxel::statecodec::{Head, head};
     let decoded = cubarium_voxel::savefile::decompress(bytes)?;
     let bytes = decoded.as_ref();
@@ -176,6 +189,11 @@ fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flor
     })?;
     // The crowns are derived and not saved.
     flora.refresh_crowns(world);
+    // LOAD-EQUAL: the cover's indexes and blooms too, so the first reader sees the blooms a
+    // layer never saved shows (not every flower face its own bloom until the plants step).
+    if index {
+        flora.index_cover_after_load();
+    }
     Ok(flora)
 }
 

@@ -253,7 +253,7 @@ impl End {
 }
 
 /// What an excursion makes for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Goal {
     /// A food in its record (class food).
     Food,
@@ -264,7 +264,7 @@ pub enum Goal {
 }
 
 /// **An excursion under way** (session state, not saved).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Excursion {
     pub goal: Goal,
     /// The track it heads for (a food or an animal), 0 for a place.

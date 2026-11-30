@@ -74,7 +74,7 @@ use crate::{FaunaCore, Food, Founder, FounderPhysiology};
 use cubarium_voxel::DT;
 
 /// One body's patch record (session state, not saved).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Patch {
     /// The stay under way: where it began (x, z, y metres), the tick it began and the
     /// trailing offer (`None` until its first whole interval).
@@ -93,7 +93,7 @@ pub(crate) struct Patch {
     memory: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Stay {
     at: (f64, f64, f64),
     since: u64,

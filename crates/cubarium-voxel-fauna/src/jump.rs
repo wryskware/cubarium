@@ -172,7 +172,7 @@ pub fn wade_of(founder: Founder) -> WadeRule {
 
 /// A trapped body's chosen jump ([`crate::RouteGraph::drop_way`]), held between its controller
 /// samples for the jump ([`take_off`]). Session state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DropPlan {
     /// The pocket face it jumps from.
     pub from: Site,
@@ -286,7 +286,7 @@ pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraVi
 /// The trapped clock of one body ([`Fauna::trapped`]): when it was first found cornered, the
 /// face and tick of the last reading, and the tick it last left its feet (SP-STUCK: `None`
 /// while it stands). Session state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Trapped {
     pub since: u64,
     pub site: Site,
@@ -393,7 +393,7 @@ pub(crate) fn take_off_own(o: &mut Own<'_>, founder: Founder, view: &VoxelView<'
 /// cruise: a short swim) — its motor admitting the way's deepest water
 /// ([`Fauna::wade_limit`]) until it gets there, leaves the way, or runs out of the way's time.
 /// A body with no such way in reach looks again at `teachers.route_refresh_s`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Wade {
     /// The tick it was first found held; `None` while it is not.
     pub since: Option<u64>,
@@ -409,7 +409,7 @@ pub(crate) struct Wade {
 
 /// A held body's way out ([`Wade`]): the faces from where it set out to the goal, the deepest
 /// water on them (its motor's wade limit while it walks it), and the tick it gives the way up.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct WadeWay {
     pub faces: Vec<Site>,
     pub wade_m: f64,

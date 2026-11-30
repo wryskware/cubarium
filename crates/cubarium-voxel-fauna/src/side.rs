@@ -587,8 +587,9 @@ side_table! {
         heard: crate::calls::Heard,
         hounds: crate::Hound,
         groom_contacts: crate::groom::Contact,
-    }
-    session {
+        // LOAD-EQUAL: what a body is in the middle of (a walk, a wade, a flush, a lead, a
+        // quest, a trip, a lie-up, …) is saved with it, so a loaded body carries on as the
+        // body never saved does. Named fields: a save without one reads it as none.
         pressed: u64,
         steer: crate::Steer,
         walk_targets: (u64, u64, u64),
@@ -599,7 +600,6 @@ side_table! {
         drop_plans: crate::step::jump::DropPlan,
         rove: crate::step::rove::Rove,
         forage: crate::step::forage::Patch,
-        ls_teach: crate::intent::Teach,
         call_answer: u8,
         excursions: crate::roam::Excursion,
         mother_seen: crate::Track,
@@ -607,18 +607,23 @@ side_table! {
         check_walks: crate::treecheck::CheckWalk,
         nest_trips: crate::NestTrip,
         nest_flights: u64,
-        place_cache: crate::places::Cache,
-        pack_hint: &'static str,
-        brain_memory: crate::BrainMemory,
         forced_own: (),
         lying_up: (),
-        hound_teach: crate::HoundTeach,
         kickers_seen: Vec<crate::Track>,
         flushes: crate::flush::Flush,
         host_quests: u64,
-        hunt_paths: crate::PackPath,
         pit_escape: u64,
         hatch_quests: (),
+    }
+    session {
+        // Teacher labels, a cache only a brain's tail reads, a loaded brain's memory until
+        // its controller takes it, and the hunters' route fields (rebuilt on demand).
+        ls_teach: crate::intent::Teach,
+        place_cache: crate::places::Cache,
+        pack_hint: &'static str,
+        brain_memory: crate::BrainMemory,
+        hound_teach: crate::HoundTeach,
+        hunt_paths: crate::PackPath,
     }
 }
 

@@ -30,7 +30,7 @@ use crate::predation::StrikePhase;
 use crate::{Animal, Founder};
 
 /// One flyer's escape, kept in `side.flushes` ([`crate::side::SideTable`]) (session state).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Flush {
     /// The threat it flushed from.
     pub from: u64,

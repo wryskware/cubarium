@@ -2872,6 +2872,19 @@ pub fn vine_seed_package(vc: &VineConfig) -> f64 {
 }
 
 impl Flora {
+    /// **LOAD-EQUAL: index a decoded cover** ([`crate::snapshot`]'s load): the working indexes
+    /// and the blooms built as the plants' first step would build them, so that a reader before
+    /// that step (the animals' first tick after a load: [`Cover::bloom_of`],
+    /// [`Cover::bloom_slots`]) gets the answers a layer never saved gives. Until FIRST-TICK the
+    /// first step built them; a decoded layer read before it named every flower face its own
+    /// bloom. One pass over the faces (the index) and one regrouping of each root cube's faces
+    /// (the blooms): the work the first step did, moved to the load.
+    pub(crate) fn index_cover_after_load(&mut self) {
+        self.cover.ensure_built(self.config.vine_bloom_shape());
+    }
+}
+
+impl Flora {
     /// **A banked vine seed comes up** (roster mechanics fix 3), at its site's bank check:
     /// with at least one whole seed ([`vine_seed_package`]) banked on `site`, a soil
     /// support face that holds no vine root, and a face beside it a vine can root on (a

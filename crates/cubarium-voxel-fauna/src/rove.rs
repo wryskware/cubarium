@@ -74,7 +74,7 @@ pub(crate) const ROVE_CELLS: usize = 48;
 const HEADINGS: usize = 16;
 
 /// One body's search record (session state, not saved).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Rove {
     cells: Vec<Cell>,
     /// The tick its answers began to be its own search while it wanted food.
@@ -89,7 +89,7 @@ pub(crate) struct Rove {
 }
 
 /// A remembered cell: its centre (x, z metres), its weight (seconds, faded to `at`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Cell {
     x: f64,
     z: f64,
@@ -97,7 +97,7 @@ struct Cell {
     at: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Leg {
     heading: f64,
     from: (f64, f64),

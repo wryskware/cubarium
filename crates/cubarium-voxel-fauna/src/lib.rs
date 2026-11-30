@@ -4878,7 +4878,7 @@ pub const LAY_GATES: [&str; 7] = ["surplus", "interval", "clutch_wait", "wall", 
 /// **A walk off a crowded nest** (SHREDDER-NEST, [`Reproduction::nest_seek`]): the free egg
 /// face a refused layer is walking to and the tick it set out. Session state, never saved:
 /// after a load the body is refused again at its next laying and looks again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NestTrip {
     pub(crate) target: Site,
     pub(crate) since: u64,
@@ -5686,7 +5686,7 @@ pub struct HatchQuestTally {
 
 /// **Which layer set a founder's held actions** on its last controller sample (EDGE's
 /// readout, [`Fauna::steer_of`]): its own heuristic, or the reflex that overrode it last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Steer {
     /// Not driven (no controller, or a non-finite observation): rest.
     Rest,
@@ -8094,6 +8094,15 @@ impl Fauna {
             return false;
         }
         self.controllers.set(animal_id, controller);
+        // LOAD-EQUAL: a loaded body's controller memory goes back at once, not at its first
+        // sample: the step reads a controller between its samples too (what its last answer
+        // was for, whether it is at a carcass).
+        if let Some(m) = self.roster().side().brain_memory.get(&animal_id).cloned() {
+            self.controllers.restore(animal_id, &m);
+            self.lane(|cx| {
+                cx.side.brain_memory.remove(&animal_id);
+            });
+        }
         true
     }
 

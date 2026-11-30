@@ -193,7 +193,8 @@ pub trait Controller: Send + Sync {
     }
 
     /// **Its recurrent state for a save** (§11.3): `None` for a controller with nothing to
-    /// keep (every heuristic, and a brain that does not opt in). A load hands it back through
+    /// keep (a brain that does not opt in; LOAD-EQUAL: the heuristics keep theirs,
+    /// [`HEURISTIC_MEMORY_TAG`]). A load hands it back through
     /// [`Controller::restore`] before the body's next sample, so a mid-hold save continues.
     fn memory(&self) -> Option<BrainMemory> {
         None
@@ -284,8 +285,29 @@ pub enum Layer {
     Brain,
 }
 
+/// **LOAD-EQUAL: a heuristic's own memory in a save** ([`Controller::memory`]): the tag's high
+/// half marks a heuristic (`"HE"`), its low half which one, and the bytes are its state's
+/// fields (MessagePack). A heuristic carries memory from sample to sample (its wander's walk
+/// and random stream, its escape and hold counters, what its last answer was for, a
+/// lanternjaw's ambush mode); without it a loaded body started each afresh and the world after
+/// a load stepped otherwise than the world never saved.
+pub(crate) const HEURISTIC_MEMORY_TAG: u32 = 0x4845_0000;
+
+fn heuristic_memory<T: Serialize>(kind: u32, state: &T) -> Option<BrainMemory> {
+    Some(BrainMemory { tag: HEURISTIC_MEMORY_TAG | kind, bytes: cubarium_voxel::statecodec::encode(state) })
+}
+
+/// The state [`heuristic_memory`] wrote for heuristic `kind`; `None` for another's memory or
+/// bytes that do not read (the controller then starts fresh).
+fn heuristic_restore<T: serde::de::DeserializeOwned>(kind: u32, memory: &BrainMemory) -> Option<T> {
+    if memory.tag != HEURISTIC_MEMORY_TAG | kind {
+        return None;
+    }
+    cubarium_voxel::statecodec::decode(&memory.bytes).ok()
+}
+
 /// HUNGRY-SEARCH: what a foraging heuristic's last answer was for ([`Controller::seek`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Seek {
     /// Not a forager's answer, or none yet.
     #[default]
@@ -717,7 +739,7 @@ fn module_slot(manifest: &Manifest, name: &str) -> crate::manifest::Module {
 /// memory — seeded from the bits of the first observation it is handed, so two bodies
 /// with different senses walk different walks — and nothing here reads a coordinate.
 /// Blocks and hazards are the caller's escape and contact rules, which run first.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Wander {
     state: u64,
     seeded: bool,
@@ -1010,6 +1032,17 @@ impl Default for BlindForager {
 }
 
 impl Controller for BlindForager {
+    /// LOAD-EQUAL: its own memory for a save ([`heuristic_memory`]).
+    fn memory(&self) -> Option<BrainMemory> {
+        heuristic_memory(1, &(self.turn_bias, self.wander.clone(), self.escape, self.on_food, self.turn_back, self.seek,))
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        let Some(m) = heuristic_restore(1, memory) else { return false };
+        (self.turn_bias, self.wander, self.escape, self.on_food, self.turn_back, self.seek,) = m;
+        true
+    }
+
     fn reads_tail(&self) -> bool {
         false
     }
@@ -1246,6 +1279,17 @@ impl Default for BrowserForager {
 }
 
 impl Controller for BrowserForager {
+    /// LOAD-EQUAL: its own memory for a save ([`heuristic_memory`]).
+    fn memory(&self) -> Option<BrainMemory> {
+        heuristic_memory(2, &(self.wander_bias, self.wander_ticks, self.escape, self.blocked_turned, self.push, self.seek,))
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        let Some(m) = heuristic_restore(2, memory) else { return false };
+        (self.wander_bias, self.wander_ticks, self.escape, self.blocked_turned, self.push, self.seek,) = m;
+        true
+    }
+
     fn reads_tail(&self) -> bool {
         false
     }
@@ -1450,6 +1494,17 @@ impl FruitForager {
 }
 
 impl Controller for FruitForager {
+    /// LOAD-EQUAL: its own memory for a save ([`heuristic_memory`]).
+    fn memory(&self) -> Option<BrainMemory> {
+        heuristic_memory(3, &(self.wander_bias, self.wander_ticks, self.escape, self.seek,))
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        let Some(m) = heuristic_restore(3, memory) else { return false };
+        (self.wander_bias, self.wander_ticks, self.escape, self.seek,) = m;
+        true
+    }
+
     fn reads_tail(&self) -> bool {
         false
     }
@@ -1601,6 +1656,17 @@ impl HoverSip {
 }
 
 impl Controller for HoverSip {
+    /// LOAD-EQUAL: its own memory for a save ([`heuristic_memory`]).
+    fn memory(&self) -> Option<BrainMemory> {
+        heuristic_memory(4, &(self.wander.clone(), self.escape, self.resting, self.lift, self.since, self.last.clone(), self.seek, self.roofed,))
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        let Some(m) = heuristic_restore(4, memory) else { return false };
+        (self.wander, self.escape, self.resting, self.lift, self.since, self.last, self.seek, self.roofed,) = m;
+        true
+    }
+
     fn reads_tail(&self) -> bool {
         false
     }
@@ -1771,7 +1837,7 @@ impl Controller for HoverSip {
 // internals: nothing in the world reads them.
 
 /// What the ambush teacher is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Ambush {
     /// Walking to a crown the grazers feed on.
     Seek,
@@ -1860,6 +1926,17 @@ impl Default for LanternjawAmbush {
 }
 
 impl Controller for LanternjawAmbush {
+    /// LOAD-EQUAL: its own memory for a save ([`heuristic_memory`]).
+    fn memory(&self) -> Option<BrainMemory> {
+        heuristic_memory(5, &(self.mode, self.wait_left, self.leave_left, self.wander_bias, self.wander_ticks, self.escape, self.lure, self.eating,))
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        let Some(m) = heuristic_restore(5, memory) else { return false };
+        (self.mode, self.wait_left, self.leave_left, self.wander_bias, self.wander_ticks, self.escape, self.lure, self.eating,) = m;
+        true
+    }
+
     fn layer(&self) -> Layer {
         Layer::Heuristic
     }
@@ -1989,6 +2066,21 @@ impl LanternjawPatrol {
 }
 
 impl Controller for LanternjawPatrol {
+    /// LOAD-EQUAL: its own memory for a save ([`heuristic_memory`]): its ambush's and its own.
+    fn memory(&self) -> Option<BrainMemory> {
+        let ambush = self.ambush.memory()?;
+        heuristic_memory(6, &(ambush.bytes, self.meal))
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        let Some((ambush, meal)): Option<(Vec<u8>, bool)> = heuristic_restore(6, memory) else { return false };
+        if !self.ambush.restore(&BrainMemory { tag: HEURISTIC_MEMORY_TAG | 5, bytes: ambush }) {
+            return false;
+        }
+        self.meal = meal;
+        true
+    }
+
     fn reads_tail(&self) -> bool {
         false
     }
@@ -2034,6 +2126,15 @@ impl PackHunter {
 }
 
 impl Controller for PackHunter {
+    /// LOAD-EQUAL: its own memory for a save: its ambush's ([`heuristic_memory`]).
+    fn memory(&self) -> Option<BrainMemory> {
+        self.ambush.memory()
+    }
+
+    fn restore(&mut self, memory: &BrainMemory) -> bool {
+        self.ambush.restore(memory)
+    }
+
     fn reads_tail(&self) -> bool {
         false
     }
