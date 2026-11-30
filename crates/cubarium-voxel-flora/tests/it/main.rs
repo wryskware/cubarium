@@ -40,6 +40,7 @@ mod plant_slices_work;
 mod plant_clock_rates;
 mod plant_water;
 mod registry;
+mod registry_split_agree;
 mod replacement;
 mod round5a;
 mod shade_area;

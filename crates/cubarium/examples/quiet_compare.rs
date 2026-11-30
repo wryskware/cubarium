@@ -48,7 +48,7 @@ mod bouts;
 
 use audit::{AccurateSum, Ancestry, WindowAudit, audit_passes, energy, material};
 
-const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CUBARIUM_GIT_HASH"));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(cubarium::state::build_id);
 
 /// The quiet diagnosis's own single input: one Standard Feed, here, once.
 const FEED_TARGET: CareTarget = CareTarget {
@@ -309,7 +309,7 @@ fn inspect(path: &Path) -> Result<Value> {
     let water_total = s.fields.w.iter().sum::<f64>();
     Ok(json!({
         "kind": "quiet-compare-snapshot-inspection",
-        "inspector_build": BUILD,
+        "inspector_build": *BUILD,
         "path": path,
         "bytes": bytes.len(),
         "sha256": sha256(&bytes)?,
@@ -726,7 +726,7 @@ impl Arm {
     /// Open a shadow at the primary's current tick, before the primary takes its next step, so the
     /// two are on the same tick and the primary gains nothing for the proof's sake.
     fn begin_shadow(&mut self, trigger: &'static str, window: u64) -> Result<()> {
-        let bytes = cubarium_core::encode_snapshot(&self.world.state, BUILD);
+        let bytes = cubarium_core::encode_snapshot(&self.world.state, &BUILD);
         let (_, state) = decode_snapshot(&bytes).map_err(|e| anyhow!("{e:?}"))?;
         // The decoded copy has to *be* this world — pause set and underlying modes included —
         // before it is allowed to stand in for it for sixty ticks.
@@ -1080,7 +1080,7 @@ impl Arm {
             limits,
         );
         let s = &self.world.state;
-        let bytes = cubarium_core::encode_snapshot(s, BUILD);
+        let bytes = cubarium_core::encode_snapshot(s, &BUILD);
         write_new(&dir.join("closing.cubw"), &bytes)?;
         let elapsed = s.tick - self.opening.tick;
         let complete = reason.is_none() && elapsed == planned;
@@ -1292,7 +1292,7 @@ fn main() -> Result<()> {
         &out.join("manifest.json"),
         &json!({
             "kind": "four-arm-ordinary-quiet-comparison",
-            "build": BUILD, "executable_sha256": sha256(&executable)?,
+            "build": *BUILD, "executable_sha256": sha256(&executable)?,
             "cohort_manifest": {
                 "source": cohort_dir,
                 "copy": "cohort-manifest.json",
@@ -1864,7 +1864,7 @@ mod tests {
             assert!(ticks < 3000, "the fixture must admit a pause to interrupt");
         }
 
-        let bytes = cubarium_core::encode_snapshot(&primary.state, BUILD);
+        let bytes = cubarium_core::encode_snapshot(&primary.state, &BUILD);
         let (_, faithful) = decode_snapshot(&bytes).unwrap();
         assert!(
             !faithful.quiet.pauses.is_empty(),
@@ -1886,7 +1886,7 @@ mod tests {
         rewritten.quiet.pauses[0].underlying = swapped;
 
         // Two decodes of the damaged bytes, to stand in for the mirror the proof used to build.
-        let damaged_bytes = cubarium_core::encode_snapshot(&dropped, BUILD);
+        let damaged_bytes = cubarium_core::encode_snapshot(&dropped, &BUILD);
         let mut mirror_a = World::from_state(decode_snapshot(&damaged_bytes).unwrap().1).unwrap();
         let mut mirror_b = World::from_state(decode_snapshot(&damaged_bytes).unwrap().1).unwrap();
 

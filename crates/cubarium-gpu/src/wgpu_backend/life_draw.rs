@@ -189,7 +189,7 @@ impl LifeFeed {
             d.directory_revision = Some(out.revision);
         }
         if out.slots > 0 {
-            let group = bind(
+            let group = self.pass_groups.bind(
                 gpu,
                 &d.pipeline,
                 "life slot planes",

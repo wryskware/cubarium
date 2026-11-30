@@ -64,7 +64,10 @@ def main():
     for name in ("run.py", "reduce.py"):
         shutil.copy2(HERE / name, prep / "bench" / name)
     shutil.copy2(TREE / "scripts/run-study.py", prep / "bench" / "run-study.py")
-    shutil.copy2(TREE / "crates/cubarium/examples/gpu_water_probe.rs", prep / "bench" / "gpu_water_probe.rs")
+    # The probe put into a commit whose own probe lacks tick_ms: a pinned copy written against the
+    # water API from before WATER-CPU (dc2fce4a0), which every such commit has except dc2fce4a0
+    # itself. This tree's own probe no longer builds against those commits.
+    shutil.copy2(Path(__file__).resolve().parent / "probe-before-water-cpu.rs", prep / "bench" / "gpu_water_probe.rs")
 
     arms = []
     for rain in a.rain.split(","):
