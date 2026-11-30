@@ -975,20 +975,56 @@ pub(super) fn flyer_sip(
 ) -> bool {
     #[cfg(feature = "profile")]
     let _act_part = ap::nested(Stage::Sip);
-    if !fauna.animals[i].eating {
-        return false;
+    let found = sip_search(&flora.view(), view, &fauna.animals[i], manifest, phys, shape, effort);
+    sip_take(fauna, i, view, flora, manifest, phys, shape, effort, found)
+}
+
+/// What a sip reads before it takes anything ([`sip_search`]), as [`BiteSearch`] is a bite's.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum SipFound {
+    /// The eating latch is off: nothing read, nothing written.
+    NotEating,
+    /// No bloom in the mouth's reach.
+    Miss,
+    Found(SipSearch),
+}
+
+/// A sip's bloom and the sip this body would take of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SipSearch {
+    bloom: crate::Bloom,
+    stock: f64,
+    place: cubarium_voxel_flora::FaceLayer,
+    /// The mouth's point.
+    p: (f64, f64, f64),
+    bite: f64,
+    /// At a vine, the flowers of every bloom the patch touches ([`crate::flight::bloom_flowers`]).
+    sipped: Vec<cubarium_voxel_flora::Face>,
+    /// The per-bloom sip ledger's kind ([`crate::sip_kind`]).
+    kind: usize,
+}
+
+/// [`flyer_sip`]'s search, read only: the bloom in the mouth's reach and the gut's bite of it.
+pub(super) fn sip_search(
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    view: &VoxelView<'_>,
+    a: &Animal,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    shape: crate::flight::Shape,
+    effort: f64,
+) -> SipFound {
+    if !a.eating {
+        return SipFound::NotEating;
     }
-    let founder = fauna.animals[i].founder.expect("a founder body");
-    let reach = shape.r + phys.body_at(fauna.animals[i].body).mouth_reach_m;
-    let p = crate::flight::mouth_point(&fauna.animals[i], shape);
-    let Some((bloom, stock, place)) = crate::flight::sip_in_reach(view, &flora.view(), p, reach) else {
-        fauna.ledger_mut().sip_misses_by_founder[founder.index()] += 1;
-        return false;
+    let reach = shape.r + phys.body_at(a.body).mouth_reach_m;
+    let p = crate::flight::mouth_point(a, shape);
+    let Some((bloom, stock, place)) = crate::flight::sip_in_reach(view, fv, p, reach) else {
+        return SipFound::Miss;
     };
-    forage::note_bite(fauna, i, phys, Food::Nectar, manifest.controller_period_s, effort, stock, None);
-    let bite = gut_bite(&fauna.animals[i], phys, Food::Nectar, manifest.controller_period_s, effort, stock);
+    let bite = gut_bite(a, phys, Food::Nectar, manifest.controller_period_s, effort, stock);
     if !(bite > 0.0) {
-        return false;
+        return SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped: Vec::new(), kind: 0 });
     }
     // VINE-C (Wrysk 2026-10-09, option C): a sip at a vine draws on every open flower in the
     // mouth's reach, each in proportion to what it holds (the stock read above is their sum).
@@ -996,14 +1032,42 @@ pub(super) fn flyer_sip(
     let sipped: Vec<cubarium_voxel_flora::Face> = match bloom {
         crate::Bloom::Stand(_) => Vec::new(),
         crate::Bloom::Vine(_) => {
-            let fv = flora.view();
-            let patch = crate::flight::vine_patch(view, &fv, p, reach, cubarium_voxel_flora::SpurPhase::Flower);
-            crate::flight::bloom_flowers(&fv, patch.into_iter().map(|r| r.face)).into_iter().map(|f| f.0).collect()
+            let patch = crate::flight::vine_patch(view, fv, p, reach, cubarium_voxel_flora::SpurPhase::Flower);
+            crate::flight::bloom_flowers(fv, patch.into_iter().map(|r| r.face)).into_iter().map(|f| f.0).collect()
         }
     };
     // POLLINATION: the per-bloom sip ledger's kind, read before the sip (a stand drained to
     // nothing still is the species it was).
-    let kind = crate::sip_kind(&flora.view(), bloom, place);
+    let kind = crate::sip_kind(fv, bloom, place);
+    SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind })
+}
+
+/// [`flyer_sip`]'s withdrawal and books, from its search, in the order the sip always booked
+/// them. Whether the body fed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sip_take(
+    fauna: &mut crate::live::Cx<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    flora: &mut Flora,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    shape: crate::flight::Shape,
+    effort: f64,
+    found: SipFound,
+) -> bool {
+    let founder = match found {
+        SipFound::NotEating => return false,
+        _ => fauna.animals[i].founder.expect("a founder body"),
+    };
+    let SipFound::Found(SipSearch { bloom, stock, place, p, bite, sipped, kind }) = found else {
+        fauna.ledger_mut().sip_misses_by_founder[founder.index()] += 1;
+        return false;
+    };
+    forage::note_bite(fauna, i, phys, Food::Nectar, manifest.controller_period_s, effort, stock, None);
+    if !(bite > 0.0) {
+        return false;
+    }
     let taken = match bloom {
         crate::Bloom::Stand(site) => flora.take_stand_nectar_in(site, place, bite),
         crate::Bloom::Vine(_) => flora.take_nectar_patch(&sipped, bite),
@@ -2211,52 +2275,87 @@ pub(super) fn founder_feed(
 ) -> bool {
     #[cfg(feature = "profile")]
     let _act_part = ap::nested(Stage::Eat);
-    // Only a body that wants food bites (the eating latch, repair 2 item 3).
-    if !fauna.animals[i].eating || !(effort > 0.0) {
+    let Some((pose, site_y)) = feed_gate(&fauna.animals[i], view, manifest, effort) else {
         return false;
-    }
-    let (founder, pose, site_y, supported) = {
-        let a = &fauna.animals[i];
-        let Some((cx, cz)) = a.pose.column_in(view.config.voxel_m, view.config.wrap()) else {
-            return false;
-        };
-        let cx = cx.rem_euclid(i64::from(view.config.width));
-        (
-            a.founder.expect("a founder body"),
-            a.pose,
-            a.site.y,
-            crate::passage_view(view, manifest.founder.passes_doors()).is_support(cx, a.site.y, cz),
-        )
     };
-    if !supported {
-        return false;
-    }
     // COLONIST-BODY: a hand picker takes the fruit in its hands' reach first (a walker
     // with fruit in its diet and no glider: the colonist); else its mouth's meal.
     if glider::hand_picker(phys) && glider::hand_fruit_feed(fauna, i, view, flora, manifest, phys, effort) {
         return true;
     }
     let cols = body::mouth_columns(view, &pose, geometry);
+    let found = bite_search(&*fauna, &flora.view(), view, &fauna.animals[i], &cols, site_y, geometry, manifest, phys, effort);
+    bite_take(fauna, i, view, flora, manifest, phys, site_y, found)
+}
+
+/// [`founder_feed`]'s gate: a body that wants food (the eating latch, repair 2 item 3), with
+/// effort, its pose in a column and supported there. Its pose and support row, or `None`
+/// (no bite and nothing written).
+pub(super) fn feed_gate(a: &Animal, view: &VoxelView<'_>, manifest: &crate::Manifest, effort: f64) -> Option<(crate::Pose, u32)> {
+    if !a.eating || !(effort > 0.0) {
+        return None;
+    }
+    let (cx, cz) = a.pose.column_in(view.config.voxel_m, view.config.wrap())?;
+    let cx = cx.rem_euclid(i64::from(view.config.width));
+    crate::passage_view(view, manifest.founder.passes_doors()).is_support(cx, a.site.y, cz).then_some((a.pose, a.site.y))
+}
+
+/// **What a walker's bite reads before it takes anything** ([`bite_search`]): the meal at the
+/// mouth and everything the withdrawal and its books need that is read off the plants, the
+/// body and the colonies before the first write. A pure function of them, so a search made on
+/// the layer as the act began is the serial one's wherever nothing it read has moved since
+/// (ACT-TAILS, [`Fresh`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BiteSearch {
+    meal: body::Meal,
+    stock: f64,
+    food: Food,
+    /// The colony guarding the bitten stand and its factor ([`crate::colony::guard_of`]).
+    guard: Option<(usize, f64)>,
+    bite: f64,
+    /// The effort the patch's offer is noted at ([`forage::note_bite`]).
+    noted: f64,
+    /// With no bite at a deterring colony: whether an undeterred mouth would have bitten.
+    open_bite: bool,
+    layers: std::ops::RangeInclusive<i64>,
+    plant: Option<cubarium_voxel_flora::Species>,
+    carcass_of: Option<(usize, Site)>,
+    bitten: Option<Site>,
+    host_before: Option<(u64, f64)>,
+}
+
+/// [`founder_feed`]'s search: which food is at the mouth over `cols` and the bite this body
+/// would take of it, read only. `None` when the mouth holds nothing of its diet.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bite_search(
+    fauna: &(impl crate::live::AsSee + ?Sized),
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    view: &VoxelView<'_>,
+    a: &Animal,
+    cols: &[(i64, u32)],
+    site_y: u32,
+    geometry: &crate::Body,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    effort: f64,
+) -> Option<BiteSearch> {
+    let founder = a.founder.expect("a founder body");
     // Which food is at this mouth, and how much of it — the `E` the bite diminishes
     // with — before anything is withdrawn: the richest of the lineage's diet
     // ([`body::mouth_meal_worth`]). Its class is the source's own: a pool names it, and a
     // stand's is its species' income rule.
     let diet = phys.eating_diet();
-    let Some((meal, stock, _)) =
-        body::mouth_meal_worth(&flora.view(), view, &cols, site_y, geometry, diet, &phys.mouth_weigh())
-    else {
-        return false;
-    };
+    let (meal, stock, _) = body::mouth_meal_worth(fv, view, cols, site_y, geometry, diet, &phys.mouth_weigh())?;
     let food = meal.food();
     // LS-BROWSE: how far the stand's reachable foliage is stripped from its own full, and how
     // slowly this mouth picks leaves (both 1 for a lineage without the knobs).
     // COLONY C4: a foliage bite at a stand a colony guards, and that colony's deterrence while
     // it defends (`1 − deter · defend`; seedporters never deterred), the third factor.
-    let guard = crate::colony::guard_of(fauna, &flora.view(), meal, founder);
+    let guard = crate::colony::guard_of(fauna, fv, meal, founder);
     let deter = guard.map_or(1.0, |g| g.1);
-    let (strip, handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry, deter);
+    let (strip, handling) = browse_factors(fv, view, phys, meal, cols, site_y, geometry, deter);
     // The bite this body, this stock and this stomach's room allow.
-    let bite = gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * strip * handling, stock);
+    let bite = gut_bite(a, phys, food, manifest.controller_period_s, effort * strip * handling, stock);
     // FORAGE-LEAVE: what this patch offers the mouth, for the giving-up rule. The offer is
     // the stand's (its stripping counts), not the picking's: a slow mouth does not make a
     // stand poorer than the one it remembers.
@@ -2267,33 +2366,41 @@ pub(super) fn founder_feed(
     // fungus's own face makes up its defended shortfall from the exposed mycelium (below),
     // which no defence guards, so there the defence costs the mouth nothing.
     let defence = match meal {
-        body::Meal::Stand { root, place, .. } => {
-            let fv = flora.view();
-            fv.stand_in(root, place).map_or(0.0, |s| {
-                let topped = food == Food::CapTissue
-                    && root.y == site_y
-                    && body::mouth_crown_layers(site_y, geometry, view.config.voxel_m).contains(&(i64::from(site_y) + 1))
-                    && fv.edible_foliage(s) < bite
-                    && fv.config.species(s.species).mycelium_graze_fraction.clamp(0.0, 1.0) * s.wood.max(0.0) > 0.0;
-                if topped { 0.0 } else { s.defence.clamp(0.0, 1.0) }
-            })
-        }
+        body::Meal::Stand { root, place, .. } => fv.stand_in(root, place).map_or(0.0, |s| {
+            let topped = food == Food::CapTissue
+                && root.y == site_y
+                && body::mouth_crown_layers(site_y, geometry, view.config.voxel_m).contains(&(i64::from(site_y) + 1))
+                && fv.edible_foliage(s) < bite
+                && fv.config.species(s.species).mycelium_graze_fraction.clamp(0.0, 1.0) * s.wood.max(0.0) > 0.0;
+            if topped { 0.0 } else { s.defence.clamp(0.0, 1.0) }
+        }),
         _ => 0.0,
     };
-    let undefended = 1.0 - fauna.config.teachers.give_up_defence_weight.clamp(0.0, 1.0) * defence;
-    forage::note_bite(fauna, i, phys, food, manifest.controller_period_s, effort * strip * undefended, stock, None);
+    let see = fauna.see();
+    let undefended = 1.0 - see.config.teachers.give_up_defence_weight.clamp(0.0, 1.0) * defence;
+    let noted = effort * strip * undefended;
     if !(bite > 0.0) {
         // Complete deterrence still costs the colony when this mouth could otherwise bite.
-        if let Some((k, factor)) = guard
-            && factor < 1.0
-        {
-            let (open_strip, open_handling) = browse_factors(&flora.view(), view, phys, meal, &cols, site_y, geometry, 1.0);
-            if gut_bite(&fauna.animals[i], phys, food, manifest.controller_period_s, effort * open_strip * open_handling, stock) > 0.0 {
-                let biter = fauna.animals[i].id;
-                crate::colony::note_bite(fauna, k, factor, biter);
+        let open_bite = guard.is_some_and(|(_, factor)| {
+            factor < 1.0 && {
+                let (open_strip, open_handling) = browse_factors(fv, view, phys, meal, cols, site_y, geometry, 1.0);
+                gut_bite(a, phys, food, manifest.controller_period_s, effort * open_strip * open_handling, stock) > 0.0
             }
-        }
-        return false;
+        });
+        return Some(BiteSearch {
+            meal,
+            stock,
+            food,
+            guard,
+            bite,
+            noted,
+            open_bite,
+            layers: 0..=-1,
+            plant: None,
+            carcass_of: None,
+            bitten: None,
+            host_before: None,
+        });
     }
     // The mouth's own cell range, handed to the plant layer: a foliage bite comes out
     // of the layers the band reaches, lowest first, and the crown above them is not
@@ -2303,34 +2410,64 @@ pub(super) fn founder_feed(
     // species was actually eaten.
     // The place on the face is the food's: cap tissue off the fungus, foliage off the plant.
     let plant = match meal {
-        body::Meal::Stand { root, place, .. } => flora.view().stand_in(root, place).map(|s| s.species),
-        body::Meal::Mycelium { root } => flora.view().fungus_at(root).map(|s| s.species),
+        body::Meal::Stand { root, place, .. } => fv.stand_in(root, place).map(|s| s.species),
+        body::Meal::Mycelium { root } => fv.fungus_at(root).map(|s| s.species),
         body::Meal::Field { species, .. } => Some(species),
         body::Meal::Pool { .. } => None,
     };
     // The funnel's eaten stage (SENSES-CORE): a bite of a carcass, by the dead body's lineage.
     let carcass_of = match meal {
-        body::Meal::Pool { site, food: Food::Carrion } => flora.view().ground_at(site).and_then(|g| g.carcass).map(|c| (usize::from(c.lineage), site)),
+        body::Meal::Pool { site, food: Food::Carrion } => fv.ground_at(site).and_then(|g| g.carcass).map(|c| (usize::from(c.lineage), site)),
         _ => None,
     };
     // The aim's cell (FEED-ROLLOUT round 2): where this bite comes from, read before the
     // withdrawal and kept on the body only if the bite is taken. Presentation memory: no
     // rule reads it ([`crate::LastBite`]).
     let bitten = match meal {
-        body::Meal::Stand { root, place, .. } => body::bitten_cell(&flora.view(), view, root, place, &cols, &layers),
+        body::Meal::Stand { root, place, .. } => body::bitten_cell(fv, view, root, place, cols, &layers),
         body::Meal::Mycelium { root } => Some(Site { y: root.y + 1, ..root }),
-        body::Meal::Field { cell, species } => flora.view().field.bitten_cell(&flora.config(), cell, species, &layers),
+        body::Meal::Field { cell, species } => fv.field.bitten_cell(fv.config, cell, species, &layers),
         body::Meal::Pool { site, .. } => Some(Site { y: site.y + 1, ..site }),
     };
     // LARVA (decision 4, "b+c"): a bite off a vaulttree host takes its larvae by accident,
     // the eaten fraction of its edible foliage; read before the withdrawal.
     let host_before = match meal {
         body::Meal::Stand { root, place, food: Food::Foliage } => {
-            let fv = flora.view();
-            fv.stand_in(root, place).filter(|s| crate::larva::stand_hosts(&fv, s)).map(|s| (s.id, fv.edible_foliage(s)))
+            fv.stand_in(root, place).filter(|s| crate::larva::stand_hosts(fv, s)).map(|s| (s.id, fv.edible_foliage(s)))
         }
         _ => None,
     };
+    Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite: false, layers, plant, carcass_of, bitten, host_before })
+}
+
+/// [`founder_feed`]'s withdrawal and books, from its search: the patch's offer noted, then
+/// one withdrawal through the plant layer's own `take_*` and everything it books, in the
+/// order the bite always booked them. Whether the body fed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bite_take(
+    fauna: &mut crate::live::Cx<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    flora: &mut Flora,
+    manifest: &crate::Manifest,
+    phys: &crate::FounderPhysiology,
+    site_y: u32,
+    found: Option<BiteSearch>,
+) -> bool {
+    let Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite, layers, plant, carcass_of, bitten, host_before }) = found else {
+        return false;
+    };
+    let founder = fauna.animals[i].founder.expect("a founder body");
+    forage::note_bite(fauna, i, phys, food, manifest.controller_period_s, noted, stock, None);
+    if !(bite > 0.0) {
+        if let Some((k, factor)) = guard
+            && open_bite
+        {
+            let biter = fauna.animals[i].id;
+            crate::colony::note_bite(fauna, k, factor, biter);
+        }
+        return false;
+    }
     let mut mycelium = 0.0;
     let taken = match meal {
         body::Meal::Stand { root, place, .. } => {
