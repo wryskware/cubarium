@@ -210,12 +210,17 @@ pub enum SunPath {
     /// parts, not stop geometry. The app's ([`CoreLook::app`]); the march where
     /// [`Self::Hardware`] would march.
     HardwarePlantMarch,
+    /// STEP4-MEASURE, **timing only, never a look**: the terrain traced in hardware alone,
+    /// for the mesh passes and the plant shade (`MeshSun::HardwareTerrain`): plants, logs
+    /// and interim animals cast no shade. Against [`Self::HardwarePlantMarch`] it prices the
+    /// march over the sun-stopping bricks. Its passes compile on the first frame that asks.
+    HardwareTerrain,
 }
 
 impl SunPath {
     /// Whether the sun is traced in hardware where the device can.
     pub fn hardware(self) -> bool {
-        matches!(self, Self::Hardware | Self::HardwarePlantMarch)
+        matches!(self, Self::Hardware | Self::HardwarePlantMarch | Self::HardwareTerrain)
     }
 
     /// The mesh path's shade passes this sun draws with.
@@ -226,6 +231,7 @@ impl SunPath {
             Self::March => MeshSun::March,
             Self::Hardware => MeshSun::Hardware,
             Self::HardwarePlantMarch => MeshSun::HardwarePlantMarch,
+            Self::HardwareTerrain => MeshSun::HardwareTerrain,
         }
     }
 }
@@ -517,6 +523,12 @@ pub struct WorkCounts {
     /// Of the full shades, those the split extra pass's job pass made.
     pub jobs: u32,
     pub extra_suns: u32,
+    /// Terrain visibility reads to group samples by key, then to recover first samples
+    /// from saved groups in the extra passes. The job pass separately reads one per job.
+    pub group_reads: u32,
+    pub representative_reads: u32,
+    /// Distinct non-sky texels in the pixels sent to the terrain extra passes.
+    pub listed_texels: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -1975,6 +1987,13 @@ impl RenderCore {
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
+        // STEP4-MEASURE: the timing-only terrain sun compiles when first asked for (the app
+        // never asks; a no-op once compiled).
+        if sun == SunPath::HardwareTerrain
+            && let Some(rtx) = self.hw.rtx.as_mut()
+        {
+            rtx.prepare(gpu, &[sun.mesh_sun()])?;
+        }
         if let Some(rtx) = &self.hw.rtx {
             rtx.shade(mesh, sun.mesh_sun());
         }
@@ -2121,6 +2140,9 @@ impl RenderCore {
             other_stamped: m[13],
             probes_reused: m[14],
             jobs: m[15],
+            group_reads: m[16],
+            representative_reads: m[17],
+            listed_texels: m[18],
             plant_frags: p[0],
             plant_written: p[1],
             plant_pixels: p[2],
@@ -2884,7 +2906,10 @@ impl RenderCore {
             #[cfg(feature = "rtx")]
             let hw = match (&self.hw.rtx, &self.hw.pipes) {
                 (Some(rtx), Some(p)) if mesh_samples.is_some() && self.hw.drawn && !self.hw.plants_off => {
-                    p.plant_shade().map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
+                    // STEP4-MEASURE: the timing-only terrain sun's plant shade is the
+                    // structures' own (compiled with its mesh passes, `MeshRtx::prepare`).
+                    let shade = if look.sun == SunPath::HardwareTerrain { rtx.terrain_plant_shade() } else { p.plant_shade() };
+                    shade.map(|shade| life::PlantHw { shade, tlas: rtx.tlas(), epoch: self.hw.epoch })
                 }
                 _ => None,
             };

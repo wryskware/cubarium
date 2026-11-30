@@ -36,6 +36,10 @@ mod rb_untangle;
 #[path = "hosted_frame_rb3_independent_tests.rs"]
 mod rb3_gpu;
 
+/// STEP4-MEASURE-TESTS: the presenter's one counted frame.
+#[path = "hosted_count_tests.rs"]
+mod count;
+
 fn bare() -> (Flora, Fauna) {
     (Flora::new(FloraConfig::default()), Fauna::new(FaunaConfig::default()))
 }

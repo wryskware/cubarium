@@ -202,6 +202,10 @@ const MS_N_OTHER_STAMPED = 13u; // extra: other texels that are stamped cells'
 const MS_N_PROBES_REUSED = 14u; // extra: a full shade that took its probe's ray (FIX-R4)
 const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made (of `MS_N_SHADED`)
 
+const MS_N_GROUP_READS = 16u;   // samples loaded to group by key
+const MS_N_REP_READS = 17u;     // first samples loaded to recover listed texels
+const MS_N_LISTED_TEXELS = 18u; // distinct non-sky texels in the pixels shade actually lists
+
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
 }
@@ -213,7 +217,7 @@ const MS_N_EXTRA_MAP_ASKS = 26u;
 const MS_N_EXTRA_MAPPED = 27u;
 
 // Each pixel's main texel as the surface output keys it (cell; texel and kind, then its
-// material and bands, and at bit 24 whether the sun reached it: its class, `msClass`), for
+// material and bands, and at bit 20 whether the sun reached it: its class, `msClass`), for
 // `extra` (a buffer, as the stage's sampled images are all in use).
 @group(2) @binding(11) var<storage, read_write> msKeys: array<vec2<u32>>;
 
@@ -222,12 +226,30 @@ const MS_N_EXTRA_MAPPED = 27u;
 struct MsGroups {
     keys: array<vec2<u32>, MS_MAX>,
     first: array<i32, MS_MAX>,
+    vis: array<vec4<u32>, MS_MAX>, // visibility of each first sample
     count: array<i32, MS_MAX>,
     sampleOf: array<i32, MS_MAX>,   // WATER-FAR: each sample's texel (-1: the sky)
     known: i32,
     sky: i32,
     best: i32,
     n: i32,
+}
+
+fn msKey(v: vec4<u32>) -> vec2<u32> {
+    let h = msDecode(v);
+    let f = rcFrame(h.c, h.n, h.p);
+    return vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
+}
+
+fn msBest(g: ptr<function, MsGroups>) {
+    (*g).best = -1;
+    var most = (*g).sky;
+    for (var i = 0; i < (*g).known; i++) {
+        if ((*g).count[i] > most || ((*g).best < 0 && (*g).count[i] == most)) {
+            (*g).best = i;
+            most = (*g).count[i];
+        }
+    }
 }
 
 fn msGroups(p: vec2<i32>) -> MsGroups {
@@ -242,9 +264,7 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
             g.sky++;
             continue;
         }
-        let h = msDecode(v);
-        let f = rcFrame(h.c, h.n, h.p);
-        let key = vec2(msCell(h.c), u32(f.k) | (u32(f.du) << 3u) | (u32(f.dv) << 7u) | (h.kind << 11u));
+        let key = msKey(v);
         var found = -1;
         for (var i = 0; i < g.known; i++) {
             if (all(g.keys[i] == key)) { found = i; }
@@ -255,18 +275,93 @@ fn msGroups(p: vec2<i32>) -> MsGroups {
         } else {
             g.keys[g.known] = key;
             g.first[g.known] = s;
+            g.vis[g.known] = v;
             g.count[g.known] = 1;
             g.sampleOf[s] = g.known;
             g.known++;
         }
     }
-    g.best = -1;
-    var most = g.sky;
-    for (var i = 0; i < g.known; i++) {
-        if (g.count[i] > most || (g.best < 0 && g.count[i] == most)) {
-            g.best = i;
-            most = g.count[i];
+    msBest(&g);
+    msTally(MS_N_GROUP_READS, u32(g.n));
+    return g;
+}
+
+// Label 0 is sky. Other labels number texels in order of first occurrence.
+// At 4x the first three labels fit in two bits each, the fourth in three.
+// At 8x rank the sequence in lexicographic order. With k labels already seen
+// (including sky), each old label starts a block of F(r,k) possible suffixes;
+// a new label follows those blocks. F(0,k)=1, F(r,k)=k*F(r-1,k)+F(r-1,k+1).
+// F(8,1)=21147: even with sky, the rank fits in a 16-bit word.
+const MS_SUFFIX = array<array<u32, 8>, 8>(
+    array<u32, 8>(1, 1, 1, 1, 1, 1, 1, 1),
+    array<u32, 8>(2, 3, 4, 5, 6, 7, 8, 0),
+    array<u32, 8>(5, 10, 17, 26, 37, 50, 0, 0),
+    array<u32, 8>(15, 37, 77, 141, 235, 0, 0, 0),
+    array<u32, 8>(52, 151, 372, 799, 0, 0, 0, 0),
+    array<u32, 8>(203, 674, 1915, 0, 0, 0, 0, 0),
+    array<u32, 8>(877, 3263, 0, 0, 0, 0, 0, 0),
+    array<u32, 8>(4140, 0, 0, 0, 0, 0, 0, 0),
+);
+
+fn msGroupWord(g: ptr<function, MsGroups>) -> u32 {
+    var word = 0u;
+    if ((*g).n == 4) {
+        for (var s = 0; s < 4; s++) {
+            word |= u32((*g).sampleOf[s] + 1) << u32(2 * s);
         }
+    } else if ((*g).n == 8) {
+        var k = 1u;
+        for (var s = 0; s < 8; s++) {
+            let label = u32((*g).sampleOf[s] + 1);
+            word += label * MS_SUFFIX[7 - s][k - 1u];
+            k = max(k, label + 1u);
+        }
+    }
+    return word;
+}
+
+// 4x leaves the list's x/y intact. At 8x the high four rank bits travel with
+// the linear pixel index. The existing job buffer (24 bytes/pixel, u32-sized
+// storage binding) already limits a drawable target to fewer than 2^28 pixels.
+fn msListedPixel(entry: u32, width: u32) -> vec2<i32> {
+    if (i32(textureNumSamples(visTex)) == 8) {
+        let pixel = entry & 0x0fffffffu;
+        return vec2<i32>(vec2(pixel % width, pixel / width));
+    }
+    return vec2<i32>(vec2(entry & 0xffffu, entry >> 16u));
+}
+
+fn msListedGroups(p: vec2<i32>, entry: u32, main: u32) -> MsGroups {
+    var g: MsGroups;
+    if (MS_GROUP_ORACLE && (u32(msCap.w) & MS_CAP_REGROUP) != 0u) {
+        g = msGroups(p);
+    } else {
+        g.n = i32(textureNumSamples(visTex));
+        var word = main >> 21u;
+        if (g.n == 8) { word |= (entry >> 28u) << 11u; }
+        for (var s = 0; s < g.n; s++) {
+            var label = 0u;
+            if (g.n == 8) {
+                let block = MS_SUFFIX[7 - s][g.known];
+                label = min(word / block, u32(g.known + 1));
+                word -= label * block;
+            } else {
+                label = (word >> u32(2 * s)) & select(3u, 7u, s == 3);
+            }
+            let i = i32(label) - 1;
+            g.sampleOf[s] = i;
+            if (i < 0) { g.sky++; continue; }
+            if (i == g.known) {
+                let v = textureLoad(visTex, p, s);
+                g.first[i] = s;
+                g.vis[i] = v;
+                g.keys[i] = msKey(v);
+                g.known++;
+            }
+            g.count[i]++;
+        }
+        msBest(&g);
+        msTally(MS_N_REP_READS, u32(g.known));
     }
     return g;
 }
@@ -297,7 +392,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= size.x || gid.y >= size.y) { return; }
     let p = vec2<i32>(gid.xy);
     let d = msPixelRay(p);
-    let g = msGroups(p);
+    var g = msGroups(p);
     var rgb = vec3(0.0);
     var key = vec2(0u, 7u);
     var depth = SKY_DEPTH;
@@ -305,7 +400,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var stamped = false;
     RC_EMIT = vec3(0.0);
     if (g.best >= 0) {
-        let h = msDecode(textureLoad(visTex, p, g.first[g.best]));
+        let h = msDecode(g.vis[g.best]);
         let f = rcFrame(h.c, h.n, h.p);
         let v = at(h.c.x, h.c.y, h.c.z);
         depth = msDepth(h.p);
@@ -329,25 +424,30 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(outDepth, p, vec4(depth, 0.0, 0.0, 0.0));
     let emitted = pack4x8unorm(vec4(rcSrgb(RC_EMIT), 0.0));
     textureStore(outSurface, p, vec4(key, bitcast<u32>(depth), emitted));
-    // LOD-EDGES: the key's material and bands, the sun bit at 24; MESH-GLYPHS: a stamped
-    // texel's class bit at 25 (its key holds no material or bands).
-    msKeys[gid.y * size.x + gid.x] = vec2(key.x, key.y | (msSunBit(RC_SUN) << 24u) | select(0u, MS_STAMPED_CLASS << 13u, stamped));
+    let pixel = gid.y * size.x + gid.x;
+    let listed = g.known > 1 && cam.dirY.w < 0.5;
+    var word = 0u;
+    if (listed) { word = msGroupWord(&g); }
+    msKeys[pixel] = vec2(key.x, key.y | (msSunBit(RC_SUN) << 20u) | (word << 21u));
     if (msCount.on != 0u) {
         msTally(MS_N_MAIN, select(0u, 1u, g.best >= 0));
         msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
         msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
+        msTally(MS_N_LISTED_TEXELS, select(0u, u32(g.known), listed));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
         msTally(MS_N_SHADE_MAP_ASKS, RC_SM_ASKS);
         msTally(MS_N_SHADE_MAPPED, RC_SM_MAPPED);
     }
-    if (g.known > 1 && cam.dirY.w < 0.5) {
+    if (listed) {
         let i = atomicAdd(&msList.head.count, 1u);
         if (i % 64u == 0u) {
             let grow = msDispatchGrow(i / 64u, i / 64u + 1u);
             atomicAdd(&msList.head.groups, grow.x);
             atomicAdd(&msList.head.y, grow.y);
         }
-        msList.px[i] = u32(p.x) | (u32(p.y) << 16u);
+        var entry = u32(p.x) | (u32(p.y) << 16u);
+        if (g.n == 8) { entry = pixel | ((word >> 11u) << 28u); }
+        msList.px[i] = entry;
     }
 }
 
@@ -377,6 +477,8 @@ var<immediate> msCap: vec4<f32>;
 // switch, the full shade casting a probed texel's sun again (`MeshCore::set_recast_probes`).
 const MS_CAP_CLASSES = 1u;
 const MS_CAP_RECAST = 2u;
+override MS_GROUP_ORACLE = false; // enabled only in the software-shade test pipeline
+const MS_CAP_REGROUP = 4u; // test oracle: group by sample keys again in both consumers
 
 // How many pixels a face texel spans at view depth `depth`: the texel's size over a pixel's
 // footprint there (the ray step a pixel down, plus the fan a pixel down times the depth).
@@ -385,7 +487,7 @@ fn msTexelPx(depth: f32) -> f32 {
     return 1.0 / (f32(S) * max(foot, 1e-9));
 }
 
-// LOD-EDGES: a texel's class under the cap, as its `msKeys` word shifted down 13: material,
+// LOD-EDGES: a texel's class under the cap: material,
 // today's edge bands (`Shade.bands`: 1 rim, 2 side bevel, 4 riser, 8 contour, 16 drop) and
 // whether the sun reached it. A capped sample borrows only a texel of its own class, so far
 // zoom neither thins nor smears an edge line or a shadow's edge.
@@ -398,6 +500,11 @@ fn msClass(m: i32, bands: u32, sun: u32) -> u32 { return u32(m) | (bands << 2u) 
 // MESH-GLYPHS: a stamped plant or animal texel is a class of its own (with the sun bit): its
 // surface key holds no material, and `msShade` gives it no edge bands.
 const MS_STAMPED_CLASS = 4096u;
+
+fn msMainClass(key: u32) -> u32 {
+    let stamped = ((key >> 11u) & 3u) == KIND_STAMPED;
+    return ((key >> 13u) & 127u) | (((key >> 20u) & 1u) << 11u) | select(0u, MS_STAMPED_CLASS, stamped);
+}
 
 // A texel's class but its sun bit: `bands` its shade's (`Shade.bands`) or `msBands`'.
 fn msClassOf(h: MsHit, v: vec4<u32>, bands: u32) -> u32 {
@@ -469,10 +576,11 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let li = msListIndex(gid);
     if (li >= refineList.args.w) { return; }
     let packed = refineList.px[li];
-    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let p = msListedPixel(packed, rcSize().x);
     let size = vec2<i32>(rcSize());
     let d = msPixelRay(p);
-    let g = msGroups(p);
+    let main = msKeys[p.y * size.x + p.x].y;
+    let g = msListedGroups(p, packed, main);
     var col: array<vec3<f32>, MS_MAX>;
     var have: array<bool, MS_MAX>;
     var cls: array<u32, MS_MAX>;
@@ -488,12 +596,12 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         have[i] = i == g.best;
         if (have[i]) {
             col[i] = textureLoad(centreColour, p, 0).rgb;
-            cls[i] = msKeys[p.y * size.x + p.x].y >> 13u;
+            cls[i] = msMainClass(main);
         } else {
             let q = msNeighbour(p, size, g.keys[i]);
             if (q.x >= 0) {
                 col[i] = textureLoad(centreColour, q, 0).rgb;
-                cls[i] = msKeys[q.y * size.x + q.x].y >> 13u;
+                cls[i] = msMainClass(msKeys[q.y * size.x + q.x].y);
                 have[i] = true;
                 nReused += 1u;
             }
@@ -505,7 +613,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cap = i32(msCap.x);
     var capped = false;
     if (cap > 0 && g.best >= 0) {
-        capped = msTexelPx(msDepth(msDecode(textureLoad(visTex, p, g.first[g.best])).p)) < msCap.y;
+        capped = msTexelPx(msDepth(msDecode(g.vis[g.best]).p)) < msCap.y;
     }
     var shaded = select(0, 1, g.best >= 0);
     for (var r = 0; r < g.known; r++) {
@@ -526,7 +634,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             shaded++;
             continue;
         }
-        let h = msDecode(textureLoad(visTex, p, g.first[j]));
+        let h = msDecode(g.vis[j]);
         let f = rcFrame(h.c, h.n, h.p);
         let v = at(h.c.x, h.c.y, h.c.z);
         if (past) {
@@ -554,7 +662,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                     nProbes += 1u;
                 }
                 if (classes && cls[i] != want) { continue; }
-                let o = msDecode(textureLoad(visTex, p, g.first[i]));
+                let o = msDecode(g.vis[i]);
                 let other = any(o.n != h.n) || abs(o.p[a] - h.p[a]) > 1e-3;
                 if (other && msCap.z == 0.0) { continue; }
                 let e = o.p - h.p;
@@ -633,7 +741,7 @@ fn msLendFloors(li: u32, p: vec2<i32>, size: vec2<i32>, g: MsGroups, col: array<
     let px = u32(p.y) * u32(size.x) + u32(p.x);
     var wet = false;
     for (var i = 0; i < g.known; i++) {
-        let h = msDecode(textureLoad(visTex, p, g.first[i]));
+        let h = msDecode(g.vis[i]);
         let o = h.c + h.n;
         wet = wet || (rcShown(o) && terrainAt(o.x, o.y, o.z).g != 0u);
     }
@@ -662,9 +770,10 @@ fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     let li = msListIndex(gid);
     if (li >= refineList.args.w) { return; }
     let packed = refineList.px[li];
-    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let p = msListedPixel(packed, rcSize().x);
     let size = vec2<i32>(rcSize());
-    let g = msGroups(p);
+    let main = msKeys[p.y * size.x + p.x].y;
+    let g = msListedGroups(p, packed, main);
     var have: array<bool, MS_MAX>;
     for (var i = 0; i < g.known; i++) {
         have[i] = i == g.best || msNeighbour(p, size, g.keys[i]).x >= 0;
@@ -672,7 +781,7 @@ fn extraPlan(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cap = i32(msCap.x);
     var capped = false;
     if (cap > 0 && g.best >= 0) {
-        capped = msTexelPx(msDepth(msDecode(textureLoad(visTex, p, g.first[g.best])).p)) < msCap.y;
+        capped = msTexelPx(msDepth(msDecode(g.vis[g.best]).p)) < msCap.y;
     }
     var shaded = select(0, 1, g.best >= 0);
     var firsts: array<u32, MS_MAX>;
@@ -712,7 +821,7 @@ fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (li >= min(atomicLoad(&msJobs.head.count), arrayLength(&msJobs.job))) { return; }
     let job = msJobs.job[li].x;
     let packed = refineList.px[job >> 3u];
-    let p = vec2<i32>(vec2(packed & 0xFFFFu, packed >> 16u));
+    let p = msListedPixel(packed, rcSize().x);
     let d = msPixelRay(p);
     let h = msDecode(textureLoad(visTex, p, i32(job & 7u)));
     let f = rcFrame(h.c, h.n, h.p);

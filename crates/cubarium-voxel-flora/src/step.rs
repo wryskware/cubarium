@@ -364,7 +364,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     let listing = crate::spread::GroundListing::begin(!act.is_all());
     // PLANT-SPREAD C: a spread step tracks its edits of the stand list from here.
     // PLANT-SPREAD G: the slice's stands read off the column index kept from the last step.
-    flora.spread_edits = (!act.is_all()).then(|| spread_edits_begin(flora, world, &act, threads));
+    flora.spread_edits = cubarium_voxel::voxel_spot!("plant.spread_edits_begin", { (!act.is_all()).then(|| spread_edits_begin(flora, world, &act, threads)) });
     // The stocks decomposition is allowed to draw on: what each site held when the tick
     // started, taken before anything at all moves. Litter, dead wood and carrion deposited
     // by this tick's drownings, senescence and deaths are eligible from the next tick, per
@@ -372,7 +372,8 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = act.ground(&flora.ground);
+    let mine_ground = cubarium_voxel::voxel_spot!("plant.act_ground", { act.ground(&flora.ground) });
+    cubarium_voxel::voxel_seq!(spots, "plant.pre_lists");
     // Every entry of its own slice may move (decomposition, the film, its stands' growth on
     // their own sites, all of them passes over the slice); the rest are marked as written.
     flora.ground_moves.clear();
@@ -395,6 +396,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
             carrion: g.carrion,
         })
         .collect();
+    cubarium_voxel::voxel_seq_next!(spots, "plant.prep_phases");
     let pruned_ground = cubarium_voxel::voxel_phase!(Prune, { prune_unsupported(flora, world, &act, &mine_ground) });
     cubarium_voxel::voxel_phase!(SkyCache, { refresh_sky_cache(flora, world) });
     // The latticevines: whole, or on a spread step those rooted in the slice (PLANT-SPREAD F).
@@ -440,15 +442,16 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt) });
     });
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
         let DrinkScratch { field_wants, field_ids, .. } = &mut scratch;
         let Flora { config, field, .. } = &mut *flora;
-        let reads = crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt);
+        let reads = cubarium_voxel::voxel_spot!("drink.field_wants", { crate::groundcover::drink_wants(config, field, &view, field_wants, field_ids, dt) });
         (reads, crate::groundcover::receivers(config, field))
     });
+    cubarium_voxel::voxel_seq_next!(spots, "plant.prep_tail");
     let field_covers = crate::groundcover_spread::receiver_covers(&flora.field);
     // PLANT-SPREAD F: what this part moved of the ground (the drowned stands' remains, all
     // through the marked writes) is listed now, for the readers beside the plant reads; the
@@ -503,7 +506,7 @@ impl PlantStep {
         self.film_open = film_open;
         self.field_light = field_light;
         cubarium_voxel::voxel_phase!(Drink, {
-            drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act)
+            cubarium_voxel::voxel_spot!("drink.reads", { drink_reads(flora, &self.sky, world, threads, &mut self.scratch, self.climate.dt, &self.act) })
         });
     }
 }
@@ -515,7 +518,7 @@ fn drink_close(flora: &mut Flora, step: &mut PlantStep, target: &mut Target<'_>,
     flora.sky = std::mem::take(&mut step.sky);
     let mut scratch = std::mem::take(&mut step.scratch);
     step.moisture = cubarium_voxel::voxel_phase!(Drink, {
-        drink_settle(flora, target, threads, &mut scratch)
+        cubarium_voxel::voxel_spot!("drink.settle", { drink_settle(flora, target, threads, &mut scratch) })
     });
     flora.drink.0 = scratch;
 }
@@ -543,7 +546,7 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
     // (`design/handoffs/voxel-lifespan-defence-2026-09-25.md`, B). Nothing in the step
     // before this reads it; the animals' reads beside the plant reads see it as the last
     // step left it.
-    decay_defences(flora, dt, &act);
+    cubarium_voxel::voxel_spot!("plant.decay_defences", { decay_defences(flora, dt, &act) });
     let substrate =
         cubarium_voxel::voxel_phase!(Feed, { feed(flora, world, &moisture, threads, dt, &act) });
     // Runner daughters' support, out of their parents' reserves, before either grows.
@@ -557,8 +560,8 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         None => flora.tick,
         Some(map) => flora.tick.saturating_sub(u64::from(act.index()) * u64::from(flora.config.step_every.max(1)) / u64::from(map.count())),
     };
-    cubarium_voxel::voxel_phase!(Cover, { crate::cover::grow(flora, world, climate, span, bloom_tick) });
-    list_faces(flora);
+    cubarium_voxel::voxel_phase!(Cover, { cubarium_voxel::voxel_spot!("cover.grow", { crate::cover::grow(flora, world, climate, span, bloom_tick) }) });
+    cubarium_voxel::voxel_spot!("plant.list_faces", { list_faces(flora) });
     if !flora.field.is_empty() {
         let Flora { config, field, ground, ledger, .. } = &mut *flora;
         cubarium_voxel::voxel_phase!(Grow, {
@@ -598,12 +601,12 @@ fn finish_step(flora: &mut Flora, world: &World, step: PlantStep, threads: usize
         cols
     });
     cubarium_voxel::voxel_phase!(Propagate, {
-        crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref())
+        cubarium_voxel::voxel_spot!("propagate.stands", { crate::seeds::propagate_with(flora, world, dt, threads, &act, cols.as_ref()) })
     });
     // Its lists kept for the next step's (PLANT-SPREAD D).
     flora.column_scratch = cols;
     // The ground-cover field's spread, seed rain and establishment (GROUNDCOVER-2).
-    cubarium_voxel::voxel_phase!(Propagate, { crate::groundcover_spread::step(flora, world, span, dt) });
+    cubarium_voxel::voxel_phase!(Propagate, { cubarium_voxel::voxel_spot!("propagate.field", { crate::groundcover_spread::step(flora, world, span, dt) }) });
     // Growth, dieback, deaths, falls and germinations have all happened: the cached
     // crowns follow the stands they now describe. A spread step's (PLANT-SPREAD C) by the
     // runs it moved, its own slice's stands all read afresh.

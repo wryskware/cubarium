@@ -832,12 +832,16 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
     /// renderer's waiting pack (the flip). A whole sky bake landing eases in as a fresh sky
     /// plane did.
     pub(super) fn feed_frame(&mut self, carried: bool) -> Result<()> {
+        self.feed_frame_after(carried, &mut None)
+    }
+
+    pub(super) fn feed_frame_after(&mut self, carried: bool, uploads: &mut Option<wgpu::CommandBuffer>) -> Result<()> {
         let Some(feed) = self.feed_world.as_mut() else { return Ok(()) };
         let core = self.core.as_mut().map(|(c, _)| c);
         if carried || (feed.fine_next.is_none() && feed.fine_plants.is_none() && feed.withholds()) {
             feed.fine_next.clone_from(&self.packer.fed_plants);
         }
-        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s)?;
+        let f = feed.frame(&self.gpu, &mut self.renderer, core, carried, self.clock_s, uploads)?;
         if !f.skipped && let Some((core,_)) = &mut self.core && core.builds_sun_map() {
             let grow = feed.life_draw().map_or(0.0, |d| d.grow_s);
             core.sun_feed_published(self.clock_s, feed.settled() && !feed.owed(), grow);

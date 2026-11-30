@@ -215,3 +215,58 @@ fn the_old_world_validator_refusals_still_refuse() {
     });
     ok(&|c| c.day = DayClock { plant_night_factor: 1.0, ..DayClock::default() });
 }
+
+// ------------------------------------------------------------------ the spec's own checks
+
+/// A three-number table for checking the spec itself.
+fn abc() -> registry::Registry {
+    let row = |p: &str| registry::Row::new(p, "", registry::Range::nonneg(), "a test number");
+    registry::Registry::new("t", vec![row("t.a"), row("t.b"), row("t.c")], vec![], vec![])
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Plain {
+    a: f64,
+    b: f64,
+    c: f64,
+}
+
+/// [`Plain`], but read back with `b` raised by `a` once `a` is off its default: a set of
+/// `a` moves `b`, which the round trip must catch.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(from = "Plain")]
+struct Linked {
+    a: f64,
+    b: f64,
+    c: f64,
+}
+impl From<Plain> for Linked {
+    fn from(p: Plain) -> Linked {
+        Linked { a: p.a, b: if p.a == 1.0 { p.b } else { p.b + p.a }, c: p.c }
+    }
+}
+
+#[test]
+fn the_spec_passes_a_table_whose_sets_are_independent() {
+    let cfg = Plain { a: 1.0, b: 2.0, c: 3.0 };
+    spec::coverage(&abc(), &[&cfg]);
+    spec::round_trip(&abc(), &cfg);
+    spec::range_refusals(&abc(), &cfg);
+}
+
+#[test]
+#[should_panic(expected = "set `t.a` = 2 changed [\"t.a\", \"t.b\"]")]
+fn the_round_trip_names_a_set_that_moves_another_number() {
+    spec::round_trip(&abc(), &Linked { a: 1.0, b: 2.0, c: 3.0 });
+}
+
+#[test]
+#[should_panic(expected = "row `t.c` matches no field")]
+fn the_coverage_names_a_row_with_no_number() {
+    #[derive(serde::Serialize)]
+    struct Two {
+        a: f64,
+        b: f64,
+    }
+    spec::coverage(&abc(), &[&Two { a: 1.0, b: 2.0 }]);
+}

@@ -47,7 +47,7 @@ const TARGETS: [CareTarget; 3] = [
     },
 ];
 const FRAMES_PER_TICK: u64 = 3;
-const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CUBARIUM_GIT_HASH"));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(cubarium::state::build_id);
 
 fn arg(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -208,7 +208,7 @@ fn main() {
     organisms.flush().expect("flush");
     std::fs::write(
         out.join("closing.cubw"),
-        encode_snapshot(&world.state, BUILD),
+        encode_snapshot(&world.state, &BUILD),
     )
     .expect("closing snapshot");
     let bouts_json: BTreeMap<&String, serde_json::Value> = bouts
@@ -222,7 +222,7 @@ fn main() {
     .expect("bouts");
     let report = serde_json::json!({
         "kind": "meal-onset-paired-capture-v1",
-        "build": BUILD, "opening_hash": format!("{opening_hash:016x}"),
+        "build": *BUILD, "opening_hash": format!("{opening_hash:016x}"),
         "closing_hash": format!("{:016x}", cubarium_core::snapshot::state_hash(&world.state)),
         "world": world_path, "input_schema": meta.schema, "start_tick": start_tick, "ticks": ticks,
         "feed_at": feed_at, "target": feed_at.map(|_| target), "target_chart": feed_at.map(|_| serde_json::json!({"face": TARGETS[target].face, "u": TARGETS[target].u, "v": TARGETS[target].v})),

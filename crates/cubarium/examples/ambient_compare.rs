@@ -48,7 +48,7 @@ mod region;
 
 use audit::{AccurateSum, Ancestry, WindowAudit, audit_passes, energy, material};
 
-const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CUBARIUM_GIT_HASH"));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(cubarium::state::build_id);
 
 /// The care study's own three targets: an ordinary interior cell, a side seam, and the open
 /// bottom rim. Reused verbatim so a dose here means what it meant there.
@@ -571,7 +571,7 @@ impl Arm {
             limits,
         );
         let s = &self.world.state;
-        let bytes = cubarium_core::encode_snapshot(s, BUILD);
+        let bytes = cubarium_core::encode_snapshot(s, &BUILD);
         write_new(&dir.join("closing.cubw"), &bytes)?;
         let (total_rain, manual_rain, natural_rain) = self.water_attribution();
         let elapsed = s.tick - self.opening.tick;
@@ -741,7 +741,7 @@ fn main() -> Result<()> {
         &args.out.join("manifest.json"),
         &json!({
             "kind": "six-arm-ambient-rainfall-comparison",
-            "build": BUILD, "executable_sha256": sha256(&executable)?,
+            "build": *BUILD, "executable_sha256": sha256(&executable)?,
             "cohort": cohort,
             "horizon": args.horizon, "ticks": planned, "sample_every": args.sample_every,
             "arms": ARMS.map(|(n, _, _)| n),
