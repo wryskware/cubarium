@@ -414,15 +414,16 @@ impl Sleep {
 
     /// A whole sky draw from a packed, partial top changes only its last addend.
     /// Keep the original anchor subtraction and the separately rounded bottom-up sum.
-    /// A second writer, a full or loose stack, or an unfitted journal takes the full check.
+    /// Writes below the top, an unknown stack or an unfitted journal take the full check.
     pub fn discount_surface(&mut self, col: usize, taken: f64, free: &[f64], marks: super::Marks<'_>, eps: f64) -> u64 {
         self.discount(col, taken);
-        if !marks.first_since_pool(col) || !self.in_pool(col) || !self.pools.surface[col].is_finite()
+        if !self.in_pool(col) || !marks.only_row(col, self.pools.t[col]) || !self.pools.surface[col].is_finite()
             || !(self.pools.top_fill[col] > 0.0) {
             return 0;
         }
         let row = self.pools.t[col] as usize;
         let fill = free[row * self.plane + col];
+        if super::is_full(fill) { return 1; }
         self.pools.top_fill[col] = fill;
         self.pools.surface[col] = row as f64 + fill;
         let sum = self.pools.prefix[col] + fill;
@@ -773,7 +774,21 @@ impl Sleep {
                     }
                     let bed = g.sky[c];
                     let mut eta = surface.load(c);
-                    if marks.pool_written(c) || eta.is_nan() {
+                    // A pipe or surface draw often changed only the partial top.
+                    // All rows below it retain the cached bottom-up sum.
+                    let row = t[c].load(Relaxed);
+                    let mut rescan = marks.pool_written(c) || eta.is_nan();
+                    if eta.is_finite() && top_fill.load(c).is_finite() && marks.only_row(c, row) {
+                        let fill = free[row as usize * plane + c];
+                        reads += 1;
+                        if !super::is_full(fill) {
+                            eta = f64::from(row) + fill;
+                            top_fill.store(c, fill);
+                            surface.store(c, eta);
+                            rescan = false;
+                        }
+                    }
+                    if rescan {
                         let own = &wet[c * words..(c + 1) * words];
                         let (mut sum, mut next, mut prev) = (0.0, bed as usize, 1.0);
                         let mut packed = true;

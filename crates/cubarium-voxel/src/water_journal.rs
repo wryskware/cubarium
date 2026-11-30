@@ -51,7 +51,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU16};
 
 use cubarium_rules::water::Marks;
 use cubarium_rules::wrap::Wrap;
@@ -152,7 +152,7 @@ pub struct WaterJournal {
     /// Pending marks: band bits per column ([`Marks`]).
     cols: Vec<AtomicU32>,
     /// Free water only. Independent of render journal seals, unfitted on load and clone.
-    written: Vec<AtomicU8>,
+    written: Vec<AtomicU16>,
     /// A pending "everything changed".
     all: AtomicBool,
     history: Mutex<History>,
@@ -604,7 +604,7 @@ impl FreeWater {
         if force_written {
             self.journal.written.clear();
         } else {
-            self.journal.written.resize_with(self.journal.cols.len(), || AtomicU8::new(Marks::WRITTEN));
+            self.journal.written.resize_with(self.journal.cols.len(), || AtomicU16::new(Marks::WRITTEN));
         }
     }
 
