@@ -8,13 +8,20 @@ extends RefCounted
 ## slot's load takes its newest `world-N.voxel` by tick, so an older world's later tick
 ## would win), and a failed save leaves the old slot as it was.
 
+const SaveFiles := preload("res://ui/save_files.gd")
 const THUMB := "thumb.png"
 const MAX_NAME := 40
 const AUTOSAVE_SUFFIX := " (autosave)"
 const HOME := "world-home"
+## A folder set aside to be deleted: `<root>.staging/.discard-<n>-<name>`.
+const DISCARD := ".discard-"
 
 var root := ""
 var staging := ""
+## The file work that would stall the app's frame (save_files.gd): the shell takes its
+## results each frame.
+var files := SaveFiles.new()
+var _discards := 0
 
 
 func _init(root_dir: String) -> void:
@@ -27,7 +34,8 @@ func _init(root_dir: String) -> void:
 ## Put back any slot a crash left half replaced. A replacement (here, or the extension's
 ## autosave in world_save.rs) moves the slot to `<root>.staging/.previous-<name>` and then
 ## moves the new save in; a crash between the two leaves only the previous save, which is
-## moved back when its slot is missing. Returns the names restored.
+## moved back when its slot is missing. Returns the names restored. Folders set aside to be
+## deleted that the app closed before deleting are deleted now, off the app's thread.
 func recover() -> Array:
 	var restored := []
 	var d := DirAccess.open(staging)
@@ -35,6 +43,9 @@ func recover() -> Array:
 		return restored
 	d.include_hidden = true
 	for dir in d.get_directories():
+		if dir.begins_with(DISCARD):
+			files.submit({"kind": "remove", "path": staging.path_join(dir)})
+			continue
 		if not dir.begins_with(".previous-"):
 			continue
 		var slot := dir.trim_prefix(".previous-")
@@ -48,7 +59,8 @@ func recover() -> Array:
 
 
 ## The slots, newest first, as the session's `saves` query lists them (read without
-## loading any world), each with `thumb` (a path, or "") added.
+## loading any world), each with `thumb` (a path, or "") added. It reads every slot's files
+## on the calling thread: the save slots page lists with `list_send` instead.
 func list(session) -> Array:
 	var slots = session.query("saves", {"dir": root})
 	if typeof(slots) != TYPE_ARRAY:
@@ -56,6 +68,36 @@ func list(session) -> Array:
 	for s in slots:
 		var thumb := root.path_join(s["name"]).path_join(THUMB)
 		s["thumb"] = thumb if FileAccess.file_exists(thumb) else ""
+	return slots
+
+
+## `list` without reading on the app's thread: the session reads the slots on a thread of its
+## own (`saves_send`). Returns a ticket for `list_take`; -1 when the session cannot (a stand-in
+## session): then `list_take` answers at once, as `list` does.
+func list_send(session) -> int:
+	if session != null and session.has_method("saves_send"):
+		return session.saves_send(root)
+	return -1
+
+
+## The slots for a `list_send` ticket, as `list` gives them but with `thumb` "" and
+## `thumb_dir` the slot's folder instead (its picture is read later, off the app's thread:
+## `files`' `thumbs`); null while the session is still reading. A lost reading answers []
+## (nothing listed), as a failed `list` does.
+func list_take(session, ticket: int):
+	var slots
+	if ticket < 0:
+		slots = session.query("saves", {"dir": root})
+	else:
+		var r: Dictionary = session.take_saves(ticket)
+		if r.get("state", "") == "pending":
+			return null
+		slots = r.get("reply", [])
+	if typeof(slots) != TYPE_ARRAY:
+		return []
+	for s in slots:
+		s["thumb"] = ""
+		s["thumb_dir"] = root.path_join(s["name"])
 	return slots
 
 
@@ -113,11 +155,7 @@ func home_of(slot: String) -> String:
 
 
 func write_home(dir: String, home: String) -> String:
-	var file := FileAccess.open(dir.path_join(HOME), FileAccess.WRITE)
-	if file == null:
-		return "Could not attach the world's autosave (%s)." % error_string(FileAccess.get_open_error())
-	file.store_string(home)
-	return "" if file.get_error() == OK else "Could not write the world's autosave link."
+	return SaveFiles.write_home(dir, home)
 
 
 ## The first free "Snapshot N".
@@ -128,45 +166,40 @@ func next_name() -> String:
 	return "Snapshot %d" % n
 
 
-## A clean staging directory for `slot`, to hand the session's `save`.
+## A clean staging directory for `slot`, to hand the session's `save`. One left by an
+## earlier save is set aside at once and deleted off the app's thread.
 func begin(slot: String) -> String:
 	var dir := staging.path_join(slot)
-	remove_tree(dir)
+	discard(dir)
 	DirAccess.make_dir_recursive_absolute(dir)
 	return dir
 
 
-## Move a finished save from staging into its slot, replacing what was there, with its
-## thumbnail. "" or why not.
+## The job (for `files`) that moves a finished save from staging into its slot, replacing
+## what was there, with its thumbnail and home link; its result's `problem` is "" or why not.
+func commit_job(slot: String, thumb: Image, home := "") -> Dictionary:
+	return {"kind": "commit", "from": staging.path_join(slot), "to": path_of(slot),
+		"backup": staging.path_join(".previous-" + slot), "thumb": thumb, "home": home}
+
+
+## `commit_job` done here and now, on the calling thread: "" or why not.
 func commit(slot: String, thumb: Image, home := "") -> String:
-	var from := staging.path_join(slot)
-	if not DirAccess.dir_exists_absolute(from):
-		return "the save went missing before it could be put in its slot"
-	if thumb != null and not thumb.is_empty():
-		var png_error := thumb.save_png(from.path_join(THUMB))
-		if png_error != OK:
-			return "could not save the thumbnail (%s)" % error_string(png_error)
-	if home != "":
-		var problem := write_home(from, home)
-		if problem != "":
-			return problem
-	var to := path_of(slot)
-	var backup := staging.path_join(".previous-" + slot)
-	remove_tree(backup)
-	var had_slot := exists(slot)
-	if had_slot:
-		var keep_error := DirAccess.rename_absolute(to, backup)
-		if keep_error != OK:
-			return "could not keep the previous save (%s)" % error_string(keep_error)
-	var err := DirAccess.rename_absolute(from, to)
-	if err != OK:
-		if had_slot:
-			var restore_error := DirAccess.rename_absolute(backup, to)
-			if restore_error != OK:
-				return "could not move or restore the save; the previous save is at %s" % backup
-		return "could not move the save into its slot (%s)" % error_string(err)
-	remove_tree(backup)
-	return ""
+	return SaveFiles.run(commit_job(slot, thumb, home))["problem"]
+
+
+## Take the folder at `path` (a slot, or a staging folder) away now and delete it off the
+## app's thread: it is renamed aside into staging at once (so its name is free and no list
+## shows it), then deleted by `files`. Where it cannot be renamed it is deleted here.
+func discard(path: String) -> void:
+	if not DirAccess.dir_exists_absolute(path):
+		return
+	DirAccess.make_dir_recursive_absolute(staging)
+	_discards += 1
+	var aside := staging.path_join("%s%d-%d-%s" % [DISCARD, Time.get_ticks_usec(), _discards, path.get_file()])
+	if DirAccess.rename_absolute(path, aside) == OK:
+		files.submit({"kind": "remove", "path": aside})
+	else:
+		remove_tree(path)
 
 
 func rename(slot: String, to: String) -> String:
@@ -210,20 +243,10 @@ func rename_target(slot: String, to: String) -> String:
 func delete(slot: String) -> String:
 	if name_problem(slot) != "" or not exists(slot):
 		return "There is no save called \"%s\"." % slot
-	remove_tree(path_of(slot))
+	discard(path_of(slot))
 	return "" if not exists(slot) else "Could not delete it."
 
 
-## Delete a directory and everything under it.
+## Delete a directory and everything under it, here and now.
 static func remove_tree(path: String) -> void:
-	if not DirAccess.dir_exists_absolute(path):
-		return
-	var d := DirAccess.open(path)
-	if d == null:
-		return
-	d.include_hidden = true
-	for f in d.get_files():
-		DirAccess.remove_absolute(path.path_join(f))
-	for sub in d.get_directories():
-		remove_tree(path.path_join(sub))
-	DirAccess.remove_absolute(path)
+	SaveFiles.remove_tree(path)
