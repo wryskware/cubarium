@@ -245,6 +245,25 @@ impl WaterField {
         self.graph.path(from, goal, max_steps)
     }
 
+    /// **The oracle's walk length** (ORACLE-CHECK): the steps from `from` to the nearest face
+    /// this field holds as water (or wet bank) and `shunned` does not hold, searched from
+    /// `from` alone, as if there were no field; `None` when none lies within `max_steps`.
+    /// [`WaterField::path_avoiding`]'s walk must be this long. The facts are the field's own:
+    /// how old they may be is its timer's business, not the walk's.
+    #[cfg(feature = "profile")]
+    pub(crate) fn rebuilt_steps(&self, from: usize, land: bool, max_steps: u32, shunned: &[u64]) -> Option<u32> {
+        let source = if land { WET_LAND } else { WATER };
+        self.graph
+            .distances(from, max_steps)
+            .into_iter()
+            .filter(|&(i, _)| {
+                self.nodes[i].facts & source != 0
+                    && !shunned.contains(&FaunaCore::walk_key_face(self.graph.faces[i]))
+            })
+            .map(|(_, d)| d)
+            .min()
+    }
+
     /// Follow steepest descent on CSR rows, with the graph's stable node-key tie break.
     /// The source face remains the body's walk/shun key, even as its next hop changes.
     pub(crate) fn path(&self, from: usize, land: bool, max_steps: u32) -> Option<Vec<usize>> {
@@ -417,6 +436,44 @@ mod tests {
             "water_fields ridge old_steps={old_dist} new_steps={}",
             path.len() - 1
         );
+    }
+
+    /// ORACLE-CHECK: the field's walk from every node is as long as a search from that node
+    /// alone to the nearest water it holds, with and without that water's face shunned.
+    #[cfg(feature = "profile")]
+    #[test]
+    fn water_fields_walk_is_as_long_as_a_search_from_the_body_alone() {
+        let mut w = crate::reflex_test_support::flat(Topology::Torus);
+        for z in 5..21 {
+            for y in 3..9 {
+                w.apply(Edit::SetMaterial { x: 12, y, z, material: Material::Rock });
+            }
+        }
+        for s in [Site { x: 13, y: 2, z: 12 }, Site { x: 6, y: 2, z: 12 }, Site { x: 20, y: 2, z: 3 }] {
+            w.apply(Edit::AddWater { x: i64::from(s.x), y: s.y + 1, z: s.z, volume_m3: w.config().voxel_volume() });
+        }
+        let flora = crate::reflex_test_support::plants();
+        let mut f = crate::reflex_test_support::snail(&w, 10, 12);
+        let mut cfg = (*f.config).clone();
+        cfg.maps.water_fields = true;
+        f.config = Arc::new(cfg);
+        warm(&mut f, &w.view(), &flora.view());
+        let field = f.maps.water.0.as_ref().unwrap();
+        let (mut walks, mut shunned_walks) = (0, 0);
+        for bound in [4, 12, 40] {
+            for from in 0..field.graph.faces.len() {
+                let path = field.path_avoiding(from, false, bound, &[]);
+                let steps = path.as_ref().map(|p| (p.len() - 1) as u32);
+                assert_eq!(field.rebuilt_steps(from, false, bound, &[]), steps, "node {from}, bound {bound}");
+                walks += usize::from(steps.is_some());
+                let Some(goal) = path.and_then(|p| p.last().copied()).filter(|&g| g != from) else { continue };
+                let shun = [FaunaCore::walk_key_face(field.graph.faces[goal])];
+                let other = field.path_avoiding(from, false, bound, &shun).map(|p| (p.len() - 1) as u32);
+                assert_eq!(field.rebuilt_steps(from, false, bound, &shun), other, "node {from}, bound {bound}, goal shunned");
+                shunned_walks += usize::from(other.is_some());
+            }
+        }
+        assert!(walks > 50 && shunned_walks > 10, "fixture: walks {walks}, with a shunned goal {shunned_walks}");
     }
 
     #[test]
