@@ -23,6 +23,7 @@ fn sources() -> Vec<(String, String)> {
     let direct = water::direct_source(&shade[1]).unwrap();
     let mut out = vec![
         ("core".to_owned(), core.clone()),
+        ("world sun depth".to_owned(), render_core::sun_map::source().unwrap()),
         ("core post".to_owned(), render_core::POST.to_owned()),
         ("core bricks".to_owned(), render_core::BRICKS.to_owned()),
         ("core bloom".to_owned(), include_str!("../../shaders/rcore_bloom.wgsl").to_owned()),
@@ -101,6 +102,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("wgpu_backend/render_core.rs", 3, "core (CoreShader), core post, core bricks, ALL (fullscreen)"),
     ("wgpu_backend/render_core/core_modules.rs", 2, "CoreShader: its callers' sources; probe_compile (diagnostic)"),
     ("wgpu_backend/render_core/sky.rs", 1, "core bloom"),
+    ("wgpu_backend/render_core/sun_map.rs", 1, "world sun depth"),
     ("wgpu_backend/render_core/skycut.rs", 1, "core skycut"),
     ("wgpu_backend/render_core/particles.rs", 1, "core particles"),
     ("wgpu_backend/render_core/plan_pass.rs", 1, "core plan"),

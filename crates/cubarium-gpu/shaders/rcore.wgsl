@@ -414,6 +414,18 @@ fn rcFirst(o: vec3<f32>, d: vec3<f32>, rcp: vec3<f32>, st: vec3<i32>, start: Cur
 
 // --- the sun, over the same bricks ---------------------------------------------------------
 
+// Opacity of a cell on the software sun ray and the world sun depth map.
+fn rcCaster(c: vec3<i32>) -> f32 {
+    let v = at(c.x, c.y, c.z);
+    if (solidV(v)) { return select(1.0, 0.0, rcHidden(c)); }
+    let part = partOf(v);
+    if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { return 1.0; }
+    if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
+        return rcPlantSize(c);
+    }
+    return 0.0;
+}
+
 // `sunReaches` (world.wgsl) with empty bricks skipped and the slicer's cut open: 1 where the
 // sun reaches world point `p` on the boundary of open cell `cell`, 0 where anything opaque
 // is in the way, a plant cell part way in or out letting through what its size does not
@@ -455,18 +467,8 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
                 known = b1;
             }
         }
-        let v = at(c.x, c.y, c.z);
-        if (solidV(v)) {
-            // MODELS-SHADOW: a hidden cell lets the sun through (its model casts instead).
-            if (!rcHidden(c)) { through = 0.0; break; }
-        } else {
-            let part = partOf(v);
-            if (part == LOG || (part == ANIMAL_INTERIM && !softMark(v))) { through = 0.0; break; }
-            if (part == TRUNK || ((part == CROWN || part == CROWN_HEART) && !crownLets(v, c) && !cordCell(v))) {
-                through *= 1.0 - rcPlantSize(c);
-                if (through <= 0.0) { through = 0.0; break; }
-            }
-        }
+        through *= 1.0 - rcCaster(c);
+        if (through <= 0.0) { through = 0.0; break; }
         if (tMax.x < tMax.y && tMax.x < tMax.z) {
             cur.t = tMax.x; cur.c.x += st.x; tMax.x += tDelta.x;
         } else if (tMax.y < tMax.z) {
