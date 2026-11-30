@@ -504,5 +504,10 @@ fn main() -> Result<()> {
         sim.set_threads(1);
         window(&mut sim, serial, raining, "one thread");
     }
+    // `save_out=DIR`: the world, plants and animals as they stand at the end, saved whole (an
+    // equality check compares two runs' files).
+    if let Some(dir) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(&PathBuf::from(dir), sim.world(), sim.flora(), sim.fauna())?;
+    }
     Ok(())
 }
