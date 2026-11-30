@@ -95,7 +95,8 @@ fn the_slow_phases_run_once_a_period_at_the_period_s_worth() {
     let start = pore(&slow);
     for t in 0..2 * u64::from(n) {
         let due = slow.slow_water_due();
-        assert_eq!(due, t % u64::from(n) == 0, "tick {t}: the clock's ticks");
+        let on = cubarium_voxel::cadence::on_phase(t, u64::from(n), cubarium_voxel::cadence::SLOW_WATER);
+        assert_eq!(due, on, "tick {t}: the clock's ticks, one in every {n} on the slow water's phase");
         let before = pore(&slow);
         slow.step_with(1);
         every_tick.step_with(1);

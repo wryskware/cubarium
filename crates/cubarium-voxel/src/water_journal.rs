@@ -497,7 +497,10 @@ impl TileChanges {
 ///   not a change of the world's water, so not marked.
 ///
 /// Serialized as the bare array (`#[serde(transparent)]`): the save format is unchanged.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// A clone copies only the dry array's wet pages ([`sparse_copy`], TICK-TAILS): the copy is
+/// the same cells, bit for bit.
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct FreeWater {
     cells: Vec<f64>,
@@ -534,6 +537,37 @@ impl PartialEq for CellLog {
     fn eq(&self, _: &CellLog) -> bool {
         true
     }
+}
+
+impl Clone for FreeWater {
+    fn clone(&self) -> FreeWater {
+        FreeWater { cells: sparse_copy(&self.cells), journal: self.journal.clone(), log: self.log.clone() }
+    }
+}
+
+/// Cells per block of [`sparse_copy`]: one 4 KiB page of `f64`s.
+pub const COPY_BLOCK: usize = 512;
+
+/// **A copy of `cells` that writes only the blocks holding a nonzero bit** (TICK-TAILS): the
+/// copy starts as zeroed memory, which the allocator takes from the system as untouched pages
+/// for an array this size, and only the [`COPY_BLOCK`]s with any bit set are written into it.
+/// A world's free water is dry nearly everywhere, so a save's copy reads the array once and
+/// writes a few percent of it, where a plain copy wrote all of it and touched every page.
+/// The result is `cells`, bit for bit (a `-0.0` is a set bit, and is copied).
+pub fn sparse_copy(cells: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0f64; cells.len()];
+    for (dst, src) in out.chunks_mut(COPY_BLOCK).zip(cells.chunks(COPY_BLOCK)) {
+        // An OR over the block's bits (no early exit, so it vectorises).
+        if src.iter().fold(0u64, |a, v| a | v.to_bits()) != 0 {
+            dst.copy_from_slice(src);
+        }
+    }
+    out
+}
+
+/// The blocks [`sparse_copy`] writes for `cells`: what a clone of the free water copies.
+pub fn sparse_copy_blocks(cells: &[f64]) -> usize {
+    cells.chunks(COPY_BLOCK).filter(|src| src.iter().fold(0u64, |a, v| a | v.to_bits()) != 0).count()
 }
 
 impl std::ops::Deref for FreeWater {
@@ -653,5 +687,46 @@ impl crate::memory::HeapBytes for FreeWater {
 impl crate::memory::HeapBytes for WaterJournal {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         r.vec(&crate::memory::child(p, "cols"), &self.cols);
+    }
+}
+
+#[cfg(test)]
+mod sparse_copy_tests {
+    use super::*;
+
+    /// A clone of the free water is its cells bit for bit, whatever they hold and wherever:
+    /// the first and last cell, a block's edges, a short last block, `-0.0`, a subnormal, NaN.
+    #[test]
+    fn a_clone_is_the_cells_bit_for_bit() {
+        let n = 5 * COPY_BLOCK + 7;
+        let mut cells = vec![0.0f64; n];
+        let marks = [
+            (0, 0.5),
+            (COPY_BLOCK - 1, -0.0),
+            (COPY_BLOCK, f64::MIN_POSITIVE / 4.0),
+            (3 * COPY_BLOCK + 100, f64::NAN),
+            (n - 1, 1.0),
+        ];
+        for (i, v) in marks {
+            cells[i] = v;
+        }
+        let water = FreeWater::from(cells.clone());
+        let copy = water.clone();
+        assert_eq!(copy.len(), n);
+        assert!(copy.iter().zip(&cells).all(|(a, b)| a.to_bits() == b.to_bits()), "every cell's bits");
+        // Blocks 0, 1, 3 and the short last one hold a set bit; block 2 and 4 are dry.
+        assert_eq!(sparse_copy_blocks(&cells), 4);
+    }
+
+    /// A dry array writes no block; a wet one writes every block.
+    #[test]
+    fn the_copy_writes_only_the_wet_blocks() {
+        let dry = vec![0.0f64; 8 * COPY_BLOCK];
+        assert_eq!(sparse_copy_blocks(&dry), 0);
+        assert!(sparse_copy(&dry).iter().all(|v| v.to_bits() == 0));
+        let wet = vec![0.25f64; 8 * COPY_BLOCK + 1];
+        assert_eq!(sparse_copy_blocks(&wet), 9);
+        assert_eq!(sparse_copy(&wet), wet);
+        assert!(sparse_copy(&[]).is_empty());
     }
 }
