@@ -2543,6 +2543,8 @@ fn print_header() {
     // Per interval: mean horizontal metres from the adult to the trunk or vine laying
     // face, and affordable clutches with no host in range (one per adult until it lays).
     header.push_str(",lay_host_m_mean,lay_held");
+    // ECO-BW (2026-11-30): per interval, adults whose laying flight waited for them to feed.
+    header.push_str(",lay_fed_first");
     // CALF-PLACE (2026-10-13): the loftstrider calves now (a young of its mother,
     // `roam::young_of_mother`), those whose living mother is beyond `young.excursion_m` (ground
     // distance), those whose mother is gone, and the mean calf-to-mother distance, metres;
@@ -3126,6 +3128,7 @@ fn print_row(
         row.push(empty.to_string());
         row.push(if laying.clutches > 0 { format!("{:.3}", laying.distance_m / laying.clutches as f64) } else { String::new() });
         row.push(laying.held.to_string());
+        row.push(laying.fed_first.to_string());
     }
     {
         let fa = sim.fauna();

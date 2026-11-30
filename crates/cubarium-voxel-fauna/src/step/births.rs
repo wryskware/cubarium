@@ -1258,7 +1258,25 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
                 claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
-            Some((LarvaGoal::Fly(t), key)) => (t, key),
+            Some((LarvaGoal::Fly(t), key)) => {
+                // ECO-BW (Wrysk 2026-11-30: "let starving bellwings feed before taking a laying
+                // trip"): under her lineage's `lay_trip_fed_min` she sets out for no host; her
+                // own steering (which feeds her) goes on, the flight's clock stops, and the
+                // flight waits until she has fed. A host she is at she still lays on (above).
+                if let Some(table) = phys.larva
+                    && !crate::larva::fed_for_trip(&table, super::maintenance::hunger(&a, &sc))
+                {
+                    not_flying(fauna);
+                    let id = fauna.id;
+                    claim!(fauna, move |f: &mut crate::live::Cx<'_>| {
+                        if let Some(c) = &mut f.larva_laying {
+                            c.sample.fed_first += u64::from(c.fed_first_by.insert(id));
+                        }
+                    });
+                    return None;
+                }
+                (t, key)
+            }
             None => {
                 not_flying(fauna);
                 return None;

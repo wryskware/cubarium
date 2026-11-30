@@ -137,10 +137,31 @@ pub struct Larva {
     /// least loaded. **true**; false is the nearest crown, the rule before.
     #[serde(default = "yes")]
     pub lay_least_loaded: bool,
+    /// **Feed before a laying flight** (ECO-BW, Wrysk 2026-11-30: "let starving bellwings feed
+    /// before taking a laying trip"): a layer whose fed reserve — her reserve above the brood,
+    /// the part her hunger reads (`step::maintenance::hunger`), as a share of her reserve cap
+    /// — is under this sets out for no host she is not already at: her own steering, which
+    /// feeds her, goes on, and the flight waits until she has fed to this. At a host she is
+    /// already at she still lays (that is no trip). 0.25: a quarter of her cap, ~2.7 game
+    /// hours of a bellwing's basal upkeep (a plausible start, not a measurement). 0 off.
+    #[serde(default = "default_lay_trip_fed_min")]
+    pub lay_trip_fed_min: f64,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_lay_trip_fed_min() -> f64 {
+    Larva::BELLWING.lay_trip_fed_min
+}
+
+/// **Fed enough for a laying flight** ([`Larva::lay_trip_fed_min`]): her reserve above what
+/// does not sate (the brood), over her reserve cap, at least the line; always with the line
+/// at 0.
+pub(crate) fn fed_for_trip(t: &Larva, hunger: f64) -> bool {
+    let line = t.lay_trip_fed_min;
+    !(line > 0.0) || 1.0 - hunger >= line
 }
 
 impl Larva {
@@ -177,6 +198,7 @@ impl Larva {
         cover_full: 0.7,
         cover_shape: 2.0,
         lay_least_loaded: true,
+        lay_trip_fed_min: 0.25,
     };
 }
 
@@ -320,15 +342,19 @@ pub struct LayingSample {
     pub clutches: u64,
     pub distance_m: f64,
     pub held: u64,
+    /// ECO-BW: adults whose laying flight waited for them to feed
+    /// ([`Larva::lay_trip_fed_min`]), each once per interval.
+    pub fed_first: u64,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LayingCensus {
     pub(crate) sample: LayingSample,
     pub(crate) held_by: rustc_hash::FxHashSet<u64>,
+    pub(crate) fed_first_by: rustc_hash::FxHashSet<u64>,
 }
 
-cubarium_voxel::heap_struct!(LayingCensus { held_by });
+cubarium_voxel::heap_struct!(LayingCensus { held_by, fed_first_by });
 
 /// An empty field, for a view built without one (a renderer snapshot: larvae are undrawn).
 pub static NO_LARVAE: LarvaField = LarvaField::new();

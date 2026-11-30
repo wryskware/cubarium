@@ -1435,3 +1435,5 @@ mod still_rest_34_larva_indep;
 mod still_rest_emerge_indep;
 #[path = "eco_bw_spread_tests.rs"]
 mod eco_bw_spread;
+#[path = "eco_bw_feed_tests.rs"]
+mod eco_bw_feed;
