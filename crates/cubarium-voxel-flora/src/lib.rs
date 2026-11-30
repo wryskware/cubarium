@@ -6272,7 +6272,7 @@ pub struct Flora {
     /// of the check period, so a tick visits only the sites due on it. Derived from
     /// `ground` and rebuilt from it whenever it is missing, so it is not saved.
     #[serde(skip)]
-    pub(crate) bank_wheel: Vec<Vec<Site>>,
+    pub(crate) bank_wheel: Vec<spread::SeedBucket>,
     /// Whether it was raining at the last seed-bank phase: the tick it stops is the
     /// shower's end, when every bank is tested at once.
     #[serde(default)]
@@ -6318,6 +6318,9 @@ pub struct Flora {
     /// PLANT-SPREAD: the slices' map for the world last stepped. Derived, not saved.
     #[serde(skip)]
     pub(crate) spread_map: Option<spread::SliceMap>,
+    /// Ground runs in slab-relative order. A removal marks its x slab before the next read.
+    #[serde(skip)]
+    ground_slices: spread::GroundSlices,
     /// PLANT-SPREAD C: a spread step's edits of the stand list while it runs
     /// ([`spread::StandEdits`]); `None` between steps and on a whole step. Not saved.
     #[serde(skip)]
@@ -6410,6 +6413,7 @@ impl Flora {
         }
         ground.sort_unstable_by_key(|g| g.site);
         self.ground = ground;
+        self.ground_slices = Default::default();
     }
 
     fn unchecked(config: FloraConfig) -> Flora {
@@ -6436,6 +6440,7 @@ impl Flora {
             slice_since: Vec::new(),
             shower_end: None,
             spread_map: None,
+            ground_slices: Default::default(),
             spread_edits: None,
             ground_moves: Vec::new(),
             column_scratch: None,
@@ -7968,6 +7973,8 @@ impl cubarium_voxel::memory::HeapBytes for Flora {
         self.config.heap_bytes(r, &child(p, "config"));
         self.ground.heap_bytes(r, &child(p, "ground"));
         self.cover.heap_bytes(r, &child(p, "cover"));
+        self.spread_map.heap_bytes(r, &child(p, "spread_map"));
+        self.ground_slices.heap_bytes(r, &child(p, "ground_slices"));
         self.bank_wheel.heap_bytes(r, &child(p, "bank_wheel"));
         self.attempts.heap_bytes(r, &child(p, "attempts"));
         self.crowns.heap_bytes(r, &child(p, "crowns"));
