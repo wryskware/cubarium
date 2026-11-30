@@ -18,6 +18,7 @@
 //! Each crate owns its table: `cubarium_voxel::registry::world()`,
 //! `cubarium_voxel_flora::registry()`, `cubarium_voxel_fauna::registry()`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Serialize;
@@ -948,27 +949,54 @@ pub fn dump_cell(lines: &[DumpLine], row: &Row) -> String {
     }
 }
 
+/// Project the generated parameter tables onto sorted `path<TAB>value` records.
+/// A repeated path is allowed in the Markdown only if both cells show the same value.
+pub fn defaults_record_from_markdown(markdown: &str) -> Result<String, String> {
+    let mut cells = BTreeMap::new();
+    for line in markdown.lines().filter_map(|line| line.strip_prefix("| `")) {
+        let (path, cells_after_path) = line.split_once("` | ")
+            .ok_or_else(|| format!("malformed parameter row: {line}"))?;
+        let (value, _) = cells_after_path.split_once(" | ")
+            .ok_or_else(|| format!("missing default cell for `{path}`"))?;
+        if let Some(prior) = cells.insert(path, value) {
+            if prior != value {
+                return Err(format!("conflicting default cells for `{path}`: {prior} and {value}"));
+            }
+        }
+    }
+    if cells.is_empty() {
+        return Err("the parameter dump shows no rows".into());
+    }
+    let mut record = String::new();
+    for (path, value) in cells {
+        record.push_str(path);
+        record.push('\t');
+        record.push_str(value);
+        record.push('\n');
+    }
+    Ok(record)
+}
+
 impl Registry {
-    /// **Defaults that moved since `design/parameters.md` was generated** (SAVE-DEFAULTS'
-    /// guard): one line per row whose value cell in `markdown` (the generated dump) differs
-    /// from `cfg`'s (the code defaults). A row the dump lacks (a new knob) is not listed.
+    /// **Defaults that moved since the defaults record was generated** (SAVE-DEFAULTS'
+    /// guard): one line per row whose value cell in `record` differs from `cfg`'s
+    /// (the code defaults). A row the record lacks (a new knob) is not listed.
     /// Retuning a default stays one regeneration away; the line asks whether saves holding
     /// the old value should follow ([`Row::retired`]), so a default change cannot reach a
     /// merge without that question showing up.
-    pub fn defaults_moved_since<T: Serialize>(&self, cfg: &T, markdown: &str) -> Result<Vec<String>, String> {
+    pub fn defaults_moved_since<T: Serialize>(&self, cfg: &T, record: &str) -> Result<Vec<String>, String> {
         let lines = self.dump(cfg)?;
-        let prefix = format!("| `{}.", self.root);
-        let shown: std::collections::HashMap<&str, &str> = markdown
-            .lines()
-            .filter(|l| l.starts_with(&prefix))
-            .filter_map(|l| {
-                let mut cells = l.split(" | ");
-                let path = cells.next()?.strip_prefix("| `")?.strip_suffix('`')?;
-                Some((path, cells.next()?))
-            })
-            .collect();
+        let prefix = format!("{}.", self.root);
+        let mut shown = BTreeMap::new();
+        for line in record.lines().filter(|line| line.starts_with(&prefix)) {
+            let (path, value) = line.split_once('\t')
+                .ok_or_else(|| format!("malformed defaults record row: {line}"))?;
+            if shown.insert(path, value).is_some() {
+                return Err(format!("duplicate defaults record row for `{path}`"));
+            }
+        }
         if shown.is_empty() {
-            return Err(format!("the dump shows no row of `{}.*`", self.root));
+            return Err(format!("the defaults record shows no row of `{}.*`", self.root));
         }
         let mut out = Vec::new();
         for row in &self.rows {
@@ -981,7 +1009,7 @@ impl Registry {
                 .or_else(|| was.parse::<f64>().ok().map(KnobNumber::Float));
             let retired = row.wildcards() == 0 && prior.is_some_and(|v| row.was_default(&row.path, v));
             out.push(format!(
-                "`{}`: design/parameters.md shows {was}, the code's default is now {now}: {} then regenerate the dump \
+                "`{}`: the defaults record shows {was}, the code's default is now {now}: {} then regenerate both outputs \
                  (cargo run -p cubarium-voxel-sim --example params -- --write design/parameters.md)",
                 row.path,
                 if retired {

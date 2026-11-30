@@ -1362,12 +1362,12 @@ fn species_rules(at: &str, sc: &SpeciesConfig, larva: bool) -> Result<(), String
 #[cfg(test)]
 mod save_defaults_tests {
     /// SAVE-DEFAULTS' guard on a default changing: the animal layer's code defaults are the
-    /// values `design/parameters.md` shows (`Registry::defaults_moved_since`); a failure asks
+    /// values in the generated defaults record (`Registry::defaults_moved_since`); a failure asks
     /// whether saves holding the old value should follow (`Row::retired`).
     #[test]
     fn the_animal_defaults_are_the_ones_the_parameter_dump_shows() {
-        let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/parameters.md")).unwrap();
-        let moved = super::registry().defaults_moved_since(&crate::FaunaConfig::default(), &md).unwrap();
+        let record = include_str!("../../cubarium-voxel-sim/params/defaults.txt");
+        let moved = super::registry().defaults_moved_since(&crate::FaunaConfig::default(), record).unwrap();
         assert!(moved.is_empty(), "{}", moved.join("\n"));
     }
 
