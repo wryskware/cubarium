@@ -100,7 +100,6 @@ fn sides(f: &Fauna, id: u64) -> String {
 fn a_lift_and_its_returns_keep_the_side_state() {
     let (w, mut f, host, rider, other) = scene();
     let want: Vec<(u64, String)> = [host, rider].iter().map(|&id| (id, dbg(&lifted_form(f.side().sides_of(id))))).collect();
-    let saved: Vec<(u64, String)> = [host, rider].iter().map(|&id| (id, dbg(&f.side().saved_of(id)))).collect();
     let bystander = sides(&f, other);
     let check = |f: &mut Fauna, how: &str| {
         for (id, s) in &want {
@@ -132,6 +131,9 @@ fn a_lift_and_its_returns_keep_the_side_state() {
     let mut copy = f.clone();
     copy.restore_copy(&lifted);
     check(&mut copy, "restore copy");
+    // LOAD-EQUAL: the kinds a lift drops (they hold a place) are saved kinds now too, so the
+    // load keeps what the restored copy holds, kind by kind.
+    let saved: Vec<(u64, String)> = [host, rider].iter().map(|&id| (id, dbg(&copy.side().saved_of(id)))).collect();
     let loaded = Fauna::load(&copy.save()).expect("the copy's save loads");
     for (id, s) in &saved {
         assert_eq!(&dbg(&loaded.side().saved_of(*id)), s, "restore copy → load: body {id}'s saved kinds");

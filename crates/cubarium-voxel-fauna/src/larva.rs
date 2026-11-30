@@ -126,6 +126,58 @@ pub struct Larva {
     /// half its foliage hides a quarter of what a full one does), so most of the losses fall
     /// on thin crowns. 1 is linear.
     pub cover_shape: f64,
+    /// **Spread over the crowns** (ECO-BW, Wrysk 2026-11-30: "spread clutches to unused leafy
+    /// crowns (stop piling onto the nearest crown)"), a switch: a layer choosing among the
+    /// leafy crowns in her nest search takes the one with the fewest larvae (eggs included)
+    /// for its edible leaf, the nearest of those equally loaded, so an unused leafy crown
+    /// wins over a used one; she lays on the crown she is at only when it is that one. Many
+    /// moths and butterflies avoid laying where eggs or larvae of their own kind already
+    /// are (host-marking and larval cues; recalled from the oviposition literature, not a
+    /// measured source). There is no cap: with every crown loaded she still lays, on the
+    /// least loaded. **true**; false is the nearest crown, the rule before.
+    #[serde(default = "yes")]
+    pub lay_least_loaded: bool,
+    /// **Feed before a laying flight** (ECO-BW, Wrysk 2026-11-30: "let starving bellwings feed
+    /// before taking a laying trip"; asked what a starving layer with no food in reach does:
+    /// "no food in reach means search for food.. but if its able to lay like its full of eggs
+    /// and about to burst lol then i dont see the harm in it laying before eating"), a switch:
+    /// a layer who is **starving** — her emergency latch on ([`crate::Animal::emergency`]: on
+    /// at her lineage's `wake_hunger`, off below `emergency_clear_hunger`, the line at which
+    /// every lineage stays up to forage) — and **not full of eggs** ([`full_of_eggs`]) sets out
+    /// for no host she is not already at: her own steering, which feeds her or searches for
+    /// food, goes on, and the flight waits until the latch clears or she is full of eggs. At a
+    /// host she is already at she still lays (that is no trip). **true**; false: she flies
+    /// whatever her reserve, the rule before. The thresholds are the latch's and the brood's
+    /// own knobs; this adds none.
+    #[serde(default = "yes")]
+    pub lay_feed_first: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// **Full of eggs** (ECO-BW, the owner's "full of eggs and about to burst"): what she holds for
+/// eggs pays for her full clutch — the most she ever lays at once, the full clutch her reserve
+/// cap pays for ([`crate::Reproduction::full_clutch`], what a full-clutch wait waits for), plus
+/// the floor. What she holds for eggs is her brood where her lineage keeps one (the part of her
+/// reserve earmarked for her next clutch, which hunger does not count: full at its
+/// [`crate::Reproduction::brood_target`]), else her whole reserve, which pays for a clutch
+/// directly (the bellwing: `brood_share` 0). False when her cap pays for no clutch.
+pub(crate) fn full_of_eggs(a: &crate::Animal, sc: &crate::SpeciesConfig) -> bool {
+    let rule = sc.reproduction;
+    let full = rule.full_clutch(sc.reserve_of(a.body));
+    if full == 0 {
+        return false;
+    }
+    let held = if rule.brood_share > 0.0 { a.reproduction.brood_held(a.reserve) } else { a.reserve };
+    held >= f64::from(full) * rule.egg_organic + rule.surplus_floor
+}
+
+/// **She feeds before a laying flight** ([`Larva::lay_feed_first`]): the switch on, starving
+/// (her emergency latch) and not full of eggs ([`full_of_eggs`]). Reads her own body only.
+pub(crate) fn feeds_first(t: &Larva, a: &crate::Animal, sc: &crate::SpeciesConfig) -> bool {
+    t.lay_feed_first && a.emergency && !full_of_eggs(a, sc)
 }
 
 impl Larva {
@@ -161,6 +213,8 @@ impl Larva {
         starve_s: 1800.0,
         cover_full: 0.7,
         cover_shape: 2.0,
+        lay_least_loaded: true,
+        lay_feed_first: true,
     };
 }
 
@@ -304,15 +358,19 @@ pub struct LayingSample {
     pub clutches: u64,
     pub distance_m: f64,
     pub held: u64,
+    /// ECO-BW: adults whose laying flight waited for them to feed, starving and not full of
+    /// eggs ([`Larva::lay_feed_first`]), each once per interval.
+    pub fed_first: u64,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LayingCensus {
     pub(crate) sample: LayingSample,
     pub(crate) held_by: rustc_hash::FxHashSet<u64>,
+    pub(crate) fed_first_by: rustc_hash::FxHashSet<u64>,
 }
 
-cubarium_voxel::heap_struct!(LayingCensus { held_by });
+cubarium_voxel::heap_struct!(LayingCensus { held_by, fed_first_by });
 
 /// An empty field, for a view built without one (a renderer snapshot: larvae are undrawn).
 pub static NO_LARVAE: LarvaField = LarvaField::new();
@@ -528,6 +586,18 @@ pub fn laying_crown_band(
         return None;
     }
     Some((low, high))
+}
+
+/// **A crown's load** (ECO-BW): the larvae standing on stand `s` (eggs included, every
+/// lineage's) per unit of its edible foliage, organic units; 0 for an unused crown. `None`
+/// for a crown with no edible leaf (no host).
+pub fn crown_load(fv: &FloraView<'_>, larvae: &LarvaField, s: &Stand) -> Option<f64> {
+    let leaf = fv.edible_foliage(s);
+    if !(leaf > 0.0) {
+        return None;
+    }
+    let n = larvae.host(LarvaHost::Stand(s.id)).map_or(0.0, HostLarvae::count);
+    Some(n.max(0.0) / leaf)
 }
 
 /// **A crown's fullness** (BW-COVER): its foliage over the foliage it holds when full, the

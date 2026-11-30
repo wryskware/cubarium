@@ -514,9 +514,67 @@ fn head(bytes: &[u8]) -> Option<crate::statecodec::Head> {
     use crate::statecodec::Head;
     match crate::statecodec::head(bytes)? {
         Head::Named(t) => Some(Head::Named(t)),
-        Head::Positional(t) if (1..=v29::SCHEMA).contains(&t) => Some(Head::Positional(t)),
+        Head::Positional(v29::SCHEMA) => Some(Head::Positional(v29::SCHEMA)),
+        Head::Positional(t) if (1..v29::SCHEMA).contains(&t) && old_shape(t, bytes) => Some(Head::Positional(t)),
         Head::Positional(_) => None,
     }
+}
+
+/// Whether `bytes` (old tag `tag` at the front) has what a positional world of that schema
+/// held after its tag (REVIEW-SIM-FIX, REVIEW-SIM-FIX4; read at every schema bump in git).
+/// Each tag is judged by its own layout: a schema-23 document read as an inline config
+/// passes by chance (its `"width"` key reads as a positive f64), so judging 23 to 28 by both
+/// would let damage behind a real document pass as old.
+///
+/// - **schemas 1 to 22** (`cd8c1300d` .. `783676799`, `postcard(Envelope { schema, world })`):
+///   the world's first field was its config, whose first four were `width`, `height`, `depth`
+///   (u32 varints) and `voxel_m` (a little-endian f64, positive and finite in any world that
+///   ran);
+/// - **schemas 23 to 28** (`f4f2c2fb9` .. `d912fd085`, `postcard(EnvelopeOut { schema, config,
+///   world })`): the config as a length-prefixed CBOR document ([`crate::savedoc::to_doc`]),
+///   a map that names `width`, `height` and `depth` as integers (`Config` always wrote them:
+///   none is skipped or renamed in any of those schemas), and then, the world's config being
+///   `#[serde(skip)]`, its first field `material: Vec<Material>`, whose length prefix is the
+///   world's cell count (`World::empty` and the generator make one entry per cell, and
+///   `validate_loaded` refuses any other count). Schema 29 has the same layout; it is read
+///   whole by [`v29::read`], which tells damage itself.
+fn old_shape(tag: u32, bytes: &[u8]) -> bool {
+    fn varint(b: &mut &[u8], max_bytes: usize) -> Option<u64> {
+        let mut v = 0u64;
+        for i in 0..max_bytes {
+            let (&x, rest) = b.split_first()?;
+            *b = rest;
+            v |= u64::from(x & 0x7f) << (7 * i);
+            if x < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    fn config_head(mut b: &[u8]) -> bool {
+        (0..3).all(|_| varint(&mut b, 5).is_some_and(|v| v <= u64::from(u32::MAX)))
+            && b.get(..8).and_then(|f| <[u8; 8]>::try_from(f).ok()).map(f64::from_le_bytes).is_some_and(|v| v.is_finite() && v > 0.0)
+    }
+    /// The cell count a config document names: a CBOR map with integer `width`, `height` and
+    /// `depth` that fit a `u32`.
+    fn doc_cells(doc: &[u8]) -> Option<u64> {
+        use ciborium::Value;
+        let Value::Map(m) = ciborium::from_reader::<Value, _>(doc).ok()? else { return None };
+        let dim = |key: &str| {
+            m.iter().find_map(|(k, v)| match (k, v) {
+                (Value::Text(k), Value::Integer(i)) if k == key => u32::try_from(i128::from(*i)).ok().map(u64::from),
+                _ => None,
+            })
+        };
+        dim("width")?.checked_mul(dim("height")?)?.checked_mul(dim("depth")?)
+    }
+    fn doc_then_material(mut b: &[u8]) -> bool {
+        let Some(n) = varint(&mut b, 10).and_then(|n| usize::try_from(n).ok()) else { return false };
+        let (Some(doc), Some(mut after)) = (b.get(..n), b.get(n..)) else { return false };
+        doc_cells(doc).is_some_and(|cells| varint(&mut after, 10) == Some(cells))
+    }
+    let Some(rest) = bytes.get(1..) else { return false };
+    if tag <= 22 { config_head(rest) } else { doc_then_material(rest) }
 }
 
 /// The schema of a saved world (named or positional), if it has one.
@@ -554,6 +612,13 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
         crate::savedoc::from_doc_skipping(&doc, &Config::default(), crate::config::SKIPPED_FIELDS)
             .context("the voxel world snapshot's config")?;
     crate::savedoc::note_ignored("voxel world", &ignored);
+    // SAVE-DEFAULTS: a knob at a retired default takes its current one. A world knob with
+    // retired defaults is one a loaded world takes changed (`World::loaded_knob_admitted`),
+    // and the solver's sleep cache is never saved, so the world below starts afresh under it
+    // as `World::set_loaded_knob` would leave it.
+    let (config, moved) = crate::savedoc::take_new_defaults(config, &Config::default(), crate::registry::world())
+        .context("the voxel world snapshot's config")?;
+    crate::savedoc::note_moved("voxel world", &moved);
     let mut world = World::from_state(config, state);
     world
         .validate_loaded()
@@ -921,3 +986,6 @@ mod tests {
 #[cfg(test)]
 #[path = "world_save_indep_tests.rs"]
 mod world_save_indep_tests;
+#[cfg(test)]
+#[path = "review_sim_fix_tests.rs"]
+mod review_sim_fix_tests;

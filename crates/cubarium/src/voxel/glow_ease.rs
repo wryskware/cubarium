@@ -161,6 +161,7 @@ pub struct GlowEase {
     last: Option<f64>,
     released: Vec<u32>,
     gone: Vec<u32>,
+    first_retiring: Option<f64>,
 }
 
 impl GlowEase {
@@ -171,6 +172,7 @@ impl GlowEase {
             last: None,
             released: Vec::new(),
             gone: Vec::new(),
+            first_retiring: None,
         }
     }
 
@@ -213,16 +215,32 @@ impl GlowEase {
             }
         }
         let gone = &mut self.gone;
+        self.first_retiring = None;
         self.instances.retain(|&c, i| {
             let keep = i.live || (!snap && (i.ramp.to != [0.0; 4] || !i.ramp.done(now, fade)));
             if !keep {
                 gone.push(c);
+            } else if !i.live {
+                self.first_retiring = Some(self.first_retiring.map_or(i.ramp.start, |s| s.min(i.ramp.start)));
             }
             keep
         });
         self.released.sort_unstable();
         self.gone.sort_unstable();
         self.last = Some(now);
+    }
+
+    /// Advance a known-identical target list without visiting its cells. A clock jump
+    /// still snaps the ramps and a release that finishes still removes its emitter.
+    pub(crate) fn advance_unchanged(&mut self, now: f64) -> bool {
+        if self.last.is_none_or(|last| now < last || now - last > JUMP_S)
+            || self.first_retiring.is_some_and(|start| now - start >= f64::from(self.ease.fade_s))
+            || !self.released.is_empty() || !self.gone.is_empty()
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
     }
 
     /// The cells the last update let go of (targeted the update before, not this one),
@@ -239,6 +257,11 @@ impl GlowEase {
     /// Whether `cell` is ramping out: no longer targeted, not yet at nothing.
     pub fn holds(&self, cell: u32) -> bool {
         self.instances.get(&cell).is_some_and(|i| !i.live)
+    }
+
+    /// Whether the last target list contained this cell.
+    pub(crate) fn targeted(&self, cell: u32) -> bool {
+        self.instances.get(&cell).is_some_and(|i| i.live)
     }
 
     /// Whether any cell is ramping out.

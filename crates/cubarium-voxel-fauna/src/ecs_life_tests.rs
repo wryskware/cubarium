@@ -247,3 +247,76 @@ fn the_four_fields_at_one_thread_equal_four() {
     assert_ne!(format!("{:?}", one.core().scent), fresh.0, "non-vacuous: the scent field was updated");
     assert_ne!(format!("{s1:?}"), fresh.1, "non-vacuous: the cue fields were updated");
 }
+
+/// **FIELD-PHASES: each field updates once a period, on its own tick, never two on one
+/// tick, across a save and load.** The schedule first, for every tick of six periods: each of
+/// the four fields is due on exactly one tick of every [`crate::UPDATE_TICKS`], and no tick
+/// has two due. Then through the static arena's driver (the fixture of
+/// `the_four_fields_at_one_thread_equal_four`: corpses feed the detritus field, a smelling
+/// lineage keeps the scent field on): the detritus and scent fields change on one residue of
+/// the period each, different ones, once a period; a layer saved and loaded in the middle of
+/// a period (both the scent levels and the tick are saved) changes them on the same ticks after
+/// the load as the unbroken layer does.
+#[test]
+fn field_phases_each_field_on_its_own_tick_once_a_period() {
+    use cubarium_voxel::cadence::{FAUNA_FIELDS, on_phase};
+    let period = crate::UPDATE_TICKS;
+    for tick in 0..6 * period {
+        let due = FAUNA_FIELDS.iter().filter(|&&p| on_phase(tick, period, p)).count();
+        assert!(due <= 1, "tick {tick}: {due} fields due");
+    }
+    for &p in &FAUNA_FIELDS {
+        assert_eq!((0..6 * period).filter(|&t| on_phase(t, period, p)).count(), 6, "phase {p}: once a period");
+    }
+
+    let world = clock_off(13);
+    let mut config = FaunaConfig::placeholder();
+    let t = &mut config.founders[Founder::Browser.index()].senses;
+    t.live = true;
+    t.smell_min = 1e-6;
+    let mut fauna = Fauna::new(config);
+    for k in 0..8u64 {
+        let id = introduce(&mut fauna, &world, if k % 2 == 0 { Founder::Browser } else { Founder::Blind }, StartingStores::FULL);
+        place(&mut fauna, id, 1.0 + 1.3 * k as f64, 0.5 + 0.25 * k as f64, EAST);
+        if k % 3 == 0 {
+            animal_mut(&mut fauna, id).lifespan_ticks = 3 + 4 * k;
+        }
+    }
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut senses = Senses::new();
+    // Per tick (the fauna's tick after the step): whether the detritus and the scent field
+    // changed.
+    let step = |fauna: &mut Fauna, flora: &mut Flora, senses: &mut Senses| -> (u64, bool, bool) {
+        let (cue, scent) = (senses.fields_text()[0].clone(), format!("{:?}", fauna.core().scent));
+        fauna.step_with_senses(&world, flora, 1, senses);
+        (fauna.core().tick, senses.fields_text()[0] != cue, format!("{:?}", fauna.core().scent) != scent)
+    };
+    let mut run = Vec::new();
+    for _ in 0..13 {
+        run.push(step(&mut fauna, &mut flora, &mut senses));
+    }
+    let mut loaded = Fauna::load_in_world(&fauna.save(), &world).unwrap();
+    let (mut loaded_flora, mut loaded_senses) = (flora.clone(), senses.clone());
+    assert_eq!(loaded.core().tick, fauna.core().tick, "the tick is saved");
+    let mut after = Vec::new();
+    for _ in 0..4 * period {
+        run.push(step(&mut fauna, &mut flora, &mut senses));
+        after.push(step(&mut loaded, &mut loaded_flora, &mut loaded_senses));
+    }
+    let residues = |rows: &[(u64, bool, bool)], which: usize| -> std::collections::BTreeSet<u64> {
+        rows.iter().filter(|r| if which == 0 { r.1 } else { r.2 }).map(|r| r.0 % period).collect()
+    };
+    let changes = |rows: &[(u64, bool, bool)], which: usize| rows.iter().filter(|r| if which == 0 { r.1 } else { r.2 }).count();
+    let (cue, scent) = (residues(&run, 0), residues(&run, 1));
+    assert_eq!(cue.len(), 1, "the detritus field changes on one tick of the period: {cue:?}");
+    assert_eq!(scent.len(), 1, "the scent field changes on one tick of the period: {scent:?}");
+    assert_ne!(cue, scent, "the two fields update on different ticks");
+    assert!(changes(&run, 0) >= 4 && changes(&run, 1) >= 4, "non-vacuous: both fields changed in most periods");
+    assert!(changes(&run, 0) as u64 <= run.len() as u64 / period + 1, "at most once a period");
+    // After the load: the same ticks as the unbroken layer's, none skipped or doubled.
+    let tail = &run[13..];
+    assert_eq!(residues(&after, 0), cue);
+    assert_eq!(residues(&after, 1), scent);
+    assert_eq!(changes(&after, 0), changes(tail, 0), "the detritus field's updates after the load");
+    assert_eq!(changes(&after, 1), changes(tail, 1), "the scent field's updates after the load");
+}

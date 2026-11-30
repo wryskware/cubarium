@@ -16,9 +16,13 @@
 //!
 //! | step (mod 20) | piece | its constant, its clock | period (default) |
 //! |---|---|---|---|
-//! | even | the plant slices (`cubarium-voxel-flora`, slice k on slot 2k of the plant clock) | world tick | 2 |
+//! | every | the plant slices (`cubarium-voxel-flora`, slice k on slot k of the plant clock) | world tick | 1 (each slice 40) |
+//! | every | the animals' water map: one run of a twentieth of the ripple-snails' walking-graph faces, run `t mod 20` on fauna tick `t` (`cubarium-voxel-fauna`'s `maps::water`, MAPS-SPREAD) | fauna tick | 1 (each run 20) |
 //! | 0 | the weather's minute | world tick | 1200 |
-//! | 1, 11 | the animals' cue field | [`FAUNA_FIELD`] = 2, fauna tick | 10 |
+//! | 1, 11 | the animals' detritus cue field | [`FAUNA_FIELDS`]`[0]` = [`FAUNA_FIELD`] = 2, fauna tick | 10 |
+//! | 4, 14 | the fungal cue field | [`FAUNA_FIELDS`]`[1]` = 5, fauna tick | 10 |
+//! | 6, 16 | the film cue field | [`FAUNA_FIELDS`]`[2]` = 7, fauna tick | 10 |
+//! | 8, 18 | the scent field | [`FAUNA_FIELDS`]`[3]` = 9, fauna tick | 10 |
 //! | 3 | the slow water phases | [`SLOW_WATER`] = 3, world tick | 20 water steps |
 //! | 5 | the walking graphs' water read | [`ROUTE_WATER`] = 6, fauna tick | 20 |
 //! | 7 | the observer's publication | [`PUBLISH`] = 8, the tick after the step | 20 |
@@ -27,20 +31,35 @@
 //! | 17 | the colonists' wall wear | [`WEAR`] = 17, world tick | 200 |
 //! | 19 | the larva field and the colony phase ([`LARVA`] = 0, fauna tick), the session's vitals | | 200, 20 |
 //!
-//! The world's own pieces sit on odd steps because the plant slices take the even ones (the
-//! independent test pass found the first table had them on the slices' steps). Two pieces of
+//! The plant slices are on every step (PLANT-EVERY-TICK, 2026-11-30: 40 half-size slices on a
+//! 40-tick clock, one a tick; it was 20 slices on the even steps): no step goes without one,
+//! so the other pieces are kept apart from each other only. The world's own pieces still sit
+//! on odd steps, where they were put when the slices took the even ones; nothing needs them
+//! moved. A world whose config names 20 slices still steps them on the even steps (slice k on
+//! slot 2k), as before. Two pieces of
 //! periods `a` and `b` meet exactly when their steps agree mod `gcd(a, b)`; every period above
-//! is a multiple of 10 or 20, so distinct steps mod 20 (and the cue field off the others' steps
-//! mod 10) keep them apart. A knob that sets another period can bring two together again;
+//! is a multiple of 10 or 20, so distinct steps mod 20 (and the cue fields off the others' steps
+//! mod 10) keep them apart. The four cue fields shared one tick until FIELD-PHASES
+//! (2026-11-30); each now has its own, so no tick updates more than one. A knob that sets another period can bring two together again;
 //! nothing breaks, they only share a tick.
+//!
+//! Two of the animals' maps are not phased, and the table names them so that no one looks
+//! for them: the water map's film facts (every face, every `maps.water_film_every_s`, 2 s,
+//! counted from the tick the map was built) and the forage index (`maps::forage`, read on the
+//! ticks a glider is due a decision, which its age sets; patched from the plants' change list,
+//! built whole when its keys say so or every `maps.forage_safety_refresh_s`, 10 s).
 //!
 //! The larva field and the weather keep the places they had: the larva field and the colony
 //! phase on its clock (their schedule is the larva clock's, which the layer's tests and its
 //! design notes count from tick 0), and the weather's and the vitals' small reads. Every other
 //! piece moved off it.
 
-/// The animals' cue field (`cubarium-voxel-fauna`'s `step::field`, every `UPDATE_TICKS`).
+/// The animals' detritus cue field (`cubarium-voxel-fauna`'s `step::field`, every
+/// `UPDATE_TICKS`): the first of [`FAUNA_FIELDS`], where all four were until FIELD-PHASES.
 pub const FAUNA_FIELD: u64 = 2;
+/// The four cue fields' phases (FIELD-PHASES), in the fauna's tick: detritus, fungal, film,
+/// scent. One field a tick; each still every `UPDATE_TICKS` (10).
+pub const FAUNA_FIELDS: [u64; 4] = [FAUNA_FIELD, 5, 7, 9];
 /// The slow water phases, drainage and the water table ([`crate::World::slow_water_due`]), in
 /// water steps.
 pub const SLOW_WATER: u64 = 3;
@@ -128,16 +147,19 @@ mod tests {
         assert_eq!(period_of(20, 20, 0), 2);
     }
 
-    /// The default residues: no two pieces share a tick (the module table).
+    /// The default residues: no two pieces share a tick (the module table). The plant slices
+    /// are on every step since PLANT-EVERY-TICK, so they are not one of the pieces kept apart.
     #[test]
     fn the_default_phases_never_meet() {
         // (period, the step that carries it: the world's tick at the step's start), by the
         // clock each piece reads: the world's tick as it is, the fauna's tick and the
         // publication one lower than their constants.
         let fauna = |phase: u64| (phase + 19) % 20;
-        let pieces: [(u64, u64); 9] = [
-            (2, 0),
-            (10, fauna(FAUNA_FIELD)),
+        let pieces: [(u64, u64); 11] = [
+            (10, fauna(FAUNA_FIELDS[0])),
+            (10, fauna(FAUNA_FIELDS[1])),
+            (10, fauna(FAUNA_FIELDS[2])),
+            (10, fauna(FAUNA_FIELDS[3])),
             (20, SLOW_WATER),
             (20, fauna(ROUTE_WATER)),
             (20, fauna(PUBLISH)),

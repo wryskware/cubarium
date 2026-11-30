@@ -189,8 +189,11 @@ fn rf_independent_expiration_is_diff_and_identity_is_whole() {
     let mut p = Probe::new();
     p.post(&w.view(), true);
     // A sparse wet set includes cells which held water but are dry now.
+    assert!(p.post(&w.view(), false).water.is_empty());
+    assert_eq!(p.feed.water.compared_words, 0);
     pour(&mut w, 0, 17, 0, 0.75);
     p.post(&w.view(), false);
+    assert_eq!(p.feed.water.compared_words, 1, "one occupied source word in the dry fixture");
     let volume_m3 = w.config().voxel_volume();
     w.apply(Command::RemoveWater {
         x: 0,
@@ -235,3 +238,7 @@ fn rf_independent_expiration_is_diff_and_identity_is_whole() {
     p.post(&other.view(), true);
     assert!(p.post(&other.view(), false).is_empty());
 }
+
+/// SIM2RENDER-TESTS: random edits against the same probe.
+#[path = "feed_sim2render_independent.rs"]
+mod sim2render;

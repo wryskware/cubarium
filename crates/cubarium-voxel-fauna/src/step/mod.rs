@@ -89,6 +89,11 @@ mod snail_stuck_tests;
 #[path = "../ecs_life_tests.rs"]
 mod ecs_life_tests;
 
+// SCHEDULE-TESTS: the cue fields' phases (FIELD-PHASES), tested independently.
+#[cfg(test)]
+#[path = "../field_phases_indep_tests.rs"]
+mod field_phases_indep_tests;
+
 /// What a respiration is for, as [`FaunaLedger`](crate::FaunaLedger) books it. Upkeep,
 /// motor, digestion, failed gestation, hunts and healing each have a split counter;
 /// provisioning loss is included only in `respired_out` and its provisioning readouts.
@@ -559,6 +564,10 @@ mod wrap_join_indep_tests;
 #[cfg(test)]
 #[path = "../hunt_meal_tests.rs"]
 mod hunt_meal_tests;
+// ECO-LJ-YOUNG: hostless lanternjaw young scavenge free (Wrysk 2026-11-30), on the stepped rules.
+#[cfg(test)]
+#[path = "../lj_young_tests.rs"]
+mod lj_young_tests;
 #[cfg(test)]
 #[path = "../lj_hunt_tests.rs"]
 mod lj_hunt_tests;
@@ -724,3 +733,6 @@ mod sp_loop_tests;
 #[cfg(test)]
 #[path = "../ecs_stage_order_tests.rs"]
 mod ecs_stage_order_tests;
+#[cfg(test)]
+#[path = "../review_sim_fix_knobs_indep_tests.rs"]
+mod review_sim_fix_knobs_indep_tests;

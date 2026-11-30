@@ -66,6 +66,16 @@ use super::prepared::{Handover, PackSide, Prep, PrepCtx, Refused, StandAsk};
 // still beside main's).
 #[cfg(test)]
 thread_local!(static NO_FEED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Whether a live world installed on this thread opens the GPU world (RENDER-FEED): always
+/// in the app. The install asks it, and so does the warm-up (WARM-KEY: its render core is
+/// built for the fed world's key, [`super::warm::start`]).
+pub(super) fn live_worlds_fed() -> bool {
+    #[cfg(test)]
+    return !NO_FEED.with(|c| c.get());
+    #[cfg(not(test))]
+    true
+}
 use crate::voxel::effects::ParticleLevel;
 use crate::voxel::figure::{AnimalDraw, EnvPins, FigureMotion, FigurePick};
 use crate::voxel::project::Projection;
@@ -2395,14 +2405,21 @@ impl Shared {
             let bytes_before = st.sink.renderer.upload_totals().0;
             let creates = meter_on().then(|| st.sink.gpu.creation_counts());
             // STEP4-MEASURE: a tool's counted frame (nothing happens unless one asked).
-            let counting = self.count_ask.load(Ordering::SeqCst) && st.sink.free_set_counting(true);
+            // COUNT-LOAD: asked before a new world's first frame, that frame (which makes the
+            // core) counts; the request is answered only by a frame read back, never dropped.
+            let counting = self.count_ask.load(Ordering::SeqCst);
+            if counting {
+                st.sink.free_set_counting(true);
+            }
             let sub = st.sink.free_submit(&mut st.free_flight, &cam.view(size), fs.look, size, upload, meta)?;
-            if counting && sub.submitted {
-                let counts = st.sink.free_work_counts()?;
+            if counting
+                && sub.submitted
+                && let Some(counts) = st.sink.free_work_counts()?
+            {
                 st.sink.free_set_counting(false);
                 self.count_ask.store(false, Ordering::SeqCst);
                 if let Ok(mut c) = self.counts.lock() {
-                    *c = counts;
+                    *c = Some(counts);
                 }
             }
             // APP-STALL: the submit's CPU parts (its uploads include the GPU world's frame).
@@ -2682,7 +2699,8 @@ fn pack_main(shared: &Arc<Shared>) {
         let Some(snap) = held.as_mut() else { continue };
         retry = match shared.pack_snapshot(snap, &mut solid) {
             Packed::Done | Packed::Stale => {
-                if let Some(s) = held.take() {
+                if let Some(mut s) = held.take() {
+                    s.release_scene();
                     shared.lane.done(s);
                 }
                 None
@@ -3678,9 +3696,9 @@ impl LiveHook {
             snap.drop_feed();
         }
         if self.fed {
-            // RF-SWITCH 4b: the scene alone (terrain shared, flora and fauna copied) and the
+            // RF-SWITCH 4b: the scene alone (shared buffers and journalled flora) and the
             // producer's records: no water, pore or soil copy.
-            self.copier.fill_scene(&view, flora.view(), fauna.view(), &mut self.feed, &mut snap);
+            self.copier.fill_live_scene(&view, flora, fauna, &mut self.feed, &mut snap);
         } else {
             self.copier.fill(&view, flora.view(), fauna.view(), &mut snap);
             self.copier.fill_feed(&view, &mut self.feed, &mut snap);
@@ -3738,11 +3756,7 @@ impl LoopHook for LiveHook {
                 // RENDER-FEED (RF-SWITCH): the live world's volume is composed on the GPU from
                 // the encoder's lists; its sky baked resident (the pack bakes none). Before the
                 // world is staged, so the pack never waits for a sky plane.
-                #[cfg(test)]
-                let feed = !NO_FEED.with(|c| c.get());
-                #[cfg(not(test))]
-                let feed = true;
-                if feed && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
+                if live_worlds_fed() && let Err(e) = sink.open_feed(&self.shared.cfg, world.config()) {
                     eprintln!("cubarium: the GPU world could not start; the volume goes up from the CPU: {e:#}");
                 }
                 // RENDER-FEED (§4.6): the world's whole lists, made here; the presenter's

@@ -69,6 +69,7 @@ mod ecs_s8b_busy_world;
 mod gut_mass_presets;
 mod independent_arena;
 mod knob_wiring;
+mod load_equal_indep;
 mod map_water;
 mod overlap;
 mod params;
@@ -82,3 +83,4 @@ mod water_split_indep;
 
 mod sim_tall_3_indep;
 mod water_backend_indep;
+mod water_copy_indep;

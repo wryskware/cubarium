@@ -1493,7 +1493,8 @@ fn primary(@builtin(global_invocation_id) gid: vec3<u32>) {
         let was = vec2((ndc.x * 0.5 + 0.5) * f32(size.x), (0.5 - ndc.y * 0.5) * f32(size.y));
         motion = was - (px + 0.5);
     }
-    textureStore(outMotion, p, vec4(motion, 0.0, 0.0));
+    // VRAM: the motion image is one texel unless something asks for it (`set_motion`).
+    if (all(p < textureDimensions(outMotion))) { textureStore(outMotion, p, vec4(motion, 0.0, 0.0)); }
 }
 
 // The texel key bits that name a texel (not its material and bands).

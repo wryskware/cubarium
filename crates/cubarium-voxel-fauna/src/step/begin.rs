@@ -20,7 +20,14 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     // flora layer's own rule, and the tick the keyed streams are keyed by.
     fauna.tick += 1;
     let tick = fauna.tick;
+    // LOAD-EQUAL: the calls past every cooldown forgotten (no answer reads them again).
+    crate::calls::forget_cooled(fauna);
     let view = world.view();
+    // LOAD-EQUAL: a loaded scent field not yet on its terrain (a layer that skipped
+    // `Fauna::prepare_routes`) takes its levels now, when the terrain is still the save's.
+    if fauna.scent.has_loaded() {
+        fauna.scent.adopt_loaded(&view);
+    }
     fauna.world_geometry = Some((f64::from(view.config.width) * view.config.voxel_m, view.config.voxel_m));
     fauna.world_wrap = Some(view.config.wrap_m());
     let seed = view.config.seed;
@@ -57,10 +64,13 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     cubarium_voxel::voxel_phase!(FaunaMaintenance, {
         // ECS-S8a: the frozen point the passes read the other bodies from (after the
         // terrain and the dens, as the old scatter was).
+        cubarium_voxel::voxel_seq!(spots, "maint.frozen");
         bodies.to_frozen(fauna);
         // WX4: who is asleep this tick is settled before anything is paid, so the
         // upkeep, the controller stage and the act all read the same answer.
+        cubarium_voxel::voxel_seq_next!(spots, "maint.circadian");
         circadian(fauna, bodies, &view, &flora.view(), clock_on, daylight, threads);
+        cubarium_voxel::voxel_seq_next!(spots, "maint.passes");
         rain_latch(fauna, bodies, sky.rain_m_per_s, threads);
         maintenance(fauna, bodies, threads);
         drain_riders(fauna, bodies, threads);
@@ -74,10 +84,12 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
         let matured = grow(fauna, bodies, threads);
         // ECS-S2: the voids and nursing before dispersal and the drop-offs (they were after
         // them), so they share the component-mode run.
+        cubarium_voxel::voxel_seq_next!(spots, "maint.voids_nurse");
         void_guts(fauna, bodies, flora, threads);
         glider::void_gut_seeds(fauna, bodies, flora, threads);
         // SP-NURSE: mothers nurse their dependent young.
         crate::nurse::nurse(fauna, bodies, &view, threads);
+        cubarium_voxel::voxel_seq_next!(spots, "maint.lane");
         // A lane from here (ECS-S8a): bodies leave, riders step off, packs change.
         bodies.lane(fauna, |fauna| {
             disperse(fauna, &view, flora, &matured, crate::DispersalAt::Adult);

@@ -122,8 +122,7 @@ impl SliceMap {
         }
     }
 
-    /// The x ranges containing this slice and their ordered z runs, shared by the
-    /// stand and ground lookups. Empty tiles cost nothing on a slice tick.
+    /// The x ranges and ordered z runs used to find this slice's stands.
     pub(crate) fn z_runs(&self, k: u32) -> impl Iterator<Item = (std::ops::Range<u32>, &[TileRun])> {
         self.runs[k as usize].chunk_by(|a, b| a.x == b.x).map(|rows| {
             let x = rows[0].x;
@@ -243,41 +242,23 @@ impl Active {
         }
     }
 
-    /// The live ground list is already an index ordered by (x, y, z). Jump to the
-    /// active x tiles, then select their z runs within each occupied (x, y) row.
-    /// Inserts, removes and bulk replacements are visible on the very next read.
+    #[cfg(test)]
     pub(crate) fn ground(&self, ground: &[Ground]) -> Vec<u32> {
-        let Some(map) = self.map().filter(|m| m.tile != 0) else {
-            return self.sorted(ground.len(), |i| ground[i].site);
-        };
-        let mut probes = 0u64;
-        let mut out = Vec::new();
-        for (xs, runs) in map.z_runs(self.k) {
-            let mut row = ground.partition_point(|g| { probes += 1; g.site.x < xs.start });
-            while let Some(first) = ground.get(row) {
-                probes += 1;
-                let Site { x, y, .. } = first.site;
-                if x.min(map.width - 1) >= xs.end { break; }
-                let len = ground[row..].partition_point(|g| {
-                    probes += 1;
-                    (g.site.x, g.site.y) == (x, y)
-                });
-                let line = &ground[row..row + len];
-                for &TileRun { z0, z1, .. } in runs {
-                    let lo = line.partition_point(|g| { probes += 1; g.site.z < z0 });
-                    let hi = if z1 == map.depth { len } else {
-                        lo + line[lo..].partition_point(|g| { probes += 1; g.site.z < z1 })
-                    };
-                    out.extend((row + lo) as u32..(row + hi) as u32);
-                }
-                row += len;
-            }
+        GroundSlices::default().members(self, ground)
+    }
+
+    /// Terrain pruning originally swept the clamped sites after finding any
+    /// unsupported member. In band mode the sorted range ends at the world
+    /// edge; a deposit beyond it can still be in that sweep.
+    pub(crate) fn unsupported(&self, mine: &[u32], n: usize, site: impl Fn(usize) -> Site, supported: impl Fn(Site) -> bool) -> Vec<usize> {
+        let mut gone: Vec<_> = mine.iter().map(|&i| i as usize).filter(|&i| !supported(site(i))).collect();
+        if !gone.is_empty() && let Some(m) = self.map().filter(|m| m.tile == 0)
+            && n > 0 && site(n - 1).x >= m.width && self.col(m.width - 1, 0)
+        {
+            let offworld = partition(n, |i| site(i).x < m.width);
+            gone.extend((offworld..n).filter(|&i| !supported(site(i))));
         }
-        work(|w| {
-            w.ground_scanned += probes;
-            w.ground_selected += out.len() as u64;
-        });
-        out
+        gone
     }
 
     /// [`Active::sorted`] in contiguous pieces over `threads` workers, joined in order.
@@ -435,7 +416,234 @@ impl StandEdits {
     }
 }
 
-// ------------------------------------------------------------ PLANT-SPREAD G: the work counts
+// ------------------------------------------------------------ Ground membership
+
+/// Site order groups entries by x. Within each occupied x slab, keep consecutive
+/// offsets belonging to the same slice together. An edit before the slab changes
+/// its starting rank without changing these offsets.
+#[derive(Debug)]
+struct GroundRuns {
+    map: SliceMap,
+    /// Nonempty x slabs of each slice, in site order.
+    xs: Vec<Vec<usize>>,
+    /// Each slab files its half-open (start, end) offsets by slice.
+    slabs: Vec<rustc_hash::FxHashMap<u32, Vec<(u32, u32)>>>,
+    /// Complete binary tree over x. A subtree's count gives the starting rank
+    /// of its right child. Leaf x is at `counts.len() / 2 + x`.
+    counts: Vec<usize>,
+}
+
+impl GroundRuns {
+    fn new(map: &SliceMap) -> Self {
+        let width = map.width as usize;
+        Self {
+            map: map.clone(),
+            xs: vec![Vec::new(); map.count() as usize],
+            slabs: vec![Default::default(); width],
+            counts: vec![0; 2 * width.next_power_of_two()],
+        }
+    }
+
+    fn refile(&mut self, x: usize, ground: &[Ground]) {
+        let slab = &mut self.slabs[x];
+        let old = std::mem::take(slab);
+        for (i, g) in ground.iter().enumerate() {
+            let k = self.map.slice_of(g.site.x, g.site.z);
+            let runs = slab.entry(k).or_default();
+            let i = i as u32;
+            match runs.last_mut() {
+                Some((_, end)) if *end == i => *end += 1,
+                _ => runs.push((i, i + 1)),
+            }
+        }
+        for k in old.keys().filter(|k| !slab.contains_key(k)) {
+            let xs = &mut self.xs[*k as usize];
+            xs.remove(xs.binary_search(&x).expect("previously occupied slab"));
+        }
+        for k in slab.keys().filter(|k| !old.contains_key(k)) {
+            let xs = &mut self.xs[*k as usize];
+            xs.insert(xs.partition_point(|&v| v < x), x);
+        }
+    }
+
+    /// Unmarked subtrees have only seen inserts. Equal length therefore proves
+    /// that every site there is still in its old position relative to the slab.
+    /// Removals mark their path so a same-length remove/insert is repaired too.
+    fn sync(&mut self, node: usize, x: std::ops::Range<usize>, ground: &[Ground], probes: &mut u64) {
+        if self.counts[node] == ground.len() {
+            return;
+        }
+        self.counts[node] = ground.len();
+        if x.len() == 1 {
+            *probes += ground.len() as u64;
+            self.refile(x.start, ground);
+        } else {
+            let mid = x.start + x.len() / 2;
+            // slice_of clamps out-of-world sites into the last column.
+            let at = if mid >= self.map.width as usize { ground.len() } else {
+                ground.partition_point(|g| {
+                    *probes += 1;
+                    (g.site.x as usize) < mid
+                })
+            };
+            self.sync(2 * node, x.start..mid, &ground[..at], probes);
+            self.sync(2 * node + 1, mid..x.end, &ground[at..], probes);
+        }
+    }
+
+    fn members(&self, k: u32) -> (Vec<u32>, usize) {
+        let mut out = Vec::new();
+        let mut run_count = 0;
+        for &x in &self.xs[k as usize] {
+            let runs = &self.slabs[x][&k];
+            let mut node = self.counts.len() / 2 + x;
+            let mut base = 0u32;
+            while node > 1 {
+                if node % 2 == 1 {
+                    base += self.counts[node - 1] as u32;
+                }
+                node /= 2;
+            }
+            for &(start, end) in runs {
+                out.extend(base + start..base + end);
+            }
+            run_count += runs.len();
+        }
+        (out, run_count)
+    }
+}
+
+/// Owned by the flora. A fresh layer, clone or load builds from its own ground
+/// on the first tile slice. Bulk replacement drops the cache at the write site.
+#[derive(Debug, Default)]
+pub(crate) struct GroundSlices(Option<Box<GroundRuns>>);
+
+impl Clone for GroundSlices {
+    fn clone(&self) -> Self { Self::default() }
+}
+
+impl GroundSlices {
+    pub(crate) fn removed(&mut self, site: Site) {
+        if let Some(index) = &mut self.0 {
+            let x = site.x.min(index.map.width - 1) as usize;
+            let mut node = index.counts.len() / 2 + x;
+            while node > 0 && index.counts[node] != usize::MAX {
+                index.counts[node] = usize::MAX;
+                node /= 2;
+            }
+        }
+    }
+
+    /// Dense indices in site order, the probes to find them, and the nonempty runs read.
+    pub(crate) fn select(&mut self, act: &Active, ground: &[Ground]) -> (Vec<u32>, u64, usize) {
+        let mut probes = 0;
+        let (indices, runs) = match act.map() {
+            None => ((0..ground.len() as u32).collect(), usize::from(!ground.is_empty())),
+            Some(map) if map.tile == 0 => {
+                let (lo, hi) = map.band(act.index());
+                let mut start = |x| ground.partition_point(|g| {
+                    probes += 1;
+                    g.site.x < x
+                }) as u32;
+                let range = start(lo)..start(hi);
+                let runs = usize::from(!range.is_empty());
+                (range.collect(), runs)
+            }
+            Some(map) => {
+                // A different layout, wrap or slice count makes a new column table.
+                if !self.0.as_ref().is_some_and(|i| Arc::ptr_eq(&i.map.cols, &map.cols)) {
+                    self.0 = Some(Box::new(GroundRuns::new(map)));
+                }
+                let index = self.0.as_mut().unwrap();
+                index.sync(1, 0..index.counts.len() / 2, ground, &mut probes);
+                index.members(act.index())
+            }
+        };
+        work(|w| {
+            w.ground_scanned += probes;
+            w.ground_runs += runs as u64;
+            w.ground_selected += indices.len() as u64;
+        });
+        (indices, probes, runs)
+    }
+
+    pub(crate) fn members(&mut self, act: &Active, ground: &[Ground]) -> Vec<u32> {
+        self.select(act, ground).0
+    }
+}
+
+/// One phase of the seed check wheel. New and surviving seeds file directly
+/// under their slice. The seed bank sorts each due list before the lottery.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct SeedBucket {
+    whole: Vec<Site>,
+    slices: Option<Box<SlicedSeeds>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct SlicedSeeds {
+    map: SliceMap,
+    sites: rustc_hash::FxHashMap<u32, Vec<Site>>,
+}
+
+impl SeedBucket {
+    fn sites(&self) -> impl Iterator<Item = &Site> {
+        self.whole.iter().chain(self.slices.iter().flat_map(|s| s.sites.values().flatten()))
+    }
+
+    pub(crate) fn push(&mut self, site: Site) {
+        if let Some(s) = &mut self.slices {
+            s.sites.entry(s.map.slice_of(site.x, site.z)).or_default().push(site);
+        } else {
+            self.whole.push(site);
+        }
+    }
+
+    pub(crate) fn take_due(&mut self, act: &Active) -> Vec<Site> {
+        if let Some(s) = &mut self.slices
+            && act.map().is_some_and(|m| Arc::ptr_eq(&m.cols, &s.map.cols))
+        {
+            return s.sites.remove(&act.index()).unwrap_or_default();
+        }
+        // A different map (including stepping whole) must keep every outstanding
+        // check, including sites whose empty banks still need their arms cleared.
+        if let Some(s) = self.slices.take() {
+            self.whole.extend(s.sites.into_values().flatten());
+        }
+        let pending = std::mem::take(&mut self.whole);
+        let Some(map) = act.map() else { return pending };
+        if pending.is_empty() { return pending; }
+        let mut sites = rustc_hash::FxHashMap::<_, Vec<_>>::default();
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SeedSitesRefiled, pending.len() as u64);
+        for site in pending {
+            sites.entry(map.slice_of(site.x, site.z)).or_default().push(site);
+        }
+        let due = sites.remove(&act.index()).unwrap_or_default();
+        self.slices = Some(Box::new(SlicedSeeds { map: map.clone(), sites }));
+        due
+    }
+}
+
+impl Clone for SeedBucket {
+    fn clone(&self) -> Self {
+        Self { whole: self.sites().copied().collect(), slices: None }
+    }
+}
+
+#[cfg(test)]
+impl<'a> IntoIterator for &'a SeedBucket {
+    type Item = &'a Site;
+    type IntoIter = Box<dyn Iterator<Item = &'a Site> + 'a>;
+    fn into_iter(self) -> Self::IntoIter { Box::new(self.sites()) }
+}
+
+cubarium_voxel::heap_struct!(TileRun {});
+cubarium_voxel::heap_struct!(SliceMap { runs, table, cols });
+cubarium_voxel::heap_struct!(GroundRuns { map, xs, slabs, counts });
+cubarium_voxel::heap_struct!(GroundSlices { 0 });
+cubarium_voxel::heap_struct!(SlicedSeeds { map, sites });
+cubarium_voxel::heap_struct!(SeedBucket { whole, slices });
 
 /// **What a plant step's whole-list passes cost, by count** (PLANT-SPREAD G, an audit's
 /// evidence): per thread, since the last [`take_spread_work`]. Measurement only; nothing
@@ -444,8 +652,10 @@ impl StandEdits {
 pub struct SpreadWork {
     /// Stand entries scanned to find a slice's own.
     pub membership_scanned: u64,
-    /// Ground sites probed to locate active runs (including repeated binary-search probes).
+    /// Ground entries read while building or repairing slice membership (including split searches).
     pub ground_scanned: u64,
+    /// Nonempty ground runs read from the slice index.
+    pub ground_runs: u64,
     /// Ground entries in the selected tile runs.
     pub ground_selected: u64,
     /// Column index builds from the whole list, and the stands those builds filed.
@@ -472,6 +682,7 @@ thread_local! {
         membership_scanned: 0,
         ground_scanned: 0,
         ground_selected: 0,
+        ground_runs: 0,
         column_builds: 0,
         column_build_stands: 0,
         column_slabs_rebuilt: 0,
@@ -613,6 +824,28 @@ impl FloraConfig {
     }
 }
 
+/// **The slice clock across a change of slices** (SAVE-DEFAULTS: a save loading at a new
+/// `plant_slices`, or any live [`crate::Flora::replace_config`] that moves the map): per slice
+/// of `new`, world ticks since its columns last stepped, from `old_since` counted on `old`'s
+/// slices. A new slice whose columns all come from one old slice takes that slice's count,
+/// exactly: so a refinement (20 slices to 40, in bands or in dealt tiles, where each new slice
+/// is half of an old one) gives each stand exactly its elapsed time. A new slice that
+/// gathers columns from several old slices takes the largest of their counts (no stand's time
+/// is skipped; the stands of the fresher slices get that difference again on its first step);
+/// a new slice with no column at all, the stalest count.
+pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> Vec<u32> {
+    let stalest = old_since.iter().copied().max().unwrap_or(0);
+    let mut out: Vec<Option<u32>> = vec![None; new.count() as usize];
+    for x in 0..new.width {
+        for z in 0..new.depth {
+            let c = old_since.get(old.slice_of(x, z) as usize).copied().unwrap_or(stalest);
+            let j = &mut out[new.slice_of(x, z) as usize];
+            *j = Some(j.map_or(c, |n| n.max(c)));
+        }
+    }
+    out.into_iter().map(|n| n.unwrap_or(stalest)).collect()
+}
+
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with
 /// `tick mod step_every = ⌊k · step_every / slices⌋`, so with one slice the whole step
 /// keeps today's tick (a multiple of `step_every`).
@@ -645,11 +878,12 @@ impl crate::Flora {
         let slices = slices_of(&self.config);
         let map = SliceMap::new(slices, self.config.plant_slice_tile, world.config().wrap());
         let t = std::time::Instant::now();
+        let mut ground = GroundSlices::default();
         let out = (0..slices)
             .map(|k| {
                 let act = Active { map: Some(map.clone()), k };
                 let s = act.stands(&self.stands);
-                let g = act.ground(&self.ground);
+                let g = ground.members(&act, &self.ground);
                 SliceCensus {
                     slice: k,
                     stands: s.len(),
@@ -750,6 +984,103 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ground_runs_survive_balanced_edits_and_shifted_slabs() {
+        let map = SliceMap::new(5, 2, wrap(17, 13, true));
+        let mut flora = crate::Flora::new(FloraConfig::default());
+        let site = |x, y, z| Site { x, y, z };
+        let check = |f: &mut crate::Flora, m: &SliceMap| {
+            for k in 0..m.count() {
+                let act = Active::slice(m.clone(), k);
+                let expected = act.sorted(f.ground.len(), |i| f.ground[i].site);
+                assert_eq!(f.ground_slices.members(&act, &f.ground), expected);
+            }
+        };
+        flora.expose(&[site(0, 1, 9), site(2, 1, 2), site(2, 2, 0), site(16, 0, 1), site(19, 1, 15)]);
+        check(&mut flora, &map);
+        take_spread_work();
+        check(&mut flora, &map);
+        let w = take_spread_work();
+        assert_eq!(w.ground_scanned, 0, "unchanged slabs need no ground reads");
+        assert_eq!(w.ground_selected, flora.ground.len() as u64);
+        assert!(w.ground_runs <= w.ground_selected);
+
+        // Same total and same count within x=2, but a different tile and row.
+        flora.excavate(site(2, 1, 2));
+        let z = (0..map.depth).find(|&z| map.slice_of(2, z) != map.slice_of(2, 2)).unwrap();
+        flora.expose(&[site(2, 0, z)]);
+        check(&mut flora, &map);
+        // Empty an entire slab, move a later slab, and insert outside the map.
+        flora.excavate(site(0, 1, 9));
+        flora.expose(&[site(1, 0, 2), site(18, 1, 4)]);
+        check(&mut flora, &map);
+        let mut other = flora.clone();
+        other.excavate(site(16, 0, 1));
+        check(&mut other, &map);
+        check(&mut flora, &SliceMap::new(7, 3, wrap(11, 7, false)));
+    }
+
+    #[test]
+    fn band_pruning_includes_offworld_deposits_only_after_an_unsupported_member() {
+        let map = SliceMap::new(2, 0, wrap(4, 2, false));
+        let ground: Vec<_> = [0, 2, 3, 7].map(|x| Ground::new(Site { x, y: 0, z: 0 }, 0.0)).into();
+        let mut cache = GroundSlices::default();
+        for k in 0..2 {
+            let act = Active::slice(map.clone(), k);
+            let mine = cache.members(&act, &ground);
+            let unsupported = |xs: &[u32]| act.unsupported(&mine, ground.len(),
+                |i| ground[i].site, |s| !xs.contains(&s.x));
+            assert!(unsupported(&[7]).is_empty());
+            if k == 0 {
+                assert_eq!(unsupported(&[0, 3, 7]), [0]);
+            } else {
+                assert_eq!(unsupported(&[0, 3, 7]), [2, 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn one_insert_refiles_only_the_changed_slab() {
+        let map = SliceMap::new(4, 4, wrap(64, 32, false));
+        let act = Active::slice(map, 0);
+        let mut ground: Vec<_> = (0..64).flat_map(|x| (0..32).map(move |z|
+            Ground::new(Site { x, y: 0, z }, 0.0))).collect();
+        let mut cache = GroundSlices::default();
+        cache.members(&act, &ground);
+        take_spread_work();
+        let site = Site { x: 15, y: 1, z: 5 };
+        ground.insert(ground.partition_point(|g| g.site < site), Ground::new(site, 0.0));
+        assert_eq!(cache.members(&act, &ground), act.sorted(ground.len(), |i| ground[i].site));
+        let probes = take_spread_work().ground_scanned as usize;
+        assert!(probes >= 33 && probes < ground.len(), "changed slab and its split searches: {probes}");
+    }
+
+    #[test]
+    fn pending_seed_checks_survive_new_arrivals_cloning_and_retiling() {
+        let map = SliceMap::new(4, 2, wrap(11, 9, true));
+        let sites: Vec<Site> = (0..10).map(|x| Site { x, y: 1, z: 7 - x % 8 }).collect();
+        let mut bucket = SeedBucket::default();
+        for &s in &sites { bucket.push(s); }
+        let first = Active::slice(map.clone(), 1);
+        let mut left = sites.clone();
+        let check = |b: &mut SeedBucket, act: &Active, left: &mut Vec<Site>| {
+            let (mut expected, rest) = std::mem::take(left).into_iter().partition::<Vec<_>, _>(|s| act.has(*s));
+            *left = rest;
+            let mut actual = b.take_due(act);
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
+        };
+        check(&mut bucket, &first, &mut left);
+        for &s in &sites { bucket.push(s); left.push(s); }
+        let mut clone = bucket.clone();
+        check(&mut clone, &Active::all(), &mut left.clone());
+        check(&mut bucket, &Active::slice(map, 0), &mut left);
+        let map = SliceMap::new(3, 0, wrap(11, 9, true));
+        for k in 0..3 { check(&mut bucket, &Active::slice(map.clone(), k), &mut left); }
+        assert!(left.is_empty());
     }
 
     /// The lists are the slice's members, ascending, for bands (one run) and tiles alike.

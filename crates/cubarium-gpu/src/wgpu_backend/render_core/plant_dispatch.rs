@@ -55,6 +55,14 @@ impl PlantGroups {
     }
 }
 
+#[cfg(test)]
+impl PlantGroups {
+    /// Whether a cached group binds `buf`.
+    pub(super) fn holds(&self, buf: &wgpu::Buffer) -> bool {
+        self.0.values().any(|g| g.buffers.iter().any(|(_, b)| b == buf))
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct PlantUpdate {
     pub geometry_slots: u32,

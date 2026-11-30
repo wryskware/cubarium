@@ -17,6 +17,10 @@ use cubarium_voxel::{Wrap, WrapM};
 /// not a knob).
 const BIN_EPS: f64 = 1e-6;
 
+/// The bins kept whatever the point count (a bound on the counting sort's tables, not a knob):
+/// a 64 m world binned at 0.25 m.
+const MAX_BINS: u32 = 1 << 16;
+
 /// Body indices binned by `(x, z)`, as a counting sort: bin `b` holds `items[start[b]..start[b + 1]]`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BodyBins {
@@ -48,7 +52,8 @@ impl BodyBins {
                 ((extent / bin).floor() as u32).clamp(1, 1 << 16)
             }
         };
-        let (nx, nz) = (count(x_m), count(depth_m));
+        let points: Vec<(u32, f64, f64)> = points.collect();
+        let (nx, nz) = Self::bounded(count(x_m), count(depth_m), points.len());
         let mut bins = BodyBins {
             nx,
             nz,
@@ -60,7 +65,7 @@ impl BodyBins {
             start: Vec::new(),
             items: Vec::new(),
         };
-        let keyed: Vec<(u32, u32)> = points.map(|(k, x, z)| (bins.bin_of(x, z), k)).collect();
+        let keyed: Vec<(u32, u32)> = points.into_iter().map(|(k, x, z)| (bins.bin_of(x, z), k)).collect();
         let n = (nx * nz) as usize;
         let mut start = vec![0u32; n + 1];
         for &(b, _) in &keyed {
@@ -78,6 +83,22 @@ impl BodyBins {
         bins.start = start;
         bins.items = items;
         bins
+    }
+
+    /// REVIEW-SIM-FIX: the bins per axis, both scaled down together (never below one) when
+    /// there are more in all than [`MAX_BINS`] and four per point: a reach knob dragged near
+    /// zero would otherwise ask for up to 2^32 bins (an overflow, or gigabytes). Coarser bins
+    /// lose no result: a query hands back every point of the bins its interval meets, a
+    /// superset the caller filters exactly; more bins than points are nearly all empty.
+    fn bounded(nx: u32, nz: u32, points: usize) -> (u32, u32) {
+        let cap = (MAX_BINS as u64).max(4 * points as u64);
+        let all = u64::from(nx) * u64::from(nz);
+        if all <= cap {
+            return (nx, nz);
+        }
+        let f = (cap as f64 / all as f64).sqrt();
+        let scale = |n: u32| ((f64::from(n) * f).floor() as u32).max(1);
+        (scale(nx), scale(nz))
     }
 
     fn axis(v: f64, period: f64, wraps: bool, width: f64, n: u32) -> u32 {
@@ -192,6 +213,34 @@ mod tests {
         }
     }
 
+    /// REVIEW-SIM-FIX: a reach knob dragged near zero (half a millimetre on a 64 m torus asks
+    /// for 2^16 bins an axis, 2^32 in all) bins in bounded tables and still finds every point
+    /// within its reach.
+    #[test]
+    fn a_reach_near_zero_bins_in_bounded_tables_and_finds_every_point() {
+        let c = config(512, 512, true);
+        let ring = c.wrap_m();
+        let points: Vec<(u32, f64, f64)> = vec![(0, 1.0, 1.0), (1, 1.0002, 1.0), (2, 63.9, 63.9), (3, 32.0, 0.0001)];
+        for bin_m in [0.0005, 1e-9, f64::MIN_POSITIVE] {
+            let bins = BodyBins::build(ring, bin_m, points.iter().copied());
+            assert_eq!(bins.len(), points.len());
+            assert!(bins.start.len() <= (1 << 20) + 1, "bin {bin_m}: {} bins", bins.start.len() - 1);
+            let mut out = Vec::new();
+            for &(k, x, z) in &points {
+                for reach in [bin_m, 0.0005, 0.01] {
+                    bins.around(x, z, reach, &mut out);
+                    assert!(out.binary_search(&k).is_ok(), "point {k} not found from itself (bin {bin_m}, reach {reach})");
+                    for &(j, xj, zj) in &points {
+                        let (dx, dz) = ring.delta((x, z), (xj, zj));
+                        if (dx * dx + dz * dz).sqrt() <= reach {
+                            assert!(out.binary_search(&j).is_ok(), "point {j} within {reach} m of {k} missed");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A query reads only the bins near it: on a 20 m by 12 m ring with 2 m bins, a 2 m
     /// reach reads 5 × 5 of the 60 bins, so a spread of points is mostly left out.
     #[test]
@@ -209,3 +258,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "body_bins_indep_tests.rs"]
+mod body_bins_indep_tests;

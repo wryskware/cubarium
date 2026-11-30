@@ -51,7 +51,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU16};
 
 use cubarium_rules::water::Marks;
 use cubarium_rules::wrap::Wrap;
@@ -143,6 +143,18 @@ struct History {
     scratch: Vec<u32>,
 }
 
+/// Only present between discovery and exchange. A wholesale rewrite invalidates the list.
+#[derive(Debug)]
+struct AfterFallWrites(Mutex<Option<Vec<usize>>>);
+
+impl cubarium_rules::water::marks::ColumnWrites for AfterFallWrites {
+    fn record(&self, col: usize) {
+        if let Some(cols) = self.0.lock().unwrap().as_mut() {
+            cols.push(col);
+        }
+    }
+}
+
 /// **One channel's change journal** ([`crate::water_journal`]).
 #[derive(Debug)]
 pub struct WaterJournal {
@@ -151,6 +163,9 @@ pub struct WaterJournal {
     shift: u32,
     /// Pending marks: band bits per column ([`Marks`]).
     cols: Vec<AtomicU32>,
+    /// Free water only. Independent of render journal seals, unfitted on load and clone.
+    written: Vec<AtomicU16>,
+    after_fall: Option<AfterFallWrites>,
     /// A pending "everything changed".
     all: AtomicBool,
     history: Mutex<History>,
@@ -163,6 +178,8 @@ impl Default for WaterJournal {
             shape: Shape::default(),
             shift: 0,
             cols: Vec::new(),
+            written: Vec::new(),
+            after_fall: None,
             all: AtomicBool::new(false),
             history: Mutex::new(History::default()),
         }
@@ -223,6 +240,8 @@ impl WaterJournal {
             c.store(0, Relaxed);
         }
         self.all.store(false, Relaxed);
+        self.written.clear();
+        self.after_fall = None;
     }
 
     /// The marks the column phases write ([`Marks`]); nothing while unfitted.
@@ -230,7 +249,11 @@ impl WaterJournal {
         if self.cols.is_empty() {
             Marks::none()
         } else {
-            Marks::new(&self.cols, self.shift, self.shape.height as usize)
+            let marks = Marks::new(&self.cols, self.shift, self.shape.height as usize).track(&self.written);
+            match &self.after_fall {
+                Some(writes) => marks.listen(writes),
+                None => marks,
+            }
         }
     }
 
@@ -258,7 +281,11 @@ impl WaterJournal {
 
     /// Mark everything.
     pub fn mark_all(&self) {
+        if let Some(writes) = &self.after_fall {
+            *writes.0.lock().unwrap() = None;
+        }
         self.all.store(true, Relaxed);
+        for col in &self.written { col.store(Marks::WRITTEN, Relaxed); }
     }
 
     /// Seal the pending marks into a new version, if there are any; the version now.
@@ -595,6 +622,23 @@ impl FreeWater {
         self.journal.fit(config);
     }
 
+    pub(crate) fn watch_after_fall(&mut self) {
+        self.journal.after_fall = Some(AfterFallWrites(Mutex::new(Some(Vec::new()))));
+    }
+
+    /// None if cloned or invalidated since the fall. The exchange then covers the plane.
+    pub(crate) fn take_after_fall(&mut self) -> Option<Vec<usize>> {
+        self.journal.after_fall.take()?.0.into_inner().unwrap()
+    }
+
+    pub(crate) fn track_sleep(&mut self, force_written: bool) {
+        if force_written {
+            self.journal.written.clear();
+        } else {
+            self.journal.written.resize_with(self.journal.cols.len(), || AtomicU16::new(Marks::WRITTEN));
+        }
+    }
+
     /// Set cell `i` to `v`, marking it when the value changes.
     #[inline]
     pub(crate) fn set(&mut self, i: usize, v: f64) {
@@ -617,6 +661,15 @@ impl FreeWater {
     pub(crate) fn split_mut(&mut self) -> (&mut [f64], Marks<'_>) {
         self.log.ok = false;
         (&mut self.cells, self.journal.marks())
+    }
+
+    /// GPU upload quantization can rewrite fills without producing renderer marks. The
+    /// next CPU sleep check must read the columns again, including on a standalone upload.
+    pub(crate) fn cells_for_gpu_snap(&mut self) -> &mut [f64] {
+        self.journal.written.clear();
+        self.journal.after_fall = None;
+        self.log.ok = false;
+        &mut self.cells
     }
 
     /// Start (or clear) the cell log ([`CellLog`]): from here every [`FreeWater::set`] is listed.
@@ -687,6 +740,7 @@ impl crate::memory::HeapBytes for FreeWater {
 impl crate::memory::HeapBytes for WaterJournal {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         r.vec(&crate::memory::child(p, "cols"), &self.cols);
+        r.vec(&crate::memory::child(p, "written"), &self.written);
     }
 }
 

@@ -475,7 +475,7 @@ tests: `tests/test_pause_gpu.py`.
 ### GPU
 
 - **Slot.** `gpu = true` (or `"5090"`) selects the 5090; `"5080"` selects the display GPU,
-  and `"3070"` selects eidolon's GPU. Named lanes come from `gpu_lanes` in host inventory;
+  and `"3070"` selects wardian's GPU. Named lanes come from `gpu_lanes` in host inventory;
   legacy `gpus` inventory falls back to the 5090 lane. The 5080 requires a positive
   `vram_gb` budget; the 3070 always shares by budget, and the 5090 shares only with
   `gpu_share = true`. A running, frozen or paused GPU task keeps its claim.

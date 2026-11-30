@@ -27,7 +27,9 @@
 //! weather and the bloom over the core's outputs, as [`SkyLook`] says.
 //!
 //! Temporal antialiasing is not on (it ghosts moving animals); `outputs().motion` and the
-//! final colour are its hook.
+//! final colour are its hook. VRAM: nothing reads the motion today, so it is drawn only while
+//! something asks for it ([`RenderCore::set_motion`]); otherwise its image is one texel and
+//! the mesh's motion pass does not run.
 #![forbid(unsafe_code)]
 
 pub mod camera;
@@ -279,6 +281,19 @@ impl CoreLook {
             primary: MESH_4X,
             sun: SunPath::HardwarePlantMarch,
             ..Self::default()
+        }
+    }
+
+    /// **The hardware sun's pipelines a frame of this look draws with** (WARM-KEY): its sun at
+    /// its mesh's sample count; `None` where none is traced (the ray primary, or the march).
+    /// What the app warms ahead ([`super::mesh_core::rtx::RtxPipelines::build_for`]).
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_mode(&self) -> Option<super::mesh_core::rtx::RtxMode> {
+        match self.primary {
+            Primary::Mesh { samples } if self.sun.hardware() => {
+                Some(super::mesh_core::rtx::RtxMode { sun: self.sun.mesh_sun(), multisampled: samples > 1 })
+            }
+            _ => None,
         }
     }
 }
@@ -596,8 +611,9 @@ pub struct CoreOutputs<'a> {
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
     /// front of it) and the wet flag (the high byte).
     pub surface: &'a wgpu::TextureView,
-    /// rg32float: where the surface was last frame minus where it is, pixels.
-    pub motion: &'a wgpu::TextureView,
+    /// rg32float: where the surface was last frame minus where it is, pixels; `None` unless
+    /// asked for ([`RenderCore::set_motion`]).
+    pub motion: Option<&'a wgpu::TextureView>,
     /// rgba16float, linear: the picture after the sky passes (sky, weather, bloom), when on.
     pub shown: Option<&'a wgpu::TextureView>,
 }
@@ -624,7 +640,10 @@ struct Targets {
     final_: Image,
     depth: Image,
     surface: Image,
+    /// VRAM: the picture's size while [`RenderCore::set_motion`] asks for it, else one texel
+    /// (the ray primary's group still binds an image; its writes past it are skipped).
     motion: Image,
+    motion_on: bool,
     srgb: Image,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
@@ -695,6 +714,8 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
+    motion: bool,
     sky: sky::CoreSky,
     sky_look: SkyLook,
     torus_haze_start_worlds: f32,
@@ -764,6 +785,9 @@ struct HardwareSun {
     /// the plants' sun is traced in hardware too where the terrain's is (default on).
     epoch: u64,
     plants_off: bool,
+    /// WARM-KEY: the terrain quads a frame of the first build makes (`None`:
+    /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]; 0: all at once).
+    first_quads: Option<u64>,
 }
 
 #[cfg(feature = "rtx")]
@@ -1512,6 +1536,7 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            motion: false,
             sky,
             sky_look: SkyLook::default(),
             particles,
@@ -1924,8 +1949,32 @@ impl RenderCore {
     pub fn set_hardware_sun(&mut self, gpu: &Gpu, pipes: super::mesh_core::rtx::RtxPipelines) -> Result<()> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         ensure!(pipes.fits(gpu, &self.mesh_pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        // WARM-KEY: structures already made draw with the new set (more modes, compiled since;
+        // WARM-KEY-FIX: from the next frame, its shade and water passes taken again).
+        if let Some(rtx) = self.hw.rtx.as_mut() {
+            rtx.set_pipelines(gpu, pipes.clone())?;
+        }
         self.hw.pipes = Some(pipes);
         Ok(())
+    }
+
+    /// **The hardware sun mode a frame of `look` would trace in but whose pipelines are not
+    /// here** (WARM-KEY): `None` when they are, or when `look` traces nothing. Until they are
+    /// handed in ([`Self::set_hardware_sun`], compiled off the frame path) the sun is marched.
+    #[cfg(feature = "rtx")]
+    pub fn hardware_sun_missing(&self, look: &CoreLook) -> Option<super::mesh_core::rtx::RtxMode> {
+        // STEP4-MEASURE: the timing-only terrain sun's modes the core adds to a set here on
+        // their first frame ([`Self::hardware_sun_frame`]); with none here they are missing.
+        let mode = look.hardware_sun_mode().filter(|m| m.sun != super::mesh_core::rtx::MeshSun::HardwareTerrain || self.hw.pipes.is_none())?;
+        (!self.hw.pipes.as_ref().is_some_and(|p| p.has(mode))).then_some(mode)
+    }
+
+    /// WARM-KEY: the terrain quads a frame of the hardware sun's first build makes from the next
+    /// build on (0: all in one frame, as before; the default
+    /// [`super::mesh_core::rtx::FIRST_BUILD_QUADS`]).
+    #[cfg(feature = "rtx")]
+    pub fn set_hardware_sun_first_build(&mut self, quads: u64) {
+        self.hw.first_quads = Some(quads);
     }
 
     /// FAR-512: whether the plants' sun is traced in hardware where the terrain's is (on by
@@ -1983,14 +2032,27 @@ impl RenderCore {
     }
 
     /// The hardware sun for this mesh frame: the acceleration structures built (the first
-    /// frame) or brought up to the chunks remeshed since, and the shade passes swapped; or,
-    /// where `sun` is the march, the device has no ray queries or the pipelines are not here
-    /// yet, the march (and the structures dropped).
+    /// frames, WARM-KEY: a budget a frame, the march until they are whole) or brought up to
+    /// the chunks remeshed since, and the shade passes swapped; or, where `look`'s sun is the
+    /// march, the device has no ray queries or the pipelines for its mode are not here yet,
+    /// the march (and the structures dropped).
     #[cfg(feature = "rtx")]
-    fn hardware_sun_frame(&mut self, gpu: &Gpu, sun: SunPath) -> Result<()> {
+    fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook) -> Result<()> {
         use super::mesh_core::rtx::MeshRtx;
+        let mode = look.hardware_sun_mode();
+        // STEP4-MEASURE: the timing-only terrain sun's modes compile on the first frame that
+        // asks, on the frame path, into the set here (the app never asks; with no set here
+        // the host is told they are missing, as any mode's, [`Self::hardware_sun_missing`]).
+        if let Some(m) = mode.filter(|m| m.sun == super::mesh_core::rtx::MeshSun::HardwareTerrain)
+            && gpu.ray_queries()
+            && self.mesh.is_some()
+            && let Some(p) = self.hw.pipes.as_ref().filter(|p| !p.has(m))
+        {
+            let grown = p.with_modes(gpu, &[m])?;
+            self.set_hardware_sun(gpu, grown)?;
+        }
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
-        let pipes = self.hw.pipes.as_ref().filter(|_| sun.hardware() && gpu.ray_queries());
+        let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has(m)));
         let Some(pipes) = pipes else {
             if self.hw.rtx.take().is_some() {
                 MeshRtx::detach(mesh);
@@ -2000,24 +2062,20 @@ impl RenderCore {
         };
         let built = match self.hw.rtx.as_mut() {
             None => {
-                let (rtx, built) = MeshRtx::with_pipelines(gpu, mesh, pipes.clone(), false)?;
+                let quads = self.hw.first_quads.unwrap_or(super::mesh_core::rtx::FIRST_BUILD_QUADS);
+                let (rtx, built) = MeshRtx::with_pipelines_budgeted(gpu, mesh, pipes.clone(), quads)?;
                 self.hw.rtx = Some(rtx);
                 built
             }
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
-        // STEP4-MEASURE: the timing-only terrain sun compiles when first asked for (the app
-        // never asks; a no-op once compiled).
-        if sun == SunPath::HardwareTerrain
-            && let Some(rtx) = self.hw.rtx.as_mut()
-        {
-            rtx.prepare(gpu, &[sun.mesh_sun()])?;
+        // WARM-KEY: traced only against whole structures; the march until then. WARM-KEY-FIX:
+        // drawn says whether this frame's sample count has its traced passes in use.
+        self.hw.drawn = false;
+        if let (Some(rtx), Some(mode)) = (self.hw.rtx.as_ref().filter(|r| r.complete()), mode) {
+            self.hw.drawn = rtx.shade(mesh, mode);
         }
-        if let Some(rtx) = &self.hw.rtx {
-            rtx.shade(mesh, sun.mesh_sun());
-        }
-        self.hw.drawn = true;
         Ok(())
     }
 
@@ -2472,6 +2530,21 @@ impl RenderCore {
         self.water_weather = Default::default();
     }
 
+    /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
+    /// default: no pass reads it, and at 3840x2160 it is 64 MiB and the mesh's motion pass).
+    /// A change makes the targets anew at the next frame.
+    pub fn set_motion(&mut self, on: bool) {
+        if on != self.motion {
+            self.motion = on;
+            self.release_targets();
+        }
+    }
+
+    /// Whether the motion output is drawn ([`Self::set_motion`]).
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -2526,7 +2599,7 @@ impl RenderCore {
 
     /// Whether the targets were made anew.
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.motion_on == self.motion) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -2546,7 +2619,8 @@ impl RenderCore {
         let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
-        let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
+        // VRAM: the motion at the picture's size only while asked for.
+        let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
@@ -2574,6 +2648,7 @@ impl RenderCore {
             depth,
             surface,
             motion,
+            motion_on: self.motion,
             srgb,
             ray: None,
             primary_group,
@@ -2635,7 +2710,7 @@ impl RenderCore {
             water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.final_surface(self.drew_water).view,
-            motion: &t.motion.view,
+            motion: t.motion_on.then_some(&t.motion.view),
             shown: if self.drew_plan {
                 self.plan_pass.as_ref()?.targets.as_ref().map(|p| &p.shown.view)
             } else { self
@@ -2714,7 +2789,7 @@ impl RenderCore {
         if mesh_samples.is_some() {
             self.bring_meshes_up(gpu, renderer)?;
             #[cfg(feature = "rtx")]
-            self.hardware_sun_frame(gpu, look.sun)?;
+            self.hardware_sun_frame(gpu, &look)?;
         }
         if let Some(mesh) = self.mesh.as_mut() {
             mesh.set_traced_water(mesh_samples.is_some() && look.water && look.water_screen.is_none() && look.water_weather.is_none());
@@ -2849,7 +2924,7 @@ impl RenderCore {
                 centre: &t.colour.view,
                 depth: &t.depth.view,
                 surface: &t.surface.view,
-                motion: &t.motion.view,
+                motion: t.motion_on.then_some(&t.motion.view),
                 final_: &t.final_.view,
                 generation: t.generation,
             };

@@ -155,8 +155,113 @@ pub struct SleepStats {
     pub pool_wakes: u64,
 }
 
+/// Diagnostic work in the last four substeps. Separate from the sleep decisions because
+/// a freshly cloned write tracker may need an extra read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SleepWork {
+    pub visits: ColumnVisits,
+    pub fill_reads: [u64; 4],
+    pub pools_shared: [u64; 4],
+}
+
+/// Column numbers keep their plane indices. Workers mask their first and last word,
+/// so even a range ending in the middle of a word visits each column exactly once.
+#[derive(Clone, Default, Debug)]
+pub struct ColumnSet {
+    words: Vec<u64>,
+}
+
+impl ColumnSet {
+    pub(super) fn reset(&mut self, plane: usize) {
+        self.words.resize(plane.div_ceil(64), 0);
+        self.words.fill(0);
+    }
+
+    pub(super) fn shared_empty(&mut self, plane: usize) -> &[AtomicU64] {
+        self.reset(plane);
+        AtomicU64::from_mut_slice(&mut self.words)
+    }
+
+    pub(super) fn insert(&mut self, col: usize) {
+        self.words[col / 64] |= 1 << (col % 64);
+    }
+
+    pub(super) fn include(&mut self, grid: Grid, col: usize) {
+        self.insert(col);
+        for n in grid.neighbours(col) {
+            if n != NONE { self.insert(n); }
+        }
+    }
+
+    pub(super) fn all(&mut self, plane: usize) {
+        self.words.resize(plane.div_ceil(64), 0);
+        self.words.fill(u64::MAX);
+        if plane % 64 != 0 {
+            *self.words.last_mut().unwrap() = (1 << (plane % 64)) - 1;
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize { self.words.capacity() * size_of::<u64>() }
+
+    pub(super) fn len(&self) -> u64 {
+        self.words.iter().map(|w| u64::from(w.count_ones())).sum()
+    }
+
+    pub(super) fn departed(&self, next: &Self, mut clear: impl FnMut(usize)) {
+        for (k, (&old, &new)) in self.words.iter().zip(&next.words).enumerate() {
+            let mut bits = old & !new;
+            while bits != 0 {
+                clear(k * 64 + bits.trailing_zeros() as usize);
+                bits &= bits - 1;
+            }
+        }
+    }
+}
+
+/// With no bitmap the same phase walks its original column range.
+pub(super) fn columns(set: Option<&ColumnSet>, range: core::ops::Range<usize>) -> impl Iterator<Item = usize> + '_ {
+    let mut word = range.start / 64;
+    let mut bits = 0u64;
+    let mut base = 0;
+    let mut dense = range.clone();
+    core::iter::from_fn(move || {
+        let Some(set) = set else { return dense.next() };
+        while bits == 0 {
+            base = word * 64;
+            if base >= range.end { return None; }
+            bits = set.words[word] & (u64::MAX << range.start.saturating_sub(base));
+            if range.end - base < 64 {
+                bits &= (1 << (range.end - base)) - 1;
+            }
+            word += 1;
+        }
+        let col = base + bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        Some(col)
+    })
+}
+
+/// Selection and visit counts for the CPU exchange. A caller supplying its own sleep
+/// masks can omit this and run the full plane.
+pub struct ColumnPass<'a> {
+    pub(super) set: &'a mut ColumnSet,
+    pub(super) dense: bool,
+    pub(super) flow_checked: bool,
+    pub(super) visits: &'a mut ColumnVisits,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ColumnVisits {
+    pub pipes: u64,
+    pub rule: u64,
+    pub head: u64,
+    pub update: u64,
+    pub clears: u64,
+}
+
 /// What the exchange reads and writes for one substep of sleeping columns. Per column.
 pub struct SleepPass<'a> {
+    pub columns: Option<ColumnPass<'a>>,
     /// Nonzero: the column is asleep — it makes no proposals unless it is looked at and wakes.
     pub asleep: &'a [u8],
     /// Nonzero: phase A computes the column's heads (it is awake and wet, or asleep beside an
@@ -203,7 +308,12 @@ pub struct Sleep {
     run: Vec<u8>,
     /// Wet membership at the previous check, including sleepers. A drying column must
     /// still make its neighbours look after it has disappeared from the current wet set.
-    wet: Vec<u8>,
+    wet: Vec<u32>,
+    asleep_cells: u64,
+    flow_checked: bool,
+    active: ColumnSet,
+    previous: ColumnSet,
+    force_plane: bool,
     drifted: Vec<u8>,
     heads: Vec<u8>,
     woke: Vec<u8>,
@@ -213,6 +323,7 @@ pub struct Sleep {
     /// The sleeping pools (LAKE-SLEEP, [`Sleep::share`]).
     pools: Pools,
     pub stats: SleepStats,
+    pub work: SleepWork,
 }
 
 /// Not in a pool.
@@ -247,6 +358,13 @@ struct Pools {
     d: Vec<f64>,
     h: Vec<f64>,
     t: Vec<u32>,
+    /// The stack at the last share. A NaN surface requires a read.
+    surface: Vec<f64>,
+    /// The bottom-up sum below the stack's top, or the whole signature for a loose
+    /// column. Keeping the actual sum preserves the rounding of nearly full rows.
+    prefix: Vec<f64>,
+    /// Fill in the first unfilled row of a packed stack, or NaN for other shapes.
+    top_fill: Vec<f64>,
     k: Vec<u8>,
     /// The build's union-find parents and surfaces, per column.
     uf: Vec<u32>,
@@ -264,6 +382,9 @@ impl Pools {
             d: vec![0.0; plane],
             h: vec![0.0; plane],
             t: vec![0; plane],
+            surface: vec![f64::NAN; plane],
+            prefix: vec![0.0; plane],
+            top_fill: vec![f64::NAN; plane],
             k: vec![0; plane],
             ..Pools::default()
         }
@@ -288,6 +409,7 @@ impl Pools {
             && *p != NO_POOL
         {
             *p = NO_POOL;
+            self.surface[col] = f64::NAN;
             self.left = true;
         }
     }
@@ -325,6 +447,8 @@ impl Sleep {
             return;
         }
         let stats = self.stats;
+        let mut active = ColumnSet::default();
+        active.all(plane);
         *self = Sleep {
             plane,
             asleep: vec![0; plane],
@@ -333,6 +457,11 @@ impl Sleep {
             pending: Vec::new(),
             run: vec![0; plane],
             wet: vec![0; plane],
+            asleep_cells: 0,
+            flow_checked: false,
+            active,
+            previous: ColumnSet::default(),
+            force_plane: self.force_plane,
             drifted: vec![0; plane],
             heads: vec![0; plane],
             woke: vec![0; plane],
@@ -341,11 +470,29 @@ impl Sleep {
             any_asleep: false,
             pools: Pools::sized(plane),
             stats,
+            work: SleepWork::default(),
         };
+    }
+
+    /// Run the plane reference while retaining the same sleep and written flags.
+    pub fn force_plane(&mut self, force: bool) {
+        self.force_plane = force;
+    }
+
+    /// A column written after the fall and its four possible exchange neighbours.
+    pub fn include_delivery(&mut self, grid: Grid, col: usize) {
+        self.active.include(grid, col);
+    }
+
+    /// Overflow may have been placed anywhere reachable from a full column.
+    pub fn include_plane(&mut self) {
+        self.active.all(self.plane);
     }
 
     /// Every column awake, every quiet window restarted.
     pub fn reset(&mut self) {
+        self.active.all(self.plane);
+        self.asleep_cells = 0;
         self.asleep.fill(0);
         self.quiet.fill(0);
         self.pending.clear();
@@ -356,6 +503,7 @@ impl Sleep {
     /// No pools: every column on its own.
     fn clear_pools(&mut self) {
         self.pools.clear();
+        self.pools.surface.fill(f64::NAN);
     }
 
     /// Whether column `col` is a member of a sleeping pool.
@@ -388,6 +536,44 @@ impl Sleep {
         if self.is_asleep(col) {
             self.anchor[col] -= taken;
         }
+    }
+
+    /// A whole sky draw from a packed, partial top changes only its last addend.
+    /// Keep the original anchor subtraction and the separately rounded bottom-up sum.
+    /// Writes below the top, an unknown stack or an unfitted journal take the full check.
+    pub fn discount_draws(
+        &mut self, exec: &Exec<'_>, free: &[f64], marks: super::Marks<'_>, eps: f64,
+        draw: impl Fn(usize) -> Option<f64> + Sync,
+    ) -> u64 {
+        let anchor = F64s::new(&mut self.anchor);
+        let Pools { of, t, surface, top_fill, prefix, .. } = &mut self.pools;
+        let surface = F64s::new(surface);
+        let top_fill = F64s::new(top_fill);
+        let plane = self.plane;
+        exec.columns(plane, |cols| {
+            let mut reads = 0;
+            for col in cols {
+                if self.asleep[col] == 0 { continue; }
+                let Some(taken) = draw(col) else { continue };
+                let new_anchor = anchor.load(col) - taken;
+                anchor.store(col, new_anchor);
+                let row = t[col];
+                if of[col] == NO_POOL || !marks.only_row(col, row) || !surface.load(col).is_finite()
+                    || !(top_fill.load(col) > 0.0) {
+                    continue;
+                }
+                let fill = free[row as usize * plane + col];
+                reads += 1;
+                if super::is_full(fill) { continue; }
+                top_fill.store(col, fill);
+                surface.store(col, f64::from(row) + fill);
+                if ((prefix[col] + fill) - new_anchor).abs() <= eps {
+                    marks.checked_fall(col);
+                }
+                marks.anchored(col);
+            }
+            reads
+        }).into_iter().sum()
     }
 
     /// **Before the fall**: size the state and wake every sleeper the host woke.
@@ -426,6 +612,21 @@ impl Sleep {
         woken: &[u32],
         drifted: &[u32],
     ) {
+        self.after_fall_with_faces(exec, grid, layout, wet, woken, drifted, None);
+        // This public interface lends writable movement masks to arbitrary callers.
+        // They may mark even a remote sleeper after the check.
+        self.include_plane();
+    }
+
+    /// A saved face can still carry discharge after its column dries. Discover its owner
+    /// during the same wet-mask walk so the pipes can retire that discharge. The CPU host
+    /// registers late deliveries with `include_delivery` and unknown spill sites with
+    /// `include_plane` before the next pass.
+    pub fn after_fall_with_faces<L: Layout>(
+        &mut self, exec: &Exec<'_>, grid: Grid, layout: L, wet: &[u128],
+        woken: &[u32], drifted: &[u32], faces: Option<(&[f64], &[f64])>,
+    ) {
+        self.flow_checked = faces.is_some();
         let plane = grid.plane();
         self.stats.substeps += 1;
         for &col in woken {
@@ -448,81 +649,112 @@ impl Sleep {
                 self.drifted[col as usize] = 1;
             }
         }
-        let asleep: &[u8] = &self.asleep;
+        core::mem::swap(&mut self.previous, &mut self.active);
+        self.active.reset(plane);
+        let asleep = &self.asleep;
         let run = AtomicU8::from_mut_slice(&mut self.run);
-        let previous_wet = AtomicU8::from_mut_slice(&mut self.wet);
+        let previous_wet = AtomicU32::from_mut_slice(&mut self.wet);
         let drying = AtomicU8::from_mut_slice(&mut self.drifted);
-        let counts = exec.columns(plane, |cols| {
-            let (mut wet_n, mut asleep_n, mut cells) = (0u64, 0u64, 0u64);
-            for col in cols {
-                let n: u32 = layout.column(wet, col).iter().map(|m| m.count_ones()).sum();
-                cells += u64::from(n);
-                let (is_wet, a) = (n != 0, asleep[col] != 0);
-                // Losing the last wet row changes a neighbour's receiving room even
-                // though this column can no longer enter `run`. Keep that disturbance
-                // for this exchange, whether the column was asleep or awake.
-                if !is_wet && previous_wet[col].load(Relaxed) != 0 {
-                    put_u8(&drying[col], 1);
+        self.asleep_cells = 0;
+        let mut sleeping = 0;
+        // Discover wet/dry transitions once. Return one mask per 64 columns, including
+        // the final partial word, in plane order on either execution path.
+        let parts = exec.columns(plane.div_ceil(64), |words| {
+            let mut masks = Vec::with_capacity(words.len());
+            let (mut wet_n, mut asleep_n, mut cells, mut asleep_cells) = (0u64, 0u64, 0u64, 0u64);
+            for k in words {
+                let mut moving = 0u64;
+                let mut flowing = 0u64;
+                for col in k * 64..((k + 1) * 64).min(plane) {
+                    let n: u32 = layout.column(wet, col).iter().map(|m| m.count_ones()).sum();
+                    let a = asleep[col] != 0;
+                    if n == 0 && previous_wet[col].load(Relaxed) != 0 {
+                        drying[col].store(1, Relaxed);
+                    }
+                    put_u32(&previous_wet[col], n);
+                    put_u8(&run[col], u8::from(n != 0 && !a));
+                    if (n != 0 && !a) || drying[col].load(Relaxed) != 0 {
+                        moving |= 1 << (col % 64);
+                    }
+                    if faces.is_some_and(|(x, z)| x.get(col).is_some_and(|&q| q != 0.0) || z.get(col).is_some_and(|&q| q != 0.0)) {
+                        flowing |= 1 << (col % 64);
+                    }
+                    cells += u64::from(n);
+                    wet_n += u64::from(n != 0);
+                    if a {
+                        asleep_n += u64::from(n != 0);
+                        asleep_cells += u64::from(n);
+                    }
                 }
-                put_u8(&previous_wet[col], u8::from(is_wet));
-                wet_n += u64::from(is_wet);
-                asleep_n += u64::from(is_wet && a);
-                put_u8(&run[col], u8::from(is_wet && !a));
+                masks.push((moving, flowing));
             }
-            (wet_n, asleep_n, cells)
+            (masks, wet_n, asleep_n, cells, asleep_cells)
         });
-        let (mut wet_n, mut asleep_n) = (0u64, 0u64);
-        for (w, a, c) in counts {
-            wet_n += w;
-            asleep_n += a;
-            self.stats.wet_cells += c;
-        }
-        self.stats.wet += wet_n;
-        self.stats.asleep += asleep_n;
-        // Asleep and dry columns alike count here: a dried sleeper woke in the fall.
-        self.any_asleep = asleep_n > 0;
-        // A sleeper beside an awake wet column is looked at, since that neighbour may have
-        // changed; so is a drifted sleeper and every sleeper beside a drifted or newly dry
-        // column. Drying is a one-check disturbance, cleared by `update`.
-        if self.any_asleep {
-            let (run, drifted, asleep) = (&self.run[..], &self.drifted[..], &self.asleep[..]);
-            let heads = AtomicU8::from_mut_slice(&mut self.heads);
-            let moving = |c: usize| run[c] != 0 || drifted[c] != 0;
-            exec.columns(plane, |cols| {
-                for col in cols {
-                    let h = run[col] != 0
-                        || (asleep[col] != 0
-                            && (drifted[col] != 0 || grid.neighbours(col).iter().any(|&n| n != NONE && moving(n))));
-                    put_u8(&heads[col], u8::from(h));
+        let mut base = 0;
+        let mut flows = Vec::new();
+        for (masks, w, a, cells, asleep_cells) in parts {
+            self.stats.wet += w;
+            self.stats.asleep += a;
+            self.stats.wet_cells += cells;
+            self.asleep_cells += asleep_cells;
+            sleeping += a;
+            for (mut bits, flowing) in masks {
+                if flowing != 0 { flows.push((base / 64, flowing)); }
+                while bits != 0 {
+                    let col = base + bits.trailing_zeros() as usize;
+                    self.active.include(grid, col);
+                    bits &= bits - 1;
                 }
-            });
-        } else {
-            for (h, &r) in self.heads.iter_mut().zip(&self.run) {
-                if *h != r {
-                    *h = r;
-                }
+                base += 64;
             }
         }
+        self.any_asleep = sleeping != 0;
+        if self.force_plane {
+            let moving = |c: usize| self.run[c] != 0 || self.drifted[c] != 0;
+            for col in 0..plane {
+                self.heads[col] = u8::from(self.run[col] != 0 || (self.any_asleep && asleep[col] != 0
+                    && (self.drifted[col] != 0 || grid.neighbours(col).into_iter().any(|n| n != NONE && moving(n)))));
+            }
+            self.active.all(plane);
+            return;
+        }
+        // Every sleeper in this first ring is either disturbed itself or touches a
+        // disturbance. Its proposals can reach another column beyond the ring.
+        let mut looked = Vec::new();
+        for col in columns(Some(&self.active), 0..plane) {
+            self.heads[col] = u8::from(self.run[col] != 0 || (self.any_asleep && asleep[col] != 0));
+            if self.heads[col] != 0 && asleep[col] != 0 { looked.push(col); }
+        }
+        // A former head in the new outer ring must lose its old mark too.
+        self.previous.departed(&self.active, |col| self.heads[col] = 0);
+        for col in looked { self.active.include(grid, col); }
+        for (k, bits) in flows { self.active.words[k] |= bits; }
+        self.previous.departed(&self.active, |col| {
+            self.work.visits.clears += 3;
+            self.woke[col] = 0;
+            self.gave[col] = 0;
+            self.took[col] = 0;
+            if self.asleep[col] == 0 { self.quiet[col] = 0; }
+        });
     }
 
     /// SIM-SCOPE (a diagnostic): columns marked so far this substep as having given or taken
     /// water across a face that counts.
     pub fn marked(&self) -> u64 {
-        self.gave.iter().zip(&self.took).filter(|(g, t)| **g != 0 || **t != 0).count() as u64
+        columns((!self.force_plane).then_some(&self.active), 0..self.plane)
+            .filter(|&col| self.gave[col] != 0 || self.took[col] != 0).count() as u64
     }
 
-    /// The exchange's view for this substep, after [`Sleep::check`]; its outputs cleared.
+    /// Clear the exchange outputs once, before its first pass.
     pub fn pass(&mut self) -> SleepPass<'_> {
-        clear_bytes(&mut self.woke);
-        clear_bytes(&mut self.gave);
-        clear_bytes(&mut self.took);
-        SleepPass {
-            asleep: &self.asleep,
-            heads: &self.heads,
-            woke: &mut self.woke,
-            gave: &mut self.gave,
-            took: &mut self.took,
+        let selected = (!self.force_plane).then_some(&self.active);
+        for col in columns(selected, 0..self.plane) {
+            self.woke[col] = 0;
+            self.gave[col] = 0;
+            self.took[col] = 0;
         }
+        self.work.visits.clears += 3 * selected.map_or(self.plane as u64, ColumnSet::len);
+        self.pass_more()
     }
 
     /// The same view as [`Sleep::pass`] **without clearing** what the exchange already wrote
@@ -530,6 +762,7 @@ impl Sleep {
     /// its own `woke`, `gave` and `took` to theirs.
     pub fn pass_more(&mut self) -> SleepPass<'_> {
         SleepPass {
+            columns: Some(ColumnPass { set: &mut self.active, dense: self.force_plane, flow_checked: self.flow_checked, visits: &mut self.work.visits }),
             asleep: &self.asleep,
             heads: &self.heads,
             woke: &mut self.woke,
@@ -543,6 +776,7 @@ impl Sleep {
     /// wakes; an awake column does not count towards rest.
     pub fn took(&mut self, col: usize) {
         if col < self.plane {
+            self.active.insert(col);
             self.took[col] = 1;
         }
     }
@@ -570,10 +804,16 @@ impl Sleep {
         let drifted = AtomicU8::from_mut_slice(&mut self.drifted);
         let quiet = AtomicU16::from_mut_slice(&mut self.quiet);
         let anchor = AtomicU64::from_mut_slice(bytemuck::cast_slice_mut(&mut self.anchor));
+        let selected = (!self.force_plane).then_some(&self.active);
+        self.work.visits.update += selected.map_or(plane as u64, ColumnSet::len);
+        // Untouched sleepers have the same rows as at discovery. Count those once;
+        // the dense reference counts every sleeper from its actual post-exchange mask.
+        let mut skipped = if selected.is_some() { self.asleep_cells } else { 0 };
         let parts = exec.columns(plane, |cols| {
             let mut st = SleepStats::default();
             let mut fresh = Vec::new();
-            for col in cols {
+            let mut checked_cells = 0;
+            for col in columns(selected, cols) {
                 // A load and a store, not a swap: each column is one task's, and a locked
                 // read-modify-write on every column of the plane each substep is not free.
                 let was_drifted = drifted[col].load(Relaxed) != 0;
@@ -581,6 +821,7 @@ impl Sleep {
                     drifted[col].store(0, Relaxed);
                 }
                 if asleep[col].load(Relaxed) != 0 {
+                    if selected.is_some() { checked_cells += u64::from(self.wet[col]); }
                     st.looked += u64::from(heads[col] != 0);
                     if heads[col] == 0 {
                         st.skipped_cells += u64::from(layout.column(wet, col).iter().map(|m| m.count_ones()).sum::<u32>());
@@ -627,10 +868,11 @@ impl Sleep {
                     put_u16(&quiet[col], 0);
                 }
             }
-            (st, fresh)
+            (st, fresh, checked_cells)
         });
         self.pools.fresh.clear();
-        for (st, fresh) in parts {
+        for (st, fresh, checked_cells) in parts {
+            skipped -= checked_cells;
             self.pools.fresh.extend(fresh);
             let t = &mut self.stats;
             t.looked += st.looked;
@@ -643,6 +885,7 @@ impl Sleep {
             t.loose += st.loose;
             t.sleeps += st.sleeps;
         }
+        self.stats.skipped_cells += skipped;
     }
 
     /// **After [`Sleep::update`], with the pipes**: the sleeping pools share what reached them
@@ -691,14 +934,15 @@ impl Sleep {
         if self.plane != plane || g.sky.len() != plane || self.pools.of.len() != plane {
             return 0;
         }
+        let mut topology_reads = 0;
         let pl = &mut self.pools;
         pl.since_build = pl.since_build.saturating_add(1);
         if pl.hard || (pl.left && pl.since_build >= REBUILD_SUBSTEPS) {
-            self.build_pools(grid, free, wet, g);
+            self.build_pools(grid, free, wet, g, marks, &mut topology_reads);
         } else {
             let fresh = std::mem::take(&mut self.pools.fresh);
             for &c in &fresh {
-                self.join(grid, c as usize, free, wet, g);
+                self.join(grid, c as usize, free, wet, g, marks, &mut topology_reads);
             }
             self.pools.fresh = fresh;
             self.pools.fresh.clear();
@@ -712,132 +956,200 @@ impl Sleep {
         // from the water as the substep left it. Per column, on `exec`'s pool.
         {
             let (asleep, heads, anchor) = (&self.asleep[..], &self.heads[..], &self.anchor[..]);
-            let Pools { of, d, h, t, k, .. } = &mut self.pools;
+            let Pools { of, d, h, t, k, surface, prefix, top_fill, .. } = &mut self.pools;
             let of: &[u32] = of;
             let free: &[f64] = free;
             let wet: &[u128] = wet;
-            let d = F64s::new(d);
-            let h = F64s::new(h);
-            let t: &[AtomicU32] = AtomicU32::from_mut_slice(t);
-            let k: &[AtomicU8] = AtomicU8::from_mut_slice(k);
-            let edge = p.edge_head;
-            exec.columns(plane, |cols| {
+            let (d, h, surface, prefix) = (F64s::new(d), F64s::new(h), F64s::new(surface), F64s::new(prefix));
+            let t = AtomicU32::from_mut_slice(t);
+            let k = AtomicU8::from_mut_slice(k);
+            let top_fill = F64s::new(top_fill);
+            let counts = exec.columns(plane, |cols| {
+                let mut reads = 0;
                 for c in cols {
                     if of[c] == NO_POOL || asleep[c] == 0 {
                         put_u8(&k[c], 0);
                         continue;
                     }
-                    let own = &wet[c * words..(c + 1) * words];
                     let bed = g.sky[c];
-                    let (top, eta) = super::pipes::stack(grid, c, bed, own, free).unwrap_or((bed, bed as f64));
-                    d.put(c, signature(plane, c, own, free) - anchor[c]);
+                    let mut eta = surface.load(c);
+                    // A pipe or surface draw often changed only the partial top.
+                    // All rows below it retain the cached bottom-up sum.
+                    let row = t[c].load(Relaxed);
+                    let mut rescan = marks.pool_written(c) || eta.is_nan();
+                    if eta.is_finite() && top_fill.load(c).is_finite() && marks.only_row(c, row) {
+                        let fill = free[row as usize * plane + c];
+                        reads += 1;
+                        if !super::is_full(fill) {
+                            eta = f64::from(row) + fill;
+                            top_fill.store(c, fill);
+                            surface.store(c, eta);
+                            rescan = false;
+                        }
+                    }
+                    if rescan {
+                        let own = &wet[c * words..(c + 1) * words];
+                        let (mut sum, mut next, mut prev) = (0.0, bed as usize, 1.0);
+                        let mut packed = true;
+                        let mut below_top = 0.0;
+                        for y in mask_rows(own) {
+                            packed &= y == next && super::is_full(prev) && 1.0 - prev <= super::ROOM_EPS;
+                            prev = free[y * plane + c];
+                            next = y + 1;
+                            below_top = sum;
+                            sum += prev;
+                            reads += 1;
+                        }
+                        // The signature scan also found the first unfilled row of a
+                        // packed column. Other shapes use the ordinary stack walk.
+                        let (row, level) = if packed && marks.tracks_sleep() {
+                            if next == bed as usize || super::is_full(prev) {
+                                (next as u32, next as f64)
+                            } else {
+                                ((next - 1) as u32, (next - 1) as f64 + prev)
+                            }
+                        } else {
+                            counted_stack(grid, c, bed, own, free, &mut reads).unwrap_or((bed, bed as f64))
+                        };
+                        eta = level;
+                        put_u32(&t[c], row);
+                        surface.store(c, eta);
+                        if packed && marks.tracks_sleep() {
+                            if super::is_full(prev) || next == bed as usize {
+                                prefix.store(c, sum);
+                                top_fill.store(c, 0.0);
+                            } else {
+                                prefix.store(c, below_top);
+                                top_fill.store(c, prev);
+                            }
+                        } else {
+                            prefix.store(c, sum);
+                            top_fill.store(c, f64::NAN);
+                        }
+                    }
+                    let sum = stack_sum(prefix.load(c), top_fill.load(c));
+                    d.put(c, sum - anchor[c]);
                     h.put(c, eta - bed as f64 - floor_of(grid, c, g));
-                    put_u32(&t[c], top);
-                    let off = heads[c] == 0 && off_edge(grid, c, eta, of, wet, free, g, edge);
+                    // An unchanged member can still wake on a changed neighbour.
+                    let off = heads[c] == 0 && off_edge(grid, c, eta, of, wet, free, g, p.edge_head, &mut reads);
                     put_u8(&k[c], if off { 2 } else { 1 });
                 }
+                reads
             });
+            let phase = (self.stats.substeps.wrapping_sub(1) % 4) as usize;
+            self.work.fill_reads[phase] += topology_reads + counts.iter().sum::<u64>();
         }
-        // Per pool, on this thread, in member order: the mean over the members that share;
-        // one off it by more than `pool_wake`, or that it would take under its floor, leaves,
-        // and the mean is taken again. Each sharing member's correction replaces its change.
-        let mut lists = std::mem::take(&mut self.pools.lists);
-        self.pools.stamp.resize(plane, 0);
-        for (q, list) in lists.iter_mut().enumerate() {
-            let q = q as u32;
-            // Each member once: an entry whose column left the pool, or listed again after it
-            // left and came back, goes.
-            self.pools.pass = self.pools.pass.wrapping_add(1);
-            let (of, stamp, pass) = (&self.pools.of, &mut self.pools.stamp, self.pools.pass);
+        // A column can leave and rejoin before a rebuild. Keep its first occurrence in
+        // the current pool, preserving the reference summation order.
+        let pl = &mut self.pools;
+        pl.stamp.resize(plane, 0);
+        for (q, list) in pl.lists.iter_mut().enumerate() {
+            pl.pass = pl.pass.wrapping_add(1);
             list.retain(|&c| {
                 let c = c as usize;
-                let keep = of[c] == q && stamp[c] != pass;
-                stamp[c] = pass;
+                let keep = pl.of[c] == q as u32 && pl.stamp[c] != pl.pass;
+                pl.stamp[c] = pl.pass;
                 keep
             });
-            for &c in list.iter() {
-                let c = c as usize;
-                if self.asleep[c] == 0 {
-                    self.pools.leave(c);
-                } else if self.pools.k[c] == 2 {
-                    self.wake_member(c);
-                }
-            }
-            let mean = loop {
-                let (mut sum, mut m) = (0.0, 0usize);
-                for &c in list.iter() {
-                    let c = c as usize;
-                    if self.pools.of[c] == q && self.pools.k[c] == 1 {
-                        sum += self.pools.d[c];
-                        m += 1;
-                    }
-                }
-                if m == 0 {
-                    break 0.0;
-                }
-                let mean = sum / m as f64;
-                let mut left = false;
-                for &c in list.iter() {
-                    let c = c as usize;
-                    if self.pools.of[c] != q || self.pools.k[c] != 1 {
-                        continue;
-                    }
-                    let (dc, hc) = (self.pools.d[c], self.pools.h[c]);
-                    let dries = hc + (mean - dc) < 0.0;
-                    if (dc - mean).abs() > pool_wake || dries {
-                        // Drying: a sill under the pool may be coming out of the water.
-                        self.pools.hard |= dries;
-                        self.wake_member(c);
-                        left = true;
-                    }
-                }
-                if !left {
-                    break mean;
-                }
-            };
-            for &c in list.iter() {
-                let c = c as usize;
-                if self.pools.of[c] == q && self.pools.k[c] == 1 {
-                    self.pools.d[c] = mean - self.pools.d[c];
-                }
+        }
+        // Lists are now disjoint. Exclude departing members locally, then apply their
+        // wakes after all pools finish. Each sum still runs in its original member order.
+        let d = F64s::new(&mut pl.d);
+        let k = AtomicU8::from_mut_slice(&mut pl.k);
+        let groups = exec.pools(&pl.lists, |list| {
+            share_pool(list, &pl.h, &d, k, marks, pool_wake)
+        });
+        let phase = (self.stats.substeps.wrapping_sub(1) % 4) as usize;
+        self.work.pools_shared[phase] = 0;
+        for (wakes, shared) in groups {
+            self.work.pools_shared[phase] += u64::from(shared);
+            for (c, dries) in wakes {
+                self.pools.hard |= dries;
+                self.wake_member(c);
             }
         }
-        self.pools.lists = lists;
-        // Each sharing member takes its correction and sleeps on its new water; per column.
         let height = grid.height;
-        let Pools { k, d, t, .. } = &self.pools;
-        let (k, d, t): (&[u8], &[f64], &[u32]) = (k, d, t);
-        let anchor = AtomicU64::from_mut_slice(bytemuck::cast_slice_mut(&mut self.anchor));
+        let Pools { k, d, t, prefix, surface, top_fill, .. } = &mut self.pools;
+        let top = AtomicU32::from_mut_slice(t);
+        let top_fill = F64s::new(top_fill);
+        let prefix = F64s::new(prefix);
+        let surface = F64s::new(surface);
+        let anchor = F64s::new(&mut self.anchor);
         let freev = F64s::new(free);
         let parts = exec.columns_with_one(plane, words, wet, |cols, wet| {
-            let (mut delta, mut shared) = (0isize, 0u64);
+            let (mut delta, mut shared, mut reads) = (0isize, 0u64, 0u64);
             for (j, c) in cols.enumerate() {
-                if k[c] != 1 {
+                if k[c] != 1 { continue; }
+                let corr = d[c];
+                shared += 1;
+                if corr == 0.0 && !marks.pool_written(c) {
+                    // Equal discounts can leave every delta one rounding bit off its
+                    // anchor, even when the mean calls for no transfer.
+                    anchor.put(c, stack_sum(prefix.load(c), top_fill.load(c)));
                     continue;
                 }
                 let own = &mut wet[j * words..(j + 1) * words];
-                let corr = d[c];
-                if corr > 0.0 {
-                    delta += add_at(&freev, own, plane, height, c, t[c] as usize, corr, marks);
-                } else if corr < 0.0 {
-                    delta += take_at(&freev, own, plane, c, t[c] as usize, g.sky[c] as usize, -corr, marks);
+                let bed = g.sky[c] as usize;
+                let from = top[c].load(Relaxed) as usize;
+                let known = top_fill.load(c);
+                let mut below_top = prefix.load(c);
+                let mut sum = stack_sum(below_top, known);
+                if corr != 0.0 {
+                    // A debit crossing below the cached top needs the actual lower
+                    // fills. A nearly full cell conducts as full but has its own bits.
+                    let fill = (known.is_finite() && corr >= -known).then_some(known);
+                    let (dw, last) = if corr > 0.0 {
+                        add_at(&freev, own, plane, height, c, from, corr, marks, fill, &mut reads)
+                    } else {
+                        take_at(&freev, own, plane, c, from, bed, -corr, marks, fill, &mut reads)
+                    };
+                    delta += dw;
+                    if fill.is_some() && let Some((y, fill)) = last {
+                        // Any rows the credit crossed are now exactly full. Continue
+                        // the original fold from the saved prefix in bottom-up order.
+                        for _ in from..y { below_top += 1.0; }
+                        sum = below_top + fill;
+                        let full = super::is_full(fill);
+                        let t = y + usize::from(full);
+                        top[c].store(t as u32, Relaxed);
+                        if full {
+                            top_fill.store(c, 0.0);
+                            prefix.store(c, sum);
+                            surface.store(c, t as f64);
+                        } else {
+                            top_fill.store(c, fill);
+                            prefix.store(c, below_top);
+                            surface.store(c, y as f64 + fill);
+                        }
+                        marks.checked_fall(c);
+                    } else {
+                        sum = 0.0;
+                        for y in mask_rows(own) {
+                            sum += freev.load(y * plane + c);
+                            reads += 1;
+                        }
+                        surface.store(c, f64::NAN);
+                    }
+                } else if !marks.tracks_sleep() {
+                    // Forced reference: independently read the post-share signature.
+                    sum = 0.0;
+                    for y in mask_rows(own) {
+                        sum += freev.load(y * plane + c);
+                        reads += 1;
+                    }
+                } else if top_fill.load(c).is_finite() {
+                    marks.checked_fall(c);
                 }
-                let mut sig = 0.0;
-                for y in mask_rows(own) {
-                    sig += freev.load(y * plane + c);
-                }
-                let bits = sig.to_bits();
-                if anchor[c].load(Relaxed) != bits {
-                    anchor[c].store(bits, Relaxed);
-                }
-                shared += 1;
+                anchor.put(c, sum);
+                marks.anchored(c);
             }
-            (delta, shared)
+            (delta, shared, reads)
         });
         let mut delta = 0;
-        for (dw, sh) in parts {
+        for (dw, sh, reads) in parts {
             delta += dw;
             self.stats.pooled += sh;
+            self.work.fill_reads[phase] += reads;
         }
         delta
     }
@@ -854,8 +1166,19 @@ impl Sleep {
         }
     }
 
+    /// Rebuilding connectivity does not change a member's water or sky floor.
+    fn member_stack(&self, grid: Grid, c: usize, free: &[f64], wet: &[u128], bed: u32,
+                    marks: super::Marks<'_>, reads: &mut u64) -> Option<(u32, f64)> {
+        let eta = self.pools.surface[c];
+        if !marks.pool_written(c) && eta.is_finite() {
+            Some((self.pools.t[c], eta))
+        } else {
+            counted_stack(grid, c, bed, wet, free, reads)
+        }
+    }
+
     /// Whether asleep column `c` can be a pool member, and its surface row and surface.
-    fn member_surface(&self, grid: Grid, c: usize, free: &[f64], wet: &[u128], g: &PoolGround<'_>) -> Option<(u32, f64)> {
+    fn member_surface(&self, grid: Grid, c: usize, free: &[f64], wet: &[u128], g: &PoolGround<'_>, marks: super::Marks<'_>, reads: &mut u64) -> Option<(u32, f64)> {
         let (height, words) = (grid.height, grid.mask_words());
         if self.asleep[c] == 0 {
             return None;
@@ -866,7 +1189,7 @@ impl Sleep {
         if bed >= height || mask_rows(own).next().is_none_or(|y| y < bed) {
             return None;
         }
-        let (t, eta) = super::pipes::stack(grid, c, bed as u32, own, free)?;
+        let (t, eta) = self.member_stack(grid, c, free, own, bed as u32, marks, reads)?;
         ((t as usize) + 1 < height && eta - bed as f64 > floor_of(grid, c, g)).then_some((t, eta))
     }
 
@@ -879,11 +1202,11 @@ impl Sleep {
 
     /// A column that fell asleep this substep joins its neighbours' pools, merging them into
     /// the lowest-numbered, or starts its own.
-    fn join(&mut self, grid: Grid, c: usize, free: &[f64], wet: &[u128], g: &PoolGround<'_>) {
+    fn join(&mut self, grid: Grid, c: usize, free: &[f64], wet: &[u128], g: &PoolGround<'_>, marks: super::Marks<'_>, reads: &mut u64) {
         if self.pools.of[c] != NO_POOL {
             return;
         }
-        let Some((_, ec)) = self.member_surface(grid, c, free, wet, g) else {
+        let Some((_, ec)) = self.member_surface(grid, c, free, wet, g, marks, reads) else {
             return;
         };
         let words = grid.mask_words();
@@ -892,7 +1215,7 @@ impl Sleep {
             if n == NONE || self.pools.of[n] == NO_POOL || self.asleep[n] == 0 {
                 continue;
             }
-            let Some((_, en)) = super::pipes::stack(grid, n, g.sky[n], &wet[n * words..(n + 1) * words], free) else {
+            let Some((_, en)) = self.member_stack(grid, n, free, &wet[n * words..(n + 1) * words], g.sky[n], marks, reads) else {
                 continue;
             };
             if Self::joined(grid, c, ec, n, en, g) && !into.contains(&self.pools.of[n]) {
@@ -923,7 +1246,7 @@ impl Sleep {
 
     /// The pools from the asleep columns as they stand: union-find over the joining faces,
     /// roots at each pool's lowest column, pools and their members in column order.
-    fn build_pools(&mut self, grid: Grid, free: &[f64], wet: &[u128], g: &PoolGround<'_>) {
+    fn build_pools(&mut self, grid: Grid, free: &[f64], wet: &[u128], g: &PoolGround<'_>, marks: super::Marks<'_>, reads: &mut u64) {
         const OUT: u32 = u32::MAX;
         let (plane, width) = (grid.plane(), grid.width);
         self.pools.clear();
@@ -937,7 +1260,7 @@ impl Sleep {
         uf.resize(plane, OUT);
         eta.resize(plane, 0.0);
         for c in 0..plane {
-            if let Some((_, e)) = self.member_surface(grid, c, free, wet, g) {
+            if let Some((_, e)) = self.member_surface(grid, c, free, wet, g, marks, reads) {
                 uf[c] = c as u32;
                 eta[c] = e;
             }
@@ -990,16 +1313,6 @@ impl Sleep {
     }
 }
 
-/// Zero a per-column byte mask, storing only where a byte is not already zero.
-#[inline(always)]
-fn clear_bytes(bytes: &mut [u8]) {
-    for b in bytes {
-        if *b != 0 {
-            *b = 0;
-        }
-    }
-}
-
 /// The water a pool member keeps under its share: its floor's retention and the held film,
 /// cells.
 #[inline]
@@ -1010,6 +1323,76 @@ fn floor_of(grid: Grid, col: usize, g: &PoolGround<'_>) -> f64 {
     g.retain[usize::from(soil)] + g.hold.max(0.0)
 }
 
+#[inline]
+fn stack_sum(prefix: f64, top_fill: f64) -> f64 {
+    if top_fill.is_nan() { prefix } else { prefix + top_fill }
+}
+
+/// The mean in member order, excluding departures until it holds for everyone left.
+fn share_pool(
+    list: &[u32], depth: &[f64], d: &F64s<'_>, k: &[AtomicU8], marks: super::Marks<'_>, pool_wake: f64,
+) -> (Vec<(usize, bool)>, bool) {
+    let mut wakes = Vec::new();
+    let mut needs_share = false;
+    for &c in list {
+        let c = c as usize;
+        match k[c].load(Relaxed) {
+            0 | 2 => wakes.push((c, false)),
+            _ => needs_share |= marks.pool_written(c) || d.load(c) != 0.0 || depth[c] < 0.0,
+        }
+    }
+    if !needs_share {
+        return (wakes, false);
+    }
+    let mean = loop {
+        let (mut sum, mut n) = (0.0, 0);
+        for &c in list {
+            let c = c as usize;
+            if k[c].load(Relaxed) == 1 {
+                sum += d.load(c);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            break 0.0;
+        }
+        let mean = sum / n as f64;
+        let mut left = false;
+        for &c in list {
+            let c = c as usize;
+            if k[c].load(Relaxed) != 1 {
+                continue;
+            }
+            let dc = d.load(c);
+            let dries = depth[c] + (mean - dc) < 0.0;
+            if (dc - mean).abs() > pool_wake || dries {
+                k[c].store(2, Relaxed);
+                wakes.push((c, dries));
+                left = true;
+            }
+        }
+        if !left {
+            break mean;
+        }
+    };
+    for &c in list {
+        let c = c as usize;
+        if k[c].load(Relaxed) == 1 {
+            d.put(c, mean - d.load(c));
+        }
+    }
+    (wakes, true)
+}
+
+/// Charge every full row tested by the stack and both references to a partial top.
+fn counted_stack(grid: Grid, col: usize, bed: u32, wet: &[u128], free: &[f64], reads: &mut u64) -> Option<(u32, f64)> {
+    let stack = super::pipes::stack(grid, col, bed, wet, free)?;
+    if has_row(wet, bed as usize) {
+        *reads += u64::from(stack.0 - bed) + 2 * u64::from((stack.0 as usize) < grid.height);
+    }
+    Some(stack)
+}
+
 /// Whether pool member `col`, surface `eta`, stands off a neighbour's sky-open water outside
 /// its pool or a roofed cell beside it
 /// by more than `edge` cells over a face that would conduct: both surfaces clamped up to the
@@ -1018,21 +1401,21 @@ fn floor_of(grid: Grid, col: usize, g: &PoolGround<'_>) -> f64 {
 /// sky-open run, check the local exchange's void faces too: a cave's head is the water beside
 /// the member, not the dry sky-open floor above its roof.
 #[allow(clippy::too_many_arguments)]
-fn off_edge(grid: Grid, col: usize, eta: f64, pool_of: &[u32], wet: &[u128], free: &[f64], g: &PoolGround<'_>, edge: f64) -> bool {
+fn off_edge(grid: Grid, col: usize, eta: f64, pool_of: &[u32], wet: &[u128], free: &[f64], g: &PoolGround<'_>, edge: f64, reads: &mut u64) -> bool {
     let words = grid.mask_words();
     let height = grid.height as u32;
     for n in grid.neighbours(col) {
         if n == NONE {
             continue;
         }
-        if off_local_edge(grid, col, n, eta, wet, free, g, edge) {
+        if off_local_edge(grid, col, n, eta, wet, free, g, edge, reads) {
             return true;
         }
         if pool_of[n] == pool_of[col] || g.sky[n] >= height {
             continue;
         }
         let bn = g.sky[n];
-        let en = super::pipes::stack(grid, n, bn, &wet[n * words..(n + 1) * words], free).map_or(bn as f64, |(_, e)| e);
+        let en = counted_stack(grid, n, bn, &wet[n * words..(n + 1) * words], free, reads).map_or(bn as f64, |(_, e)| e);
         let sill = if g.sky[col] >= bn { col } else { n };
         let zf = g.sky[sill] as f64;
         let (a, b) = (eta.max(zf), en.max(zf));
@@ -1049,7 +1432,7 @@ fn off_edge(grid: Grid, col: usize, eta: f64, pool_of: &[u32], wet: &[u128], fre
 /// and spreading depth and room in the receiver's void run. Waking changes no water; the
 /// ordinary exchange handles the transfer on the next substep.
 #[allow(clippy::too_many_arguments)]
-fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free: &[f64], g: &PoolGround<'_>, edge: f64) -> bool {
+fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free: &[f64], g: &PoolGround<'_>, edge: f64, reads: &mut u64) -> bool {
     let words = grid.mask_words();
     let neighbour_void = grid.column(g.void, n);
     let neighbour_wet = grid.column(wet, n);
@@ -1070,11 +1453,12 @@ fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free
         if !has_row(neighbour_void, y) {
             continue;
         }
-        let (top, there) = super::pipes::stack(grid, n, y as u32, neighbour_wet, free).expect("row below height");
+        let (top, there) = counted_stack(grid, n, y as u32, neighbour_wet, free, reads).expect("row below height");
         if (eta - there).abs() <= edge.max(g.exchange.deadband) {
             continue;
         }
         let giver = if eta > there { col } else { n };
+        *reads += 1;
         let have = free[y * grid.plane() + giver];
         if have < g.exchange.min_spread || have <= g.exchange.retain(&field, giver, y) {
             continue;
@@ -1090,6 +1474,27 @@ fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free
 
 #[cfg(test)]
 mod dry_wake_tests;
+
+#[cfg(test)]
+mod column_set_tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_worker_ranges_can_start_and_stop_inside_a_word() {
+        let plane = 173;
+        let mut set = ColumnSet::default();
+        set.reset(plane);
+        for c in (0..plane).filter(|c| c % 5 < 2 || *c == 63 || *c == 64) {
+            set.insert(c);
+        }
+        for split in 0..=plane {
+            let got: Vec<_> = columns(Some(&set), 0..split)
+                .chain(columns(Some(&set), split..plane)).collect();
+            let expected: Vec<_> = (0..plane).filter(|c| c % 5 < 2 || *c == 63 || *c == 64).collect();
+            assert_eq!(got, expected);
+        }
+    }
+}
 
 #[cfg(test)]
 mod lake_sleep_edge_tests {
@@ -1127,7 +1532,7 @@ mod lake_sleep_edge_tests {
                 let g = PoolGround { sky: &sky, void: &void, soil: &[], exchange: &p, retain: [0.01, 0.02], hold: 0.005 };
                 let off = |free: &[f64]| {
                     let eta = (base + 4) as f64 + free[(base + 4) * grid.plane()];
-                    off_edge(grid, 0, eta, &[0, NO_POOL], &wet, free, &g, edge)
+                    off_edge(grid, 0, eta, &[0, NO_POOL], &wet, free, &g, edge, &mut 0)
                 };
                 let lake_top = (base + 4) * grid.plane();
                 free[lake_top] = 0.5;
@@ -1150,7 +1555,7 @@ mod lake_sleep_edge_tests {
             }
             let sky = [(base + 2) as u32, grid.height as u32];
             let g = PoolGround { sky: &sky, void: &void, soil: &[], exchange: &p, retain: [0.01, 0.02], hold: 0.005 };
-            assert!(!off_edge(grid, 0, (base + 7) as f64, &[0, NO_POOL], &wet, &free, &g, edge));
+            assert!(!off_edge(grid, 0, (base + 7) as f64, &[0, NO_POOL], &wet, &free, &g, edge, &mut 0));
 
             // The sky-open water above the roof can belong to the same pool. Sharing
             // that water still must not hide a dry cave below it from the lake's side.
@@ -1167,7 +1572,7 @@ mod lake_sleep_edge_tests {
             }
             let sky = [(base + 2) as u32, (base + 7) as u32];
             let g = PoolGround { sky: &sky, void: &void, soil: &[], exchange: &p, retain: [0.01, 0.02], hold: 0.005 };
-            assert!(off_edge(grid, 0, base as f64 + 8.5, &[0, 0], &wet, &free, &g, edge));
+            assert!(off_edge(grid, 0, base as f64 + 8.5, &[0, 0], &wet, &free, &g, edge, &mut 0));
         }
     }
 }
@@ -1176,15 +1581,21 @@ mod lake_sleep_edge_tests {
 /// in wet cells. The caller leaves room (a member has a free row over its surface and takes
 /// under half a cell).
 #[allow(clippy::too_many_arguments)]
-fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: usize, from: usize, amount: f64, marks: super::Marks<'_>) -> isize {
+fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: usize, from: usize, amount: f64, marks: super::Marks<'_>, top_fill: Option<f64>, reads: &mut u64) -> (isize, Option<(usize, f64)>) {
+    let mut last = None;
     let (mut left, mut y, mut delta) = (amount, from, 0isize);
     while left > 0.0 && y < height {
         let i = y * plane + col;
-        let f = free.load(i);
+        let f = match top_fill {
+            Some(fill) if y == from => fill,
+            Some(_) => 0.0,
+            None => { *reads += 1; free.load(i) }
+        };
         let room = 1.0 - f;
         if room > 0.0 {
             let (t, new) = if left >= room { (room, 1.0) } else { (left, f + left) };
             free.store(i, new);
+            last = Some((y, new));
             marks.mark(col, y);
             if f <= 0.0 && new > 0.0 {
                 own[y / super::MASK_ROWS] |= 1u128 << (y % super::MASK_ROWS);
@@ -1194,20 +1605,26 @@ fn add_at(free: &F64s<'_>, own: &mut [u128], plane: usize, height: usize, col: u
         }
         y += 1;
     }
-    delta
+    (delta, last)
 }
 
 /// Take `amount` cells from column `col` from row `from` down to `bed`; returns the change in
 /// wet cells. The caller takes no more than the column holds over its floor.
 #[allow(clippy::too_many_arguments)]
-fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: usize, bed: usize, amount: f64, marks: super::Marks<'_>) -> isize {
+fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: usize, bed: usize, amount: f64, marks: super::Marks<'_>, top_fill: Option<f64>, reads: &mut u64) -> (isize, Option<(usize, f64)>) {
+    let mut last = None;
     let (mut left, mut y, mut delta) = (amount, from, 0isize);
     loop {
         let i = y * plane + col;
-        let f = free.load(i);
+        let f = match top_fill {
+            Some(fill) if y == from => fill,
+            Some(_) => 1.0,
+            None => { *reads += 1; free.load(i) }
+        };
         if f > 0.0 {
             let (t, new) = if left >= f { (f, 0.0) } else { (left, f - left) };
             free.store(i, new);
+            last = Some((y, new));
             marks.mark(col, y);
             if new <= 0.0 {
                 own[y / super::MASK_ROWS] &= !(1u128 << (y % super::MASK_ROWS));
@@ -1220,20 +1637,25 @@ fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: us
         }
         y -= 1;
     }
-    delta
+    (delta, last)
 }
 
 #[cfg(not(target_arch = "nvptx64"))]
 impl Sleep {
     /// Retained and live bytes per buffer, for host diagnostics.
-    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 11] {
+    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 16] {
         [
+            ("active", self.active.bytes(), self.active.words.len() * 8),
+            ("previous_active", self.previous.bytes(), self.previous.words.len() * 8),
             ("asleep", self.asleep.capacity() * core::mem::size_of::<u8>(), self.asleep.len() * core::mem::size_of::<u8>()),
             ("quiet", self.quiet.capacity() * core::mem::size_of::<u16>(), self.quiet.len() * core::mem::size_of::<u16>()),
+            ("pool_surface", self.pools.surface.capacity() * 8, self.pools.surface.len() * 8),
+            ("pool_prefix", self.pools.prefix.capacity() * 8, self.pools.prefix.len() * 8),
+            ("pool_top_fill", self.pools.top_fill.capacity() * 8, self.pools.top_fill.len() * 8),
             ("anchor", self.anchor.capacity() * core::mem::size_of::<f64>(), self.anchor.len() * core::mem::size_of::<f64>()),
             ("pending", self.pending.capacity() * core::mem::size_of::<u32>(), self.pending.len() * core::mem::size_of::<u32>()),
             ("run", self.run.capacity() * core::mem::size_of::<u8>(), self.run.len() * core::mem::size_of::<u8>()),
-            ("wet", self.wet.capacity() * core::mem::size_of::<u8>(), self.wet.len() * core::mem::size_of::<u8>()),
+            ("wet", self.wet.capacity() * 4, self.wet.len() * 4),
             ("drifted", self.drifted.capacity() * core::mem::size_of::<u8>(), self.drifted.len() * core::mem::size_of::<u8>()),
             ("heads", self.heads.capacity() * core::mem::size_of::<u8>(), self.heads.len() * core::mem::size_of::<u8>()),
             ("woke", self.woke.capacity() * core::mem::size_of::<u8>(), self.woke.len() * core::mem::size_of::<u8>()),

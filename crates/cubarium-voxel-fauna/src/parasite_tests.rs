@@ -1677,8 +1677,8 @@ fn the_hatch_block_counts_adults_within_its_radius_against_its_max() {
     assert!(!crate::egg_hatches(&on(2), 3, 3, true, [1.0, 2.0, 3.0]));
 }
 
-/// A hatchling saved mid-quest loads as a free juvenile: the quest is session state, so it
-/// is not looking after the load, takes no host by it, and steps on; the egg bank beside it
+/// A hatchling saved mid-quest loads still on its quest (LOAD-EQUAL: until then the quest
+/// was session state and it loaded a free juvenile), and steps on; the egg bank beside it
 /// keeps every egg's state.
 #[test]
 fn a_hatchling_saved_mid_quest_loads_free_and_the_eggs_keep_their_state() {
@@ -1690,18 +1690,18 @@ fn a_hatchling_saved_mid_quest_loads_free_and_the_eggs_keep_their_state() {
     let young = the_hatchling(&s);
     assert_eq!(s.fauna.hatch_seekers(), 1, "fixture: mid-quest");
     assert_eq!(eggs(&s.fauna), 1, "fixture: one egg still dormant");
-    let bank: Vec<_> = s.fauna.clutches.clone();
+    let bank: Vec<_> = s.fauna.clutches.to_vec();
     let mut loaded = Fauna::load(&s.fauna.save()).expect("the save loads");
-    assert_eq!(loaded.clutches, bank, "the eggs keep their state");
-    assert_eq!(loaded.hatch_seekers(), 0, "not looking after a load");
-    assert_eq!(loaded.host_seekers(), 0);
-    assert_eq!(animal(&loaded, young).attached, None, "a free juvenile");
+    assert_eq!(loaded.clutches.as_slice(), bank, "the eggs keep their state");
+    assert_eq!(loaded.hatch_seekers(), 1, "still looking after a load");
+    assert_eq!(loaded.host_seekers(), s.fauna.host_seekers());
+    assert_eq!(animal(&loaded, young).attached, animal(&s.fauna, young).attached, "as it was");
     for _ in 0..30 {
         s.world.step();
         loaded.step_with(&s.world, &mut s.flora, 1);
     }
     assert!(loaded.animals().iter().any(|a| a.id == young), "it lives on");
-    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally::default());
+    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally { set_out: 1, ..Default::default() });
     assert_closes(&loaded, "loaded mid-quest");
 }
 

@@ -48,6 +48,7 @@ mod pack;
 pub mod act_profile;
 pub mod perception;
 pub mod scent;
+mod grid_rows;
 pub mod light;
 /// PLANT-SPREAD E: the beacons' fixed-shape index on a spread plant step.
 pub(crate) mod beacon_grid;
@@ -4876,9 +4877,9 @@ pub struct CensusPredation {
 pub const LAY_GATES: [&str; 7] = ["surplus", "interval", "clutch_wait", "wall", "site", "crowded", "seeking"];
 
 /// **A walk off a crowded nest** (SHREDDER-NEST, [`Reproduction::nest_seek`]): the free egg
-/// face a refused layer is walking to and the tick it set out. Session state, never saved:
-/// after a load the body is refused again at its next laying and looks again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// face a refused layer is walking to and the tick it set out. Saved with the body
+/// (LOAD-EQUAL): a loaded body walks on as the body never saved does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NestTrip {
     pub(crate) target: Site,
     pub(crate) since: u64,
@@ -4927,6 +4928,7 @@ impl Fauna {
         let mut core = self.edit_core();
         let census = core.larva_laying.get_or_insert_with(Default::default);
         census.held_by.clear();
+        census.fed_first_by.clear();
         std::mem::take(&mut census.sample)
     }
 
@@ -5000,6 +5002,18 @@ impl Fauna {
             "the roster read while the components are ahead of it (inside a tick)"
         );
         world.resource::<live::Roster>()
+    }
+
+    /// Freeze the variable-sized fauna inputs for one render packet.
+    pub fn render_inputs(&self) -> RenderInputs {
+        let core = self.core();
+        RenderInputs {
+            animals: self.roster().shared_animals(),
+            config: core.config.clone(),
+            larvae: core.larvae.snapshot(),
+            clutches: core.clutches.snapshot(),
+            events: core.colony_events.snapshot(),
+        }
     }
 
     /// The bodies, in id order ([`Fauna::roster`]'s rows; [`FaunaView::animals`]).
@@ -5175,6 +5189,10 @@ impl Fauna {
             .filter(|f| seen[f.index()] && self.config.founder(*f).flight.is_none())
             .collect();
         self.set_pool_threads(threads);
+        // LOAD-EQUAL: a loaded scent field's levels on the loaded terrain, before the first
+        // tick's world step can move it.
+        let core = self.core_mut();
+        core.scent.adopt_loaded(view);
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {
@@ -5240,6 +5258,14 @@ impl Fauna {
         snapshot::decode(bytes)
     }
 
+    /// Read a layer on its saved terrain so its scent can be sampled immediately.
+    /// A field made stale by a terrain edit carries its levels to the next scheduled update.
+    pub fn load_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Fauna> {
+        let mut fauna = Self::load(bytes)?;
+        fauna.core_mut().scent.adopt_loaded(&world.view());
+        Ok(fauna)
+    }
+
     /// Save as a named envelope under this layer's own schema ([`FaunaCore::save`]), with
     /// the installed save extensions' state after it (ECS-S9, [`ext`]). A layer whose
     /// extensions hold nothing saves exactly the core's bytes.
@@ -5259,6 +5285,15 @@ impl std::ops::DerefMut for Fauna {
     fn deref_mut(&mut self) -> &mut FaunaCore {
         self.core_mut()
     }
+}
+
+/// Immutable fauna buffers for an asynchronous renderer.
+pub struct RenderInputs {
+    pub animals: std::sync::Arc<Vec<Animal>>,
+    pub config: std::sync::Arc<FaunaConfig>,
+    pub larvae: std::sync::Arc<larva::LarvaField>,
+    pub clutches: std::sync::Arc<Vec<Clutch>>,
+    pub events: std::sync::Arc<Vec<colony::ColonyEvent>>,
 }
 
 /// **A body being written between ticks** ([`Fauna::body_mut`]): a copy of it, read and
@@ -5300,6 +5335,21 @@ impl Clone for Fauna {
         let mut copy = Fauna::from_parts(self.core().clone(), self.roster().clone());
         // ECS-S9: the save extensions' state (a colonist's components) comes along.
         self.clone_exts_into(&mut copy);
+        // LOAD-EQUAL: a mind is saved state, so a copy carries each body's memory as a load
+        // does (waiting for the copy's driver to install a controller that reads it): the copy
+        // saves as its original, and a copy driven again goes on as the original would. Its
+        // controllers are still not copied (`FounderControllers`' `Clone`).
+        let pending = &self.roster().side().brain_memory;
+        let mut minds: Vec<(u64, BrainMemory)> =
+            self.controllers.memories().into_iter().filter(|(id, _)| !pending.contains_key(id)).collect();
+        minds.extend(pending.iter().map(|(id, m)| (*id, m.clone())));
+        if !minds.is_empty() {
+            copy.lane(|cx| {
+                for (id, m) in minds {
+                    cx.side.brain_memory.insert(id, m);
+                }
+            });
+        }
         copy
     }
 }
@@ -5398,7 +5448,7 @@ pub struct FaunaCore {
     /// most recent [`colony::COLONY_EVENT_CAP`], oldest first, written in the colony step and
     /// the bite (serial code). Read by no rule. Not saved: empty after a load.
     #[serde(skip)]
-    colony_events: Vec<colony::ColonyEvent>,
+    colony_events: cubarium_voxel::shared::Shared<Vec<colony::ColonyEvent>>,
     /// **Colony P1 (CONTRACT): this tick's strike intents** ([`ecs::ExtLane::strike_intent`]):
     /// `(hunter, prey)` a colony job asked for at its boundary, in the order asked (the
     /// boundary's id order). The act drains them through the strike machine (J-WOOD-MEAT);
@@ -5410,11 +5460,11 @@ pub struct FaunaCore {
     /// The clutches standing in the world, in the order they were laid — which is
     /// parent id order within a tick and tick order between ticks, so every pass over
     /// them is the same order however the world runs.
-    clutches: Vec<Clutch>,
+    clutches: cubarium_voxel::shared::Shared<Vec<Clutch>>,
     /// **The larva field** (LARVA): the larva lineages' young on their hosts' leaves, which
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
-    larvae: larva::LarvaField,
+    larvae: cubarium_voxel::shared::Shared<larva::LarvaField>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
     ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
@@ -5545,9 +5595,9 @@ pub struct FaunaCore {
     /// Independent derived caches for observational place queries.
     #[serde(skip)]
     pub(crate) place_queries: places::QueryCaches,
-    /// **The scent field** (SENSES-CORE, [`scent::ScentField`]). Not saved: it refills
-    /// within a few half-lives of a load.
-    #[serde(skip)]
+    /// **The scent field** (SENSES-CORE, [`scent::ScentField`]). LOAD-EQUAL: its levels are
+    /// saved (the graph is rebuilt from the loaded terrain); a save from before has none.
+    #[serde(default)]
     pub(crate) scent: scent::ScentField,
     /// **The static beacons** (S3, [`light::Beacons`]): flowers and glowcaps, rebuilt on the
     /// plant clock. Not saved.
@@ -5555,6 +5605,11 @@ pub struct FaunaCore {
     pub(crate) beacons: light::Beacons,
     #[serde(skip)]
     pub(crate) light_bodies: light::BodyLights,
+    /// FAUNA-FLOOR: the flower heads the flyers' fans read, kept from the last controller
+    /// stage and brought up by the plant layer's change list ([`flight::BloomCache`]). Not
+    /// saved: the first stage after a load or a copy reads the layer whole.
+    #[serde(skip)]
+    pub(crate) blooms: flight::BloomCache,
     /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
     /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
     #[serde(skip)]
@@ -5568,11 +5623,14 @@ pub struct FaunaCore {
     /// Session state, off in every ordinary world; not saved and not copied.
     #[serde(skip)]
     pub(crate) dry: dry::DryTeachers,
-    /// CONTRACTS: the calls emitted since the last hearing ([`calls`]). Session state.
-    #[serde(skip)]
+    /// Pending calls in emission order, the order the next hearing pass consumes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) calls: Vec<calls::CallEvent>,
-    /// CONTRACTS: each caller's last call of each kind, for its cooldown. Session state.
-    #[serde(skip)]
+    /// CONTRACTS: each caller's last call of each kind, for its cooldown. LOAD-EQUAL: saved
+    /// (a cooldown under way is history: a loaded caller that forgot it called again at
+    /// once), in key order; the entries past every cooldown are dropped at each tick's start
+    /// ([`calls::forget_cooled`]), so it holds only the calls still cooling.
+    #[serde(default, with = "crate::calls::last_call_serde")]
     pub(crate) last_call: FxHashMap<(u64, u8), u64>,
     /// NUTS: the tree checks' readout ([`treecheck::CheckTally`]). Session state.
     #[serde(skip)]
@@ -5670,6 +5728,8 @@ pub struct HostSwitchTally {
 
 /// **LJ-QUEST's readout** ([`Fauna::hatch_quests`]), since construction or load: what came
 /// of the hatchlings that hatched with no host in contact. A diagnostic; no rule reads it.
+/// The quests are saved and the readout is not: a load counts the quests then in flight as
+/// set out, so `set_out` = `hosted` + `gave_up` + `grew` + the hatchlings still seeking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HatchQuestTally {
     /// Hatchlings that hatched hostless and set out to find a host.
@@ -5686,7 +5746,7 @@ pub struct HatchQuestTally {
 
 /// **Which layer set a founder's held actions** on its last controller sample (EDGE's
 /// readout, [`Fauna::steer_of`]): its own heuristic, or the reflex that overrode it last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Steer {
     /// Not driven (no controller, or a non-finite observation): rest.
     Rest,
@@ -7296,10 +7356,10 @@ impl FaunaCore {
             world_wrap: None,
             tick: 0,
             anchored_aside: Vec::new(),
-            colony_events: Vec::new(),
+            colony_events: Default::default(),
             strike_intents: Vec::new(),
-            clutches: Vec::new(),
-            larvae: larva::LarvaField::default(),
+            clutches: Default::default(),
+            larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),
@@ -7335,6 +7395,7 @@ impl FaunaCore {
             scent: scent::ScentField::default(),
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
+            blooms: flight::BloomCache::default(),
             carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,
@@ -8082,11 +8143,23 @@ impl Fauna {
     /// `false` when the body does not exist or the lineage has no factory. This is how a
     /// driver re-installs controllers over a whole layer — after a load, or after
     /// changing what a lineage is driven by.
+    ///
+    /// LOAD-EQUAL: a mind is saved state, so a reinstall keeps it: the body's memory (a loaded
+    /// one no controller has taken yet, else its old controller's) goes into the new controller
+    /// when that one reads it ([`Controller::restore`]); one of another kind starts fresh.
     pub fn install_founder_controller(&mut self, animal_id: u64, founder: Founder) -> bool {
         let Some(controller) = self.factories.make(founder) else {
             return false;
         };
-        self.set_controller(animal_id, controller)
+        let pending = self.roster().side().brain_memory.contains_key(&animal_id);
+        let carried = if pending { None } else { self.controllers.memory_of(animal_id) };
+        if !self.set_controller(animal_id, controller) {
+            return false;
+        }
+        if let Some(m) = carried {
+            self.controllers.restore(animal_id, &m);
+        }
+        true
     }
 
     pub fn set_controller(&mut self, animal_id: u64, controller: Box<dyn Controller>) -> bool {
@@ -8094,6 +8167,18 @@ impl Fauna {
             return false;
         }
         self.controllers.set(animal_id, controller);
+        // LOAD-EQUAL: a loaded body's controller memory goes back at once, not at its first
+        // sample: the step reads a controller between its samples too (what its last answer
+        // was for, whether it is at a carcass). A controller that cannot read it (another
+        // kind: a heuristic put on a body whose saved mind is a brain's, before the driver puts
+        // the brain back) leaves it waiting for the next controller, as before its first sample.
+        if let Some(m) = self.roster().side().brain_memory.get(&animal_id).cloned()
+            && self.controllers.restore(animal_id, &m)
+        {
+            self.lane(|cx| {
+                cx.side.brain_memory.remove(&animal_id);
+            });
+        }
         true
     }
 
@@ -8289,7 +8374,7 @@ impl Fauna {
     pub fn force_own(&mut self, animal_id: u64, on: bool) {
         self.lane(|cx| {
             if on {
-                cx.side.forced_own.insert(animal_id, ());
+                cx.side.forced_own.insert(animal_id, crate::side::On);
             } else {
                 cx.side.forced_own.remove(&animal_id);
             }
@@ -8349,7 +8434,7 @@ impl Fauna {
         // of that lineage's future bodies. Keep egg counts and incubation clocks.
         let mut core = self.edit_core();
         let mut clutches = std::mem::take(&mut core.clutches);
-        for c in &mut clutches {
+        for c in clutches.iter_mut() {
             let k = config.founder(c.lineage).mass_scale / core.config.founder(c.lineage).mass_scale;
             if k == 1.0 {
                 continue;
@@ -9139,12 +9224,13 @@ impl live::Apply<'_> {
 // All body/config fields are inline (the physiology table is Copy).
 cubarium_voxel::heap_struct!(Animal {});
 cubarium_voxel::heap_struct!(Clutch {});
+cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, colony_events, clutches, seed_voids, pack_events, calls, packs]
+    vectors [anchored_aside, seed_voids, pack_events, calls, packs]
     maps [last_call]
-    fields [config, larvae, census_readout, larva_laying, controllers, grid_scratch, factories,
+    fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
         beacons, carcass_sites, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });

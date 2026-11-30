@@ -306,7 +306,7 @@ fn ensure_wheel(flora: &mut Flora) {
     if flora.bank_wheel.len() == period as usize {
         return;
     }
-    let mut wheel = vec![Vec::new(); period as usize];
+    let mut wheel = vec![crate::spread::SeedBucket::default(); period as usize];
     for g in &flora.ground {
         if banked(g) {
             wheel[check_phase(g.site, period) as usize].push(g.site);
@@ -407,13 +407,10 @@ fn seed_bank_at_with(
     // The due sites, as ground indices in site order. A site whose bank has gone leaves
     // the wheel here, and its arm with it: an arm is a seed's, and a seed landing later
     // must win its own draw.
-    let mut due_sites = std::mem::take(&mut bank_wheel[slot]);
-    // Another slice's sites wait in the bucket for their own slice's step.
-    if !act.is_all() {
-        let (mine, theirs): (Vec<Site>, Vec<Site>) = due_sites.into_iter().partition(|s| act.has(*s));
-        due_sites = mine;
-        bank_wheel[slot] = theirs;
-    }
+    cubarium_voxel::voxel_seq!(spots, "seedbank.due");
+    let mut due_sites = bank_wheel[slot].take_due(act);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SeedSitesDue, due_sites.len() as u64);
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
@@ -428,9 +425,10 @@ fn seed_bank_at_with(
         }
     }
 
+    cubarium_voxel::voxel_seq_next!(spots, "seedbank.germinate");
     if flush {
-        let every: Vec<usize> = act
-            .ground(ground)
+        let every: Vec<usize> = flora.ground_slices
+            .members(act, ground)
             .into_iter()
             .map(|gi| gi as usize)
             .filter(|&gi| !ground[gi].seeds.is_empty())
@@ -445,6 +443,7 @@ fn seed_bank_at_with(
             attempts.as_deref_mut(), death_log, field, spread_edits, cols.as_deref_mut(),
         );
     }
+    cubarium_voxel::voxel_seq_next!(spots, "seedbank.age");
     for &gi in &due {
         age_bank(
             config,
@@ -1076,8 +1075,31 @@ pub(crate) fn propagule_fullness_factor(sc: &SpeciesConfig, stand: &Stand) -> f6
 enum PropagationPlan {
     Runner(Vec<(Site, Establish)>),
     Seed(Landing),
-    /// Substrate readers must observe earlier litter deliveries in the serial sweep.
+    /// A spore's landing as the ground stood when the sweep began (PLANT-THREADS). A
+    /// saprotroph's gate reads the dead wood and litter around each face it tries, and a
+    /// seed lost earlier in the sweep is litter there: the sweep takes this landing only
+    /// while no such litter has fallen within its reads ([`spore_reads_reach`]), and reads
+    /// the ground again otherwise.
+    Spore(Landing),
+    /// Read in the serial sweep: a saprotroph's runner, whose target reads the substrate.
     Serial,
+}
+
+/// How far from a spore donor's column, in columns along x and along z, its landing reads the
+/// ground ([`spore_target`], [`dark_spore_target`]): a face within `hop`, and around it the
+/// substrate box ([`crate::step::substrate_pools_in_box`]) of `rooting_radius`.
+fn spore_reads_reach(sc: &SpeciesConfig) -> i64 {
+    i64::from(sc.hop) + i64::from(sc.rooting_radius)
+}
+
+/// Whether column `b` lies within `reach` columns of `a` on both axes, by the shorter way
+/// round on each (on a ring's z, which does not wrap, that only widens it: the safe side).
+fn columns_within(c: &cubarium_voxel::Config, a: Site, b: Site, reach: i64) -> bool {
+    let near = |p: u32, q: u32, period: u32| {
+        let d = (i64::from(p) - i64::from(q)).abs();
+        d.min(i64::from(period) - d) <= reach
+    };
+    near(a.x, b.x, c.width) && near(a.z, b.z, c.depth)
 }
 
 /// Only packages that can leave need target work. Funding here is a read-only preview;
@@ -1114,7 +1136,9 @@ fn plan_propagation_with(
     threads: usize,
     cols: Option<&crate::columns::StandColumns>,
 ) -> Vec<Vec<(usize, PropagationPlan)>> {
-    crate::step::for_chunks(
+    // The reference the same-result tests hold the spore plans to: every spore read in the sweep.
+    let spores_in_sweep = crate::step::serial_reference();
+    let mut plans = crate::step::for_chunks(
         donors.len(),
         threads,
         &mut Vec::new(),
@@ -1155,8 +1179,12 @@ fn plan_propagation_with(
                     PropagationPlan::Runner(plan_runner(
                         view, config, sky, scratch, ground, stands, donor, daylight, cols,
                     ))
-                } else if runner || sc.dispersal == Dispersal::Spores {
+                } else if runner || (spores_in_sweep && sc.dispersal == Dispersal::Spores) {
                     PropagationPlan::Serial
+                } else if sc.dispersal == Dispersal::Spores {
+                    // Read below, one task a few donors: a spore's landing costs a hundred
+                    // times a seed's, and the spore donors bunch in the dark.
+                    PropagationPlan::Spore(Landing::Retry)
                 } else {
                     PropagationPlan::Seed(landing(
                         view,
@@ -1173,7 +1201,35 @@ fn plan_propagation_with(
             }
             plans
         },
-    )
+    );
+    let spores: Vec<(usize, usize)> = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(k, chunk)| {
+            chunk.iter().enumerate().filter(|(_, (_, plan))| matches!(plan, PropagationPlan::Spore(_))).map(move |(j, _)| (k, j))
+        })
+        .collect();
+    if !spores.is_empty() {
+        let groups = spores.len().min(4 * threads.max(1));
+        let per = spores.len().div_ceil(groups);
+        let landed = crate::step::par_map(groups, threads, |g| {
+            cubarium_voxel::voxel_spot!("propagate.spores.workers", {
+                spores[(g * per).min(spores.len())..((g + 1) * per).min(spores.len())]
+                    .iter()
+                    .map(|&(k, j)| {
+                        let donor = &stands[plans[k][j].0];
+                        landing(view, ground, config, config.species(donor.species), donor.site, donor.wood, view.config.seed, tick)
+                    })
+                    .collect::<Vec<Landing>>()
+            })
+        });
+        for (&(k, j), target) in spores.iter().zip(landed.into_iter().flatten()) {
+            plans[k][j].1 = PropagationPlan::Spore(target);
+        }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("propagate.spores.planned", spores.len() as u64);
+    }
+    plans
 }
 
 /// Photosynthetic gates read water, light and mineral, unchanged during the donor
@@ -1328,10 +1384,17 @@ pub(crate) fn propagate_with(
     let mut daughters: Vec<Daughter> = Vec::new();
     let mut claimed = FxHashSet::default();
     let donors = crate::spread::mine(act, spread_edits, stands);
+    cubarium_voxel::voxel_seq!(spots, "propagate.plan");
     let plans = plan_propagation_with(
         config, &view, ground, stands, &donors, sky, tick, dt, daylight, threads, cols,
     );
     let mut plans = plans.iter().flatten().peekable();
+    cubarium_voxel::voxel_seq_next!(spots, "propagate.sweep");
+    // Where this sweep's lost seeds have fallen as litter: what a planned spore landing
+    // could not have read.
+    let mut littered: Vec<Site> = Vec::new();
+    #[cfg(feature = "profile")]
+    let mut reread = 0u64;
 
     for si in donors.iter().map(|&si| si as usize) {
         let plan = plans.next_if(|(i, _)| *i == si).map(|(_, plan)| plan);
@@ -1432,12 +1495,20 @@ pub(crate) fn propagate_with(
         }
 
         // ---- one seed.
-        let target = if let Some(PropagationPlan::Seed(target)) = plan {
-            *target
-        } else {
-            landing(
-                &view, ground, config, sc, home, donor.wood, world_seed, tick,
-            )
+        let target = match plan {
+            Some(PropagationPlan::Seed(target)) => *target,
+            Some(PropagationPlan::Spore(target))
+                if !littered.iter().any(|&fell| columns_within(view.config, home, fell, spore_reads_reach(sc))) =>
+            {
+                *target
+            }
+            _ => {
+                #[cfg(feature = "profile")]
+                {
+                    reread += u64::from(matches!(plan, Some(PropagationPlan::Spore(_))));
+                }
+                landing(&view, ground, config, sc, home, donor.wood, world_seed, tick)
+            }
         };
         let (site, banked) = match target {
             Landing::Bank(site) => (site, true),
@@ -1478,8 +1549,12 @@ pub(crate) fn propagate_with(
                 ledger,
             );
             ledger.seeds_lost[slot] += 1;
+            littered.push(site);
         }
     }
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("propagate.spores.reread", reread);
+    cubarium_voxel::voxel_seq_next!(spots, "propagate.daughters");
 
     // ---- the daughters, now that the sweep is over. They join `stands` in one merge:
     // `runner_target` skips occupied and claimed faces, so no two share a site.
@@ -2121,7 +2196,7 @@ fn drop_burr(
     ground: &mut Vec<Ground>,
     field: &mut crate::GroundCover,
     ledger: &mut FloraLedger,
-    bank_wheel: &mut [Vec<Site>],
+    bank_wheel: &mut [crate::spread::SeedBucket],
     deliveries: &mut Vec<DeliveryReceipt>,
     burr: &Burr,
     site: Site,
@@ -2195,7 +2270,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
     // 1. Carriers gone since the last pass.
     if !burrs.is_empty() {
         let mut kept = Vec::with_capacity(burrs.len());
-        for b in std::mem::take(burrs) {
+        for b in std::mem::take(&mut **burrs) {
             if present.binary_search_by_key(&b.carrier, |c| c.id).is_ok() {
                 kept.push(b);
                 continue;
@@ -2211,7 +2286,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             touched.ground(site);
             drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, site);
         }
-        *burrs = kept;
+        **burrs = kept;
     }
 
     let mut marks: Vec<CarrierMark> = Vec::with_capacity(present.len());
@@ -2234,7 +2309,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
         let mut carried = 0u32;
         if moved > 0.0 || burrs.iter().any(|b| b.carrier == c.id && b.walked_m >= b.hold_m) {
             let mut kept = Vec::with_capacity(burrs.len());
-            for mut b in std::mem::take(burrs) {
+            for mut b in std::mem::take(&mut **burrs) {
                 if b.carrier != c.id {
                     kept.push(b);
                     continue;
@@ -2250,7 +2325,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
                     kept.push(b);
                 }
             }
-            *burrs = kept;
+            **burrs = kept;
         }
         carried += burrs.iter().filter(|b| b.carrier == c.id).count() as u32;
         // 3. Pickup, on a step onto a new face.
