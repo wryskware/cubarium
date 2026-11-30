@@ -208,11 +208,9 @@ fn retire_in(
             if old.matches(new) {
                 return;
             }
-            let Some(row) = registry.row_for(&path) else { return };
-            let path = registry.display(&path);
-            if row.was_default(&path, old) {
+            if registry.was_default(&path, old) {
                 *v = b.clone();
-                moved.push(Moved { path, old, new });
+                moved.push(Moved { path: registry.display(&path), old, new });
             }
         }
     }
@@ -589,6 +587,24 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
             )
+        }
+
+        #[test]
+        fn wildcard_retirements_follow_registry_names_and_fixed_indices() {
+            let rows = vec![
+                Row::new("toy.lineages.*.a", "-", Range::any(), "").retired_at(&["second"], &[11.0]),
+                Row::new("toy.lineages.0.*", "-", Range::any(), "").retired_at(&["b"], &[12.0]),
+            ];
+            let alias = crate::registry::Alias { pattern: "toy.lineages".into(), names: vec!["first", "second"] };
+            let table = Registry::new("toy", rows, vec![alias], vec![]);
+            let base = New::default();
+            let mut saved = base.clone();
+            saved.lineages[0] = Inner { a: 11.0, b: 12.0 };
+            saved.lineages[1].a = 11.0;
+            let (loaded, _) = take_new_defaults(saved, &base, &table).unwrap();
+            assert_eq!(loaded.lineages[0].a, 11.0);
+            assert_eq!(loaded.lineages[0].b, base.lineages[0].b);
+            assert_eq!(loaded.lineages[1].a, base.lineages[1].a);
         }
 
         #[test]

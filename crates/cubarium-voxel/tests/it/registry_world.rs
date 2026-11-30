@@ -313,9 +313,9 @@ fn a_world_saved_at_a_retired_default_loads_at_the_current_one() {
     let base = Config { width: 4, height: 4, depth: 1, ..Config::default() };
     let current = base.water_sleep.still_head_cells;
     let row = registry::world().row_for("world.water_sleep.still_head_cells").unwrap();
-    assert!(row.was_default(&row.path, registry::KnobNumber::Float(1e-4)) && current != 1e-4, "the tolerance's default moved off 1e-4");
+    assert!(registry::world().was_default(&row.path, registry::KnobNumber::Float(1e-4)) && current != 1e-4, "the tolerance's default moved off 1e-4");
     let set = 2.5e-4;
-    assert!(!row.was_default(&row.path, registry::KnobNumber::Float(set)) && set != current);
+    assert!(!registry::world().was_default(&row.path, registry::KnobNumber::Float(set)) && set != current);
     for (saved, want) in [(1e-4, current), (set, set), (current, current)] {
         let mut config = base.clone();
         config.water_sleep.still_head_cells = saved;

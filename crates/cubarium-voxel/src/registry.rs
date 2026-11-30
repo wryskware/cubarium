@@ -251,7 +251,7 @@ impl KnobNumber {
             (Self::Integer(a), Self::Integer(b)) => a == b,
             (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
             // Previously integer defaults were declared as floats. Convert only in the
-            // exact direction, within CBOR's integer range (strictly inside i128).
+            // exact direction. Check the range first so the float-to-integer cast cannot saturate.
             (Self::Integer(i), Self::Float(f)) | (Self::Float(f), Self::Integer(i)) => {
                 f.fract() == 0.0 && (i128::MIN as f64..-(i128::MIN as f64)).contains(&f)
                     && f as i128 == i
@@ -388,9 +388,9 @@ impl Row {
         !self.retired.is_empty()
     }
 
-    /// Whether this specific knob once had this default. `path` uses display names.
-    pub fn was_default(&self, path: &str, value: KnobNumber) -> bool {
-        self.matches(path) && self.retired.iter().any(|(keys, old)| {
+    /// Match the wildcard keys after the registry has selected this row.
+    fn was_default(&self, path: &str, value: KnobNumber) -> bool {
+        self.retired.iter().any(|(keys, old)| {
             old.matches(value) && self.path.split('.').zip(path.split('.'))
                 .filter_map(|(pattern, key)| (pattern == "*").then_some(key))
                 .eq(keys.iter().copied())
@@ -630,6 +630,12 @@ impl Registry {
             .map(|&i| &self.rows[i])
             .filter(|r| r.matches(&shown) || r.matches(&canon))
             .min_by_key(|r| r.wildcards())
+    }
+
+    /// Whether this concrete knob once held `value` as a default. Fixed segments of
+    /// a row may be indexed or named. Wildcard keys use the element's display name.
+    pub fn was_default(&self, path: &str, value: KnobNumber) -> bool {
+        self.row_for(path).is_some_and(|row| row.has_retired_defaults() && row.was_default(&self.display(path), value))
     }
 
     /// Whether `path` lies in an opaque subtree (opaque paths name no aliased element).
