@@ -191,7 +191,7 @@ impl cubarium_voxel_fauna::Controller for CueReader {
     fn reset(&mut self) {}
 }
 
-fn cue_load(founder: Founder, module: &str) {
+fn cue_load(founder: Founder, module: &str, at: usize) {
     use cubarium_voxel_flora::{Command, Species};
     let mut serial = Vec::new();
     for threads in [1, 2, 8] {
@@ -208,7 +208,7 @@ fn cue_load(founder: Founder, module: &str) {
         let config = SimConfig { threads, overlap: true, water_every: 1 };
         let mut kept = Sim::ambient(world, flora, fauna, config);
         assert!(kept.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
-        for _ in 0..4 {
+        for _ in 0..at {
             kept.step();
         }
         kept.with_layers_mut(|world, flora, _| match founder {
@@ -220,6 +220,7 @@ fn cue_load(founder: Founder, module: &str) {
             Founder::RippleSnail => {
                 world.apply(WorldCommand::AddWater { x: 8, y: TOP + 1, z: 6, volume_m3: world.config().voxel_volume() });
                 assert!(flora.seed_film(world) > 0);
+                world.apply(WorldCommand::RemoveWater { x: 8, y: TOP + 1, z: 6, volume_m3: world.config().voxel_volume() });
                 assert!(flora.view().edible_film_at(site) > 0.0);
             }
             _ => unreachable!(),
@@ -228,25 +229,30 @@ fn cue_load(founder: Founder, module: &str) {
         let (w, f, a) = saved::decode(&b.0, &b.1, &b.2, &[]).unwrap();
         let mut loaded = Sim::ambient(w, f, a, config);
         assert!(loaded.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
-        for t in 5..=25 {
+        kept.fauna_mut().start_tap();
+        loaded.fauna_mut().start_tap();
+        for t in at + 1..=at + 21 {
             kept.step();
             loaded.step();
             let want = bytes(&kept);
-            assert!(bytes(&loaded) == want, "{module} bytes differ at tick {t} after save at 4, {threads} threads");
+            assert!(bytes(&loaded) == want, "{module} bytes differ at tick {t} after save at {at}, {threads} threads");
+            assert_eq!(kept.fauna().tap().unwrap().stream(id), loaded.fauna().tap().unwrap().stream(id), "{module} sample at {t}");
             if threads == 1 {
                 serial.push(want);
             } else {
-                assert!(serial[t - 5] == want, "{module} differs across threads at {t}");
+                assert!(serial[t - at - 1] == want, "{module} differs across threads at {t}");
             }
         }
+        let reads = kept.fauna().tap().unwrap().stream(id).expect("the controller sampled");
+        assert!(reads.iter().any(|s| s.observation[offset] > 0.0), "{module} reached the receptor");
     }
 }
 
 #[test]
-fn load_equal_detritus_reader() { cue_load(Founder::Blind, "Chem(detritus)"); }
+fn load_equal_detritus_reader() { cue_load(Founder::Blind, "Chem(detritus)", 4); }
 
 #[test]
-fn load_equal_fungal_reader() { cue_load(Founder::Capgnawer, "Chem(fungal)"); }
+fn load_equal_fungal_reader() { cue_load(Founder::Capgnawer, "Chem(fungal)", 9); }
 
 #[test]
-fn load_equal_film_reader() { cue_load(Founder::RippleSnail, "Chem(film)"); }
+fn load_equal_film_reader() { cue_load(Founder::RippleSnail, "Chem(film)", 4); }
