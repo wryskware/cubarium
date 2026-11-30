@@ -412,6 +412,27 @@ impl Sleep {
         }
     }
 
+    /// A whole sky draw from a packed, partial top changes only its last addend.
+    /// Keep the original anchor subtraction and the separately rounded bottom-up sum.
+    /// A second writer, a full or loose stack, or an unfitted journal takes the full check.
+    pub fn discount_surface(&mut self, col: usize, taken: f64, free: &[f64], marks: super::Marks<'_>, eps: f64) -> u64 {
+        self.discount(col, taken);
+        if !marks.first_since_pool(col) || !self.in_pool(col) || !self.pools.surface[col].is_finite()
+            || !(self.pools.top_fill[col] > 0.0) {
+            return 0;
+        }
+        let row = self.pools.t[col] as usize;
+        let fill = free[row * self.plane + col];
+        self.pools.top_fill[col] = fill;
+        self.pools.surface[col] = row as f64 + fill;
+        let sum = self.pools.prefix[col] + fill;
+        if (sum - self.anchor[col]).abs() <= eps {
+            marks.checked_fall(col);
+        }
+        marks.anchored(col);
+        1
+    }
+
     /// **Before the fall**: size the state and wake every sleeper the host woke.
     pub fn begin(&mut self, plane: usize) {
         self.ensure(plane);
@@ -847,7 +868,12 @@ impl Sleep {
                 if k[c] != 1 { continue; }
                 let corr = d[c];
                 shared += 1;
-                if corr == 0.0 && !marks.pool_written(c) { continue; }
+                if corr == 0.0 && !marks.pool_written(c) {
+                    // Equal discounts can leave every delta one rounding bit off its
+                    // anchor, even when the mean calls for no transfer.
+                    anchor.put(c, stack_sum(prefix.load(c), top_fill.load(c)));
+                    continue;
+                }
                 let own = &mut wet[j * words..(j + 1) * words];
                 let bed = g.sky[c] as usize;
                 let from = top[c].load(Relaxed) as usize;

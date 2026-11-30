@@ -23,6 +23,9 @@ use core::sync::atomic::Ordering::Relaxed;
 
 const FALL: u8 = 1;
 const POOL: u8 = 2;
+// The most recent mark was the first since the pool summary was established.
+// A bulk invalidation, clone or reset cannot vouch for any individual write.
+const FIRST: u8 = 4;
 
 /// One word per column of band bits, shared by a phase's tasks ([`crate::water::marks`]).
 #[derive(Clone, Copy)]
@@ -88,12 +91,17 @@ impl<'a> Marks<'a> {
         self.written.is_empty() || self.written[col].load(Relaxed) & POOL != 0
     }
 
+    /// The latest writer can update the old pool summary if it knows exactly what it changed.
+    pub fn first_since_pool(&self, col: usize) -> bool {
+        !self.written.is_empty() && self.written[col].load(Relaxed) & FIRST != 0
+    }
+
     /// The pool cached the current stack and re-anchored the member.
     #[inline]
     pub fn anchored(&self, col: usize) {
         if !self.written.is_empty() {
             let flag = &self.written[col];
-            flag.store(flag.load(Relaxed) & !POOL, Relaxed);
+            flag.store(flag.load(Relaxed) & !(POOL | FIRST), Relaxed);
         }
     }
 
@@ -142,7 +150,13 @@ impl<'a> Marks<'a> {
         if bits == 0 || self.cols.is_empty() {
             return;
         }
-        self.disturb(col);
+        if let Some(flag) = self.written.get(col) {
+            let old = flag.load(Relaxed);
+            if old != Self::WRITTEN {
+                let first = if old & POOL == 0 { FIRST } else { 0 };
+                flag.store(Self::WRITTEN | first, Relaxed);
+            }
+        }
         let a = &self.cols[col];
         if a.load(Relaxed) & bits != bits {
             a.fetch_or(bits, Relaxed);

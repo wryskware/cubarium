@@ -659,6 +659,7 @@ fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
         return;
     };
     let wet = |col: usize| masks[col * words..(col + 1) * words].iter().any(|&m| m != 0);
+    let marks = w.free.journal().marks();
     let state = &mut w.water_sleep.state;
     for col in 0..drawn.len() {
         let (taken, whole) = drawn[col];
@@ -670,7 +671,7 @@ fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
             .iter()
             .all(|&n| n == cubarium_rules::water::NONE || drawn[n].1 || (!wet(n) && drawn[n].0 == 0.0));
         if level {
-            state.discount(col, taken);
+            w.water_sleep.draw_reads += state.discount_surface(col, taken, &w.free, marks, w.config.water_sleep.eps);
         }
     }
 }
@@ -914,7 +915,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
         let masks = w.wet.columns().expect("water sets use column masks");
         let state = &mut w.water_sleep.state;
         let phase = (state.stats.substeps % 4) as usize;
-        state.work.fill_reads[phase] = reads;
+        state.work.fill_reads[phase] = reads + std::mem::take(&mut w.water_sleep.draw_reads);
         state.work.pools_shared[phase] = 0;
         with_exec(plane, threads, |exec| {
             if grid.mask_words() == 1 {
@@ -941,6 +942,7 @@ pub(crate) struct SleepCache {
     pub(crate) state: cubarium_rules::water::sleep::Sleep,
     seen: Option<u64>,
     force_written: bool,
+    draw_reads: u64,
     checked: bool,
     /// The fall's thread count, which the exchange's bookkeeping after it runs on.
     threads: usize,
