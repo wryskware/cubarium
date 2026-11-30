@@ -3982,6 +3982,35 @@ mod unread_tests {
     }
 
     #[test]
+    fn roof_drip_and_upload_snap_reach_sleeping_columns() {
+        let mut w = lake();
+        w.apply(Command::SetMaterial { x: 1, y: 4, z: 0, material: Material::Soil });
+        let roof = w.config.index(1, 4, 0);
+        assert!(w.add_pore_at(roof, 1.0) > 0.0);
+        for threads in [1, 2, 8] {
+            compare_writer(&w, threads, "roof drip", |w| {
+                let under = w.config.index(1, 3, 0);
+                let before = w.free[under];
+                drain(w, threads);
+                assert!(w.free[under] > before);
+            });
+        }
+
+        let mut w = lake();
+        for z in 0..16 {
+            for x in 0..32 {
+                w.apply(Command::AddWater { x, y: 2, z, volume_m3: 1.0 / 11.0 });
+            }
+        }
+        compare_writer(&w, 2, "CPU upload quantization", |w| {
+            let i = w.config.index(0, 2, 0);
+            let before = w.free[i];
+            gpu::fills(w);
+            assert_ne!(before.to_bits(), w.free[i].to_bits());
+        });
+    }
+
+    #[test]
     fn idle_and_nearly_full_stacks_match_a_full_read() {
         // Move the surface across a row, including a column whose lower row counts as
         // full to the pipes but cannot be represented by adding an exact one.

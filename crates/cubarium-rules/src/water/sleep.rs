@@ -256,11 +256,12 @@ struct Pools {
     d: Vec<f64>,
     h: Vec<f64>,
     t: Vec<u32>,
-    /// The stack and exact signature at the last share. A NaN surface requires a read.
+    /// The stack at the last share. A NaN surface requires a read.
     surface: Vec<f64>,
-    sig: Vec<f64>,
-    /// Every row below the highest wet row is exactly full, starting at the sky bed.
-    /// Its top-row fill, or NaN when the prefix cannot be inferred.
+    /// The bottom-up sum below the stack's top, or the whole signature for a loose
+    /// column. Keeping the actual sum preserves the rounding of nearly full rows.
+    prefix: Vec<f64>,
+    /// Fill in the first unfilled row of a packed stack, or NaN for other shapes.
     top_fill: Vec<f64>,
     k: Vec<u8>,
     /// The build's union-find parents and surfaces, per column.
@@ -280,7 +281,7 @@ impl Pools {
             h: vec![0.0; plane],
             t: vec![0; plane],
             surface: vec![f64::NAN; plane],
-            sig: vec![0.0; plane],
+            prefix: vec![0.0; plane],
             top_fill: vec![f64::NAN; plane],
             k: vec![0; plane],
             ..Pools::default()
@@ -734,11 +735,11 @@ impl Sleep {
         // from the water as the substep left it. Per column, on `exec`'s pool.
         {
             let (asleep, heads, anchor) = (&self.asleep[..], &self.heads[..], &self.anchor[..]);
-            let Pools { of, d, h, t, k, surface, sig, top_fill, .. } = &mut self.pools;
+            let Pools { of, d, h, t, k, surface, prefix, top_fill, .. } = &mut self.pools;
             let of: &[u32] = of;
             let free: &[f64] = free;
             let wet: &[u128] = wet;
-            let (d, h, surface, sig) = (F64s::new(d), F64s::new(h), F64s::new(surface), F64s::new(sig));
+            let (d, h, surface, prefix) = (F64s::new(d), F64s::new(h), F64s::new(surface), F64s::new(prefix));
             let t = AtomicU32::from_mut_slice(t);
             let k = AtomicU8::from_mut_slice(k);
             let top_fill = F64s::new(top_fill);
@@ -755,10 +756,12 @@ impl Sleep {
                         let own = &wet[c * words..(c + 1) * words];
                         let (mut sum, mut next, mut prev) = (0.0, bed as usize, 1.0);
                         let mut packed = true;
+                        let mut below_top = 0.0;
                         for y in mask_rows(own) {
-                            packed &= y == next && prev == 1.0;
+                            packed &= y == next && super::is_full(prev) && 1.0 - prev <= super::ROOM_EPS;
                             prev = free[y * plane + c];
                             next = y + 1;
+                            below_top = sum;
                             sum += prev;
                             reads += 1;
                         }
@@ -776,17 +779,21 @@ impl Sleep {
                         eta = level;
                         put_u32(&t[c], row);
                         surface.store(c, eta);
-                        let fill = if packed && next > bed as usize && !super::is_full(prev) {
-                            prev
-                        } else if packed && prev == 1.0 {
-                            0.0
+                        if packed && marks.tracks_sleep() {
+                            if super::is_full(prev) || next == bed as usize {
+                                prefix.store(c, sum);
+                                top_fill.store(c, 0.0);
+                            } else {
+                                prefix.store(c, below_top);
+                                top_fill.store(c, prev);
+                            }
                         } else {
-                            f64::NAN
-                        };
-                        top_fill.store(c, fill);
-                        sig.store(c, sum);
+                            prefix.store(c, sum);
+                            top_fill.store(c, f64::NAN);
+                        }
                     }
-                    d.put(c, sig.load(c) - anchor[c]);
+                    let sum = stack_sum(prefix.load(c), top_fill.load(c));
+                    d.put(c, sum - anchor[c]);
                     h.put(c, eta - bed as f64 - floor_of(grid, c, g));
                     // An unchanged member can still wake on a changed neighbour.
                     let off = heads[c] == 0 && off_edge(grid, c, eta, of, wet, free, g, p.edge_head, &mut reads);
@@ -827,10 +834,10 @@ impl Sleep {
             }
         }
         let height = grid.height;
-        let Pools { k, d, t, sig, surface, top_fill, .. } = &mut self.pools;
+        let Pools { k, d, t, prefix, surface, top_fill, .. } = &mut self.pools;
         let top = AtomicU32::from_mut_slice(t);
         let top_fill = F64s::new(top_fill);
-        let sig = F64s::new(sig);
+        let prefix = F64s::new(prefix);
         let surface = F64s::new(surface);
         let anchor = F64s::new(&mut self.anchor);
         let freev = F64s::new(free);
@@ -844,10 +851,13 @@ impl Sleep {
                 let own = &mut wet[j * words..(j + 1) * words];
                 let bed = g.sky[c] as usize;
                 let from = top[c].load(Relaxed) as usize;
-                let mut sum = sig.load(c);
+                let known = top_fill.load(c);
+                let mut below_top = prefix.load(c);
+                let mut sum = stack_sum(below_top, known);
                 if corr != 0.0 {
-                    let known = top_fill.load(c);
-                    let fill = (marks.tracks_sleep() && known.is_finite()).then_some(known);
+                    // A debit crossing below the cached top needs the actual lower
+                    // fills. A nearly full cell conducts as full but has its own bits.
+                    let fill = (known.is_finite() && corr >= -known).then_some(known);
                     let (dw, last) = if corr > 0.0 {
                         add_at(&freev, own, plane, height, c, from, corr, marks, fill, &mut reads)
                     } else {
@@ -855,16 +865,22 @@ impl Sleep {
                     };
                     delta += dw;
                     if fill.is_some() && let Some((y, fill)) = last {
-                        // The correction filled upward or drained downward from the top.
-                        // The original bottom-up sum adds ones exactly, then this fraction.
-                        sum = (y - bed) as f64 + fill;
-                        let eta = y as f64 + fill;
+                        // Any rows the credit crossed are now exactly full. Continue
+                        // the original fold from the saved prefix in bottom-up order.
+                        for _ in from..y { below_top += 1.0; }
+                        sum = below_top + fill;
                         let full = super::is_full(fill);
                         let t = y + usize::from(full);
-                        top_fill.store(c, if !full { fill } else if fill == 1.0 { 0.0 } else { f64::NAN });
                         top[c].store(t as u32, Relaxed);
-                        surface.store(c, if full { t as f64 } else { eta });
-                        sig.store(c, sum);
+                        if full {
+                            top_fill.store(c, 0.0);
+                            prefix.store(c, sum);
+                            surface.store(c, t as f64);
+                        } else {
+                            top_fill.store(c, fill);
+                            prefix.store(c, below_top);
+                            surface.store(c, y as f64 + fill);
+                        }
                         marks.checked_fall(c);
                     } else {
                         sum = 0.0;
@@ -1075,6 +1091,11 @@ fn floor_of(grid: Grid, col: usize, g: &PoolGround<'_>) -> f64 {
     let bed = g.sky[col] as usize;
     let soil = bed > 0 && !g.soil.is_empty() && has_row(&g.soil[col * words..(col + 1) * words], bed - 1);
     g.retain[usize::from(soil)] + g.hold.max(0.0)
+}
+
+#[inline]
+fn stack_sum(prefix: f64, top_fill: f64) -> f64 {
+    if top_fill.is_nan() { prefix } else { prefix + top_fill }
 }
 
 /// The mean in member order, excluding departures until it holds for everyone left.
@@ -1376,7 +1397,7 @@ impl Sleep {
             ("asleep", self.asleep.capacity() * core::mem::size_of::<u8>(), self.asleep.len() * core::mem::size_of::<u8>()),
             ("quiet", self.quiet.capacity() * core::mem::size_of::<u16>(), self.quiet.len() * core::mem::size_of::<u16>()),
             ("pool_surface", self.pools.surface.capacity() * 8, self.pools.surface.len() * 8),
-            ("pool_signature", self.pools.sig.capacity() * 8, self.pools.sig.len() * 8),
+            ("pool_prefix", self.pools.prefix.capacity() * 8, self.pools.prefix.len() * 8),
             ("pool_top_fill", self.pools.top_fill.capacity() * 8, self.pools.top_fill.len() * 8),
             ("anchor", self.anchor.capacity() * core::mem::size_of::<f64>(), self.anchor.len() * core::mem::size_of::<f64>()),
             ("pending", self.pending.capacity() * core::mem::size_of::<u32>(), self.pending.len() * core::mem::size_of::<u32>()),
