@@ -4112,3 +4112,7 @@ mod wrap_app_tests;
 #[cfg(test)]
 #[path = "feed_subscription_tests.rs"]
 mod feed_subscription_tests;
+
+#[cfg(test)]
+#[path = "tick_tails_tests.rs"]
+mod tick_tails_tests;
