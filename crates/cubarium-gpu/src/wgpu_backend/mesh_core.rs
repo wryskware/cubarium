@@ -37,6 +37,9 @@ mod job_room;
 // MESH-EXTRA-2D-TESTS: msDispatchGrow's laws (rows of 4096, the old 1-D grid below one).
 #[cfg(test)]
 mod list_grow_tests;
+// VRAM-TESTS: the job room's rule, checked independently.
+#[cfg(test)]
+mod job_room_independent;
 
 use std::collections::HashMap;
 use std::time::Instant;
