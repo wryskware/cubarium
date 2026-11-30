@@ -5,6 +5,15 @@ use super::*;
 /// The due field update: the senses' field and the scent field, after maintenance and
 /// before any controller samples.
 ///
+/// FIELD-PHASES (SCHEDULE, 2026-11-30; Wrysk: "re-phasing the water map and four cue fields
+/// across ticks (same rules and period)"): each of the four fields updates every
+/// [`crate::UPDATE_TICKS`] ticks as before, on its own phase of the period
+/// ([`cubarium_voxel::cadence::FAUNA_FIELDS`]: detritus, fungal, film, scent), so no tick
+/// updates more than one. They read each other only through what the animals did: each
+/// update reads the world, the plants and (the scent) the roster, and writes only its own
+/// field; the animals' samples of the fields come after the stage. The phase is a function
+/// of the fauna's tick, which the save holds.
+///
 /// ECS-S6: a **frozen-view stage**. It reads the bodies only from the roster (the scent each
 /// standing body lays, in body order) and writes only resources: the senses' three cue fields
 /// and the scent field. It writes no body, so it needs the roster current (the driver's
@@ -21,23 +30,28 @@ pub(super) fn field(
     start: &TickStart,
     threads: usize,
 ) {
-    // TICK-TAILS: on its own phase of the period, off the other periodic pieces' ticks.
-    if !cubarium_voxel::cadence::on_phase(start.tick, crate::UPDATE_TICKS, cubarium_voxel::cadence::FAUNA_FIELD) {
+    // TICK-TAILS: on their own phases of the period, off the other periodic pieces' ticks;
+    // FIELD-PHASES: one field a tick.
+    let [detritus, fungal, film, scent_due] =
+        cubarium_voxel::cadence::FAUNA_FIELDS.map(|phase| cubarium_voxel::cadence::on_phase(start.tick, crate::UPDATE_TICKS, phase));
+    if !(detritus || fungal || film || scent_due) {
         return;
     }
     let fv = flora.view();
     // SENSES-CORE: the scent field, while a live lineage smells it.
-    let wanted = bodies.frozen(fauna).scent_wanted();
+    let wanted = scent_due && bodies.frozen(fauna).scent_wanted();
     let mut scent = wanted.then(|| std::mem::take(&mut fauna.scent));
     {
         let mut jobs: Vec<crate::par::Job<'_, ()>> = Vec::with_capacity(4);
         if let Some(s) = senses {
-            jobs.extend(s.update_jobs(view, &fv, threads));
+            jobs.extend(s.update_jobs(view, &fv, threads, [detritus, fungal, film]));
         }
         if let Some(field) = scent.as_mut() {
             let (animals, config, fv) = (bodies.roster(), &fauna.config, &fv);
             jobs.push(Box::new(move || field.update(view, fv, animals, config)));
         }
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::CueFieldUpdates, jobs.len() as u64);
         crate::par::run(threads, jobs);
     }
     if let Some(field) = scent {

@@ -215,7 +215,11 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
     // their step is their constant less one (`cadence.rs`'s table).
     let one_lower = |phase: u64| (phase + 19) % 20;
     let pieces: Vec<(&str, u64, u64, u64)> = vec![
-        ("cue field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELD)),
+        // FIELD-PHASES: the four cue fields, all on one tick before, one each after.
+        ("detritus field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[0])),
+        ("fungal field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[1])),
+        ("film field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[2])),
+        ("scent field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[3])),
         ("slow water", u64::from(world.slow_water_every.max(1)), 0, cadence::SLOW_WATER),
         ("route water", ticks(fauna.teachers.route_water_every_s), 1, one_lower(cadence::ROUTE_WATER)),
         ("publication", ticks(cubarium_observatory::Cadence::default().sim_s), 0, one_lower(cadence::PUBLISH)),
