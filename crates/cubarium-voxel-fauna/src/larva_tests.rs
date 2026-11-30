@@ -1441,3 +1441,5 @@ mod eco_bw_feed;
 mod eco_bw_indep;
 #[path = "eco_bw_2_tests.rs"]
 mod eco_bw_2;
+#[path = "eco_bw_indep2_tests.rs"]
+mod eco_bw_indep2;

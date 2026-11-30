@@ -101,11 +101,21 @@ fn eligible_share(fauna: &Fauna, id: u64) -> f64 {
     sc.reproduction.surplus_reserve(&sc) / sc.reserve_of(a.body)
 }
 
-/// She waits to feed (second round): starving (her emergency latch) and not full of eggs.
+/// She waits to feed (second round): starving (her emergency latch, the sim's own "starving")
+/// and not full of eggs. Full of eggs is computed here from the rule's statement, not by the
+/// gate's own `full_of_eggs` (an oracle that called it could not catch it): what she holds for
+/// eggs (her brood where her lineage keeps one, else her whole reserve) pays her full clutch
+/// (the most eggs her cap pays for above the floor, at most `clutch_max`) and the floor.
 fn waits(fauna: &Fauna, id: u64) -> bool {
     let a = animal(fauna, id);
     let sc = crate::body::effective_config(fauna.config(), &a);
-    a.emergency && !crate::larva::full_of_eggs(&a, &sc)
+    let r = sc.reproduction;
+    assert!(r.clutch_max > 0 && r.egg_organic > 0.0, "fixture: a clutch from surplus");
+    let c = sc.reserve_of(a.body);
+    let n = ((c - r.surplus_floor) / r.egg_organic).floor().min(f64::from(r.clutch_max));
+    let held = if r.brood_share > 0.0 { a.reproduction.brood.clamp(0.0, a.reserve) } else { a.reserve };
+    let full = n >= 1.0 && held >= n * r.egg_organic + r.surplus_floor;
+    a.emergency && !full
 }
 
 /// Her fed share at her lineage's wake line, where her emergency latch goes on.
@@ -263,9 +273,11 @@ fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
 /// Printed (the brief asks how long, and in what order): her first sip, the end of her wait,
 /// her first laying flight, her clutch and her fed share then.
 ///
-/// Catches: a gate that never lifts (she never lays), a gate that lets her fly starving, a
-/// heuristic that never feeds her to the line so she never sets out, a census that a real tick
-/// never reaches, a thread-dependent result.
+/// Catches: a gate that lets her fly starving, a gate that also holds her off the crown she is
+/// at (she never lays), a census that a real tick never reaches, a thread-dependent result.
+/// (Test pass 2: in this layout she has not stopped waiting when she lays: her wait would end
+/// at her full clutch, 0.125 of her cap, and she drifts into the crown at about 0.106 and lays
+/// there, so no laying flight is taken; the case no longer shows "feed, then fly".)
 #[test]
 fn a_starving_layer_on_her_own_heuristic_takes_no_laying_flight_while_she_waits_and_lays() {
     for tree_col in [26, 34] {
@@ -364,6 +376,10 @@ fn with_no_food_in_reach_a_starving_layer_never_sets_out() {
             break;
         }
         let post = fed(&fauna, id);
+        // Second round (test pass 2): she starts under her wake line and short of a full
+        // clutch with nothing to eat, so she waits on every tick (her latch on from her first
+        // maintenance); without this the line below held vacuously whenever she did not wait.
+        assert!(t == 0 || waits(&fauna, id), "fixture: tick {t}: starving and not full of eggs, she waits (fed {post})");
         assert!(searches(&fauna) == n || !pre_waits || !waits(&fauna, id), "tick {t}: a laying flight while she waits (fed {pre} -> {post})");
         if unready_at.is_none() && post < eligible_share(&fauna, id) {
             unready_at = Some(t);
