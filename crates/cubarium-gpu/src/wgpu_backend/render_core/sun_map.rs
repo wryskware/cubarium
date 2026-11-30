@@ -717,10 +717,11 @@ mod tests {
     fn the_models_frame_is_the_windows() {
         for sun in [[-0.4013063, 0.62125605, -0.67304844], [0.6987402, 0.23414724, -0.6759713], [1.0, 0.0349, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, -1.0]] {
             for (pitch, side, top, focus) in [(8.0, 4096, 256, [229.5, 26.0, 326.5]), (4.0, 4096, 256, [256.0, 100.0, 256.0]), (0.5, 256, 9, [3.0, 4.0, 5.0]), (16.0, 512, 12, [12301.0, 6.0, -777.0])] {
+                // Each fit makes the sun a unit vector itself, once.
+                let f = model::Frame::fit(sun, focus, pitch, side, top as i32);
                 let sun = unit(sun);
                 let u = if sun[0] == 0.0 && sun[2] == 0.0 { [1., 0., 0.] } else { unit(cross(sun, [0., 1., 0.])) };
                 let w = Window::at(sun, u, cross(sun, u), focus, pitch, side, top);
-                let f = model::Frame::fit(sun, focus, pitch, side, top as i32);
                 assert_eq!((w.sun, w.u, w.v, w.origin, w.pitch, w.depth_unit, [w.side; 2]), (f.sun, f.u, f.v, f.origin, f.pitch, f.depth_unit, f.side), "sun {sun:?}, pitch {pitch}, side {side}");
             }
         }
