@@ -402,12 +402,6 @@ fn the_only_crown_shunned_takes_no_laying_flight_until_the_shun_ends() {
         if before + 1 < until {
             assert_eq!(searches(&fauna), n, "tick {t}: a laying flight to the shunned crown");
         }
-        if t % 20 == 0 || (195..205).contains(&t) {
-            let a = animal(&fauna, id);
-            let i = index_of(&fauna, id);
-            let g0 = crate::step::larva_goal_aimed(&mut fauna, i, &world.view(), &flora, &[]).map(|g| g.0);
-            eprintln!("DIAG t {t} tick {} pose ({:.2},{:.2},{:.2}) state {:?} steer {:?} goal(no shun) {g0:?} hold {} retry {}", fauna.tick, a.pose.x, a.pose.z, a.pose.y_m, a.state, fauna.steer_of(id), a.reproduction.eligible_now, a.reproduction.retry_ticks);
-        }
         if clutches(&fauna) > 0 {
             laid = Some(t);
             break;
