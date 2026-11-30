@@ -205,7 +205,7 @@ struct PipesIn {
 
 fn de_pipes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::water::PipeFlow, D::Error> {
     let p = PipesIn::deserialize(d)?;
-    Ok(crate::water::PipeFlow { x: p.x, z: p.z, speed: p.speed })
+    Ok(crate::water::PipeFlow::Cpu(crate::water::PipeValues { x: p.x, z: p.z, speed: p.speed }))
 }
 
 fn de_soil<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::soil::Soil, D::Error> {
@@ -353,7 +353,7 @@ pub mod v29 {
             spring_cell: p.spring_cell,
             lake_drain: p.lake_drain,
             lake_datum_y: p.lake_datum_y,
-            pipe_flow: crate::water::PipeFlow { x, z, speed },
+            pipe_flow: crate::water::PipeFlow::Cpu(crate::water::PipeValues { x, z, speed }),
         };
         Ok((env.config, state))
     }
@@ -795,7 +795,7 @@ mod tests {
     fn pipe_discharges_of_a_length_no_world_has_are_damage() {
         let mut w = rich_with(rich_config());
         let plane = w.config.water_grid().plane();
-        w.pipe_flow = crate::water::PipeFlow { x: vec![0.5; plane], z: vec![0.0; plane - 1], speed: 0.0 };
+        w.pipe_flow = crate::water::PipeFlow::Cpu(crate::water::PipeValues { x: vec![0.5; plane], z: vec![0.0; plane - 1], speed: 0.0 });
         let err = crate::World::load(&w.save()).expect_err("one column short");
         assert!(format!("{err:#}").contains("invalid"), "{err:#}");
         w.pipe_flow = crate::water::PipeFlow::default();
