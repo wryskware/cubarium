@@ -225,6 +225,10 @@ pub struct VoxelGpuSink<T: SinkTarget = GpuTarget> {
     /// beside the walk: built on the first [`Self::render_core`] call, and the content
     /// version its bricks were built from.
     core: Option<(cubarium_gpu::wgpu_backend::render_core::RenderCore, Option<u64>)>,
+    /// STEP4-MEASURE: counting asked of the free core ([`Self::free_set_counting`]), kept here
+    /// so that a core made after the ask (a new world's first frame makes its core) counts that
+    /// first frame too (COUNT-LOAD).
+    free_counting: bool,
     plan_cells: plan_cells::PresenterPlan,
     /// Turns a tick's world into texels.
     packer: Packer,
@@ -514,6 +518,7 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
             renderer,
             target,
             core: None,
+            free_counting: false,
             plan_cells: Default::default(),
             packer,
             capture: options.capture,
@@ -896,6 +901,9 @@ impl<T: SinkTarget> VoxelGpuSink<T> {
                     core.set_life_draw(f.life_draw());
                 }
                 self.plan_cells.apply(&mut core);
+                if self.free_counting {
+                    core.set_counting(&self.gpu, true);
+                }
                 self.core = Some((core, version));
             }
             Some((core, built)) if *built != version => {
@@ -5189,13 +5197,14 @@ pub(crate) fn mesh_frame_inputs(
     }
     // DIG-PATH (D5): queued, never waited on; the frame's submission orders the writes.
     let remesh = core.sync_meshes_queued(gpu, renderer, cells)?;
+    // WARM-KEY: the pipelines of the mode this look traces in (the app's warmed ahead; another
+    // mode's compiled off the frame path when first asked).
     #[cfg(feature = "rtx")]
-    if look.sun.hardware()
-        && !core.hardware_sun_ready()
-        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines())
+    if let Some(mode) = core.hardware_sun_missing(&look)
+        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines(), mode)
     {
         core.set_hardware_sun(gpu, p)?;
-        eprintln!("cubarium free camera: the sun is traced in hardware from now on");
+        eprintln!("cubarium free camera: the sun is traced in hardware from now on ({mode:?}, once its structures are made)");
     }
     Ok(remesh)
 }

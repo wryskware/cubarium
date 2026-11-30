@@ -307,8 +307,35 @@ pub fn encode_core_only(fauna: &(impl crate::live::AsSee + ?Sized)) -> Vec<u8> {
         config: cubarium_voxel::savedoc::to_doc(&*fauna.config),
         fauna: fauna.core(),
         bodies: fauna.animals.iter().map(|a| (a, fauna.side.saved_of(a.id))).collect(),
-        brains: fauna.controllers.memories(),
+        brains: brains_of(fauna),
     })
+}
+
+/// **The minds a save writes** (LOAD-EQUAL), in id order: each controller's memory, and a
+/// loaded body's memory that no controller has taken yet (that one wins: until it is taken the
+/// body's controller, if any, has not read it, and a bare load or a clone has no controller to
+/// hold it), so a layer loaded or cloned without its drivers saves the minds it was given.
+/// A memory equal to a fresh controller's from this layer's factory for the body's lineage is
+/// left out, as a default is: the loader's factory makes that controller again, so a layer
+/// whose driver installed fresh controllers saves as one whose bodies had none yet.
+fn brains_of(fauna: &crate::live::See<'_>) -> Vec<(u64, crate::BrainMemory)> {
+    let pending = fauna.side.brain_memory();
+    let mut brains: Vec<(u64, crate::BrainMemory)> =
+        fauna.controllers.memories().into_iter().filter(|(id, _)| !pending.contains_key(id)).collect();
+    brains.extend(pending.iter().map(|(id, m)| (*id, m.clone())));
+    if brains.is_empty() {
+        return brains;
+    }
+    brains.sort_unstable_by_key(|b| b.0);
+    let founders: rustc_hash::FxHashMap<u64, crate::Founder> =
+        fauna.animals.iter().filter_map(|a| a.founder.map(|f| (a.id, f))).collect();
+    let mut fresh: [Option<Option<crate::BrainMemory>>; crate::Founder::COUNT] = std::array::from_fn(|_| None);
+    brains.retain(|(id, m)| {
+        let Some(&f) = founders.get(id) else { return true };
+        let fresh = fresh[f.index()].get_or_insert_with(|| fauna.factories.make(f).and_then(|c| c.memory()));
+        fresh.as_ref() != Some(m)
+    });
+    brains
 }
 
 /// The extension trailer as written: each extension's name and its bytes (a binary entry).
@@ -341,9 +368,19 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
+    decode_over(bytes, &FaunaConfig::default(), crate::registry::registry())
+}
+
+/// Load fauna and its colony config against a given set of current and retired defaults.
+pub(crate) fn decode_over(
+    bytes: &[u8],
+    defaults: &FaunaConfig,
+    registry: &cubarium_voxel::registry::Registry,
+) -> anyhow::Result<Fauna> {
     use cubarium_voxel::statecodec::{Head, head};
     let decoded = cubarium_voxel::savefile::decompress(bytes)?;
     let bytes = decoded.as_ref();
+    let mut moved_to = None;
     let mut fauna = match head(bytes) {
         Some(Head::Named(SCHEMA)) => {
             let (env, rest): (EnvelopeIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(bytes).with_context(|| {
@@ -353,16 +390,28 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                 )
             })?;
             let (config, ignored) =
-                cubarium_voxel::savedoc::from_doc_renamed(&env.config, &FaunaConfig::default(), RENAMED_KNOBS)
+                cubarium_voxel::savedoc::from_doc_renamed(&env.config, defaults, RENAMED_KNOBS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
+            // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
+            // as a live change (`Fauna::replace_config`) once the layer stands as saved.
+            let (current, moved) =
+                cubarium_voxel::savedoc::take_new_defaults(config.clone(), defaults, registry)
+                    .context("the voxel fauna snapshot's config")?;
+            cubarium_voxel::savedoc::note_moved("voxel fauna", &moved);
+            if !moved.is_empty() {
+                moved_to = Some(current);
+            }
             let mut core = env.fauna;
             core.config = std::sync::Arc::new(config);
             // ECS-S8b: the bodies and their side state into the roster before the layer is made
             // (its entities spawn from them); the stocks' float dust cleared first.
             let mut rows = Vec::with_capacity(env.bodies.len());
             let mut table = crate::side::SideTable::default();
-            for (a, sides) in env.bodies {
+            for (a, mut sides) in env.bodies {
+                if sides.lying_up.is_none() {
+                    crate::pack::tactics::seed_lying_up(&core.config, &a, &mut sides);
+                }
                 table.put_saved(a.id, sides);
                 rows.push(a);
             }
@@ -400,7 +449,15 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
-    fauna.lane(crate::pack::tactics::seed_lying_up);
+    if let Some(current) = moved_to {
+        if let Err(e) = fauna.replace_config(current) {
+            bail!("invalid voxel fauna snapshot at its new defaults — {e}");
+        }
+    }
+    // LOAD-EQUAL: the hatchlings' quests are saved, their readout is not (it counts since the
+    // load): the quests in flight at the load set out within it, so the readout's books still
+    // balance (set out = hosted + gave up + grew + still seeking).
+    fauna.hatch_quest_tally.set_out = fauna.hatch_seekers() as u64;
     Ok(fauna)
 }
 

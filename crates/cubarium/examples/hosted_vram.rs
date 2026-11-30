@@ -149,9 +149,30 @@ struct Peak {
     reserved: u64,
 }
 
+/// STEP4-MEASURE: one counted frame (`Hosted::free_count_next`), drawn as the run goes on
+/// (the camera still orbiting).
+fn counted_frame(live: &mut Live) -> Result<cubarium_gpu::wgpu_backend::render_core::WorkCounts> {
+    live.host.free_count_next();
+    let (start, mut last) = (Instant::now(), Instant::now());
+    loop {
+        if let Some(c) = live.host.free_take_counts() {
+            return Ok(c);
+        }
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
+        live.drain();
+        let dt = last.elapsed().as_secs_f32();
+        last = Instant::now();
+        live.host.free_orbit(12.0 * dt, 0.0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// STEP4-MEASURE: the run's pass means since `before`, then one counted frame drawn as the
 /// run goes on (the camera still orbiting), as one `LIGHT_FRAME` line on stdout.
-fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::HostedStats) -> Result<()> {
+/// `hardware_sun_before`: whether the counted frame taken just before the timed window traced
+/// its sun in hardware (REVIEW-RENDER-FIX: with the one after, the whole window traced; the
+/// hardware sun, once compiled, stays).
+fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::HostedStats, hardware_sun_before: bool) -> Result<()> {
     use cubarium::sink::gpu::voxel::hosted::{PASS_NAMES, PLANT_PASS_NAMES};
     let after = live.host.stats();
     let frames = after.pass_free_n - before.pass_free_n;
@@ -165,20 +186,9 @@ fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::Hos
     for (i, name) in PLANT_PASS_NAMES.iter().enumerate() {
         passes.insert(name.to_string(), json!((after.plant_passes[i] - before.plant_passes[i]) / frames as f64));
     }
-    live.host.free_count_next();
-    let (start, mut last) = (Instant::now(), Instant::now());
-    let counts = loop {
-        if let Some(c) = live.host.free_take_counts() {
-            break c;
-        }
-        anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
-        live.drain();
-        let dt = last.elapsed().as_secs_f32();
-        last = Instant::now();
-        live.host.free_orbit(12.0 * dt, 0.0);
-        std::thread::sleep(Duration::from_millis(2));
-    };
+    let counts = counted_frame(live)?;
     let metric = json!({
+        "hardware_sun_before": hardware_sun_before,
         "frames": frames, "frame_gpu_ms": (after.free_gpu_ms - before.free_gpu_ms) / frames as f64,
         "terrain_shade_ms": mean("free_shade") + mean("free_extra"), "plant_pass_ms": mean("free_plants"),
         "figure_pass_ms": mean("free_figures"), "passes": passes, "counts": counts_json(&counts),
@@ -261,6 +271,9 @@ fn main() -> Result<()> {
     }
     if args.run > 0.0 {
         set_phase("running");
+        // REVIEW-RENDER-FIX: whether the sun traced in hardware as the timed window opens (a
+        // counted frame of its own, outside the window's means).
+        let hardware_sun_before = if args.light_frame { counted_frame(&mut live)?.hardware_sun } else { false };
         let before = live.host.stats();
         if args.light_frame {
             eprintln!("LIGHT_BEGIN");
@@ -291,7 +304,7 @@ fn main() -> Result<()> {
             std::thread::sleep(Duration::from_millis(2));
         }
         if args.light_frame {
-            light_frame(&mut live, &before)?;
+            light_frame(&mut live, &before, hardware_sun_before)?;
         }
         live.session.console("p on");
         eprintln!("hosted_vram: {n} frames running");

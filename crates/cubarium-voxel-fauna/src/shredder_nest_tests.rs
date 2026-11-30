@@ -167,6 +167,31 @@ fn a_ready_layer_in_a_crowd_walks_to_a_free_face_and_lays_there() {
 }
 
 #[test]
+fn a_save_mid_nest_trip_keeps_the_walk_to_the_free_face() {
+    let (far, near) = faces();
+    let (mut fauna, world, mut flora, id) = scene(rule(true), &[far, near], true);
+    fauna.step_with(&world, &mut flora, 1);
+    let trip = *fauna.side().nest_trips.get(&id).expect("the layer set out");
+    assert_eq!(trip.target, far);
+    let mut loaded = Fauna::load(&fauna.save()).unwrap();
+    let mut plants = cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&flora), &world).unwrap();
+    assert_eq!(loaded.side().nest_trips.get(&id), Some(&trip));
+    for body in fauna.animals() {
+        if body.id == id {
+            assert!(loaded.set_controller(id, Box::new(StillReflexive)));
+        } else {
+            drive(&mut loaded, body.id, 0.0, false);
+        }
+    }
+    for _ in 0..5 {
+        fauna.step_with(&world, &mut flora, 1);
+        loaded.step_with(&world, &mut plants, 1);
+        assert!(loaded.save() == fauna.save());
+        assert!(cubarium_voxel_flora::snapshot::encode(&plants) == cubarium_voxel_flora::snapshot::encode(&flora));
+    }
+}
+
+#[test]
 fn with_no_free_face_it_never_lays_in_the_crowd_and_a_walk_that_never_arrives_is_given_up() {
     // No free face in reach: refused, no walk, the retry wait, no clutch.
     let r = rule(true);

@@ -316,9 +316,10 @@ pub struct WaterSleep {
     pub rest_substeps: u32,
     /// **Still water** (LAKE-SLEEP), cells of head: a sky-open face whose surfaces differ by no
     /// more than this, carrying water no faster than [`WaterSleep::still_speed_m_per_s`], is
-    /// still. Water crossing a still face neither keeps a column awake nor wakes a sleeper: a
-    /// lake carrying its inflow to its floor drain at micrometres of head is at rest. Zero with
-    /// the speed zero: every face that moves water stirs, the rule before LAKE-SLEEP.
+    /// still. The default is 0.05 mm on 0.125 m voxels. For a sleeper, the head and speed
+    /// limits are multiplied by [`WaterSleep::wake_factor`]. Water crossing a still face can
+    /// leave a lake at rest as it carries inflow to its floor drain. With both limits zero,
+    /// every face that moves water stirs, the rule before LAKE-SLEEP.
     pub still_head_cells: f64,
     /// Metres per second, depth-averaged: the fastest a still face carries water.
     pub still_speed_m_per_s: f64,
@@ -480,7 +481,7 @@ impl Default for WaterSleep {
             enabled: true,
             eps: 1e-6,
             rest_substeps: 8,
-            still_head_cells: 1e-4,
+            still_head_cells: 4e-4,
             still_speed_m_per_s: 1e-3,
             wake_factor: 2.0,
             pool_wake_cells: 1e-2,

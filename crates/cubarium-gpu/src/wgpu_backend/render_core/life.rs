@@ -683,8 +683,9 @@ pub(super) struct Life {
     extra: wgpu::Buffer,
     vis_count: Option<wgpu::RenderPipeline>,
     pub(super) last_draws: LifeDraws,
-    /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0`.
-    hw_images: Option<((u64, u64), wgpu::BindGroup)>,
+    /// FAR-512: the hardware plant shade's group 3, for (structures, targets) `.0` and the
+    /// shade's layout `.1` (WARM-KEY-FIX: a set of hardware sun pipelines compiled apart).
+    hw_images: Option<((u64, u64), wgpu::BindGroupLayout, wgpu::BindGroup)>,
     /// Targets made so far (the hardware group's key).
     serial: u64,
     /// FAR-512: the plant shade split into its plan, its jobs and itself (on by default).
@@ -1488,7 +1489,7 @@ impl Life {
         let t = self.targets.as_ref().unwrap();
         // FAR-512: the shade's texels lit a texel a thread first (or, split off, in it).
         let (images, plan, args, job) = match (hw, &self.hw_images) {
-            (Some(h), Some((_, g))) => (g, &h.shade.plan, &h.shade.args, &h.shade.job),
+            (Some(h), Some((_, _, g))) => (g, &h.shade.plan, &h.shade.args, &h.shade.job),
             _ => (t.plant_images.as_ref().unwrap(), &pl.plan, &pl.args, &pl.job),
         };
         let jobs = &t.plant_jobs;
@@ -1550,7 +1551,7 @@ impl Life {
             ..Default::default()
         });
         match (&hw, &self.hw_images) {
-            (Some(h), Some((_, g))) => {
+            (Some(h), Some((_, _, g))) => {
                 pass.set_pipeline(&h.shade.pipeline);
                 pass.set_bind_group(3, g, &[]);
             }
@@ -1585,7 +1586,7 @@ impl Life {
         self.ensure_targets(gpu, size, &core);
         // FAR-512: the hardware plant shade's group, made again for new structures or targets.
         if let Some(h) = &hw
-            && self.hw_images.as_ref().is_none_or(|(k, _)| *k != (h.epoch, self.serial))
+            && self.hw_images.as_ref().is_none_or(|(k, l, _)| *k != (h.epoch, self.serial) || *l != h.shade.images_layout)
         {
             let t = self.targets.as_ref().unwrap();
             let tv = wgpu::BindingResource::TextureView;
@@ -1597,7 +1598,7 @@ impl Life {
                 (20, t.plant_jobs.base.as_entire_binding()),
                 (PLANT_TLAS, h.tlas.as_binding()),
             ]);
-            self.hw_images = Some(((h.epoch, self.serial), g));
+            self.hw_images = Some(((h.epoch, self.serial), h.shade.images_layout.clone(), g));
         }
         let (w, _, d) = self.world_size;
         gpu.queue.write_buffer(&self.life_buffer, 0, &life_block(view, w, size));

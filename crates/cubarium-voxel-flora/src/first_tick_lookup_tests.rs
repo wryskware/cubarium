@@ -119,7 +119,7 @@ fn a_decoded_cover_answers_face_lookups_as_a_scan_from_one_map_until_the_plants_
     }
     assert!(flora.cover.lookup_state().0, "fixture: the painted layer is indexed");
 
-    let mut decoded = crate::snapshot::decode(&crate::snapshot::encode(&flora)).expect("decodes");
+    let mut decoded = crate::snapshot::decode_unindexed(&crate::snapshot::encode(&flora)).expect("decodes");
     assert_eq!(decoded.cover, flora.cover, "the snapshot holds the cover");
     assert_eq!(decoded.cover.lookup_state(), (false, None), "decoded: not indexed, no map before a read");
 

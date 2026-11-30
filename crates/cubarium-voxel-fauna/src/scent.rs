@@ -289,12 +289,74 @@ impl ScentGraph {
 }
 
 /// **The scent field** (module note): one level per node and channel.
+///
+/// LOAD-EQUAL: its levels are saved ([`SavedScent`]): they are what the bodies laid over the
+/// last half-lives, history no load could rebuild, and the bodies read them (a hunter's
+/// trail, a grazer's wariness). Until LOAD-EQUAL the field was not saved and a loaded world
+/// smelled nothing until it refilled, so its bodies chose otherwise than the world never
+/// saved from the first sample that read a scent. The graph is not saved: it is a pure
+/// function of the terrain and the knobs, rebuilt from the loaded world.
 #[derive(Clone, Debug, Default)]
 pub struct ScentField {
     graph: Arc<ScentGraph>,
     value: [Vec<f64>; ScentChannel::COUNT],
     emit: Vec<f64>,
     next: Vec<f64>,
+    /// A loaded field's levels, until [`ScentField::adopt_loaded`] puts them on the graph of
+    /// the loaded terrain.
+    loaded: Option<Box<SavedScent>>,
+}
+
+/// **The scent field in a save** (LOAD-EQUAL): the graph's terrain version and knobs, its
+/// node count, and per channel the nodes whose level is not zero (levels under the threshold
+/// are dropped, so most are). By field name; a save from before has none (the field starts
+/// empty, as every load did before).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct SavedScent {
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    block: u32,
+    #[serde(default)]
+    step: u32,
+    #[serde(default)]
+    nodes: u32,
+    #[serde(default)]
+    levels: Vec<(ScentChannel, Vec<(u32, f64)>)>,
+    /// Source faces of nodes with scent, for a terrain edit between updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    faces: Option<SavedFaces>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SavedFaces {
+    width: u32,
+    /// (column, height, old node), in column and height order.
+    entries: Vec<(u64, u32, u32)>,
+}
+
+impl SavedFaces {
+    fn node(&self, x: u32, y: u32, z: u32) -> Option<u32> {
+        let column = u64::from(z) * u64::from(self.width) + u64::from(x.checked_rem(self.width)?);
+        let i = self.entries.binary_search_by_key(&(column, y), |&(col, height, _)| (col, height)).ok()?;
+        Some(self.entries[i].2)
+    }
+}
+
+impl Serialize for ScentField {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if let Some(p) = &self.loaded {
+            return p.serialize(s);
+        }
+        self.saved().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScentField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let p = SavedScent::deserialize(d)?;
+        Ok(ScentField { loaded: (p.block > 0).then(|| Box::new(p)), ..ScentField::default() })
+    }
 }
 
 /// The cell and step knobs in voxels.
@@ -319,23 +381,107 @@ impl ScentField {
         }
         cubarium_voxel::voxel_reader!(ScentGraph, whole);
         let graph = ScentGraph::build(view, block, step);
-        // Carry each node's level from the node its representative face was on.
-        let mut value: [Vec<f64>; ScentChannel::COUNT] = Default::default();
-        for (ch, vals) in value.iter_mut().enumerate() {
-            *vals = vec![0.0; graph.nodes()];
-            if self.value[ch].is_empty() {
-                continue;
+        let values = if let Some(saved) = self.loaded.take() {
+            // The saved terrain is stale. Only scented nodes need a face lookup.
+            let mut old = rustc_hash::FxHashMap::<u32, [f64; ScentChannel::COUNT]>::default();
+            for (ch, levels) in saved.levels {
+                for (node, level) in levels {
+                    old.entry(node).or_default()[ch.index()] = level;
+                }
             }
-            for (n, &(x, y, z)) in graph.rep.iter().enumerate() {
-                if let Some(m) = self.graph.node(i64::from(x), y, z) {
-                    vals[n] = self.value[ch].get(m as usize).copied().unwrap_or(0.0);
+            Self::carry_levels(&graph, |x, y, z| {
+                old.get(&saved.faces.as_ref()?.node(x, y, z)?).copied()
+            })
+        } else {
+            Self::carry_levels(&graph, |x, y, z| {
+                let node = self.graph.node(i64::from(x), y, z)? as usize;
+                Some(std::array::from_fn(|ch| self.value[ch][node]))
+            })
+        };
+        self.install_graph(graph, values);
+    }
+
+    /// In new-node order, take the levels of each representative face on the old graph.
+    fn carry_levels(graph: &ScentGraph, mut old: impl FnMut(u32, u32, u32) -> Option<[f64; ScentChannel::COUNT]>) -> [Vec<f64>; ScentChannel::COUNT] {
+        let mut values = std::array::from_fn(|_| vec![0.0; graph.nodes()]);
+        for (n, &(x, y, z)) in graph.rep.iter().enumerate() {
+            if let Some(levels) = old(x, y, z) {
+                for (channel, level) in values.iter_mut().zip(levels) {
+                    channel[n] = level;
                 }
             }
         }
-        self.value = value;
+        values
+    }
+
+    fn install_graph(&mut self, graph: ScentGraph, values: [Vec<f64>; ScentChannel::COUNT]) {
+        self.value = values;
         self.emit = vec![0.0; graph.nodes()];
         self.next = vec![0.0; graph.nodes()];
         self.graph = Arc::new(graph);
+    }
+
+    /// The field as a save keeps it ([`SavedScent`]): nothing before its graph is built.
+    fn saved(&self) -> SavedScent {
+        let g = &self.graph;
+        if g.col_start.is_empty() {
+            return SavedScent::default();
+        }
+        let mut scented = vec![false; g.nodes()];
+        let levels = ScentChannel::ALL
+            .iter()
+            .filter_map(|&ch| {
+                let on: Vec<(u32, f64)> =
+                    self.value[ch.index()].iter().enumerate().filter(|(_, u)| **u != 0.0).map(|(n, u)| (n as u32, *u)).collect();
+                for &(node, _) in &on {
+                    scented[node as usize] = true;
+                }
+                (!on.is_empty()).then_some((ch, on))
+            })
+            .collect();
+        let faces = scented.contains(&true).then(|| {
+            let mut entries = Vec::new();
+            for (column, span) in g.col_start.windows(2).enumerate() {
+                for face in span[0] as usize..span[1] as usize {
+                    let node = g.face_node[face];
+                    if scented[node as usize] {
+                        entries.push((column as u64, g.face_y[face], node));
+                    }
+                }
+            }
+            SavedFaces { width: g.width, entries }
+        });
+        SavedScent { version: g.version, block: g.block, step: g.step, nodes: g.nodes() as u32, levels, faces }
+    }
+
+    /// Whether a loaded field's levels wait for [`ScentField::adopt_loaded`].
+    pub(crate) fn has_loaded(&self) -> bool {
+        self.loaded.is_some()
+    }
+
+    /// Restore the graph visible before the next scent update. If the terrain changed,
+    /// the live field also reads as empty until that update. Keep the old levels and
+    /// face membership pending so a second save works and the update can remap them.
+    pub(crate) fn adopt_loaded(&mut self, view: &VoxelView<'_>) {
+        let Some(p) = self.loaded.as_ref() else { return };
+        if p.version != view.terrain_version {
+            return;
+        }
+        cubarium_voxel::voxel_reader!(ScentGraph, whole);
+        let graph = ScentGraph::build(view, p.block, p.step);
+        if graph.nodes() != p.nodes as usize {
+            return;
+        }
+        let mut values = std::array::from_fn(|_| vec![0.0; graph.nodes()]);
+        for (ch, on) in &p.levels {
+            for &(n, u) in on {
+                if let Some(v) = values[ch.index()].get_mut(n as usize) {
+                    *v = u;
+                }
+            }
+        }
+        self.loaded = None;
+        self.install_graph(graph, values);
     }
 
     /// One update (0.5 s of laying, decay and spread): the module note's order.

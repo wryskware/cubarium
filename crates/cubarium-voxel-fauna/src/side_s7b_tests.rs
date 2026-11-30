@@ -105,46 +105,6 @@ fn hunt_scene(seed: u64) -> (World, Flora, Fauna, Vec<u64>) {
     (w, flora, f, hounds)
 }
 
-/// The session state a load starts empty (every session side kind, the calls in the air, the
-/// callers' cooldowns and the scent field: none is saved), emptied on a stepped layer too, so it and a load of its save step
-/// from one state.
-fn reset_session(f: &mut Fauna) {
-    f.side_mut(|t| {
-        t.pressed.clear();
-        t.steer.clear();
-        t.walk_targets.clear();
-        t.walk_pending.clear();
-        t.walk_shun.clear();
-        t.wading.clear();
-        t.trapped.clear();
-        t.drop_plans.clear();
-        t.rove.clear();
-        t.forage.clear();
-        t.ls_teach.clear();
-        t.call_answer.clear();
-        t.excursions.clear();
-        t.mother_seen.clear();
-        t.route_flee.clear();
-        t.check_walks.clear();
-        t.nest_trips.clear();
-        t.place_cache.clear();
-        t.pack_hint.clear();
-        t.brain_memory.clear();
-        t.forced_own.clear();
-        t.lying_up.clear();
-        t.hound_teach.clear();
-        t.kickers_seen.clear();
-        t.flushes.clear();
-        t.host_quests.clear();
-        t.hatch_quests.clear();
-        t.hunt_paths.clear();
-    });
-    f.calls.clear();
-    f.last_call.clear();
-    f.scent = Default::default();
-    f.settle();
-}
-
 /// Every body's heuristic installed afresh (a load brings back no controllers).
 fn fresh_minds(f: &mut Fauna) {
     let teachers = f.config.teachers;
@@ -205,8 +165,8 @@ fn fill_s7b_kinds(fauna: &mut Fauna, g: &std::sync::Arc<crate::encounter::RouteG
         t.place_cache.insert(id, { let mut c = crate::places::Cache::default(); c.tick = id; c });
         t.pack_hint.insert(id, "rest");
         t.brain_memory.insert(id, crate::BrainMemory { tag: 7, bytes: vec![id as u8] });
-        t.forced_own.insert(id, ());
-        t.lying_up.insert(id, ());
+        t.forced_own.insert(id, crate::side::On);
+        t.lying_up.insert(id, crate::side::On);
         t.hound_teach.insert(id, crate::HoundTeach { call: 1, ..Default::default() });
         t.kickers_seen.insert(id, vec![crate::Track { id: id + 2, ..Default::default() }]);
         t.flushes.insert(id, flush_of(id));
@@ -259,7 +219,7 @@ fn saved5(fauna: &Fauna, id: u64) -> [String; 5] {
 /// memory written by the rules); a place memory, a brain bout and a grooming contact are
 /// added by hand. The loaded layer has every body's five kinds as they were, kind by kind (a
 /// kind left off the record, or saved as session state, fails here); a flush and a host quest
-/// (session state) do not come back; an id with no body saves nothing. Stepping both 30 ticks
+/// (LOAD-EQUAL: no longer session state) come back too; an id with no body saves nothing. Stepping both 30 ticks
 /// with the hunt going gives the same bodies, side state and save.
 #[test]
 fn save_load_step_equals_step_with_the_new_saved_kinds_in_a_hunt() {
@@ -288,15 +248,17 @@ fn save_load_step_equals_step_with_the_new_saved_kinds_in_a_hunt() {
     for &id in &ids {
         assert_eq!(saved5(&loaded, id), saved5(&fauna, id), "body {id}: [place memory, brain bout, heard, hound, groom contact] come back");
     }
-    assert!(loaded.side().flushes.is_empty(), "a loaded world's flyers are calm (flushes are session state)");
-    assert!(loaded.side().host_quests.is_empty(), "a loaded world's seekers are free juveniles (host quests are session state)");
+    // LOAD-EQUAL: a flush and a host quest under way load as they were (they were session
+    // state, and a loaded flyer was calm, a loaded seeker free).
+    assert_eq!(loaded.side().flushes.get(&a), fauna.side().flushes.get(&a), "a flush under way loads as it was");
+    assert_eq!(loaded.side().host_quests.get(&b), fauna.side().host_quests.get(&b), "a host quest under way loads as it was");
+    assert!(loaded.side().flushes.get(&a).is_some() && loaded.side().host_quests.get(&b).is_some(), "fixture: both under way");
     assert_eq!(saved5(&loaded, ghost), saved5(&Fauna::new(awake_config()), ghost), "an id with no body saves nothing");
     let mut flora_l = flora.clone();
-    // What a load does not carry (the minds: a driver installs them again; the flushes and
-    // quests: session state), made the same on both, so both step from one state.
-    reset_session(&mut fauna);
+    // LOAD-EQUAL: a load carries everything that steps, the minds' memory too (a driver
+    // installs the controllers again and they take it back), so the running layer is stepped
+    // as it is: nothing is made the same by hand.
     assert!(loaded.side().lying_up.is_empty(), "fixture: no hound wounded, so a load seeds no lying up");
-    fresh_minds(&mut fauna);
     fresh_minds(&mut loaded);
     for tick in 0..30 {
         fauna.step_with(&w, &mut flora, 1);

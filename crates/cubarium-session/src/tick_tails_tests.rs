@@ -215,7 +215,11 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
     // their step is their constant less one (`cadence.rs`'s table).
     let one_lower = |phase: u64| (phase + 19) % 20;
     let pieces: Vec<(&str, u64, u64, u64)> = vec![
-        ("cue field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELD)),
+        // FIELD-PHASES: the four cue fields, all on one tick before, one each after.
+        ("detritus field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[0])),
+        ("fungal field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[1])),
+        ("film field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[2])),
+        ("scent field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELDS[3])),
         ("slow water", u64::from(world.slow_water_every.max(1)), 0, cadence::SLOW_WATER),
         ("route water", ticks(fauna.teachers.route_water_every_s), 1, one_lower(cadence::ROUTE_WATER)),
         ("publication", ticks(cubarium_observatory::Cadence::default().sim_s), 0, one_lower(cadence::PUBLISH)),
@@ -226,8 +230,9 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
         ("weather minute", min, 0, 0),
         ("vitals second", u64::from(hz), 0, 0),
         ("vitals minute", min, 0, 0),
-        ("plant slices (even)", 2, 0, 0),
     ];
+    // PLANT-EVERY-TICK: the plant slices are on every tick (40 on the 40-tick clock), so they
+    // are on no piece's tick more than another's and are not counted here.
     let most = |after: bool| {
         let mut worst = (0usize, 0u64, Vec::new());
         for t in 0..2 * min {
@@ -253,7 +258,6 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
             .filter(|(_, every, _, p)| *p % 20 != 0 && on_phase(t, *every, *p))
             .map(|p| p.0)
             .collect();
-        assert!(moved.is_empty() || t % 2 == 1, "step {t}: {moved:?} share it with a plant slice");
         let others = pieces.iter().filter(|(_, every, _, p)| on_phase(t, *every, *p)).count();
         assert!(moved.is_empty() || others == 1, "tick {t}: {moved:?} shares its tick");
     }

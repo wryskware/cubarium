@@ -17,7 +17,7 @@
 //! - **Memory.** At every controller sample the body marks the ground it stands on: a cell
 //!   `search_cell_bl` of its current lengths across, weighted by the time spent there and
 //!   fading with half-life `search_memory_half_life_s`. Its own memory of its own path
-//!   (session state, not saved), as any animal remembers where it has been.
+//!   (saved with the body since LOAD-EQUAL), as any animal remembers where it has been.
 //! - **Patience.** For `search_patience_s` after its last taste of food while it wants food
 //!   (its eating or emergency latch on), the heuristic's own local search is the search
 //!   (area-restricted search near where food was). Food at its mouth, or the latch letting
@@ -73,8 +73,8 @@ pub(crate) const ROVE_CELLS: usize = 48;
 /// The headings a leg is chosen from, evenly spread: a resolution, not a knob.
 const HEADINGS: usize = 16;
 
-/// One body's search record (session state, not saved).
-#[derive(Clone, Debug, Default)]
+/// One body's search record (saved with the body: LOAD-EQUAL).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Rove {
     cells: Vec<Cell>,
     /// The tick its answers began to be its own search while it wanted food.
@@ -89,7 +89,7 @@ pub(crate) struct Rove {
 }
 
 /// A remembered cell: its centre (x, z metres), its weight (seconds, faded to `at`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Cell {
     x: f64,
     z: f64,
@@ -97,7 +97,7 @@ struct Cell {
     at: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Leg {
     heading: f64,
     from: (f64, f64),

@@ -7,7 +7,7 @@
 //! `OUT/DONE`. `held.csv` covers every lineage and adds each body's ticks in `State::Cropping`
 //! (a one-tick state, set only on a due tick's bite) and its stomach's organic gain.
 //!
-//! `held_still_probe load=DIR MINUTES OUT founders=a,b [threads=N] [water_every=N] [check=3] [ids=1,2]`
+//! `held_still_probe load=DIR MINUTES OUT founders=a,b [threads=N] [water_every=N] [check=3] [ids=1,2] [desperate_s=S]`
 //!
 //! `ids=` adds for those bodies, on stderr: their percept tracks every second (`TRACK`), their
 //! site, heading and the solid layers round them every 10 s (`BODY`, `GRID`), and every tick
@@ -37,7 +37,15 @@ fn main() -> Result<(), String> {
         return Err(format!("unknown founder in {names:?}"));
     }
     let ids: Vec<u64> = get("ids=").map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
-    let s = cubarium_voxel_sim::saved::load(Path::new(get("load=").ok_or("load= required")?), &[])?;
+    let mut s = cubarium_voxel_sim::saved::load(Path::new(get("load=").ok_or("load= required")?), &[])?;
+    // `desperate_s=S` overrides the Veilhound's VH-MEND clock in the loaded config (a probe knob).
+    if let Some(v) = get("desperate_s=") {
+        let secs: f64 = v.parse().map_err(|e| format!("desperate_s: {e}"))?;
+        if let Some(p) = s.fauna.config_mut().founders[Founder::Chorister.index()].pack.as_mut() {
+            p.tactics.desperate_s = secs;
+            eprintln!("desperate_s={secs} (run line)");
+        }
+    }
     let start_min = s.minute;
     let mut sim = Sim::ambient(s.world, s.flora, s.fauna, SimConfig::experiment());
     let hz = u64::from(TICK_HZ);

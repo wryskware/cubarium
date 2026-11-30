@@ -2179,7 +2179,7 @@ pub(super) fn dormant_eggs(
                 let young = hatchling(fauna, &c, phys.core.body_min, o, m, e, view);
                 // A pending spawn's side entries go with it into its entity at the barrier.
                 fauna.side.host_quests.insert(young.id, tick + give_up);
-                fauna.side.hatch_quests.insert(young.id, ());
+                fauna.side.hatch_quests.insert(young.id, crate::side::On);
                 fauna.hatch_quest_tally.set_out += 1;
                 newborns.push(young);
                 continue;
