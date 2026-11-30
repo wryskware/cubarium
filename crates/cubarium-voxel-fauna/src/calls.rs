@@ -245,6 +245,42 @@ pub struct Heard {
     pub records: Vec<CallRecord>,
 }
 
+/// **The calls past every cooldown forgotten** (LOAD-EQUAL): an entry of
+/// [`crate::FaunaCore::last_call`] is read only while `tick < at + cooldown` (and on the tick it
+/// was made), so one older than the longest cooldown any lineage has is never read again;
+/// dropping it changes no answer and keeps the map (and the save) to the calls still cooling.
+pub(crate) fn forget_cooled(fauna: &mut FaunaCore) {
+    if fauna.last_call.is_empty() {
+        return;
+    }
+    let longest = crate::Founder::ALL
+        .iter()
+        .flat_map(|&f| fauna.config.founder(f).calls.cooldown_s)
+        .map(|c| if c.is_finite() { (c / DT).round().max(0.0) as u64 } else { u64::MAX })
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let tick = fauna.tick;
+    fauna.last_call.retain(|_, at| tick < at.saturating_add(longest));
+}
+
+/// [`crate::FaunaCore::last_call`] in a save: its entries in key order (a hash map's own order
+/// is its history's, so two equal maps could write different bytes).
+pub(crate) mod last_call_serde {
+    use rustc_hash::FxHashMap;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(m: &FxHashMap<(u64, u8), u64>, s: S) -> Result<S::Ok, S::Error> {
+        let mut v: Vec<((u64, u8), u64)> = m.iter().map(|(k, at)| (*k, *at)).collect();
+        v.sort_unstable();
+        v.serialize(s)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<FxHashMap<(u64, u8), u64>, D::Error> {
+        Ok(Vec::<((u64, u8), u64)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
 /// **Emit** call kind `kind` from body `i`: `false` when its lineage has no such kind, no
 /// range, or the kind is cooling down.
 pub(crate) fn emit(fauna: &mut crate::live::Cx<'_>, i: usize, kind: usize) -> bool {

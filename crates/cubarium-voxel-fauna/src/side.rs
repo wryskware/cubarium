@@ -383,7 +383,7 @@ macro_rules! side_table {
         }
 
         /// **A body's saved side state**: the save record's second half, beside its `Animal`
-        /// (schema 95). Positional: a row added under `saved` is a schema bump.
+        /// By field name (SAVE-FORMAT): a row added under `saved` reads an older save as none.
         #[derive(Clone, Debug, Default, Serialize, Deserialize)]
         pub(crate) struct SavedSides {
             $(pub(crate) $sm: Option<$sv>,)*

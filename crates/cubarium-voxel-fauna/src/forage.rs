@@ -73,7 +73,7 @@ use crate::controller::Actions;
 use crate::{FaunaCore, Food, Founder, FounderPhysiology};
 use cubarium_voxel::DT;
 
-/// One body's patch record (session state, not saved).
+/// One body's patch record (saved with the body: LOAD-EQUAL).
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Patch {
     /// The stay under way: where it began (x, z, y metres), the tick it began and the

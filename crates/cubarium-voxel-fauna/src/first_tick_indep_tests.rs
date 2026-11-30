@@ -340,7 +340,8 @@ fn rich(seed: u64, ticks: u32) -> (World, Flora, Fauna, Vec<&'static str>) {
 /// kept after every tick; a save taken at each tick of one plant clock (the plants step every
 /// fifth tick: a save just before, on and after a plant step) is loaded as a load does it (the
 /// layers read back, every body given its heuristic) and stepped beside it. World, plant and
-/// animal bytes are equal after every tick, at one thread and at eight, on three seeds.
+/// animal bytes are equal after every tick, at one thread and at eight, on three seeds, saved
+/// early and late.
 ///
 /// Before LOAD-EQUAL (2026-11-30, seed 5 of the bellwing and seedporter scene) a load
 /// differed from tick 1: the plants' cover read every flower face as its own bloom until the
@@ -350,15 +351,16 @@ fn rich(seed: u64, ticks: u32) -> (World, Flora, Fauna, Vec<&'static str>) {
 /// tick 1 too: `heuristic_memory_carries_the_world_not_a_fresh_heuristic`).
 #[test]
 fn a_world_saved_and_loaded_mid_run_steps_as_the_world_never_saved() {
-    const BEFORE: u32 = 36;
     const AFTER: u32 = 30;
     let clock = 5u32;
     let pool = pool_of_eight();
     assert!(pool >= 2, "the compute pool has workers ({pool})");
     let mut cases = 0;
-    for seed in [5u64, 41, 23] {
+    // Saved early (36 ticks: the bodies just out) and later (120: calls cooling, hunts under
+    // way; a caller's cooldown was the last unsaved history found, at seed 5's 120).
+    for (seed, before) in [(5u64, 36u32), (41, 36), (23, 36), (5, 120), (23, 120)] {
         for threads in [1usize, 8] {
-            let (mut world, mut flora, mut fauna, took) = rich(seed, BEFORE);
+            let (mut world, mut flora, mut fauna, took) = rich(seed, before);
             for want in ["bellwing", "seedporter", "lanternjaw"] {
                 assert!(took.iter().any(|t| t.contains(want)), "fixture {seed}: {want} in the scene ({took:?})");
             }
@@ -374,7 +376,7 @@ fn a_world_saved_and_loaded_mid_run_steps_as_the_world_never_saved() {
                     tick(&mut w, &mut f, &mut a, threads);
                     let got = save(&w, &f, &a);
                     let want = &kept[at + t];
-                    let what = format!("seed {seed}, {threads} threads, saved {at} ticks into the plant clock, {t} ticks after the load ({took:?})");
+                    let what = format!("seed {seed}, {threads} threads, run {before}, saved {at} ticks into the plant clock, {t} ticks after the load ({took:?})");
                     assert!(got.0 == want.0, "{what}: the world's bytes differ");
                     assert!(got.1 == want.1, "{what}: the plants' bytes differ");
                     assert!(got.2 == want.2, "{what}: the animals' bytes differ");
@@ -383,7 +385,7 @@ fn a_world_saved_and_loaded_mid_run_steps_as_the_world_never_saved() {
             }
         }
     }
-    assert_eq!(cases, 30);
+    assert_eq!(cases, 50);
 }
 
 /// **The heuristics' memory is part of the world** (LOAD-EQUAL): the same running world with
@@ -407,45 +409,4 @@ fn heuristic_memory_carries_the_world_not_a_fresh_heuristic() {
     let itself = run((world, flora, fauna));
     assert!(fresh != itself, "fixture: a fresh heuristic steps otherwise");
     assert!(loaded == itself, "the loaded world steps as the world never saved");
-}
-
-// LOAD-EQUAL bisect (temporary).
-#[test]
-#[ignore = "bisect"]
-fn load_equal_bisect_animals() {
-    std::thread::Builder::new().stack_size(1 << 30).spawn(bisect_body).expect("thread").join().expect("bisect");
-}
-
-fn bisect_body() {
-    let (world, flora, fauna, _) = rich(5, 36);
-    let saved = save(&world, &flora, &fauna);
-    let run = |(mut w, mut f, mut a): (World, Flora, Fauna)| -> Vec<Vec<u8>> {
-        let mut out = vec![];
-        for _ in 0..20 {
-            tick(&mut w, &mut f, &mut a, 1);
-            out.push(a.save());
-        }
-        out
-    };
-    let mut arms: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
-    arms.push(("as loaded".into(), run(load(&saved))));
-    macro_rules! core { ($($f:ident),*) => {$(
-        let (w, f, mut a) = load(&saved);
-        a.core_mut().$f = fauna.core().$f.clone();
-        arms.push((format!("core {}", stringify!($f)), run((w, f, a))));
-    )*}; }
-    macro_rules! side { ($($f:ident),*) => {$(
-        let (w, f, a) = load(&saved);
-        let mut r = a.roster().clone();
-        r.side_sync().0.$f = fauna.roster().side().$f.clone();
-        let mut b = Fauna::from_parts(a.core().clone(), r);
-        drive(&mut b);
-        arms.push((format!("side {} ({} held)", stringify!($f), fauna.roster().side().$f.len()), run((w, f, b))));
-    )*}; }
-    core!(world_geometry, world_wrap, anchored_aside, colony_events, strike_intents, born_by_founder, lay_refusals_by_founder, census_readout, larva_laying, grid_scratch, night, horizon, day_phase, tap, seed_voids, pack_events, open_air, pack_routes, route_l0, route_water, route_resolved, route_stats, route_versions, route_field_check, route_export, place_queries, scent, beacons, light_bodies, carcass_sites, face_sky, calls, last_call, check_tally, check_pruned, roam_tally, harm_tally, pool_threads, forage_tally, lead_give_ups, herd_tally, ledges, maps, wade_outs, nest, nest_seek_tally, host_switch, hatch_quest_tally, pack_paths, den_paths, pup_den_paths);
-    side!(ls_teach, place_cache, pack_hint, hound_teach, hunt_paths);
-    let reference = run((world, flora, fauna));
-    for (name, got) in arms {
-        eprintln!("{name}: {:?}", got.iter().zip(&reference).position(|(g, r)| g != r));
-    }
 }

@@ -171,7 +171,7 @@ pub fn wade_of(founder: Founder) -> WadeRule {
 }
 
 /// A trapped body's chosen jump ([`crate::RouteGraph::drop_way`]), held between its controller
-/// samples for the jump ([`take_off`]). Session state.
+/// samples for the jump ([`take_off`]). Saved with the body (LOAD-EQUAL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DropPlan {
     /// The pocket face it jumps from.
@@ -285,7 +285,7 @@ pub(crate) fn reflex_own(fauna: &mut Own<'_>, view: &VoxelView<'_>, fv: &FloraVi
 
 /// The trapped clock of one body ([`Fauna::trapped`]): when it was first found cornered, the
 /// face and tick of the last reading, and the tick it last left its feet (SP-STUCK: `None`
-/// while it stands). Session state.
+/// while it stands). Saved with the body (LOAD-EQUAL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Trapped {
     pub since: u64,

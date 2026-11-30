@@ -66,9 +66,8 @@ pub struct CheckTally {
     pub give_ups: u64,
 }
 
-/// **SP-PROTEIN: a check walk under way** (session state, not saved): the last tick the walk
-/// steered toward its aim, and the ticks of walking it has spent on that aim. A load starts
-/// every walk afresh.
+/// **SP-PROTEIN: a check walk under way** (saved with the body: LOAD-EQUAL): the last tick
+/// the walk steered toward its aim, and the ticks of walking it has spent on that aim.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CheckWalk {
     pub last: u64,

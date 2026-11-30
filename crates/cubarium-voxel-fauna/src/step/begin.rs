@@ -20,6 +20,8 @@ pub(crate) fn begin(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, world: &
     // flora layer's own rule, and the tick the keyed streams are keyed by.
     fauna.tick += 1;
     let tick = fauna.tick;
+    // LOAD-EQUAL: the calls past every cooldown forgotten (no answer reads them again).
+    crate::calls::forget_cooled(fauna);
     let view = world.view();
     // LOAD-EQUAL: a loaded scent field not yet on its terrain (a layer that skipped
     // `Fauna::prepare_routes`) takes its levels now, when the terrain is still the save's.

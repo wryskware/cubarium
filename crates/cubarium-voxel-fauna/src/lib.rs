@@ -4876,8 +4876,8 @@ pub struct CensusPredation {
 pub const LAY_GATES: [&str; 7] = ["surplus", "interval", "clutch_wait", "wall", "site", "crowded", "seeking"];
 
 /// **A walk off a crowded nest** (SHREDDER-NEST, [`Reproduction::nest_seek`]): the free egg
-/// face a refused layer is walking to and the tick it set out. Session state, never saved:
-/// after a load the body is refused again at its next laying and looks again.
+/// face a refused layer is walking to and the tick it set out. Saved with the body
+/// (LOAD-EQUAL): a loaded body walks on as the body never saved does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NestTrip {
     pub(crate) target: Site,
@@ -5576,8 +5576,11 @@ pub struct FaunaCore {
     /// CONTRACTS: the calls emitted since the last hearing ([`calls`]). Session state.
     #[serde(skip)]
     pub(crate) calls: Vec<calls::CallEvent>,
-    /// CONTRACTS: each caller's last call of each kind, for its cooldown. Session state.
-    #[serde(skip)]
+    /// CONTRACTS: each caller's last call of each kind, for its cooldown. LOAD-EQUAL: saved
+    /// (a cooldown under way is history: a loaded caller that forgot it called again at
+    /// once), in key order; the entries past every cooldown are dropped at each tick's start
+    /// ([`calls::forget_cooled`]), so it holds only the calls still cooling.
+    #[serde(default, with = "crate::calls::last_call_serde")]
     pub(crate) last_call: FxHashMap<(u64, u8), u64>,
     /// NUTS: the tree checks' readout ([`treecheck::CheckTally`]). Session state.
     #[serde(skip)]

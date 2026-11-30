@@ -263,7 +263,7 @@ pub enum Goal {
     Place,
 }
 
-/// **An excursion under way** (session state, not saved).
+/// **An excursion under way** (saved with the body: LOAD-EQUAL).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Excursion {
     pub goal: Goal,
