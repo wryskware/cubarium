@@ -90,7 +90,7 @@ struct Pass {
 /// A tick's start on `n` bodies: a lane removes the second body (a death), sets the last
 /// aside and adds a newborn copied from the first (a pending spawn); then the pass.
 fn pass(n: usize, threads: usize, balanced: bool) -> Pass {
-    let world = plain(32, 8, false, 10.0);
+    let world = plain(32, 16, false, 10.0);
     let mut fauna = bodies(&world, n);
     let before = fauna.animals().to_vec();
     let ids: Vec<u64> = before.iter().map(|a| a.id).collect();
