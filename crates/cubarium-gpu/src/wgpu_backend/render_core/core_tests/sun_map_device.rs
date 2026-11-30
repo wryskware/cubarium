@@ -4,23 +4,33 @@ use super::super::{self as core, fine_sun, sun_map};
 use super::*;
 use crate::wgpu_backend::life_feed::read_words;
 
+/// Each column's answers from the march under a vertical sun: bits 0..15 the top of its first
+/// whole caster (0: none), bit 16 a part-way cell above that caster, bits 17.. the top of its
+/// highest cell that stops any sun (0: none). The ray from a cell's centre reads that cell.
+/// The march alone: `rcSun` would put each ask to the world sun map first while it is on, and
+/// an oracle that reads the map under test is no oracle.
 fn reference(rig: &Rig, c: &RenderCore) -> Vec<u32> {
+    let core_src = core::source().unwrap();
+    let ask = "let mapped = smOn();";
+    assert_eq!(core_src.matches(ask).count(), 1, "rcSun no longer asks the map as the oracle expects");
     let src = format!(
         "{}\n{}",
-        core::source().unwrap(),
+        core_src.replacen(ask, "let mapped = false;", 1),
         r#"
 @group(2) @binding(24) var<storage,read_write> column: array<u32>;
 @compute @workgroup_size(1) fn verticalOracle(@builtin(global_invocation_id) gid: vec3<u32>) {
     rcSetup();
     var height = 0u;
     var fade = 0u;
+    var stops = 0u;
     for (var y = TOP-1; y >= 0; y--) {
         let cell = vec3(i32(gid.x),y,i32(gid.y));
         let light = rcSun(vec3<f32>(cell)+vec3(0.5),cell);
+        if (light < 1.0 && stops == 0u) { stops = u32(y+1); }
         if (light < 1.0 && light > 0.0) { fade = 1u; }
         if (light == 0.0) { height = u32(y+1); break; }
     }
-    column[gid.x + u32(W)*gid.y] = height | (fade << 16u);
+    column[gid.x + u32(W)*gid.y] = height | (fade << 16u) | (stops << 17u);
 }"#
     );
     let p = rig.r.params();
@@ -70,7 +80,40 @@ fn reference(rig: &Rig, c: &RenderCore) -> Vec<u32> {
     read_words(gpu, &buf, buf.size()).unwrap()
 }
 
-fn compare(rig: &Rig, c: &RenderCore, expected_top: u32) -> (usize, usize) {
+/// What `compare` saw: the texels whose own line crosses a part-way cell above its caster, the
+/// texels past the x seam, and the texels of each code.
+struct Compared {
+    fades: usize,
+    seam: usize,
+    codes: [usize; 4],
+}
+
+/// The codes a texel may carry by the rule (`rcore_sunmap_build.wgsl`, SUN-MAP-SHARE) when the
+/// columns `(x, z, answer)` its square reaches are those given, under a vertical sun: the line
+/// lands on the top of the caster of its own column (`cx`, `cz`) at `high` (0: on nothing,
+/// and then everything is in front). A column holds a cell that stops any sun in front of
+/// that plane where its highest such cell's top is above it. Code 0: no such cell; code 1:
+/// none in the landing cell's x (the first other axis, as the sun runs along y); code 2: none
+/// in its z; 1 and 2 only where the line lands on a caster; 3 always.
+fn codes_allowed(columns: &[(i32, i32, u32)], cx: i32, cz: i32, high: u32) -> [bool; 4] {
+    let mut ok = [true, high != 0, high != 0, true];
+    for &(x, z, answer) in columns {
+        if answer >> 17 > high {
+            ok[0] = false;
+            ok[1] &= x != cx;
+            ok[2] &= z != cz;
+        }
+    }
+    ok
+}
+
+/// The device's map against the march, texel by texel: each texel's depth is the march's to a
+/// unit; its code is one the rule allows for the cells in its own square (a code that calls
+/// clear what holds a cell that stops any sun is a wrong lit pixel waiting); a texel whose own
+/// line crosses a part-way cell above its caster is code 3; and a texel whose square, with
+/// the builder's allowance round it, holds no such cell in front of its landing plane is
+/// code 0, and one where code 1 or 2 is allowed knows something clear.
+fn compare(rig: &Rig, c: &RenderCore, expected_top: u32) -> Compared {
     let oracle = reference(rig, c);
     let buf = &c.fine_sun.buffer;
     let words = read_words(&rig.gpu, buf, buf.size()).unwrap();
@@ -79,24 +122,43 @@ fn compare(rig: &Rig, c: &RenderCore, expected_top: u32) -> (usize, usize) {
     assert!(oracle.iter().all(|&answer| (answer & 65535) <= expected_top));
     let (width, height) = (h[1], h[2]);
     let f = |i: usize| f32::from_bits(h[i]);
-    let (mut flags, mut seam) = (0, 0);
+    let column_at = |cx: i32, cz: i32| {
+        if (0..D as i32).contains(&cz) {
+            oracle[(cx.rem_euclid(W as i32) + cz * W as i32) as usize]
+        } else {
+            0
+        }
+    };
+    // The texel's square along world x and z, as a share of a texel's width.
+    let pitch = f64::from(f(16));
+    let across = |i: usize| (f64::from(f(7 + i)).abs() + f64::from(f(10 + i)).abs()) / pitch;
+    // The columns a square of half-width `half` texels (and `pad` voxels) round (px, pz)
+    // reaches, its edges included.
+    let reached = |px: f64, pz: f64, half: f64, pad: f64| {
+        let (hx, hz) = (half * across(0) + pad, half * across(2) + pad);
+        let mut out = Vec::new();
+        for x in (px - hx).ceil() as i32 - 1..=(px + hx).floor() as i32 {
+            for z in (pz - hz).ceil() as i32 - 1..=(pz + hz).floor() as i32 {
+                out.push((x, z, column_at(x, z)));
+            }
+        }
+        out
+    };
+    let mut seen = Compared { fades: 0, seam: 0, codes: [0; 4] };
     for y in 0..height {
         for x in 0..width {
             let pixel = x + y * width;
             let tile = x / 32 + (y / 32) * (width / 32);
             assert_ne!(words[(h[19] + tile / 32) as usize] & (1 << (tile % 32)), 0);
-            let a = (x as f32 + 0.5) / f(16);
-            let b = (y as f32 + 0.5) / f(16);
-            let cx = (f(13) + a * f(7) + b * f(10)).floor() as i32;
-            let cz = (f(15) + a * f(9) + b * f(12)).floor() as i32;
-            let column = if (0..D as i32).contains(&cz) {
-                if !(0..W as i32).contains(&cx) {
-                    seam += 1;
-                }
-                oracle[(cx.rem_euclid(W as i32) + cz * W as i32) as usize]
-            } else {
-                0
-            };
+            let a = (f64::from(x) + 0.5) / pitch;
+            let b = (f64::from(y) + 0.5) / pitch;
+            let px = f64::from(f(13)) + a * f64::from(f(7)) + b * f64::from(f(10));
+            let pz = f64::from(f(15)) + a * f64::from(f(9)) + b * f64::from(f(12));
+            let (cx, cz) = (px.floor() as i32, pz.floor() as i32);
+            if (0..D as i32).contains(&cz) && !(0..W as i32).contains(&cx) {
+                seen.seam += 1;
+            }
+            let column = column_at(cx, cz);
             let high = column & 65535;
             let expected = if high == 0 {
                 65535
@@ -108,12 +170,32 @@ fn compare(rig: &Rig, c: &RenderCore, expected_top: u32) -> (usize, usize) {
                 depth.abs_diff(expected) <= 1,
                 "pixel ({x},{y}) cell ({cx},{cz}) depth {depth} oracle {expected}"
             );
-            let flag = (words[(h[18] + pixel / 32) as usize] >> (pixel % 32)) & 1;
-            assert_eq!(flag, column >> 16, "fade at ({cx},{cz})");
-            flags += flag as usize;
+            let bit = |at: u32| (words[(at + pixel / 32) as usize] >> (pixel % 32)) & 1;
+            let code = (bit(h[18]) | (bit(h[21]) << 1)) as usize;
+            seen.codes[code] += 1;
+            // The square itself (every asker whose nearest texel this is lies in it), and the
+            // square with the builder's allowance (SM_REACH, SM_REACH_F32) and a hair more.
+            let square = reached(px, pz, 0.5, 0.0);
+            let reach = reached(px, pz, 0.51, 0.005);
+            let sound = codes_allowed(&square, cx, cz, high);
+            let sharp = codes_allowed(&reach, cx, cz, high);
+            let what = || {
+                let front: Vec<_> = square.iter().filter(|c| c.2 >> 17 > high).map(|c| (c.0, c.1, c.2 >> 17)).collect();
+                format!("pixel ({x},{y}) cell ({cx},{cz}) code {code}, landing at {high}, columns (x, z, top of the highest cell that stops any sun) in front in its square: {front:?}")
+            };
+            assert!(sound[code], "a code the rule does not allow: {}", what());
+            if column >> 16 & 1 == 1 {
+                seen.fades += 1;
+                assert_eq!(code, 3, "a part-way cell on the line, yet something called clear: {}", what());
+            }
+            if sharp[0] {
+                assert_eq!(code, 0, "nothing in front in reach, yet not all called clear: {}", what());
+            } else if sharp[1] || sharp[2] {
+                assert_ne!(code, 3, "an inner corner in reach, yet nothing called clear: {}", what());
+            }
         }
     }
-    (flags, seam)
+    seen
 }
 
 // The prototype's centre ray and sun-side plane, with an analytic ray/box
@@ -196,7 +278,7 @@ fn world_sun_depth_matches_the_march_after_a_dig_plant_fade_and_cut() {
     for _ in 0..3 {
         draw(&mut c, &rig, &view);
     }
-    assert!(compare(&rig, &c, H).1 > 0);
+    assert!(compare(&rig, &c, H).seam > 0);
     scene.cells[idx(6, 5, 14)] = Default::default();
     super::mesh_glyphs::load_leafy(&mut rig, &scene);
     vertical(&mut rig);
@@ -216,13 +298,17 @@ fn world_sun_depth_matches_the_march_after_a_dig_plant_fade_and_cut() {
         .unwrap();
     draw(&mut c, &rig, &view);
     assert!(c.sun_map.as_ref().unwrap().counts.plant.tiles > 0);
-    assert!(compare(&rig, &c, H).0 > 0);
+    let faded = compare(&rig, &c, H);
+    assert!(faded.fades > 0, "fixture: no texel's line crosses the fading trunk cell");
+    eprintln!("texels of codes 0..3 with the fading cell: {:?}", faded.codes);
 
     let cut = CoreView { slice: Some(3), ..view };
     for _ in 0..4 {
         draw(&mut c, &rig, &cut);
     }
-    assert_eq!(compare(&rig, &c, cut.visible_top(H) as u32).0, 0);
+    let under = compare(&rig, &c, cut.visible_top(H) as u32);
+    assert_eq!(under.fades, 0, "fixture: the cut still shows the fading cell");
+    eprintln!("texels of codes 0..3 under the cut: {:?}", under.codes);
     let mut pillar = Scene::empty();
     for x in [W - 1, 0, 1] {
         for y in 2..7 {
