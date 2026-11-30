@@ -2,7 +2,7 @@
 //! 3070's three shader rules ([`super::rtx3070_rules`]: single exit for struct-returning
 //! callees, no `return` inside a loop in a callee, at most 13 storage buffers a stage). CPU
 //! only: naga parses each source; nothing reaches a device. The GPU water's module is checked
-//! by `cubarium-water-gpu/tests/rtx3070_rules.rs` with the same rules.
+//! by `cubarium-water-gpu/tests/it/rtx3070_rules.rs` with the same rules.
 //!
 //! The list cannot silently miss a module: [`every_module_the_crate_builds_is_listed`] counts
 //! the shader-module call sites in this crate's non-test code against [`SITES`], and requires

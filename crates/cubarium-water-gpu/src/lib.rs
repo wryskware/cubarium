@@ -286,7 +286,7 @@ impl Gpu {
 }
 
 /// The 64-bit helpers on u32 halves (`W64`) every kernel's 64-bit quantity goes through
-/// (WATER-U32), on their own: `tests/gpu_int64.rs` holds them against the CPU on the device.
+/// (WATER-U32), on their own: `tests/it/gpu_int64.rs` holds them against the CPU on the device.
 pub fn int64_source() -> &'static str {
     include_str!("shaders/int64.wgsl")
 }
