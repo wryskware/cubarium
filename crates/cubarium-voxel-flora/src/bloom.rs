@@ -192,6 +192,7 @@ pub(crate) struct BloomTree {
     members: FxHashMap<Cell, Vec<u32>>,
     /// The bloom of the face in each slot.
     names: Vec<Face>,
+    changed_slots: Vec<u32>,
     scratch: Scratch,
 }
 
@@ -203,7 +204,7 @@ impl Default for BloomTree {
 
 impl BloomTree {
     fn new(shape: BloomShape) -> BloomTree {
-        BloomTree { shape, members: FxHashMap::default(), names: Vec::new(), scratch: Scratch::default() }
+        BloomTree { shape, members: FxHashMap::default(), names: Vec::new(), changed_slots: Vec::new(), scratch: Scratch::default() }
     }
 
     pub(crate) fn shape(&self) -> BloomShape {
@@ -246,7 +247,7 @@ impl BloomTree {
         }
         let cells: Vec<Cell> = self.members.keys().copied().collect();
         for cell in cells {
-            self.regroup(cell, |s| faces[s as usize]);
+            self.regroup(cell, |s| faces[s as usize], false);
         }
     }
 
@@ -254,19 +255,24 @@ impl BloomTree {
     /// one included).
     pub(crate) fn push(&mut self, f: Face, face_of: impl Fn(u32) -> Face) {
         let slot = self.names.len() as u32;
+        self.changed_slots.clear();
+        self.changed_slots.push(slot);
         self.names.push(f);
         if !self.shape.on() {
             return;
         }
         let cell = self.cell(f);
         self.members.entry(cell).or_default().push(slot);
-        self.regroup(cell, face_of);
+        self.regroup(cell, face_of, true);
     }
 
     /// Uncount `f` in `slot`, as the cover swaps its last record into `slot` (`face_of`
     /// reads the slots before the swap).
     pub(crate) fn swap_remove(&mut self, slot: u32, f: Face, face_of: impl Fn(u32) -> Face) {
         let last = self.names.len() as u32 - 1;
+        self.changed_slots.clear();
+        self.changed_slots.push(slot);
+        if last != slot { self.changed_slots.push(last); }
         self.names.swap_remove(slot as usize);
         if !self.shape.on() {
             return;
@@ -289,17 +295,25 @@ impl BloomTree {
             }
         }
         // The slots after the swap.
-        self.regroup(cell, |s| if s == slot && slot != last { face_of(last) } else { face_of(s) });
+        self.regroup(cell, |s| if s == slot && slot != last { face_of(last) } else { face_of(s) }, true);
     }
+
+    /// Slots whose face or bloom name changed in the last insertion or removal.
+    pub(crate) fn changed_slots(&self) -> &[u32] { &self.changed_slots }
 
     /// Name every face of `cell` afresh: its patches, each one bloom or cut by its own
     /// partition (the module doc).
-    fn regroup(&mut self, cell: Cell, face_of: impl Fn(u32) -> Face) {
+    fn regroup(&mut self, cell: Cell, face_of: impl Fn(u32) -> Face, track: bool) {
         let Some(m) = self.members.get(&cell) else {
             return;
         };
         let target = self.shape.target;
         let bits = self.shape.bits();
+        let mut set_name = |slot: u32, name: Face| {
+            let was = &mut self.names[slot as usize];
+            if track && *was != name { self.changed_slots.push(slot); }
+            *was = name;
+        };
         let mut sc = std::mem::take(&mut self.scratch);
         sc.faces.clear();
         sc.faces.extend(m.iter().map(|&s| (s, face_of(s))));
@@ -359,8 +373,7 @@ impl BloomTree {
                 cut(&sc.faces, &mut sc.patch, 0, 0, bits, target, &mut sc.pieces);
                 sc.repair(target);
                 for &i in &sc.patch {
-                    self.names[sc.faces[i as usize].0 as usize] =
-                        sc.part_names[sc.owner[i as usize]];
+                    set_name(sc.faces[i as usize].0, sc.part_names[sc.owner[i as usize]]);
                 }
                 continue;
             }
@@ -368,7 +381,7 @@ impl BloomTree {
                 let piece = &sc.patch[lo..hi];
                 let name = piece.iter().map(|&i| sc.faces[i as usize].1).min().expect("a piece holds a face");
                 for &i in piece {
-                    self.names[sc.faces[i as usize].0 as usize] = name;
+                    set_name(sc.faces[i as usize].0, name);
                 }
             }
         }

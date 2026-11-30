@@ -593,6 +593,8 @@ struct Runtime {
     listed: Vec<u32>,
     /// Faces covered and cleared since the layer was built ([`Cover::reshapes`]).
     reshapes: u64,
+    /// Last reshape for which the spread face list cannot describe the changes.
+    unlisted_reshape: u64,
 }
 
 /// The vines and their covered faces: dense records with an FxHash index keyed by face,
@@ -752,6 +754,12 @@ impl Cover {
         self.rt.reshapes
     }
 
+    /// Whether all reshapes since this stamp published every affected slot to the spread
+    /// face list. Indexing a loaded layer or changing the bloom shape cuts every bloom.
+    pub fn reshapes_listed_since(&self, stamp: u64) -> bool {
+        (self.rt.unlisted_reshape..=self.rt.reshapes).contains(&stamp)
+    }
+
     /// Whether the face index and the blooms are built, cut to `config`'s bloom shape: a take
     /// or a visit then builds nothing, so [`Cover::bloom_of`] and [`Cover::bloom_slots`]
     /// answer the same before and after it (ACT-TAILS: a search made before the act's takes
@@ -907,6 +915,7 @@ impl Cover {
                 self.rt.blooms.rebuild(blooms, &faces);
                 // BEACON-PATCH: the blooms cut otherwise is a reshape to their readers.
                 self.rt.reshapes += 1;
+                self.rt.unlisted_reshape = self.rt.reshapes;
             }
             return;
         }
@@ -915,6 +924,7 @@ impl Cover {
         // BEACON-PATCH: an unindexed layer reads every face as its own bloom; indexed, the
         // faces group into blooms: a reshape to the blooms' readers.
         self.rt.reshapes += 1;
+        self.rt.unlisted_reshape = self.rt.reshapes;
         let rt = &mut self.rt;
         rt.lookup.take();
         rt.index.clear();
@@ -945,6 +955,7 @@ impl Cover {
         self.rt.reshapes += 1;
         if self.rt.slicing.is_none() {
             self.rt.wall_columns.take();
+            self.rt.unlisted_reshape = self.rt.reshapes;
         }
         let slot = self.faces.len() as u32;
         if !cf.face.dir.is_underside() {
@@ -973,7 +984,7 @@ impl Cover {
         }
         if self.rt.slicing.is_some() {
             self.file_slot(slot as usize);
-            self.rt.listed.push(slot);
+            self.rt.listed.extend_from_slice(self.rt.blooms.changed_slots());
         }
     }
 
@@ -982,6 +993,7 @@ impl Cover {
         self.rt.reshapes += 1;
         if self.rt.slicing.is_none() {
             self.rt.wall_columns.take();
+            self.rt.unlisted_reshape = self.rt.reshapes;
         }
         let faces = &self.faces;
         self.rt.blooms.swap_remove(slot as u32, faces[slot].face, |s| faces[s as usize].face);
@@ -1030,8 +1042,7 @@ impl Cover {
                     list[p as usize] = slot as u32;
                 }
             }
-            self.rt.listed.push(slot as u32);
-            self.rt.listed.push(last as u32);
+            self.rt.listed.extend_from_slice(self.rt.blooms.changed_slots());
         }
         self.rt.lookup.take();
         let cf = self.faces.swap_remove(slot);
@@ -1187,7 +1198,7 @@ impl Cover {
 
     /// **The slots a spread step moved** since the last call (PLANT-SPREAD F), for the change
     /// list: a face whose leaf, spur, nectar, beads or visits changed, and both slots of every
-    /// cover and clearing (the slot a face left or took, and the last slot swapped into it).
+    /// cover and clearing, including slots whose faces now belong to a different bloom.
     /// Possibly repeated; a slot at or past [`Cover::face_count`] names a record gone.
     pub(crate) fn take_listed(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.rt.listed)
@@ -4284,3 +4295,49 @@ impl cubarium_voxel::memory::HeapBytes for Runtime {
 }
 
 cubarium_voxel::heap_struct!(Face {});
+
+#[cfg(test)]
+#[test]
+fn spread_cover_reports_bloom_changes_against_a_fresh_cut() {
+    use crate::BloomShape;
+    let wrap = cubarium_voxel::Wrap { width: 8, depth: 8, wrap_z: true };
+    let slices = crate::spread::SliceMap::new(2, 0, wrap);
+    for shape in [BloomShape::OFF, BloomShape { target: 3.0, root: 8 }] {
+        let mut cover = Cover::default();
+        cover.ensure_built(shape);
+        cover.slice_by(&slices);
+        let mut before = Vec::new();
+        for step in 0..40 {
+            let stamp = cover.reshapes();
+            if step < 24 {
+                let face = Face::new(3, step % 4, step / 4, FaceDir::NegX);
+                let cf = CoveredFace {
+                    face, owner: 1, leafiness: 1.0, rooted: false, spur: SpurPhase::Flower,
+                    spur_timer_s: 0.0, visits: 0, nectar: 1.0, fruit: 0.0,
+                };
+                cover.add_face(cf, 0, None);
+            } else {
+                cover.remove_slot(step as usize % cover.face_count());
+            }
+            assert!(cover.reshapes_listed_since(stamp));
+            let faces: Vec<_> = cover.faces.iter().map(|f| f.face).collect();
+            let mut fresh = crate::bloom::BloomTree::default();
+            fresh.rebuild(shape, &faces);
+            let after: Vec<_> = faces.iter().enumerate().map(|(i, face)| (*face, fresh.name(i))).collect();
+            let changed: Vec<_> = (0..before.len().max(after.len()))
+                .filter(|&i| before.get(i) != after.get(i)).map(|i| i as u32).collect();
+            let mut reported = cover.take_listed();
+            reported.sort_unstable();
+            reported.dedup();
+            assert_eq!(reported, changed, "edit {step}, shape {shape:?}");
+            before = after;
+        }
+        let stamp = cover.reshapes();
+        cover.ensure_built(BloomShape { target: 2.0, root: 4 });
+        assert!(!cover.reshapes_listed_since(stamp));
+    }
+}
+
+#[cfg(test)]
+#[path = "cover_report_indep_tests.rs"]
+mod cover_report_indep_tests;
