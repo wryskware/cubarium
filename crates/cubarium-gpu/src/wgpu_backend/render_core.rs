@@ -1878,9 +1878,10 @@ impl RenderCore {
     pub fn set_hardware_sun(&mut self, gpu: &Gpu, pipes: super::mesh_core::rtx::RtxPipelines) -> Result<()> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         ensure!(pipes.fits(gpu, &self.mesh_pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
-        // WARM-KEY: structures already made draw with the new set (more modes, compiled since).
+        // WARM-KEY: structures already made draw with the new set (more modes, compiled since;
+        // WARM-KEY-FIX: from the next frame, its shade and water passes taken again).
         if let Some(rtx) = self.hw.rtx.as_mut() {
-            rtx.set_pipelines(pipes.clone())?;
+            rtx.set_pipelines(gpu, pipes.clone())?;
         }
         self.hw.pipes = Some(pipes);
         Ok(())
@@ -1965,7 +1966,6 @@ impl RenderCore {
     #[cfg(feature = "rtx")]
     fn hardware_sun_frame(&mut self, gpu: &Gpu, look: &CoreLook) -> Result<()> {
         use super::mesh_core::rtx::MeshRtx;
-        let sun = look.sun;
         let Some(mesh) = self.mesh.as_mut() else { return Ok(()) };
         let mode = look.hardware_sun_mode();
         let pipes = self.hw.pipes.as_ref().filter(|p| gpu.ray_queries() && mode.is_some_and(|m| p.has(m)));
@@ -1986,11 +1986,11 @@ impl RenderCore {
             Some(rtx) => rtx.sync_frame(gpu, mesh)?,
         };
         self.hw.remember_build(built);
-        // WARM-KEY: traced only against whole structures; the march until then.
+        // WARM-KEY: traced only against whole structures; the march until then. WARM-KEY-FIX:
+        // drawn says whether this frame's sample count has its traced passes in use.
         self.hw.drawn = false;
-        if let Some(rtx) = self.hw.rtx.as_ref().filter(|r| r.complete()) {
-            rtx.shade(mesh, sun.mesh_sun());
-            self.hw.drawn = true;
+        if let (Some(rtx), Some(mode)) = (self.hw.rtx.as_ref().filter(|r| r.complete()), mode) {
+            self.hw.drawn = rtx.shade(mesh, mode);
         }
         Ok(())
     }

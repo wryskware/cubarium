@@ -91,6 +91,8 @@ mod traced {
 
     // WARM-KEY-TESTS: the lazy modes and the spread first build (`hw_sun/traced/`).
     mod warm_key_independent;
+    // WARM-KEY-FIX: a set handed in or grown while the structures stand is taken again.
+    mod warm_key_fix;
 
     /// The floor with what stops the sun, each case of `mrStops` and `mrRun` (RTX-APP):
     /// - a canopy of crown cells whose hash lets some sun through (pore 0.5: a pass share of

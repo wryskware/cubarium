@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
@@ -96,6 +97,24 @@ pub(super) struct ShadeOverride {
     pub(super) water: [Option<super::water::WaterRtx>; 2],
     /// RF-SWITCH 4a: the sun these passes trace ([`MeshRtx::shade`] swaps them when it moves).
     pub(super) sun: MeshSun,
+    /// WARM-KEY-FIX: the contents of the set these were taken from ([`RtxPipelines::serial`]):
+    /// [`MeshRtx::shade`] takes them again when the set changes (a mode compiled since).
+    pub(super) set: u64,
+}
+
+impl ShadeOverride {
+    /// Whether a frame of `multisampled`'s sample count traces: its shade passes and its
+    /// water's are here (a count not compiled marches).
+    pub(super) fn traces(&self, multisampled: bool) -> bool {
+        let i = usize::from(multisampled);
+        self.pipes[i].is_some() && self.water[i].is_some()
+    }
+}
+
+/// WARM-KEY-FIX: a fresh [`RtxPipelines::serial`].
+fn next_set() -> u64 {
+    static SETS: AtomicU64 = AtomicU64::new(1);
+    SETS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What a build or rebuild cost.
@@ -213,6 +232,9 @@ pub struct RtxPipelines {
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
+    /// WARM-KEY-FIX: which contents these are, renewed whenever a pass is added (a copy keeps
+    /// it): what draws with a set ([`ShadeOverride::set`]) knows when to take it again.
+    serial: u64,
 }
 
 /// The trial's WGSL: the mesh shade source with the core's `rcSun` renamed `rcSunMarch`,
@@ -271,7 +293,7 @@ impl RtxPipelines {
     pub fn build_for(gpu: &Gpu, mesh: &MeshPipelines, modes: &[RtxMode]) -> Result<Self> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         let layout = rt_layout(gpu);
-        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout, modules: [None, None], shades: HashMap::new(), water: [None, None], plants: None };
+        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout, modules: [None, None], shades: HashMap::new(), water: [None, None], plants: None, serial: next_set() };
         out.add(gpu, modes, true)?;
         Ok(out)
     }
@@ -291,20 +313,35 @@ impl RtxPipelines {
         if !other.fits_pipes(self) {
             return;
         }
+        let mut took = false;
         for (m, p) in &other.shades {
-            self.shades.entry(*m).or_insert_with(|| p.clone());
+            if !self.shades.contains_key(m) {
+                self.shades.insert(*m, p.clone());
+                took = true;
+            }
         }
         for i in 0..2 {
-            if self.water[i].is_none() {
+            if self.water[i].is_none() && other.water[i].is_some() {
                 self.water[i] = other.water[i].clone();
+                took = true;
             }
             if self.modules[i].is_none() {
                 self.modules[i] = other.modules[i].clone();
             }
         }
-        if self.plants.is_none() {
+        if self.plants.is_none() && other.plants.is_some() {
             self.plants = other.plants.clone();
+            took = true;
         }
+        if took {
+            self.serial = next_set();
+        }
+    }
+
+    /// WARM-KEY-FIX: which contents these are: equal for copies of one set, new once a pass
+    /// is added ([`Self::with_modes`], [`Self::absorb`], [`MeshRtx::prepare`]).
+    pub fn serial(&self) -> u64 {
+        self.serial
     }
 
     fn fits_pipes(&self, other: &RtxPipelines) -> bool {
@@ -358,6 +395,10 @@ impl RtxPipelines {
             let plants = plants.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the plants' hardware compile panicked"))));
             (sun, water, plants)
         });
+        // Renewed before any pass goes in: a set left half-filled by a failure is new too.
+        if !sun.is_empty() || !water.is_empty() || matches!(plants, Some(Ok(_))) {
+            self.serial = next_set();
+        }
         for (m, p) in sun {
             let [a, b, c, d] = p;
             self.shades.insert(m, [a?, b?, c?, d?]);
@@ -592,10 +633,16 @@ impl MeshRtx {
     }
 
     /// Draw with `pipes` from now on (the same device and mesh pipelines: a set with more
-    /// modes compiled since, WARM-KEY).
-    pub fn set_pipelines(&mut self, pipes: RtxPipelines) -> Result<()> {
+    /// modes compiled since, WARM-KEY). The shade passes in use are taken again from them on
+    /// the next [`Self::shade`] (WARM-KEY-FIX), and the structures' group is made again for
+    /// their layout where it is another (a set compiled apart).
+    pub fn set_pipelines(&mut self, gpu: &Gpu, pipes: RtxPipelines) -> Result<()> {
         ensure!(pipes.fits_pipes(&self.pipes), "these hardware sun pipelines were built for another device or mesh pipelines");
+        let relayout = pipes.layout != self.pipes.layout;
         self.pipes = pipes;
+        if relayout && self.complete() {
+            self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
+        }
         Ok(())
     }
 
@@ -979,15 +1026,18 @@ impl MeshRtx {
         if pipes.iter().all(Option::is_none) {
             return None;
         }
-        Some(ShadeOverride { pipes, group: self.group.clone(), water: self.pipes.water.clone(), sun })
+        Some(ShadeOverride { pipes, group: self.group.clone(), water: self.pipes.water.clone(), sun, set: self.pipes.serial })
     }
 
-    /// Draw `mesh`'s frames with `sun`'s shade passes, compiled ([`Self::prepare`]), unless it
-    /// already draws with that sun's (the frame path's, each frame).
-    pub fn shade(&self, mesh: &mut MeshCore, sun: MeshSun) {
-        if mesh.rt_shade.as_ref().is_none_or(|s| s.sun != sun) {
-            mesh.rt_shade = self.shade_override(sun);
+    /// Draw `mesh`'s frames with `mode`'s sun's shade passes, compiled ([`Self::prepare`]),
+    /// unless it already draws with that sun's from these pipelines as they are now (the frame
+    /// path's, each frame; WARM-KEY-FIX: a set handed in or grown since is taken again).
+    /// Whether a frame of `mode` traces: its sample count's shade and water passes are here.
+    pub fn shade(&self, mesh: &mut MeshCore, mode: RtxMode) -> bool {
+        if mesh.rt_shade.as_ref().is_none_or(|s| s.sun != mode.sun || s.set != self.pipes.serial) {
+            mesh.rt_shade = self.shade_override(mode.sun);
         }
+        mesh.rt_shade.as_ref().is_some_and(|s| s.traces(mode.multisampled))
     }
 
     /// Draw `mesh`'s frames with `sun`'s shade passes (with shadows on), compiling them first
