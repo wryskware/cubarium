@@ -1618,6 +1618,9 @@ mod grid_by_list_tests;
 #[cfg(test)]
 #[path = "grid_by_list_indep_tests.rs"]
 mod grid_by_list_indep_tests;
+#[cfg(test)]
+#[path = "patch_follow_grid_indep_tests.rs"]
+mod patch_follow_grid_indep_tests;
 
 /// PLANT-SPREAD F: the pool index re-cut where pools came or went, and the ground read from
 /// a listed set of sites, against a build from nothing. Random grounds (a fixed key), every

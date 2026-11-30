@@ -3660,3 +3660,7 @@ fn spread_cover_reports_bloom_changes_against_a_fresh_cut() {
         assert!(!cover.reshapes_listed_since(stamp));
     }
 }
+
+#[cfg(test)]
+#[path = "cover_report_indep_tests.rs"]
+mod cover_report_indep_tests;
