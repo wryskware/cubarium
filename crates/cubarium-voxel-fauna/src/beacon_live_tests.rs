@@ -47,7 +47,7 @@ pub(super) fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>
     scene_on(seed, cubarium_voxel::Topology::Ring)
 }
 
-fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
+pub(super) fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
     let mut rng = Rng(seed);
     let mut world = World::empty(VoxelConfig {
         width: W,
