@@ -4999,6 +4999,11 @@ impl Fauna {
         world.resource::<live::Roster>()
     }
 
+    /// The current host cohorts held for an asynchronous reader.
+    pub fn shared_larvae(&self) -> std::sync::Arc<larva::LarvaField> {
+        self.core().larvae.snapshot()
+    }
+
     /// The bodies, in id order ([`Fauna::roster`]'s rows; [`FaunaView::animals`]).
     pub fn animals(&self) -> &[Animal] {
         self.roster()
@@ -5411,7 +5416,7 @@ pub struct FaunaCore {
     /// **The larva field** (LARVA): the larva lineages' young on their hosts' leaves, which
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
-    larvae: larva::LarvaField,
+    larvae: cubarium_voxel::shared::Shared<larva::LarvaField>,
     /// ECS-S8b CORE-SPLIT: the books ([`live::Books`]) — read anywhere, written in a lane.
     ledger: live::Books<FaunaLedger>,
     /// Exact paid body creations since construction/load; runtime instrumentation only.
@@ -7292,7 +7297,7 @@ impl FaunaCore {
             colony_events: Vec::new(),
             strike_intents: Vec::new(),
             clutches: Vec::new(),
-            larvae: larva::LarvaField::default(),
+            larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
             lay_refusals_by_founder: live::Books::new([[0; LAY_GATES.len()]; Founder::COUNT]),

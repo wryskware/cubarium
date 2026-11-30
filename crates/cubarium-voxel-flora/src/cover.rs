@@ -1611,6 +1611,7 @@ pub(crate) fn prep(flora: &mut Flora, world: &World) {
         sky,
         ..
     } = flora;
+    let cover: &mut Cover = cover;
     cover.ensure_built(config.vine_bloom_shape());
     cover.unslice();
     if cover.faces.is_empty() && cover.vines.is_empty() {
@@ -1766,6 +1767,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         sky,
         ..
     } = flora;
+    let cover: &mut Cover = cover;
     cover.ensure_built(config.vine_bloom_shape());
     cover.slice_by(map);
     cover.rt.stepping = Some((k, Vec::new()));
@@ -2099,7 +2101,7 @@ fn seep_wants(
 /// The drink's credit: a vine's share of what each of its cells gave up; `seep` for a
 /// face's wall-cell want ([`drink_wants`]'s split).
 pub(crate) fn drink_credit(flora: &mut Flora, vi: usize, got: f64, seep: bool) {
-    let cover = &mut flora.cover;
+    let cover: &mut Cover = &mut flora.cover;
     cover.rt.aux[vi].drank += got;
     if seep {
         cover.rt.session_seep_m3 += got;
@@ -2116,7 +2118,7 @@ pub(crate) fn vine_ids(flora: &Flora) -> impl Iterator<Item = VineId> + '_ {
 /// A planned drink's shortfall off vine `id`'s `drank_m3`, if the vine still stands (the
 /// overlapped tick's settle; `step.rs`). Vines are sorted by id.
 pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64, seep: bool) {
-    let cover = &mut flora.cover;
+    let cover: &mut Cover = &mut flora.cover;
     if seep {
         cover.rt.session_seep_m3 -= debit;
     } else {
@@ -2130,7 +2132,7 @@ pub(crate) fn drink_debit(flora: &mut Flora, id: VineId, debit: f64, seep: bool)
 
 /// After the drink's split: the vines' `drank_m3`.
 pub(crate) fn drink_done(flora: &mut Flora) {
-    let cover = &mut flora.cover;
+    let cover: &mut Cover = &mut flora.cover;
     if cover.rt.stepping.is_some() {
         // PLANT-SPREAD F: the slice's vines only; every other one's is its own last step's.
         for vi in cover.stepping_vines() {
@@ -2161,6 +2163,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         ledger,
         ..
     } = flora;
+    let cover: &mut Cover = cover;
     cover.ensure_built(config.vine_bloom_shape());
     if cover.vines.is_empty() {
         cover.contest_queue.clear();
@@ -2897,7 +2900,7 @@ impl Flora {
         self.crowns.touched.restart();
         let leafiness = ((lot.organic - vc.runner_mass) / vc.leaf_mass).clamp(0.0, 1.0);
         let reserve = (lot.organic - vc.runner_mass - leafiness * vc.leaf_mass).max(0.0);
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         let id = cover.next_vine;
         cover.next_vine += 1;
         let lineage = cover.next_lineage;
@@ -2948,7 +2951,7 @@ impl Flora {
         self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let vc = &self.config.latticevine;
         let root = seed.root;
@@ -3016,7 +3019,7 @@ impl Flora {
         self.crowns.touched.restart();
         let view = world.view();
         let c = view.config;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let vc = &self.config.latticevine;
         let Some(vi) = vine_at(&cover.vines, vine) else {
@@ -3070,7 +3073,7 @@ impl Flora {
             return None;
         }
         let vc = &self.config.latticevine;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
         self.crowns.touched.face(s);
@@ -3150,7 +3153,7 @@ impl Flora {
         }
         let e = self.config.latticevine.energy_density;
         let length = if phase == SpurPhase::Flower { self.config.latticevine.flower_s } else { self.config.latticevine.fruit_s };
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let Some(s) = cover.slot_of(face) else {
             return false;
@@ -3221,7 +3224,7 @@ impl Flora {
     /// visiting several faces of one bloom at once visits the bloom once
     /// ([`Cover::bloom_of`]).
     pub fn visit_face(&mut self, face: Face) -> bool {
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let Some(s) = cover.slot_of(face) else {
             return false;
@@ -3245,7 +3248,7 @@ impl Flora {
             return None;
         }
         let e = self.config.latticevine.energy_density;
-        let cover = &mut self.cover;
+        let cover: &mut Cover = &mut self.cover;
         cover.ensure_built(self.config.vine_bloom_shape());
         let s = cover.slot_of(face)?;
         self.crowns.touched.face(s);
