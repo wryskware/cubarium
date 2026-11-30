@@ -142,6 +142,8 @@ impl World {
         match live.wet.columns() {
             Some(cols) if !live.wet.needs_rebuild(live.config.cells()) => {
                 lend.wet_now.extend_from_slice(cols);
+                #[cfg(feature = "profile")]
+                crate::profile::add(crate::profile::Count::ReadCopyMaskWords, 2 * cols.len() as u64);
                 lend.partial = follows && lend.wet_then.len() == cols.len();
             }
             _ => lend.partial = false,
@@ -201,10 +203,23 @@ impl World {
             if (word >> bit) & 1 == 0 {
                 return;
             }
+            #[cfg(feature = "profile")]
+            let mut copied = 0u64;
             for (c, r) in rows.chunks_exact(words).enumerate() {
                 if (r[k] >> bit) & 1 != 0 {
                     d[c] = s[c];
+                    #[cfg(feature = "profile")]
+                    {
+                        copied += 1;
+                    }
                 }
+            }
+            #[cfg(feature = "profile")]
+            {
+                use crate::profile::{Count, add};
+                add(Count::ReadCopyPlanes, 1);
+                add(Count::ReadCopyColumnTests, d.len() as u64);
+                add(Count::ReadCopyCells, copied);
             }
         };
         by_plane(self.free.cells_unjournaled(), &copy.free, plane, threads, free);
