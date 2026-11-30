@@ -1565,9 +1565,7 @@ impl VoxelRenderer {
     /// no frame uploads them from a pack. After [`Self::take_feed_planes`], before any core.
     pub fn take_feed_life(&mut self, gpu: &Gpu) -> Result<()> {
         ensure!(self.feed.volume, "the volume is the feed's first");
-        if let Some(m) = self.params.plants.as_mut() {
-            m.feed_life = true;
-        }
+        self.params = self.params.with_feed_life();
         self.feed.life = true;
         self.feed_emit = Some(upload::buffer(gpu, "feed emitter table", (EMIT_TABLE * 16) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST));
         self.feed_emit_view = 0;
