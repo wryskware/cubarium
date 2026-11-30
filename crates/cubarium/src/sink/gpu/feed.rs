@@ -411,8 +411,8 @@ fn free_byte(free: &[f64], src: usize) -> u8 {
 struct PoreShadow {
     dims: (usize, usize, usize),
     cols: Vec<Vec<PoreSeg>>,
-    /// Scratch: a bit per column to read this fill.
-    want: Vec<u64>,
+    /// Unique horizontal brick coordinates from the soil journal, in row order.
+    blocks: Vec<(usize, usize)>,
     /// The journal's key at the last fill; `None`: compare every column.
     key: Option<(u64, u64)>,
     /// The world the shadow is of; `None`: no valid shadow, send whole.
@@ -436,52 +436,54 @@ impl PoreShadow {
         }
         // The columns of the bricks the journal names; every column when it is dense or
         // the journal cannot say.
-        let all = changes.as_ref().is_none_or(|ch| ch.is_dense());
-        if let Some(ch) = changes.as_ref().filter(|_| !all) {
-            self.want.clear();
-            self.want.resize((w * d).div_ceil(64), 0);
-            let b = BRICK as usize;
-            for (bx, _, bz) in ch.iter() {
-                let (bx, bz) = (bx as usize, bz as usize);
-                for z in bz * b..(bz * b + b).min(d) {
-                    for x in bx * b..(bx * b + b).min(w) {
-                        let col = z * w + x;
-                        self.want[col / 64] |= 1 << (col % 64);
-                    }
-                }
+        let b = BRICK as usize;
+        let mut rows = Vec::new();
+        if let Some(ch) = changes.as_ref().filter(|ch| !ch.is_dense()) {
+            self.blocks.clear();
+            self.blocks.extend(ch.iter().map(|(bx, _, bz)| (bz as usize, bx as usize))
+                .filter(|&(bz, bx)| bz < d.div_ceil(b) && bx < w.div_ceil(b)));
+            self.blocks.sort_unstable();
+            self.blocks.dedup();
+            let mut remaining = self.cols.as_mut_slice();
+            let mut first = 0;
+            for band in self.blocks.chunk_by(|a, b| a.0 == b.0) {
+                let z = band[0].0 * b;
+                let end = (z + b).min(d);
+                let (_, at) = remaining.split_at_mut((z - first) * w);
+                let (band_rows, rest) = at.split_at_mut((end - z) * w);
+                remaining = rest;
+                first = end;
+                rows.extend(band_rows.chunks_mut(w).enumerate().map(|(i, row)| (z + i, row, band)));
             }
+        } else {
+            rows.extend(self.cols.chunks_mut(w).enumerate().map(|(z, row)| (z, row, &[][..])));
         }
-        let want = &self.want;
         let zero = pore_byte(0.0);
-        // A row of columns (one `z`) per task: its records are one ascending run of the lane.
-        let parts: Vec<Vec<(u32, u8)>> = self
-            .cols
-            .par_chunks_mut(w)
-            .enumerate()
-            .map(|(z, row)| {
-                let (mut new, mut recs) = (Vec::new(), Vec::new());
-                for (x, old) in row.iter_mut().enumerate() {
-                    let col = z * w + x;
-                    if !all && want[col / 64] & (1 << (col % 64)) == 0 {
-                        continue;
-                    }
+        // Each task emits one ascending run. Sparse rows read only the named x ranges.
+        let parts: Vec<_> = rows.into_par_iter().map(|(z, row, blocks)| {
+            let (mut new, mut recs) = (Vec::new(), Vec::new());
+            let mut visit = |range: std::ops::Range<usize>| {
+                for x in range {
+                    let old = &mut row[x];
                     new.clear();
-                    pore_column(view, col, &mut new);
-                    if *old == new {
-                        continue;
-                    }
+                    pore_column(view, z * w + x, &mut new);
+                    if *old == new { continue; }
                     pore_diff(old, &new, zero, |lo, hi| {
                         for y in lo as usize..(hi as usize).saturating_add(1).min(h) {
                             recs.push((((z * h + y) * w + x) as u32, byte_at(&new, y as u32, zero)));
                         }
                     });
-                    old.clear();
-                    old.extend_from_slice(&new);
+                    old.clone_from(&new);
                 }
-                recs.sort_unstable_by_key(|r| r.0);
-                recs
-            })
-            .collect();
+            };
+            if blocks.is_empty() {
+                visit(0..w);
+            } else {
+                for &(_, bx) in blocks { visit(bx * b..((bx + 1) * b).min(w)); }
+            }
+            recs.sort_unstable_by_key(|r| r.0);
+            recs
+        }).collect();
         for recs in parts {
             out.cells.extend(recs.iter().map(|r| r.0));
             out.vals.extend(recs.iter().map(|r| r.1));
