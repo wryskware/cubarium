@@ -76,6 +76,10 @@ struct SavedWater {
     faces: usize,
     #[serde(skip)]
     passage: Option<cubarium_voxel::PassageStamp>,
+    /// Lets a captured layer be driven again against its copied world. The
+    /// on-disk checkpoint is bound to the world supplied at load instead.
+    #[serde(skip)]
+    solid_version: Option<u64>,
     read_through: u64,
     period: u64,
     film_at: u64,
@@ -98,6 +102,7 @@ impl SavedWater {
             }).collect(),
             faces: field.nodes.len(),
             passage: None,
+            solid_version: field.terrain.map(|(_, version)| version),
             read_through: field.read_through,
             period: field.period,
             film_at: field.film_at,
@@ -133,8 +138,12 @@ impl WaterFields {
     }
 
     pub(crate) fn bind_loaded(&mut self, view: &VoxelView<'_>) {
-        if let Some(saved) = self.1.as_mut().filter(|s| s.passage.is_none()) {
+        let Some(saved) = self.1.as_mut().filter(|s| s.passage.is_none()) else { return };
+        if saved.solid_version.is_some_and(|version| version != view.solid_version) {
+            self.1 = None;
+        } else {
             saved.passage = view.passage_stamp();
+            saved.solid_version = view.solid_cache_key().map(|(_, version)| version);
         }
     }
 }
@@ -362,6 +371,7 @@ pub(crate) fn warm(fauna: &mut FaunaCore, view: &VoxelView<'_>, fv: &FloraView<'
     );
     // A matched checkpoint resumes its owed runs. A solidity or config edit
     // since the last warm invalidates the held map just as it does in memory.
+    fauna.maps.water.bind_loaded(view);
     if let Some(saved) = fauna.maps.water.1.take() {
         if saved.passage.as_ref().is_none_or(|stamp| stamp.current())
             && saved.params == params && saved.period == period && saved.faces == graph.faces.len()

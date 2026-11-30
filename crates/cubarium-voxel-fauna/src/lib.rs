@@ -5332,11 +5332,9 @@ impl Drop for BodyMut<'_> {
 
 impl Fauna {
     /// Copy animal and receptor state for a snapshot written after the live
-    /// world resumes. The copy owns the water facts valid at this instant.
+    /// world resumes. Every clone owns the water facts valid at capture.
     pub fn clone_for_save(&self) -> Self {
-        let mut copy = self.clone();
-        copy.core_mut().maps.water.freeze_for_save();
-        copy
+        self.clone()
     }
 }
 
@@ -5345,6 +5343,7 @@ impl Clone for Fauna {
     /// world held (a Sim's resources stay with the Sim).
     fn clone(&self) -> Fauna {
         let mut copy = Fauna::from_parts(self.core().clone(), self.roster().clone());
+        copy.core_mut().maps.water.freeze_for_save();
         // ECS-S9: the save extensions' state (a colonist's components) comes along.
         self.clone_exts_into(&mut copy);
         // LOAD-EQUAL: a mind is saved state, so a copy carries each body's memory as a load
