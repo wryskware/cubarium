@@ -701,7 +701,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     // bailed every lanternjaw to the serial lane.
     if driven && patrol && !fauna.controllers.at_carcass(id) {
         if let Some((go, lit)) =
-            timed!(Patrol, crate::hunt::steer(fauna, i, view, &fv, predation_occupancy))
+            timed!(Patrol, patrol_steer(fauna, i, view, &fv, predation_occupancy))
         {
             actions = go;
             src = crate::Steer::Patrol;
@@ -1015,6 +1015,46 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     }
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Hold, hold_at, false);
+}
+
+/// PATROL-FROZEN: the patrol of a due lanternjaw ([`crate::hunt::steer`] on its decision).
+/// Under test, [`patrol_switch::LIVE`] takes the old path instead (through the live layer:
+/// a frozen decision bails and the serial lane decides it), the reference the independent
+/// tests compare against.
+fn patrol_steer(
+    fauna: &mut crate::own::Own<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    occupancy: Option<crate::senses::Occ<'_>>,
+) -> Option<(Actions, f64)> {
+    #[cfg(test)]
+    if patrol_switch::LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return fauna.with_live(|f| crate::hunt::steer(f, i, view, fv, occupancy)).flatten();
+    }
+    #[cfg(test)]
+    let before = fauna.bailed();
+    let got = crate::hunt::steer(fauna, i, view, fv, occupancy);
+    #[cfg(test)]
+    if fauna.is_frozen() {
+        if !fauna.bailed() {
+            patrol_switch::FROZEN_KEPT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else if !before {
+            patrol_switch::BAILED_IN_PATROL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    got
+}
+
+/// PATROL-FROZEN-TESTS: the test switch to the old patrol path and the count of patrols
+/// decided on the frozen view and not bailed (process-global: one test per process, as
+/// nextest runs them).
+#[cfg(test)]
+pub(crate) mod patrol_switch {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    pub(crate) static LIVE: AtomicBool = AtomicBool::new(false);
+    pub(crate) static FROZEN_KEPT: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static BAILED_IN_PATROL: AtomicU64 = AtomicU64::new(0);
 }
 
 /// PATROL-FROZEN: [`FaunaCore::face_sky`] for a decision. On a live base the layer's own call;
@@ -2072,3 +2112,7 @@ mod snail_wander_indep_tests;
 #[cfg(test)]
 #[path = "patrol_frozen_tests.rs"]
 mod patrol_frozen_tests;
+
+#[cfg(test)]
+#[path = "patrol_frozen_indep_tests.rs"]
+mod patrol_frozen_indep_tests;
