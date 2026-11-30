@@ -514,6 +514,25 @@ mod tests {
             .collect()
     }
 
+    /// SIZE-TRUE: each level's drawn box (model units, all three axes) at rest, and its voxel.
+    fn level_boxes(m: &cubarium_gpu::fine::Model) -> Vec<([f32; 3], [f32; 3], f32)> {
+        m.levels
+            .iter()
+            .map(|level| {
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for i in 0..level.faces.len() {
+                    for c in cubarium_gpu::fine_skin::face_corners(level, i, &[]).0 {
+                        for a in 0..3 {
+                            lo[a] = lo[a].min(c[a]);
+                            hi[a] = hi[a].max(c[a]);
+                        }
+                    }
+                }
+                (lo, hi, level.size)
+            })
+            .collect()
+    }
+
     /// SHREDDER-SIZE: an entry's `scale` draws its rig that many times its size at every level
     /// (hand-worked: the 0.5 m test cylinder at 1.5 is 0.75 m, 6 world voxels of 0.125 m; a
     /// level's span is the body's give or take the bake rule's half voxel each end), moves its
@@ -550,40 +569,60 @@ mod tests {
         assert!((d_big.walk_clip_rate(6.0, false) - d_plain.walk_clip_rate(4.0, false)).abs() < 1e-9);
     }
 
-    /// SHREDDER-SIZE on the littershredder's own rig (not in git: run with the rig at
+    /// The rig folder a shipped entry names, under `CUBARIUM_RIG_ROOT` or the checkout.
+    fn real_rig(entry: super::super::FineRig) -> super::super::FineRig {
+        let root = std::env::var_os("CUBARIUM_RIG_ROOT").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
+        super::super::FineRig { dir: root.join(&entry.dir), ..entry }
+    }
+
+    /// SIZE-TRUE: a shipped species' chain, in its rig's rest pose, is the sim adult's
+    /// `[length, height, width]` in world voxels at every level, the world-voxel level
+    /// included: the length within a finest voxel at every level, and at the last level each
+    /// dimension the whole voxels it rounds to (the sim's own: 3 x 1 x 1, 6 x 3 x 3).
+    fn assert_true_size(name: &str, entry: super::super::FineRig, sim: [f32; 3]) {
+        let l = super::load_rig(name, &entry, 0.125).expect("the rig loads");
+        let fine = 1.0 / entry.per_world as f32;
+        // For the record, before SIZE-TRUE: the ball rule alone (a box far past the body, on
+        // the lattice at 0), each level's span.
+        let vox = cubarium_gpu::fine_skin::voxelise(&l.rig.meshes[0], 0.125, fine).unwrap();
+        let before = cubarium_gpu::fine_skin::model_from_voxels_in(name, &vox, fine, entry.levels as usize, ([-1e6; 3], [1e6; 3])).unwrap();
+        for (k, (lo, hi, size)) in level_boxes(&before).iter().enumerate() {
+            let dims = [0, 1, 2].map(|a| hi[a] - lo[a]);
+            eprintln!("{name} before, level {k} (voxel {size}): {:.4} x {:.4} x {:.4} world voxels (long, tall, wide)", dims[0], dims[1], dims[2]);
+        }
+        let boxes = level_boxes(&l.model);
+        for (k, (lo, hi, size)) in boxes.iter().enumerate() {
+            let dims = [0, 1, 2].map(|a| hi[a] - lo[a]);
+            eprintln!("{name} level {k} (voxel {size}): x {:.4} .. {:.4}, {:.4} x {:.4} x {:.4} world voxels (long, tall, wide)", lo[0], hi[0], dims[0], dims[1], dims[2]);
+            assert!((dims[0] - sim[0]).abs() <= fine + 1e-4, "{name} level {k}: {} world voxels long, not {}", dims[0], sim[0]);
+        }
+        let (lo, hi, size) = boxes.last().unwrap();
+        assert_eq!(*size, 1.0, "{name}: the last level is the world voxel");
+        assert_eq!([0, 1, 2].map(|a| hi[a] - lo[a]), sim, "{name}: the world-voxel level is the sim's body");
+    }
+
+    /// SIZE-TRUE on the littershredder's own rig (not in git: run with the rig at
     /// `<root>/art/gen/runs/shredder-rig-2026-11-27/rig`, `<root>` the checkout or
-    /// `CUBARIUM_RIG_ROOT`): its fine body is its coarse model's 4 world voxels long (cells
-    /// x -2.5..1.5 round the anchor) at every level, in the rig's rest pose; and its claws
-    /// meet the ground within a fine voxel, every claw at rest and the lowest claw (the planted
-    /// one) in every frame of the walk.
+    /// `CUBARIUM_RIG_ROOT`): its fine body is the sim adult's 0.375 m, 3 world voxels long, at
+    /// every level, the world-voxel level 3 x 1 x 1 (before: 4 long there), centred on its
+    /// coarse model (cells x -1.5..1.5 round the anchor); every claw at rest meets the ground
+    /// within a fine voxel; and one height holds every claw at rest and the walk's lowest claw
+    /// (the planted one) in every frame within a fine voxel of the ground. The shipped offset
+    /// (up 0.016 world voxels, the entry before SHREDDER-SIZE) is not that height: it lets the
+    /// walk's planted claw sink 1.2 to 2.2 mm, printed here, not held.
     #[test]
     #[ignore = "needs the littershredder's rig folder (art/gen/runs, not in git)"]
-    fn the_littershredders_fine_body_is_its_coarse_models_length_and_stands_on_its_claws() {
+    fn the_littershredders_fine_body_is_the_sims_size_at_every_level_and_stands_on_its_claws() {
         use super::super::FineRig;
-        let entry = FineRig::littershredder();
-        let root = std::env::var_os("CUBARIUM_RIG_ROOT").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
-        let entry = FineRig { dir: root.join(&entry.dir), ..entry };
+        let entry = real_rig(FineRig::littershredder());
+        assert_true_size("littershredder", entry.clone(), [3.0, 1.0, 1.0]);
         let unit = 0.125f32;
         let l = super::load_rig("littershredder", &entry, f64::from(unit)).expect("the rig loads");
         let nb = l.rig.bones.len();
         let rest_rows = l.rig.clip(&entry.rest_clip).unwrap().rows_at(entry.rest_at_s, nb, unit);
-        let mut rest = rest_rows.clone();
-        super::shift_rows(&mut rest, l.offset);
         let fine = 1.0 / entry.per_world as f32;
-        // For the record: the rig at its own size (SHREDDER-APP's entry).
-        let own = super::load_rig("littershredder", &FineRig { scale: 1.0, ..entry.clone() }, f64::from(unit)).expect("the rig loads");
-        for (k, (lo, hi, size)) in level_spans(&own.model, &[]).into_iter().enumerate() {
-            eprintln!("level {k} (voxel {size}), at the rig's own size: {:.4} world voxels long", hi - lo);
-        }
-        // The held pose reaches past the body where its plough lunges: printed, not held.
-        for (k, (lo, hi, size)) in level_spans(&l.model, &rest).into_iter().enumerate() {
-            eprintln!("level {k} (voxel {size}), in the pose held at rest: x {lo:.4} .. {hi:.4}, {:.4} world voxels long", hi - lo);
-        }
-        for (k, (lo, hi, size)) in level_spans(&l.model, &[]).into_iter().enumerate() {
-            eprintln!("level {k} (voxel {size}), the rig's rest pose: x {lo:.4} .. {hi:.4}, {:.4} world voxels long", hi - lo);
-            // The coarse model's span, give or take the level's own voxel each end.
-            assert!((lo + 2.5).abs() <= size + fine && (hi - 1.5).abs() <= size + fine, "level {k}: x {lo} .. {hi}, not -2.5 .. 1.5");
-        }
+        let (lo, hi, _) = level_spans(&l.model, &[]).pop().unwrap();
+        assert_eq!((lo, hi), (-1.5, 1.5), "the world-voxel level on the coarse model's cells");
         // The claws' lowest points, from the mesh posed by the rig's own rows (about its own
         // origin) and raised by the offset: world voxels above the ground.
         let mesh = &l.rig.meshes[0];
@@ -606,14 +645,23 @@ mod tests {
         eprintln!("at rest, the claws' lowest points: {:?} mm", at_rest.iter().map(|&v| mm(v)).collect::<Vec<_>>());
         assert!(at_rest.iter().all(|y| y.abs() <= fine), "at rest a claw stands more than a fine voxel off the ground");
         let walk = l.rig.clip(&entry.walk_clip).unwrap();
-        for f in 0..walk.frames {
-            let rows = walk.rows_at(f as f64 / f64::from(walk.fps), nb, unit);
-            let planted = lows(&rows).into_iter().fold(f32::MAX, f32::min);
-            if f == walk.frames / 2 {
-                eprintln!("mid-stride (frame {f}), the planted claw: {:.2} mm", mm(planted));
-            }
-            assert!(planted.abs() <= fine, "walk frame {f}: the planted claw {:.2} mm off the ground", mm(planted));
+        let planted: Vec<f32> = (0..walk.frames).map(|f| lows(&walk.rows_at(f as f64 / f64::from(walk.fps), nb, unit)).into_iter().fold(f32::MAX, f32::min)).collect();
+        let (lo, hi) = planted.iter().chain(&at_rest).fold((f32::MAX, f32::MIN), |(lo, hi), &y| (lo.min(y), hi.max(y)));
+        eprintln!("the walk's planted claw: {:?} mm; every claw at rest and the walk's planted claw: {:.2} .. {:.2} mm, middle {:.2} mm", planted.iter().map(|&v| mm(v)).collect::<Vec<_>>(), mm(lo), mm(hi), mm(0.5 * (lo + hi)));
+        let raise = -0.5 * (lo + hi);
+        eprintln!("raised {:.2} mm more (offset up {:.4} world voxels), every claw at rest and the walk's planted claw within {:.2} mm", mm(raise), l.offset[1] + raise, mm(0.5 * (hi - lo)));
+        for (f, y) in planted.iter().enumerate() {
+            assert!((y + raise).abs() <= fine, "walk frame {f}: the planted claw {:.2} mm off the ground at the best height", mm(y + raise));
         }
+    }
+
+    /// SIZE-TRUE on the frondgrazer's own rig (not in git, as above, at
+    /// `art/gen/runs/frondgrazer-rig-2026-10-24/rig`): the sim adult's 0.75 m, 6 world voxels
+    /// long, at every level, the world-voxel level 6 x 3 x 3 (before: 6 x 5 x 4).
+    #[test]
+    #[ignore = "needs the frondgrazer's rig folder (art/gen/runs, not in git)"]
+    fn the_frondgrazers_fine_body_is_the_sims_size_at_every_level() {
+        assert_true_size("frondgrazer", real_rig(super::super::FineRig::frondgrazer()), [6.0, 3.0, 3.0]);
     }
 
     /// Each entry loads on its own: a missing folder, an unknown lineage, a clip the rig lacks

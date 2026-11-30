@@ -153,6 +153,26 @@ impl Grid {
         out
     }
 
+    /// SIZE-TRUE: by slot, whether the voxel (this level `level` levels over the finest, on
+    /// the same aligned grid) is one of the body's box `lo..hi` (finest voxels on that grid;
+    /// finest voxel `p` spans `p..p + 1`) rounded to this level's whole voxels: along each
+    /// axis the `n` voxels, `n` the box's extent in them rounded to the nearest (halves up),
+    /// at least one, that sit centred as nearly as the lattice allows on the box's middle
+    /// (halves up). The bake's rule for the coarse model (`true_box` in
+    /// `scripts/blender/bake_voxel_models.py`). With [`Grid::ball`], a level's extents round
+    /// to the nearest whole voxels rather than up, and a box a whole number of the level's
+    /// voxels long keeps that number wherever the lattice cuts it.
+    pub fn within(&self, level: u32, lo: [f64; 3], hi: [f64; 3]) -> Vec<bool> {
+        let s = f64::from(1u32 << level.min(31));
+        let span: [(i64, i64); 3] = std::array::from_fn(|a| rounded_span(lo[a] / s, hi[a] / s));
+        (0..self.cover.len())
+            .map(|i| {
+                let q = self.at(i);
+                (0..3).all(|a| (span[a].0..span[a].1).contains(&i64::from(q[a])))
+            })
+            .collect()
+    }
+
     /// How many voxels are drawn at `threshold`.
     pub fn count(&self, threshold: f32) -> usize {
         self.cover.iter().filter(|&&c| c > 0.0 && c >= threshold).count()
@@ -668,6 +688,15 @@ impl StyleFade {
     }
 }
 
+/// SIZE-TRUE: the whole voxels (indices `start..end`, voxel `q` spanning `q..q + 1`) that a
+/// span `lo..hi` (in voxels) rounds to: `n` of them, the extent rounded to the nearest (halves
+/// up), at least one, centred as nearly as whole voxels allow on its middle (halves up).
+pub fn rounded_span(lo: f64, hi: f64) -> (i64, i64) {
+    let n = ((hi - lo + 0.5).floor() as i64).max(1);
+    let start = (0.5 * (lo + hi) - 0.5 * n as f64 + 0.5).floor() as i64;
+    (start, start + n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,6 +711,25 @@ mod tests {
             }
         }
         v
+    }
+
+    /// SIZE-TRUE, hand-worked: a span rounds to the nearest whole voxels (halves up), at
+    /// least one, centred on its middle (halves up); never more than the nearest count when it
+    /// sits off the lattice, never none when it is thin.
+    #[test]
+    fn a_span_rounds_to_the_nearest_whole_voxels_centred_on_its_middle() {
+        // 3 centred on 0: voxels -1, 0, 1.
+        assert_eq!(rounded_span(-1.5, 1.5), (-1, 2));
+        // 6 long, an eighth off the lattice (the frondgrazer at its world voxel): -3..3.
+        assert_eq!(rounded_span(-2.875, 3.125), (-3, 3));
+        // 6 long, half a voxel off the lattice: 6 (middles at both ends would make 7), the
+        // middle 3.25 rounding up to the voxels 0..6 (middle 3).
+        assert_eq!(rounded_span(0.25, 6.25), (0, 6));
+        // 2.2 long, placed so that three voxel middles fall inside it: still 2, round 1.55.
+        assert_eq!(rounded_span(0.45, 2.65), (1, 3));
+        // Thinner than a voxel: the one voxel its middle is in.
+        assert_eq!(rounded_span(0.0, 0.4), (0, 1));
+        assert_eq!(rounded_span(-0.3, 0.1), (-1, 0));
     }
 
     #[test]
