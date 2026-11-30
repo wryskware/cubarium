@@ -484,3 +484,67 @@ fn a_founder_takes_the_big_sheer_wall_over_a_taller_staircase() {
 
 
 
+
+// ------------------------------------------------------------------ BUILD-QUICK-TESTS: the band follows the knobs
+
+/// The grove of [`a_lanternberry_grove_fruits_out_of_step_and_an_eaten_bush_rests`] with the
+/// crop's three durations set by hand, on the shipped plant clock: the mean share of the
+/// sixteen bushes hanging fruit, sampled every minute for four hours after two to settle.
+fn grove_fruiting_share(flower_s: f64, fruit_drop_s: f64, fruit_rest_s: f64) -> f64 {
+    let mut w = world(20, 12, 20, &[], noon());
+    let mut c = FloraConfig::default();
+    c.lanternberry.transpiration_m3_per_s = 0.0;
+    c.plant_slices = 1;
+    c.lanternberry.flower_s = flower_s;
+    c.lanternberry.fruit_drop_s = fruit_drop_s;
+    c.lanternberry.fruit_rest_s = fruit_rest_s;
+    let mut flora = Flora::new(c);
+    let wood = flora.config().lanternberry.wood_max;
+    let mut sites = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let (x, z) = (2 + 4 * i, 2 + 4 * j);
+            assert!(flora.apply(&w, Command::Seed { x, z, species: Species::Lanternberry, wood }));
+            sites.push(Site { x: x as u32, y: 2, z: z as u32 });
+        }
+    }
+    let tick = |flora: &mut Flora, w: &mut World| {
+        flora.step_clocked(w, 1);
+        w.advance_tick();
+    };
+    for _ in 0..ticks(7200.0) {
+        tick(&mut flora, &mut w);
+    }
+    let (mut sum, mut n) = (0.0, 0u32);
+    for t in 0..ticks(4.0 * 3600.0) {
+        tick(&mut flora, &mut w);
+        if t % ticks(60.0) == 0 {
+            assert!(sites.iter().all(|&s| flora.view().stand_at(s).is_some()), "the grove lives");
+            let k = sites.iter().filter(|&&s| flora.view().stand_at(s).is_some_and(|st| st.fruit > 0.0)).count();
+            sum += k as f64 / sites.len() as f64;
+            n += 1;
+        }
+    }
+    sum / f64::from(n)
+}
+
+/// **The grove's fruiting share follows the crop's durations, not the shipped number.**
+/// Worked by hand from the documented cycle (flowers open `flower_s` with no fruit; the crop
+/// sets and hangs fruit until it falls `fruit_drop_s` after the set, nobody eating; then an
+/// exponential rest of mean `fruit_rest_s` with neither): a bush hangs fruit 2400 s of every
+/// 300 + 2400 + 900 = 3600 s, two thirds. Far from the shipped 0.5, so a band that kept the
+/// shipped number would fail. Tolerance 0.1 as in the shipped test: 16 bushes, about four
+/// cycles each, the rest's spread (sd = mean) makes the share's sd near 0.02.
+#[test]
+fn a_grove_with_a_long_crop_and_short_flowering_hangs_fruit_two_thirds_of_the_time() {
+    let mean = grove_fruiting_share(300.0, 2400.0, 900.0);
+    assert!((mean - 2.0 / 3.0).abs() <= 0.1, "mean share hanging fruit {mean}, against 2/3 by hand");
+}
+
+/// As above with a long flowering and a long rest: 900 s of every 1200 + 900 + 1500 = 3600 s,
+/// a quarter.
+#[test]
+fn a_grove_with_long_flowering_and_long_rests_hangs_fruit_a_quarter_of_the_time() {
+    let mean = grove_fruiting_share(1200.0, 900.0, 1500.0);
+    assert!((mean - 0.25).abs() <= 0.1, "mean share hanging fruit {mean}, against 1/4 by hand");
+}
