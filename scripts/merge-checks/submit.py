@@ -142,9 +142,11 @@ def main():
     a = ap.parse_args()
 
     repo = main_checkout()
-    sha = git(repo, "rev-parse", "--verify", a.sha + "^{commit}").strip()   # labd compares 40 chars
+    # Refs resolve where the command is run (HEAD is a worktree's own); labd compares 40 chars.
+    here = Path.cwd() if subprocess.run(["git", "rev-parse", "--git-dir"], capture_output=True).returncode == 0 else repo
+    sha = git(here, "rev-parse", "--verify", a.sha + "^{commit}").strip()
     assert re.fullmatch(r"[0-9a-f]{40}", sha), sha
-    base = git(repo, "rev-parse", "--verify", (a.base or sha + "^1") + "^{commit}").strip()
+    base = git(here, "rev-parse", "--verify", (a.base or sha + "^1") + "^{commit}").strip()
     label = a.name or f"mc-{sha[:8]}"
     tree = Path(a.godot_tree or repo / ".claude/worktrees/pm-shell")
     if not (tree / ".git").exists():
