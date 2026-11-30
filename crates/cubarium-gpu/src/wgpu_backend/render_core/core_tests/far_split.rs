@@ -19,7 +19,7 @@ use super::*;
 use crate::figures::{CLASS_NONE, CLASS_TORSO, FigureFrame, FigureInstance, FigureTile, FigureVoxel, PaletteEntry};
 use crate::plants::{PlantMotion, PlantRec, SETTLED, pack_cell};
 use crate::wgpu_backend::mesh_core::ShadeCap;
-use crate::wgpu_backend::render_core::{MESH_4X, WorkCounts};
+use crate::wgpu_backend::render_core::{MESH_4X, Primary, WorkCounts};
 
 /// A frame at `PIC`: the meshes synced from the CPU-side cells first on the mesh primary.
 fn frame(rig: &Rig, core: &mut RenderCore, scene: &Scene, view: &CoreView, look: CoreLook) -> Shot {
@@ -159,6 +159,60 @@ fn the_split_extra_pass_draws_the_single_pass_picture_with_and_past_its_room() {
     assert!(!fits.is_empty(), "no uncapped view had jobs that all fit: the fitting case is idle");
     assert!(!overflows.is_empty(), "no uncapped view passed the job room: the fallback is idle");
     rig.no_errors();
+}
+
+// Compare the saved membership with a fresh grouping by visibility key, including
+// the picture after neighbour reuse, cap selection and job overflow.
+#[test]
+fn saved_terrain_groups_match_regrouping_on_far_lod_and_glyph_views() {
+    let Some(mut far) = big_rig() else { return };
+    let pillars = big_world();
+    far.load(&pillars);
+    let far_view = CoreCamera::orthographic([0.5, 4.0, 32.0], 143.0, 60.0, 44.0).view(PIC);
+
+    fn compare(rig: &Rig, scene: &Scene, view: &CoreView, what: &str) {
+        let mut core = rig.core();
+        core.sync_meshes(&rig.gpu, &rig.r, &scene.cells).unwrap();
+        for samples in [4, 8] {
+            if ![wgpu::TextureFormat::Rgba16Uint, wgpu::TextureFormat::Depth32Float].into_iter()
+                .all(|f| rig.gpu.adapter.get_texture_format_features(f).flags.sample_count_supported(samples)) {
+                continue;
+            }
+            let look = CoreLook { primary: Primary::Mesh { samples }, ..mesh_look() };
+            for split in [false, true] {
+                core.set_split_extra(split);
+                core.mesh.as_mut().unwrap().regroup_samples = true;
+                let (reference, old) = counted(rig, &mut core, scene, view, look);
+                core.mesh.as_mut().unwrap().regroup_samples = false;
+                let (saved, new) = counted(rig, &mut core, scene, view, look);
+                let at = format!("{what} {samples}x split={split}");
+                same_picture(&saved, &reference, &at);
+                let passes = 1 + u32::from(split);
+                assert!(new.listed > 0, "{at}: no listed pixels");
+                assert_eq!(old.listed, new.listed, "{at}");
+                assert_eq!(new.group_reads, samples * PIC.0 * PIC.1, "{at}");
+                assert_eq!(old.group_reads, new.group_reads + passes * samples * new.listed, "{at}");
+                assert_eq!(old.representative_reads, 0, "{at}");
+                assert_eq!(old.listed_texels, new.listed_texels, "{at}");
+                assert_eq!(new.representative_reads, passes * new.listed_texels, "{at}");
+                eprintln!("{at}: {} listed; grouping and representative reads {} -> {} + {}",
+                    new.listed, old.group_reads, new.group_reads, new.representative_reads);
+            }
+        }
+        rig.no_errors();
+    }
+
+    compare(&far, &pillars, &far_view, "far split");
+    let mut small = mesh_glyphs::leafy_rig(far.gpu);
+    let mut lod = Scene::empty().floor();
+    for y in 2..8 { lod.solid(20, y, 12, 2); }
+    small.load(&lod);
+    let lod_view = CoreCamera::orthographic([20.0, 4.0, 12.0], 30.0, 45.0, 40.0).view(PIC);
+    compare(&small, &lod, &lod_view, "LOD pillar");
+
+    let glyphs = mesh_glyphs::stamped_scene();
+    mesh_glyphs::load_leafy(&mut small, &glyphs);
+    compare(&small, &glyphs, &mesh_glyphs::near_views()[2].1, "mesh glyph seam");
 }
 
 /// **FIX-R4: past the cap, a texel whose class probe cast its sun and which is then shaded in
@@ -357,11 +411,11 @@ fn the_split_plant_shade_draws_the_single_pass_picture_with_and_past_its_room() 
 // --- 3. the counters ----------------------------------------------------------------------
 
 /// Every counter of a frame's passes (the CPU-side laps and draws aside).
-fn pass_counters(n: &WorkCounts) -> [u32; 24] {
+fn pass_counters(n: &WorkCounts) -> [u32; 27] {
     [
         n.main, n.main_stamped, n.listed, n.shade_suns, n.other, n.other_stamped, n.reused, n.capped_px, n.borrowed, n.fallback, n.shaded, n.probes,
         n.probes_lost, n.probes_reused, n.jobs, n.extra_suns, n.plant_frags, n.plant_written, n.plant_pixels, n.plant_samples, n.plant_hidden,
-        n.plant_texels, n.plant_suns, n.plant_shown,
+        n.plant_texels, n.plant_suns, n.plant_shown, n.group_reads, n.representative_reads, n.listed_texels,
     ]
 }
 
@@ -384,7 +438,7 @@ fn counting_off_records_nothing_and_on_counts_without_changing_the_picture() {
     let look = CoreLook { life: true, ..mesh_look() };
     let plain_frame = frame(&rig, &mut core, &scene, &view, look);
     let off = core.work_counts(&rig.gpu).expect("work counts");
-    assert_eq!(pass_counters(&off), [0; 24], "counting never on, yet counted: {off:?}");
+    assert_eq!(pass_counters(&off), [0; 27], "counting never on, yet counted: {off:?}");
 
     let (shot, n) = counted(&rig, &mut core, &scene, &view, look);
     same_picture(&shot, &plain_frame, "counted against uncounted");
@@ -614,6 +668,9 @@ mod traced {
     }
 }
 
+// TERRAIN-GROUPS-TESTS: saved sample groups against the regrouping reference.
+#[path = "terrain_groups.rs"]
+mod terrain_groups;
 // STEP4-MEASURE-TESTS: the timing-only terrain sun with the plant pass on, and the plant
 // pass's parts the bench reads.
 #[cfg(feature = "rtx")]
