@@ -60,6 +60,8 @@ struct Case {
     sites: &'static [u32],
     fungus: bool,
     slices: u32,
+    /// The plant beneath, promoted when the tall one dies.
+    under: Species,
 }
 
 fn config(slices: u32) -> FloraConfig {
@@ -74,6 +76,7 @@ fn config(slices: u32) -> FloraConfig {
     c.species_mut(TALL).drown_depth_m = 0.05;
     c.species_mut(LOW).drown_depth_m = 100.0;
     c.species_mut(FUNGUS).drown_depth_m = 100.0;
+    c.species_mut(Species::Lanternberry).drown_depth_m = 100.0;
     c.step_every = slices.max(4);
     c.plant_slices = slices;
     c.plant_slice_tile = 2;
@@ -91,7 +94,9 @@ fn scene(case: Case) -> (World, Flora) {
     for &x in case.sites {
         let s = face(x, 1);
         assert!(flora.apply(&world, Command::SeedOnFace { site: s, species: TALL, wood: tall_wood }), "fixture: tall at {s:?}");
-        assert!(flora.apply(&world, Command::SeedBeneath { site: s, species: LOW, wood: low_wood }), "fixture: low beneath at {s:?}");
+        // The low plant at its full wood; a shrub at a quarter of it, so it stays under the tall crown.
+        let under_wood = flora.config.species(case.under).wood_max * if case.under == LOW { 1.0 } else { 0.25 };
+        assert!(flora.apply(&world, Command::SeedBeneath { site: s, species: case.under, wood: under_wood }), "fixture: {:?} beneath at {s:?}", case.under);
         if case.fungus {
             let w = flora.config.species(FUNGUS).wood_max;
             assert!(flora.apply(&world, Command::SeedOnFace { site: s, species: FUNGUS, wood: w }), "fixture: fungus at {s:?}");
@@ -106,7 +111,7 @@ fn scene(case: Case) -> (World, Flora) {
     }
     for &x in case.sites {
         let on: Vec<(Species, FaceLayer)> = flora.stands.iter().filter(|st| st.site == face(x, 1)).map(|st| (st.species, st.place)).collect();
-        let mut want = vec![(TALL, FaceLayer::Plant), (LOW, FaceLayer::Under)];
+        let mut want = vec![(TALL, FaceLayer::Plant), (case.under, FaceLayer::Under)];
         if case.fungus {
             want.insert(1, (FUNGUS, FaceLayer::Fungus));
         }
@@ -153,6 +158,25 @@ fn step(world: &mut World, flora: &mut Flora, threads: usize, oracle: bool, chec
     true
 }
 
+/// The animals' read (`FloraView::stands_near`): for every column, the stands whose crowns
+/// may reach it, against what the same read gives off crowns rebuilt whole. An index that
+/// declares itself stale (`None`) is no answer the reader uses, so it is not compared.
+fn near_difference(f: &Flora, w: &World) -> Option<String> {
+    let mut fresh = f.clone();
+    fresh.refresh_crowns(Some(w));
+    let (v, r) = (f.view(), fresh.view());
+    for z in 0..DEPTH {
+        for x in 0..i64::from(WIDTH) {
+            let Some(got) = v.stands_near(x, z, WIDTH, DEPTH).map(|i| i.collect::<Vec<u32>>()) else { continue };
+            let want: Vec<u32> = r.stands_near(x, z, WIDTH, DEPTH).expect("a rebuilt index is current").collect();
+            if got != want {
+                return Some(format!("column ({x}, {z}): {got:?} against {want:?}"));
+            }
+        }
+    }
+    None
+}
+
 fn first_difference(a: &[Stand], b: &[Stand]) -> Option<String> {
     if a.len() != b.len() {
         return Some(format!("{} stands against {}", a.len(), b.len()));
@@ -187,6 +211,9 @@ fn run(case: Case, threads: usize) -> (Vec<Stand>, Vec<u64>) {
             // checks the results. A spread step's index must be current and right.
             let declared_stale = case.slices == 1 && stage != "at the step's end" && diff.as_deref() == Some("reach index dimensions or stand count differ");
             assert!(diff.is_none() || declared_stale, "{case:?}, {threads} thread(s), tick {tick}: the crowns {stage}: {diff:?}");
+            if let Some(col) = near_difference(f, w) {
+                panic!("{case:?}, {threads} thread(s), tick {tick}: the animals' stands_near {stage}: {col}");
+            }
         });
         if !stepped {
             continue;
@@ -208,8 +235,8 @@ fn run(case: Case, threads: usize) -> (Vec<Stand>, Vec<u64>) {
     assert!(before > 0 && talls(&flora) == 0, "{case:?}: every tall plant died ({} of {before} left)", talls(&flora));
     for &x in case.sites {
         let on: Vec<(Species, FaceLayer)> = flora.stands.iter().filter(|st| st.site == face(x, 1)).map(|st| (st.species, st.place)).collect();
-        assert_eq!(on.first(), Some(&(LOW, FaceLayer::Plant)), "{case:?}: the low plant rose to the face at x {x}: {on:?}");
-        assert!(!on.contains(&(LOW, FaceLayer::Under)), "{case:?}: nothing is left beneath at x {x}");
+        assert_eq!(on.first(), Some(&(case.under, FaceLayer::Plant)), "{case:?}: the plant beneath rose to the face at x {x}: {on:?}");
+        assert!(!on.iter().any(|p| p.1 == FaceLayer::Under), "{case:?}: nothing is left beneath at x {x}");
     }
     (flora.stands.clone(), deaths)
 }
@@ -224,8 +251,10 @@ fn a_promotion_in_prep_leaves_the_crowns_a_full_rebuild_and_the_light_unchanged(
     for slices in [1, 2, 20] {
         for fungus in [false, true] {
             for sites in [&[5u32][..], &[0], &[6, 7]] {
-                run(Case { death: Death::Drown, sites, fungus, slices }, 1);
+                run(Case { death: Death::Drown, sites, fungus, slices, under: LOW }, 1);
             }
+            // A shrub beneath (a crown that reaches the receivers around it once it holds the face).
+            run(Case { death: Death::Drown, sites: &[5], fungus, slices, under: Species::Lanternberry }, 1);
         }
     }
 }
@@ -237,7 +266,7 @@ fn a_promotion_after_a_growth_death_leaves_the_crowns_a_full_rebuild() {
     for slices in [1, 2, 20] {
         for fungus in [false, true] {
             for sites in [&[5u32][..], &[0], &[6, 7]] {
-                run(Case { death: Death::Growth, sites, fungus, slices }, 1);
+                run(Case { death: Death::Growth, sites, fungus, slices, under: LOW }, 1);
             }
         }
     }
@@ -249,7 +278,7 @@ fn a_promotion_after_a_growth_death_leaves_the_crowns_a_full_rebuild() {
 #[test]
 fn a_promotion_at_a_slice_edge_and_at_eight_threads_gives_the_one_thread_result() {
     for death in [Death::Drown, Death::Growth] {
-        let case = Case { death, sites: &[3, 4], fungus: true, slices: 2 };
+        let case = Case { death, sites: &[3, 4], fungus: true, slices: 2, under: LOW };
         let (one, d1) = run(case, 1);
         let (eight, d8) = run(case, 8);
         assert_eq!(d1, d8, "{death:?}: the deaths fall on the same ticks");
