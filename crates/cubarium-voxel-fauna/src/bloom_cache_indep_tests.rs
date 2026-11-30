@@ -438,3 +438,48 @@ fn in_the_apps_order_the_kept_list_steps_to_the_whole_reads_world() {
         }
     }
 }
+
+/// **A flower that dies in a spread plant step leaves the list**: one bloomcrown to each band
+/// of `x` (`plant_slice_tile = 0`, four slices), the first in flower buried under rock, then the
+/// plant clock run until its band steps. Its band holds no other stand, so the step's edit is
+/// a run removed and nothing read again: the list read across it must drop that head (a whole
+/// read has one head fewer, worked by hand), as a list read in a later tick does.
+#[test]
+fn a_flower_buried_in_a_spread_step_leaves_the_list() {
+    let mut world = ground();
+    let mut config = FloraConfig { step_every: 4, plant_slices: 4, plant_slice_tile: 0, ..FloraConfig::default() };
+    config.bloomcrown.nectar_per_s = 0.04;
+    config.bloomcrown.nectar_cap = 3e-4;
+    let mut flora = Flora::new(config);
+    for (x, z) in [(2i64, 3u32), (7, 8), (12, 4), (17, 9)] {
+        let wood = flora.config().species(Species::Bloomcrown).wood_max * 0.85;
+        assert!(flora.apply(&world, FloraCommand::Seed { x, z, species: Species::Bloomcrown, wood }), "fixture: a bloomcrown at ({x}, {z})");
+    }
+    for _ in 0..16 {
+        world.step();
+        flora.step_clocked(&mut world, 1);
+    }
+    let lone = |flora: &Flora, x: u32| flora.view().stands.iter().filter(|s| s.site.x / 5 == x / 5).count() == 1;
+    let (site, ..) = *flowering(&flora).iter().find(|f| lone(&flora, f.0.x)).expect("fixture: a lone bloomcrown in flower");
+    let mut reader = Reader::new(1, 1.0);
+    read(&mut reader, &world, &flora, "before the burial");
+    let heads = reader.cache.blooms.as_ref().expect("held").0.len();
+    world.apply(WorldCommand::SetMaterial { x: i64::from(site.x), y: site.y + 1, z: site.z, material: Material::Rock });
+    let mut removed_run = false;
+    for tick in 0..4 {
+        let cursor = reader.cache.touch.expect("a cursor");
+        world.step();
+        flora.step_clocked(&mut world, 1);
+        let gone = flora.view().stands.iter().all(|s| s.site != site);
+        if let Some(sp) = flora.view().touched_since(cursor).and_then(|l| l.splices.map(|s| s.into_owned())) {
+            removed_run |= gone && sp.list().iter().any(|s| s.new_len == 0 && s.old_len > 0);
+        }
+        read(&mut reader, &world, &flora, &format!("tick {tick} after the burial"));
+        if gone {
+            assert!(!reader.cache.last.whole, "tick {tick}: the list was brought up from the change list");
+            assert_eq!(reader.cache.blooms.as_ref().expect("held").0.len(), heads - 1, "tick {tick}: the buried head is gone");
+            break;
+        }
+    }
+    assert!(removed_run, "fixture: the buried stand left in a spread step's removed run");
+}
