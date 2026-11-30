@@ -156,7 +156,7 @@ fn field_phases_each_field_on_its_own_tick_as_the_table_spaces_them() {
         for _ in 0..at {
             step(&mut fauna, &world, &mut flora, &mut senses, 1);
         }
-        let mut loaded = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("the layer loads");
+        let mut loaded = Fauna::load_in_world(&fauna.save(), &world).expect("the layer loads");
         assert_eq!(loaded.core().tick, fauna.core().tick, "the fauna's tick is saved");
         let after: Vec<Row> = (at..total as usize).map(|_| step(&mut loaded, &world, &mut flora, &mut senses, 1)).collect();
         assert_eq!(after, run[at..], "loaded after {at} ticks: the fields change on other ticks than the unbroken layer's");
