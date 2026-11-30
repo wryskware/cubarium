@@ -505,6 +505,8 @@ const NO_SLICE: u16 = u16::MAX;
 /// box read costs a few microseconds, a face's wall read or step a tenth of one).
 const VINE_CHUNK: usize = 64;
 const FACE_CHUNK: usize = 512;
+/// The fewest due vines whose spread checks make a task (a walk is a few microseconds).
+const SPREAD_CHUNK: usize = 8;
 
 /// **The faces by the slice that steps them** (PLANT-SPREAD F, vines by root): a vine and
 /// every face it owns step with the slice its root's column falls in
@@ -2736,8 +2738,17 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         })
         .map(|v| v.id)
         .collect();
-    for id in due {
-        spread(cover, &view, id, vc, tick, ledger);
+    // PLANT-THREADS: each due vine's walk and what it would take, read on the threads off the
+    // cover as it stands; then taken in vine order on this thread (`spread_planned`).
+    let plans = if step::serial_reference() { Vec::new() } else { plan_spreads(cover, &view, vc, &due, threads) };
+    if plans.is_empty() {
+        for id in due {
+            spread(cover, &view, id, vc, tick, ledger);
+        }
+    } else {
+        for (id, plan) in due.into_iter().zip(plans) {
+            spread_planned(cover, &view, id, vc, tick, ledger, plan);
+        }
     }
 
     cubarium_voxel::voxel_seq_next!(sp, "cover.grow.dead");
@@ -3248,6 +3259,198 @@ fn spread(
         let root_face = cover.vines[vi].root_face;
         for (n, d, from) in targets {
             if spare(cover) < new_cost {
+                break;
+            }
+            cover.vines[vi].reserve -= new_cost;
+            book_respired(ledger, e, vc.spread_cost - vc.runner_mass);
+            cover.add_face(
+                CoveredFace {
+                    face: n,
+                    owner: id,
+                    leafiness: vc.contest_threshold,
+                    rooted: n == root_face,
+                    spur: SpurPhase::Bare,
+                    spur_timer_s: 0.0,
+                    visits: 0,
+                    nectar: 0.0,
+                    fruit: 0.0,
+                },
+                d + 1,
+                Some(from),
+            );
+            ledger.vine_faces_spread += 1;
+        }
+    }
+}
+
+/// What [`spread`] reads for one vine that can pay for a face or a sister, read ahead of the
+/// vines' turns (PLANT-THREADS): its walk from the root, the sister it would root, or else
+/// the bare faces it would take, in the order it would take them.
+struct SpreadPlan {
+    walk: Vec<(u32, u32, Option<Face>)>,
+    sister: Option<(Site, usize)>,
+    can_spread: bool,
+    targets: Vec<(Face, u32, Face)>,
+}
+
+/// [`Cover::walk`] over a cover that is only read: the same faces in the same order, the
+/// visits kept in `seen` and not in the cover's own stamps.
+#[allow(clippy::too_many_arguments)]
+fn walk_read(
+    faces: &[CoveredFace],
+    index: &FxHashMap<Face, u32>,
+    c: &WorldConfig,
+    start: usize,
+    owner: VineId,
+    seen: &mut FxHashSet<u32>,
+    nbuf: &mut Vec<Face>,
+    out: &mut Vec<(u32, u32, Option<Face>)>,
+) {
+    out.clear();
+    seen.clear();
+    seen.insert(start as u32);
+    out.push((start as u32, 0, None));
+    let mut head = 0;
+    while head < out.len() {
+        let (slot, d, _) = out[head];
+        head += 1;
+        let here = faces[slot as usize].face;
+        neighbours(c, here, nbuf);
+        for &n in nbuf.iter() {
+            if let Some(&ns) = index.get(&n)
+                && faces[ns as usize].owner == owner
+                && seen.insert(ns)
+            {
+                out.push((ns, d + 1, Some(here)));
+            }
+        }
+    }
+}
+
+/// **The due vines' spread checks, read on the threads** (PLANT-THREADS): for each of `due`,
+/// `None` where [`spread`] would return before its walk, else its [`SpreadPlan`]. Empty when
+/// there are too few vines to share out: the caller then runs [`spread`] itself.
+///
+/// A plan reads the vine's own faces and record, which no other vine's spread writes, and
+/// two things another vine's spread does write: which faces are covered (a face it takes)
+/// and which sites hold a root (a sister it roots). Both only grow while the vines take
+/// their turns, so [`spread_planned`] can tell what a plan could not have read.
+fn plan_spreads(cover: &Cover, view: &VoxelView<'_>, vc: &VineConfig, due: &[VineId], threads: usize) -> Vec<Option<SpreadPlan>> {
+    let groups = step::chunk_count_floor(due.len(), 4 * threads, SPREAD_CHUNK);
+    if threads <= 1 || groups <= 1 {
+        return Vec::new();
+    }
+    let c = view.config;
+    let per = due.len().div_ceil(groups);
+    let (vines, faces, index, roots, aux) = (&cover.vines, &cover.faces, &cover.rt.index, &cover.rt.roots, &cover.rt.aux);
+    let new_cost = vc.spread_cost + vc.contest_threshold * vc.leaf_mass;
+    let plans = step::par_map(groups, threads, |g| {
+        cubarium_voxel::voxel_spot!("cover.grow.spread.workers", {
+            let mut seen: FxHashSet<u32> = FxHashSet::default();
+            let mut taken: FxHashSet<Face> = FxHashSet::default();
+            let mut nbuf: Vec<Face> = Vec::new();
+            due[(g * per).min(due.len())..((g + 1) * per).min(due.len())]
+                .iter()
+                .map(|&id| {
+                    let vi = vine_at(vines, id)?;
+                    let v = &vines[vi];
+                    let hold = vc.spread_hold * vc.spur_reserve_min * f64::from(aux[vi].faces.max(1));
+                    let spare = v.reserve - hold;
+                    let (can_spread, can_sister) = (spare >= new_cost, spare >= vc.sister_cost);
+                    if !can_spread && !can_sister {
+                        return None;
+                    }
+                    let mut plan = SpreadPlan { walk: Vec::new(), sister: None, can_spread, targets: Vec::new() };
+                    // [`Cover::walk_vine`]'s start: the root face, while the vine owns it.
+                    let Some(&start) = index.get(&v.root_face) else {
+                        return Some(plan);
+                    };
+                    if faces[start as usize].owner != id {
+                        return Some(plan);
+                    }
+                    walk_read(faces, index, c, start as usize, id, &mut seen, &mut nbuf, &mut plan.walk);
+                    if can_sister {
+                        'members: for &(s, d, _) in &plan.walk {
+                            if d < vc.sister_min_dist {
+                                continue;
+                            }
+                            for site in root_sites(c, faces[s as usize].face).into_iter().flatten() {
+                                if site != v.root
+                                    && !roots.contains_key(&site)
+                                    && view.material_at(site.x as i64, site.y, site.z) == Material::Soil
+                                    && view.is_support(site.x as i64, site.y, site.z)
+                                {
+                                    plan.sister = Some((site, s as usize));
+                                    break 'members;
+                                }
+                            }
+                        }
+                    }
+                    if plan.sister.is_none() && can_spread {
+                        taken.clear();
+                        for &(s, d, _) in &plan.walk {
+                            let here = faces[s as usize].face;
+                            neighbours(c, here, &mut nbuf);
+                            for &n in &nbuf {
+                                if !index.contains_key(&n) && taken.insert(n) && face_eligible(view, n) {
+                                    plan.targets.push((n, d, here));
+                                }
+                            }
+                        }
+                    }
+                    Some(plan)
+                })
+                .collect::<Vec<Option<SpreadPlan>>>()
+        })
+    });
+    plans.into_iter().flatten().collect()
+}
+
+/// **A vine's spread check off its plan** ([`plan_spreads`]), on its turn: what [`spread`]
+/// does, to the bit.
+///
+/// - The walk is the vine's own faces: no other vine's turn changed them.
+/// - A sister's site may have been rooted by a vine before this one: then the plan's search
+///   is not this turn's, and [`spread`] runs whole. A site the plan passed over for holding
+///   a root still holds it (no root leaves during the turns), so an untaken site found first
+///   is still the first.
+/// - A bare face of the plan may have been covered by a vine before this one: it is passed
+///   over, as [`spread`]'s own search on this turn would never have listed it. A face bare
+///   now was bare for the plan, so nothing is missing, and the order is the walk's.
+fn spread_planned(cover: &mut Cover, view: &VoxelView<'_>, id: VineId, vc: &VineConfig, tick: u64, ledger: &mut FloraLedger, plan: Option<SpreadPlan>) {
+    let Some(plan) = plan else {
+        return;
+    };
+    if plan.sister.is_some_and(|(site, _)| cover.rt.roots.contains_key(&site)) {
+        return spread(cover, view, id, vc, tick, ledger);
+    }
+    let c = view.config;
+    let e = vc.energy_density;
+    let Some(vi) = vine_at(&cover.vines, id) else {
+        return;
+    };
+    let new_cost = vc.spread_cost + vc.contest_threshold * vc.leaf_mass;
+    let hold = vc.spread_hold * vc.spur_reserve_min * f64::from(cover.rt.aux[vi].faces.max(1));
+    // [`Cover::walk_vine`]'s writes: the fresh distances.
+    for &(s, d, p) in &plan.walk {
+        let x = &mut cover.rt.extra[s as usize];
+        x.dist = d;
+        x.parent = p;
+    }
+    if plan.walk.is_empty() {
+        return;
+    }
+    if let Some((site, root_slot)) = plan.sister {
+        root_sister(cover, c, vi, site, root_slot, vc, tick, ledger);
+        return;
+    }
+    if plan.can_spread {
+        let root_face = cover.vines[vi].root_face;
+        for (n, d, from) in plan.targets {
+            if cover.rt.index.contains_key(&n) {
+                continue;
+            }
+            if cover.vines[vi].reserve - hold < new_cost {
                 break;
             }
             cover.vines[vi].reserve -= new_cost;
