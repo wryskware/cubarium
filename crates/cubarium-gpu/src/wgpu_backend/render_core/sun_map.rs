@@ -648,6 +648,34 @@ mod tests {
         })
     }
 
+    /// SUN-MAP-SHARE: **the model's allowances are the shaders'.** The search
+    /// (`sun_map/model.rs`) proves the rule for the numbers the model holds. Each one a shader
+    /// names is read here from the shader that uses it: the depth's `f32` allowance, the
+    /// witness's band and its margin inside its cell (`rcore.wgsl`), the builder's half texel
+    /// and its `f32` allowance (`rcore_sunmap_build.wgsl`), the ray's reach in crossings
+    /// (`world.wgsl`), the miss. Fails if a shader's number moves without the model's.
+    #[test]
+    fn the_models_allowances_are_the_shaders() {
+        let number = |src: &str, name: &str| -> f32 {
+            let at = src.find(&format!("const {name} = ")).unwrap_or_else(|| panic!("no const {name}")) + name.len() + 9;
+            src[at..].split(';').next().unwrap().trim().trim_end_matches('u').parse().unwrap_or_else(|_| panic!("const {name} is not a number"))
+        };
+        let rcore = include_str!("../../../shaders/rcore.wgsl");
+        let build = include_str!("../../../shaders/rcore_sunmap_build.wgsl");
+        let world = include_str!("../../../shaders/world.wgsl");
+        for (src, name, ours) in [
+            (rcore, "SM_TOL", model::SM_TOL),
+            (rcore, "SM_BAND", model::SM_BAND),
+            (rcore, "SM_IN", model::SM_IN),
+            (rcore, "SM_MISS", model::MISS as f32),
+            (build, "SM_REACH", model::SM_REACH),
+            (build, "SM_REACH_F32", model::SM_REACH_F32),
+            (world, "SUN_MARCH", model::SUN_MARCH as f32),
+        ] {
+            assert_eq!(number(src, name), ours, "{name}");
+        }
+    }
+
     /// SUN-MAP-JOIN: **the header words the builder writes are the words the reader reads.**
     /// A window of distinct values, written by [`Window::words`] (the only Rust writer), read
     /// back word by word where each `sm*` accessor of `rcore.wgsl` reads it, and where the

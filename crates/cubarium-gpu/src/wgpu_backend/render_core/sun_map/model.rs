@@ -24,14 +24,14 @@ pub type I3 = [i32; 3];
 pub const SUN_MARCH: i32 = 128;
 const MAX_STEPS: usize = 1024;
 pub const MISS: u32 = 65535;
-const SM_TOL: f32 = 0.0078125;
-const SM_BAND: f32 = 0.03125;
+pub const SM_TOL: f32 = 0.0078125;
+pub const SM_BAND: f32 = 0.03125;
 const SM_GRAZE: f32 = 0.0523;
 /// How far inside its cell (voxels, every axis) the dark answer's witness point must lie.
-const SM_IN: f32 = 1.0 / 512.0;
+pub const SM_IN: f32 = 1.0 / 512.0;
 /// Half a map texel, and a little for `f32`.
 pub const SM_REACH: f32 = 0.505;
-const SM_REACH_F32: f32 = 0.002;
+pub const SM_REACH_F32: f32 = 0.002;
 
 fn dot(a: V3, b: V3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
