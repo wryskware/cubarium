@@ -69,11 +69,12 @@ fn flora(world: &World) -> (Flora, u64, u64) {
         let mut faces = vec![first];
         for dz in 0..16_i64 {
             for z in [i64::from(z0) - dz, i64::from(z0) + dz] {
-                if z < 0 || !zs.contains(&(z as u32)) {
+                // The fixture's own rows, not a world edge: rows outside `zs` are skipped.
+                let Some(z) = u32::try_from(z).ok().filter(|z| zs.contains(z)) else {
                     continue;
-                }
+                };
                 for y in 3..=7 {
-                    let f = Face::new(WALL, y, z as u32, FaceDir::NegX);
+                    let f = Face::new(WALL, y, z, FaceDir::NegX);
                     if f != first && flora.view().cover.face(f).is_none() && flora.cover_face(world, id, f, 0.6) {
                         faces.push(f);
                     }
