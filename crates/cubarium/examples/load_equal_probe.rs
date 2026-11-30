@@ -8,7 +8,7 @@
 //! differs is printed (or `equal`), with the bytes' hashes at the end.
 //!
 //! ```text
-//! load_equal_probe save=DIR out=DIR [threads=8] [warm=5] [ticks=20] [dump=DIR]
+//! load_equal_probe save=DIR out=DIR [threads=8] [warm=5] [ticks=20] [dump=DIR] [sleep=off] [senses=carry]
 //! ```
 //! `CUBARIUM_WATER_GPU=off`: the water is the CPU's (the law is the CPU route's).
 
@@ -24,12 +24,24 @@ fn arg(args: &[String], key: &str) -> Option<String> {
     args.iter().find_map(|a| a.strip_prefix(&format!("{key}=")).map(str::to_string))
 }
 
-fn ready(exec: &SimParams, dir: &std::path::Path) -> Result<Sim> {
+fn ready(exec: &SimParams, dir: &std::path::Path, carry: Option<cubarium_voxel_fauna::Senses>) -> Result<Sim> {
     let prepared = prepare_loaded(exec, dir).map_err(anyhow::Error::msg)?;
-    let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
+    // `senses=carry`: the loaded run takes the running one's cue fields and trends instead of
+    // a freshly settled set (the app's load settles a new one: those are not saved).
+    let mut sim = match carry {
+        Some(senses) => Sim::new(prepared.world, prepared.flora, prepared.fauna, exec.sim_config(), Some(senses)),
+        None => create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config()),
+    };
     create::set_water_every(&mut sim, exec.water_every);
     create::open_closed_outlet(&mut sim);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
+    // `sleep=off`: the water's sleeping columns off in both runs (a load wakes every column, so
+    // with sleep on the loaded water steps otherwise; this isolates that).
+    if std::env::args().any(|a| a == "sleep=off") {
+        let mut s = sim.world().config().water_sleep;
+        s.enabled = false;
+        sim.world_mut().set_water_sleep(s);
+    }
     Ok(sim)
 }
 
@@ -57,7 +69,7 @@ fn main() -> Result<()> {
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
-    let mut a = ready(&exec, &save)?;
+    let mut a = ready(&exec, &save, None)?;
     for _ in 0..warm {
         a.step();
     }
@@ -67,7 +79,8 @@ fn main() -> Result<()> {
         let e = e?;
         println!("saved {}: {} bytes", e.file_name().to_string_lossy(), e.metadata()?.len());
     }
-    let mut b = ready(&exec, &out)?;
+    let carry = args.iter().any(|a| a == "senses=carry").then(|| a.senses().cloned()).flatten();
+    let mut b = ready(&exec, &out, carry)?;
     println!("saved and loaded at tick {}; {threads} threads", a.world().tick());
     // The load's cover indexing (LOAD-EQUAL): one index entry per covered face, and the
     // blooms regrouped over the same faces, once per load.
