@@ -356,10 +356,20 @@ pub enum Count {
     FaunaGathers,
     /// Whole-roster scatters of the animal bodies (the roster into the components, ECS).
     FaunaScatters,
+    /// SIM-SCOPE: pipe steps the virtual pipes ran (each is four passes over every column).
+    PipeSteps,
+    /// SIM-SCOPE: columns of the animals' occupancy grid re-laid (each walks the world's height).
+    GridColumnsRelaid,
+    /// SIM-SCOPE: stands the occupancy grid's re-lay read (those reaching a dirty column).
+    GridStandsRelaid,
+    /// SIM-SCOPE: columns the virtual pipes marked as moving this substep (a stirring face).
+    SleepMarkedByPipes,
+    /// SIM-SCOPE: columns marked as moving after the local exchange too.
+    SleepMarkedAll,
 }
 
 impl Count {
-    pub const ALL: [Count; 32] = [
+    pub const ALL: [Count; 37] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -392,6 +402,11 @@ impl Count {
         Count::ConeEmptyCells,
         Count::FaunaGathers,
         Count::FaunaScatters,
+        Count::PipeSteps,
+        Count::GridColumnsRelaid,
+        Count::GridStandsRelaid,
+        Count::SleepMarkedByPipes,
+        Count::SleepMarkedAll,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -433,6 +448,11 @@ impl Count {
             Count::ConeEmptyCells => "cone: empty-air cells stepped",
             Count::FaunaGathers => "animal bodies: whole-roster gathers",
             Count::FaunaScatters => "animal bodies: whole-roster scatters",
+            Count::PipeSteps => "pipes: steps run",
+            Count::GridColumnsRelaid => "occupancy grid: columns re-laid",
+            Count::GridStandsRelaid => "occupancy grid: stands read for the re-lay",
+            Count::SleepMarkedByPipes => "sleep: columns the pipes marked moving",
+            Count::SleepMarkedAll => "sleep: columns marked moving, pipes and exchange",
         }
     }
 }
