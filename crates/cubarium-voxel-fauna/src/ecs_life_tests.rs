@@ -255,7 +255,7 @@ fn the_four_fields_at_one_thread_equal_four() {
 /// `the_four_fields_at_one_thread_equal_four`: corpses feed the detritus field, a smelling
 /// lineage keeps the scent field on): the detritus and scent fields change on one residue of
 /// the period each, different ones, once a period; a layer saved and loaded in the middle of
-/// a period (the scent field is not saved, the tick is) changes them on the same ticks after
+/// a period (both the scent levels and the tick are saved) changes them on the same ticks after
 /// the load as the unbroken layer does.
 #[test]
 fn field_phases_each_field_on_its_own_tick_once_a_period() {
@@ -295,7 +295,7 @@ fn field_phases_each_field_on_its_own_tick_once_a_period() {
     for _ in 0..13 {
         run.push(step(&mut fauna, &mut flora, &mut senses));
     }
-    let mut loaded = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).unwrap();
+    let mut loaded = Fauna::load_in_world(&fauna.save(), &world).unwrap();
     let (mut loaded_flora, mut loaded_senses) = (flora.clone(), senses.clone());
     assert_eq!(loaded.core().tick, fauna.core().tick, "the tick is saved");
     let mut after = Vec::new();

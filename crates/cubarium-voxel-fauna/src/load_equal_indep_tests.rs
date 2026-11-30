@@ -517,6 +517,30 @@ fn a_cooldown_ending_on_the_load_tick_ends_there_in_both_runs() {
     }
 }
 
+/// Check every body's levels and gradients on the saved terrain, then at the first tick's
+/// read stage for a caller that decoded the animal layer before it had the terrain.
+#[test]
+fn scent_is_ready_at_world_decode_and_at_the_first_read_after_a_bare_decode() {
+    let (mut world, mut flora, mut fauna) = populated(5, Topology::Ring);
+    for _ in 0..crate::UPDATE_TICKS {
+        tick(&mut world, &mut flora, &mut fauna, 1);
+    }
+    let view = world.view();
+    let readings = |f: &Fauna| f.animals().iter().map(|a| {
+        (a.id, f.scent.read(&view, a).map(|r| [r.level.to_bits(), r.gx.to_bits(), r.gz.to_bits()]))
+    }).collect::<Vec<_>>();
+    let expected = readings(&fauna);
+    assert!(expected.iter().any(|(_, channels)| channels.iter().any(|r| f64::from_bits(r[0]) > 0.0)));
+    let bytes = fauna.save();
+    let restored = Fauna::load_in_world(&bytes, &world).unwrap();
+    assert_eq!(readings(&restored), expected);
+
+    let mut bare = Fauna::load(&bytes).unwrap();
+    bare.begin_tick(&world, &mut flora.clone());
+    fauna.begin_tick(&world, &mut flora);
+    assert_eq!(readings(&bare), readings(&fauna));
+}
+
 /// **The scent a body smells after a load is what it smells in the world never saved**, also
 /// when the terrain moved since the field's last update (seed 5, a rock set at tick 60 with
 /// scent laid and no calls in the air, saved at once): each body's reading after each of the

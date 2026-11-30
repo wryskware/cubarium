@@ -426,7 +426,7 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(&flora_bytes, &world)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", flora_file.display())))?;
     meter.rebuild(RebuildStep::Animals);
-    let fauna = cubarium_voxel_sim::saved::decode_fauna(&fauna_bytes)
+    let fauna = cubarium_voxel_sim::saved::decode_fauna_in_world(&fauna_bytes, &world)
         .map_err(|e| LoadError::Damaged(format!("{}: {e:#}", fauna_file.display())))?;
     Ok(LoadedSave { world, flora, fauna, dir: dir.to_path_buf(), world_file })
 }
@@ -508,7 +508,7 @@ pub fn load_layers(dir: &Path, tick: u64, world: &World) -> Option<(Flora, Fauna
         .and_then(|flora| {
             let fauna = std::fs::read(&fauna_file)
                 .map_err(anyhow::Error::from)
-                .and_then(|b| cubarium_voxel_sim::saved::decode_fauna(&b))?;
+                .and_then(|b| cubarium_voxel_sim::saved::decode_fauna_in_world(&b, world))?;
             Ok((flora, fauna))
         });
     match loaded {

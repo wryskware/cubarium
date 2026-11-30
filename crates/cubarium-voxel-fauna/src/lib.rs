@@ -5256,6 +5256,14 @@ impl Fauna {
         snapshot::decode(bytes)
     }
 
+    /// Read a layer on its saved terrain so its scent can be sampled immediately.
+    /// A field made stale by a terrain edit carries its levels to the next scheduled update.
+    pub fn load_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Fauna> {
+        let mut fauna = Self::load(bytes)?;
+        fauna.core_mut().scent.adopt_loaded(&world.view());
+        Ok(fauna)
+    }
+
     /// Save as a named envelope under this layer's own schema ([`FaunaCore::save`]), with
     /// the installed save extensions' state after it (ECS-S9, [`ext`]). A layer whose
     /// extensions hold nothing saves exactly the core's bytes.
