@@ -684,6 +684,8 @@ fn a_decoded_plant_layer_names_the_blooms_of_the_layer_never_saved() {
 /// dry map was warmed. Its next decision must use the same held map on both banks.
 #[test]
 fn load_equal_snail_on_a_newly_flooded_bank() {
+    pool_of_eight();
+    let mut serial = Vec::new();
     for threads in [1, 2, 8] {
         let mut world = crate::reflex_test_support::flat(Topology::Torus);
         let mut flora = crate::reflex_test_support::plants();
@@ -707,7 +709,13 @@ fn load_equal_snail_on_a_newly_flooded_bank() {
         for t in 1..=20 {
             fauna.step_with(&world, &mut flora, threads);
             loaded.step_with(&other, &mut plants, threads);
-            assert!(loaded.save() == fauna.save(), "animal bytes differ at tick {t}, {threads} threads");
+            let want = fauna.save();
+            assert!(loaded.save() == want, "animal bytes differ at tick {t}, {threads} threads");
+            if threads == 1 {
+                serial.push(want);
+            } else {
+                assert!(serial[t - 1] == want, "water reader differs across threads at tick {t}");
+            }
         }
     }
 }

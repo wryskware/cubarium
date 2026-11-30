@@ -198,6 +198,7 @@ impl cubarium_voxel_fauna::Controller for CueReader {
 
 fn cue_load(founder: Founder, module: &str, at: usize) {
     use cubarium_voxel_flora::{Command, Species};
+    cubarium_voxel_sim::prepare_compute_pool(8);
     let mut serial = Vec::new();
     for threads in [1, 2, 8] {
         let world = flat_world(16);
@@ -234,6 +235,7 @@ fn cue_load(founder: Founder, module: &str, at: usize) {
         let (w, f, a) = saved::decode(&b.0, &b.1, &b.2, &[]).unwrap();
         let mut loaded = Sim::ambient(w, f, a, config);
         assert!(loaded.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
+        assert!(bytes(&loaded) == b, "{module} checkpoint before the first step");
         kept.fauna_mut().start_tap();
         loaded.fauna_mut().start_tap();
         for t in at + 1..=at + 21 {
