@@ -564,6 +564,10 @@ mod wrap_join_indep_tests;
 #[cfg(test)]
 #[path = "../hunt_meal_tests.rs"]
 mod hunt_meal_tests;
+// ECO-LJ-YOUNG: hostless lanternjaw young scavenge free (Wrysk 2026-11-30), on the stepped rules.
+#[cfg(test)]
+#[path = "../lj_young_tests.rs"]
+mod lj_young_tests;
 #[cfg(test)]
 #[path = "../lj_hunt_tests.rs"]
 mod lj_hunt_tests;
