@@ -556,10 +556,11 @@ fn saving_mid_quest_loads_the_same_parcel_still_on_its_quest() {
     // The readout counts from the load, and the one quest in flight at the load set out within it.
     assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally { set_out: 1, ..crate::HatchQuestTally::default() });
     same_stocks(before, stocks(&loaded));
-    host(&mut loaded, 8.5, 8.5);
+    let expected_host = host(&mut loaded, 8.5, 8.5);
     seek(&mut loaded, &w);
     host(&mut f, 8.5, 8.5);
     seek(&mut f, &w);
+    assert_eq!(loaded.animal_by_id(id).unwrap().attached, Some(Attachment { host: expected_host }));
     assert_eq!(loaded.animal_by_id(id).unwrap().attached, f.animal_by_id(id).unwrap().attached, "a host taken as the layer never saved takes it");
     balanced(&loaded);
 }

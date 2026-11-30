@@ -1701,6 +1701,7 @@ fn a_hatchling_saved_mid_quest_loads_free_and_the_eggs_keep_their_state() {
         loaded.step_with(&s.world, &mut s.flora, 1);
     }
     assert!(loaded.animals().iter().any(|a| a.id == young), "it lives on");
+    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally { set_out: 1, ..Default::default() });
     assert_closes(&loaded, "loaded mid-quest");
 }
 

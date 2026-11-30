@@ -425,6 +425,31 @@ fn a_veilhound_wounded_between_the_lie_up_thresholds_loads_as_it_was() {
     }
 }
 
+/// A file from before lie-up was saved has no key. Give two adults the same wound,
+/// removing just one's key so the same load exercises both the legacy rule and saved nil.
+#[test]
+fn only_a_missing_lie_up_field_seeds_a_wounded_veilhound() {
+    let (_, _, mut fauna) = populated(5, Topology::Ring);
+    let tac = fauna.config().founder(Founder::Chorister).pack.unwrap().tactics;
+    let adults: Vec<_> = fauna.animals().iter().filter(|a| a.pack.is_some_and(|m| !m.pup)).map(|a| a.id).take(2).collect();
+    let [old, up] = adults[..] else { panic!("fixture needs two pack adults") };
+    for id in [old, up] {
+        assert!(!fauna.lying_up(id));
+        fauna.body_mut(id).wound = (tac.hunt_again_wound + tac.lie_up_wound) * 0.5;
+    }
+    let mut doc: ciborium::Value = cubarium_voxel::statecodec::decode(&fauna.save()).unwrap();
+    let bodies = doc.as_map_mut().unwrap().iter_mut().find(|(k, _)| k.as_text() == Some("bodies")).unwrap();
+    let row = &mut bodies.1.as_array_mut().unwrap()[fauna.animals().iter().position(|a| a.id == old).unwrap()];
+    let side = row.as_array_mut().unwrap()[1].as_map_mut().unwrap();
+    let pos = side.iter().position(|(k, _)| k.as_text() == Some("lying_up")).unwrap();
+    assert_eq!(side.remove(pos).1, ciborium::Value::Null);
+    let loaded = Fauna::load(&cubarium_voxel::statecodec::encode(&doc)).unwrap();
+    assert!(loaded.lying_up(old));
+    let pose = fauna.view().animal(old).unwrap().pose;
+    assert_eq!(loaded.side().hounds.get(&old).unwrap().gave_up_at, [pose.x, pose.z]);
+    assert!(!loaded.lying_up(up));
+}
+
 /// **Calls in the air at a save are heard after the load.** A call is emitted in one tick's
 /// decisions and heard at the next tick's start, so a save between the two holds calls not
 /// yet heard; the world never saved hears them on its next tick. The first tick (seed 5, ring)
@@ -432,21 +457,25 @@ fn a_veilhound_wounded_between_the_lie_up_thresholds_loads_as_it_was() {
 /// and after one tick its bodies' call records (and its bytes) are the never-saved world's.
 #[test]
 fn calls_in_the_air_at_a_save_are_heard_after_the_load() {
-    let (mut w, mut f, mut a) = populated(5, Topology::Ring);
-    let mut n = 0;
-    while a.calls.is_empty() {
-        tick(&mut w, &mut f, &mut a, 1);
-        n += 1;
-        assert!(n < 400, "fixture: a call in 400 ticks");
+    pool_of_eight();
+    for threads in [1, 2, 8] {
+        let (mut w, mut f, mut a) = populated(5, Topology::Ring);
+        let mut n = 0;
+        while a.calls.is_empty() {
+            tick(&mut w, &mut f, &mut a, threads);
+            n += 1;
+            assert!(n < 400, "fixture: a call in 400 ticks");
+        }
+        let (mut lw, mut lf, mut la) = load(&save(&w, &f, &a), threads);
+        let calls = a.calls.len();
+        assert_eq!(la.calls.len(), calls, "the {calls} calls in the air at the save (tick {n}) come back");
+        assert_eq!(la.calls, a.calls, "call contents and hearing order at {threads} threads");
+        tick(&mut w, &mut f, &mut a, threads);
+        tick(&mut lw, &mut lf, &mut la, threads);
+        let heard = |x: &Fauna| format!("{:?}", x.side().heard.iter().collect::<BTreeMap<_, _>>());
+        assert_eq!(heard(&la), heard(&a), "one tick after the load the call records are the world never saved's");
+        assert!(save(&lw, &lf, &la) == save(&w, &f, &a), "one tick after the load the bytes are the world never saved's");
     }
-    let (mut lw, mut lf, mut la) = load(&save(&w, &f, &a), 1);
-    let calls = a.calls.len();
-    assert_eq!(la.calls.len(), calls, "the {calls} calls in the air at the save (tick {n}) come back");
-    tick(&mut w, &mut f, &mut a, 1);
-    tick(&mut lw, &mut lf, &mut la, 1);
-    let heard = |x: &Fauna| format!("{:?}", x.side().heard.iter().collect::<BTreeMap<_, _>>());
-    assert_eq!(heard(&la), heard(&a), "one tick after the load the call records are the world never saved's");
-    assert!(save(&lw, &lf, &la) == save(&w, &f, &a), "one tick after the load the bytes are the world never saved's");
 }
 
 /// **A cooldown that ends on the first tick after a load** (the boundary of `tick < at +
