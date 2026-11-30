@@ -138,30 +138,46 @@ pub struct Larva {
     #[serde(default = "yes")]
     pub lay_least_loaded: bool,
     /// **Feed before a laying flight** (ECO-BW, Wrysk 2026-11-30: "let starving bellwings feed
-    /// before taking a laying trip"): a layer whose fed reserve — her reserve above the brood,
-    /// the part her hunger reads (`step::maintenance::hunger`), as a share of her reserve cap
-    /// — is under this sets out for no host she is not already at: her own steering, which
-    /// feeds her, goes on, and the flight waits until she has fed to this. At a host she is
-    /// already at she still lays (that is no trip). 0.25: a quarter of her cap, ~2.7 game
-    /// hours of a bellwing's basal upkeep (a plausible start, not a measurement). 0 off.
-    #[serde(default = "default_lay_trip_fed_min")]
-    pub lay_trip_fed_min: f64,
+    /// before taking a laying trip"; asked what a starving layer with no food in reach does:
+    /// "no food in reach means search for food.. but if its able to lay like its full of eggs
+    /// and about to burst lol then i dont see the harm in it laying before eating"), a switch:
+    /// a layer who is **starving** — her emergency latch on ([`crate::Animal::emergency`]: on
+    /// at her lineage's `wake_hunger`, off below `emergency_clear_hunger`, the line at which
+    /// every lineage stays up to forage) — and **not full of eggs** ([`full_of_eggs`]) sets out
+    /// for no host she is not already at: her own steering, which feeds her or searches for
+    /// food, goes on, and the flight waits until the latch clears or she is full of eggs. At a
+    /// host she is already at she still lays (that is no trip). **true**; false: she flies
+    /// whatever her reserve, the rule before. The thresholds are the latch's and the brood's
+    /// own knobs; this adds none.
+    #[serde(default = "yes")]
+    pub lay_feed_first: bool,
 }
 
 fn yes() -> bool {
     true
 }
 
-fn default_lay_trip_fed_min() -> f64 {
-    Larva::BELLWING.lay_trip_fed_min
+/// **Full of eggs** (ECO-BW, the owner's "full of eggs and about to burst"): what she holds for
+/// eggs pays for her full clutch — the most she ever lays at once, the full clutch her reserve
+/// cap pays for ([`crate::Reproduction::full_clutch`], what a full-clutch wait waits for), plus
+/// the floor. What she holds for eggs is her brood where her lineage keeps one (the part of her
+/// reserve earmarked for her next clutch, which hunger does not count: full at its
+/// [`crate::Reproduction::brood_target`]), else her whole reserve, which pays for a clutch
+/// directly (the bellwing: `brood_share` 0). False when her cap pays for no clutch.
+pub(crate) fn full_of_eggs(a: &crate::Animal, sc: &crate::SpeciesConfig) -> bool {
+    let rule = sc.reproduction;
+    let full = rule.full_clutch(sc.reserve_of(a.body));
+    if full == 0 {
+        return false;
+    }
+    let held = if rule.brood_share > 0.0 { a.reproduction.brood_held(a.reserve) } else { a.reserve };
+    held >= f64::from(full) * rule.egg_organic + rule.surplus_floor
 }
 
-/// **Fed enough for a laying flight** ([`Larva::lay_trip_fed_min`]): her reserve above what
-/// does not sate (the brood), over her reserve cap, at least the line; always with the line
-/// at 0.
-pub(crate) fn fed_for_trip(t: &Larva, hunger: f64) -> bool {
-    let line = t.lay_trip_fed_min;
-    !(line > 0.0) || 1.0 - hunger >= line
+/// **She feeds before a laying flight** ([`Larva::lay_feed_first`]): the switch on, starving
+/// (her emergency latch) and not full of eggs ([`full_of_eggs`]). Reads her own body only.
+pub(crate) fn feeds_first(t: &Larva, a: &crate::Animal, sc: &crate::SpeciesConfig) -> bool {
+    t.lay_feed_first && a.emergency && !full_of_eggs(a, sc)
 }
 
 impl Larva {
@@ -198,7 +214,7 @@ impl Larva {
         cover_full: 0.7,
         cover_shape: 2.0,
         lay_least_loaded: true,
-        lay_trip_fed_min: 0.25,
+        lay_feed_first: true,
     };
 }
 
@@ -342,8 +358,8 @@ pub struct LayingSample {
     pub clutches: u64,
     pub distance_m: f64,
     pub held: u64,
-    /// ECO-BW: adults whose laying flight waited for them to feed
-    /// ([`Larva::lay_trip_fed_min`]), each once per interval.
+    /// ECO-BW: adults whose laying flight waited for them to feed, starving and not full of
+    /// eggs ([`Larva::lay_feed_first`]), each once per interval.
     pub fed_first: u64,
 }
 

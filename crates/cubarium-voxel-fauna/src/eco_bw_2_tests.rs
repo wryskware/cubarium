@@ -9,6 +9,9 @@
 //! - laying is a claim on the crown, resolved in body order: layers who reach one unused crown
 //!   on one tick lay one clutch there and the others go on to the unused crowns in reach; with
 //!   no other crown in reach they all lay where they are;
+//! - a layer who is starving (her emergency latch) and not full of eggs (her brood short of its
+//!   target) takes no laying flight: with no food in reach she searches; with food she feeds
+//!   until her latch clears, then flies and lays; full of eggs she flies and lays before eating;
 //!
 //! A child of `larva_tests`, sharing its fixtures. The search, the hold and the loads are set
 //! here, so no shipped value decides a case.
@@ -248,4 +251,244 @@ fn two_layers_at_the_only_crown_in_reach_both_lay_there_on_the_same_tick() {
         assert_eq!((x2, &l2), (x, &laid), "the same at {threads} threads");
         assert!(f2 == field, "the larva field at {threads} threads");
     }
+}
+
+// ------------------------------------------------------------------ the gate: feed first
+
+fn cap_of(fauna: &Fauna, id: u64) -> f64 {
+    let a = *fauna.view().animal(id).expect("alive");
+    crate::body::effective_config(fauna.config(), &a).reserve_of(a.body)
+}
+
+/// Her reserve: `fed` of her cap above a brood of `brood` of it.
+fn set_reserve(fauna: &mut Fauna, id: u64, fed: f64, brood: f64) {
+    let c = cap_of(fauna, id);
+    let mut a = fauna.body_mut(id);
+    a.reserve = (fed + brood) * c;
+    a.reproduction.brood = brood * c;
+}
+
+/// She waits to feed: starving (her emergency latch) and not full of eggs.
+fn waits(fauna: &Fauna, id: u64) -> bool {
+    let a = *fauna.view().animal(id).expect("alive");
+    let sc = crate::body::effective_config(fauna.config(), &a);
+    a.emergency && !crate::larva::full_of_eggs(&a, &sc)
+}
+
+fn searches(fauna: &Fauna) -> u64 {
+    fauna.view().ledger.nest_searches_by_founder[BW.index()]
+}
+
+/// Her reserve, as a share of her cap, at which she pays for her full clutch (the most she
+/// lays at once) and its floor: with no brood, full of eggs from here.
+fn full_share(fauna: &Fauna, id: u64) -> f64 {
+    let a = *fauna.view().animal(id).expect("alive");
+    let sc = crate::body::effective_config(fauna.config(), &a);
+    let r = sc.reproduction;
+    let c = sc.reserve_of(a.body);
+    (f64::from(r.full_clutch(c)) * r.egg_organic + r.surplus_floor) / c
+}
+
+/// Starving: her fed share halfway between what pays for an egg and her wake line.
+fn starving_share(fauna: &Fauna, id: u64) -> f64 {
+    let a = *fauna.view().animal(id).expect("alive");
+    let sc = crate::body::effective_config(fauna.config(), &a);
+    let egg = sc.reproduction.surplus_reserve(&sc) / sc.reserve_of(a.body);
+    let wake = 1.0 - fauna.config().founder(BW).wake_hunger;
+    assert!(egg < wake, "fixture: an egg is affordable under the wake line ({egg}, {wake})");
+    0.5 * (egg + wake)
+}
+
+/// **Starving with no food in reach, she searches** (the owner: "no food in reach means search
+/// for food"). No flower anywhere, a crown 5 m off in her 6 m search, the bellwing's own
+/// reproduction (no brood: full of eggs only when her reserve pays her full clutch), her fed
+/// share over her wake line and her stomach empty, on her own heuristic for 60 game seconds:
+/// - she takes no laying flight while she waits;
+/// - she wants food (her eating latch on) and her steering is her heuristic's search (its own
+///   answer or the hungry search's legs), not a fed rest, a nest flight or no steering, on at
+///   least nine ticks in ten;
+/// - she moves: at least 10 m flown in the minute (her wander is about 1 m/s at cruise);
+/// - the same at 1, 2 and 8 threads.
+///
+/// Catches: a starving layer resting in place (a fed rest held on her, no controller), a gate
+/// that sends her to the crown, a thread-dependent result.
+#[test]
+fn starving_with_no_food_in_reach_she_searches_and_takes_no_laying_flight() {
+    let run = |threads: usize| {
+        let world = world(64, 64, 16);
+        let mut flora = Flora::new(flora_config());
+        let tree = vaulttree(&mut flora, &world, 34, ROW);
+        let mut fauna = Fauna::new(layer_config(6.0));
+        fauna.set_pool_threads(threads);
+        let id = flyer(&mut fauna, &world, col_m(14), row_m(ROW), low(&flora, tree) + 0.05);
+        let start = starving_share(&fauna, id);
+        assert!(start < full_share(&fauna, id), "fixture: not full of eggs");
+        set_reserve(&mut fauna, id, start, 0.0);
+        // Starving with no food in reach: nothing left in her stomach either.
+        fauna.body_mut(id).stomach = crate::Stomach::default();
+        let (mut path, mut searching, mut steps, mut latched) = (0.0, 0u32, 0u32, 0u32);
+        let mut p = fauna.view().animal(id).expect("alive").pose;
+        for t in 0..1200u32 {
+            let (n, pre) = (searches(&fauna), waits(&fauna, id));
+            fauna.step(&world, &mut flora);
+            let a = *fauna.view().animal(id).expect("she lives the minute");
+            assert!(searches(&fauna) == n || !pre || !waits(&fauna, id), "tick {t}: a laying flight while she waits");
+            path += (a.pose.x - p.x).hypot(a.pose.z - p.z);
+            p = a.pose;
+            steps += 1;
+            searching += u32::from(matches!(fauna.steer_of(id), Some(crate::Steer::Heuristic | crate::Steer::Search)));
+            latched += u32::from(a.eating);
+        }
+        (path, searching, steps, latched, clutches(&fauna))
+    };
+    let one = run(1);
+    let (path, searching, steps, latched, laid) = one;
+    eprintln!("no food, starving: flown {path:.2} m in {steps} ticks, searching on {searching}, eating latch on {latched}, clutches {laid}");
+    assert!(10 * searching >= 9 * steps, "her steering is her search on nine ticks in ten: {searching} of {steps}");
+    assert!(10 * latched >= 9 * steps, "she wants food: {latched} of {steps}");
+    assert!(path >= 10.0, "she flies about searching: {path} m");
+    for threads in [2, 8] {
+        assert_eq!(run(threads), one, "the same at {threads} threads");
+    }
+}
+
+/// A layer over a bloomcrown full of nectar, a crown 3 m east in her 6 m search, on her own
+/// heuristic, the plants stepping every tick; no brood and a clutch of up to 40 eggs, so her
+/// full clutch costs more than the latch's clear line and only the latch ends her wait. She
+/// starts starving on the way back up: her latch on, her reserve just under its clear line.
+/// Stepped until she lays or 30 game minutes pass. The ticks her wait ended, she first set out
+/// and she laid; whether she set out while waiting; the field.
+fn feed_then_lay(threads: usize) -> ((Option<u32>, Option<u32>, Option<u32>, bool), crate::larva::LarvaField) {
+    let mut world = world(64, 64, 16);
+    let mut fc = flora_config();
+    fc.bloomcrown.nectar_per_s = 1e-3;
+    fc.bloomcrown.nectar_cap = 1e-2;
+    let mut flora = Flora::new(fc);
+    let tree = vaulttree(&mut flora, &world, 26, ROW);
+    let wood = flora.config().species(Plant::Bloomcrown).wood_max;
+    assert!(flora.apply(&world, FloraCommand::Seed { x: 14, z: ROW, species: Plant::Bloomcrown, wood }));
+    for _ in 0..200 {
+        flora.step(&mut world);
+    }
+    let flower = flora.view().stands.iter().find(|s| s.species == Plant::Bloomcrown).expect("the flower").site;
+    let top = {
+        let fv = flora.view();
+        crate::larva::crown_band(&fv, fv.stand_at(flower).expect("the flower")).expect("a crown").1
+    };
+    let mut cfg = layer_config(6.0);
+    let r = &mut cfg.founders[BW.index()].core.reproduction;
+    r.brood_share = 0.0;
+    r.clutch_max = 40;
+    let clear = cfg.founders[BW.index()].emergency_clear_hunger;
+    let mut fauna = Fauna::new(cfg);
+    fauna.set_pool_threads(threads);
+    let id = flyer(&mut fauna, &world, col_m(14), row_m(ROW), top + 0.05);
+    let start = 1.0 - clear - 0.01;
+    assert!(full_share(&fauna, id) > 1.0 - clear + 0.05, "fixture: her full clutch costs more than the clear line");
+    set_reserve(&mut fauna, id, start, 0.0);
+    fauna.body_mut(id).emergency = true;
+    let (mut ready, mut set_out, mut laid, mut early) = (None, None, None, false);
+    for t in 0..36_000u32 {
+        let (n, pre) = (searches(&fauna), waits(&fauna, id));
+        fauna.step(&world, &mut flora);
+        flora.step(&mut world);
+        if fauna.view().animal(id).is_none() {
+            break;
+        }
+        let post = waits(&fauna, id);
+        if ready.is_none() && !post {
+            ready = Some(t);
+        }
+        if searches(&fauna) > n {
+            early |= pre && post;
+            set_out.get_or_insert(t);
+        }
+        if clutches(&fauna) > 0 {
+            assert!(on(&fauna, tree) > 0.0, "her clutch is on the tree");
+            laid = Some(t);
+            break;
+        }
+    }
+    ((ready, set_out, laid, early), fauna.view().larvae.clone())
+}
+
+/// **Starving with food in reach: she feeds, her latch clears, then she flies, then she lays**
+/// (the decision's "let starving bellwings feed before taking a laying trip", the whole chain
+/// on the real tick, with nothing but her latch to end the wait). No laying flight while she
+/// waits; her wait ends (she feeds her reserve past the latch's clear line); she sets out after
+/// that and lays on the tree within 30 game minutes; the same at 1, 2 and 8 threads.
+///
+/// Catches: a wait that never ends; a gate that lets her fly starving; a thread-dependent
+/// result.
+#[test]
+fn starving_with_food_in_reach_she_feeds_until_her_latch_clears_then_flies_and_lays() {
+    let (one, field) = feed_then_lay(1);
+    let (ready, set_out, laid, early) = one;
+    eprintln!("feed then lay: wait ended at tick {ready:?}, set out {set_out:?}, laid {laid:?}");
+    assert!(!early, "no laying flight while she waits");
+    let r = ready.expect("her latch cleared: she fed");
+    let s = set_out.expect("she set out");
+    assert!(s >= r, "her flight came after her wait ended ({s} < {r})");
+    assert!(laid.is_some(), "she laid on the tree within 30 game minutes");
+    for threads in [2, 8] {
+        let (other, f) = feed_then_lay(threads);
+        assert_eq!(other, one, "the chain at {threads} threads");
+        assert!(f == field, "the larva field at {threads} threads");
+    }
+}
+
+/// **Full of eggs, a starving layer flies and lays before eating** (the owner: "if its able to
+/// lay like its full of eggs and about to burst ... i dont see the harm in it laying before
+/// eating"). The bellwing's own reproduction: no brood, so she is full of eggs when her reserve
+/// pays her full clutch and its floor. No flower anywhere, a crown 3 m off in her 6 m search,
+/// on her own heuristic, starving (her latch on, hunger between its lines): with her reserve a
+/// hundredth of her cap over her full clutch she sets out and lays on the tree within 60 game
+/// seconds; one egg short of it she takes no laying flight in that time. The same at 1, 2 and
+/// 8 threads.
+///
+/// Catches: the exception missing (a bursting layer held); the exception granted short of a
+/// full clutch; a thread-dependent result.
+#[test]
+fn a_starving_layer_full_of_eggs_flies_and_lays_before_eating() {
+    let run = |threads: usize, short_eggs: f64| {
+        let world = world(64, 64, 16);
+        let mut flora = Flora::new(flora_config());
+        let tree = vaulttree(&mut flora, &world, 26, ROW);
+        let mut fauna = Fauna::new(layer_config(6.0));
+        fauna.set_pool_threads(threads);
+        let id = flyer(&mut fauna, &world, col_m(14), row_m(ROW), low(&flora, tree) + 0.05);
+        let a = *fauna.view().animal(id).expect("alive");
+        let sc = crate::body::effective_config(fauna.config(), &a);
+        assert!(!(sc.reproduction.brood_share > 0.0), "fixture: the bellwing keeps no brood");
+        let c = sc.reserve_of(a.body);
+        let share = full_share(&fauna, id) + 0.01 - short_eggs * sc.reproduction.egg_organic / c;
+        let clear = 1.0 - fauna.config().founder(BW).emergency_clear_hunger;
+        assert!(share < clear, "fixture: starving, under the latch's clear line ({share}, {clear})");
+        set_reserve(&mut fauna, id, share, 0.0);
+        fauna.body_mut(id).emergency = true;
+        let (mut set_out, mut laid) = (None, None);
+        for t in 0..1200u32 {
+            let n = searches(&fauna);
+            fauna.step(&world, &mut flora);
+            if searches(&fauna) > n {
+                set_out.get_or_insert(t);
+            }
+            if clutches(&fauna) > 0 {
+                laid = Some(t);
+                break;
+            }
+        }
+        (set_out, laid, on(&fauna, tree), fauna.view().larvae.clone())
+    };
+    let (set_out, laid, eggs_on, field) = run(1, 0.0);
+    eprintln!("full of eggs, starving: set out {set_out:?}, laid {laid:?}");
+    assert!(set_out.is_some(), "full of eggs: she sets out");
+    assert!(laid.is_some() && eggs_on > 0.0, "and lays on the tree");
+    for threads in [2, 8] {
+        let (s, l, e, f) = run(threads, 0.0);
+        assert_eq!((s, l, e), (set_out, laid, eggs_on), "the same at {threads} threads");
+        assert!(f == field, "the larva field at {threads} threads");
+    }
+    let (short_out, _, _, _) = run(1, 1.0);
+    assert!(short_out.is_none(), "one egg short of full: no laying flight: {short_out:?}");
 }

@@ -6,9 +6,9 @@
 //! The laws these tests hold the change to:
 //! - a clutch goes to an unused (or less used, per unit of leaf) leafy crown in reach rather
 //!   than piling onto the nearest; layers arriving one after another spread;
-//! - a starving layer (her reserve above the brood under the line, as a share of her cap) does
-//!   not set out on a laying flight; on her own heuristic, with a flower in reach, she feeds,
-//!   then flies, then lays;
+//! - a starving layer (second round: her emergency latch on, the sim's own starving line, and
+//!   her brood short of full) does not set out on a laying flight; on her own heuristic, with a
+//!   flower in reach, she feeds, then flies, then lays;
 //! - a layer that reaches the crown her search sent her to lays there;
 //! - the choice is the same at 1, 2 and 8 threads.
 //!
@@ -21,8 +21,9 @@ use super::*;
 use crate::step::LarvaGoal;
 
 const ROW: u32 = 8;
-/// The feed-first line every stepped case sets (a quarter of her cap).
-const LINE: f64 = 0.25;
+/// The feed-first switch every stepped case sets (second round: the first round's 0.25 fed
+/// line became the switch `lay_feed_first`, which reads the emergency latch and the brood).
+const FEED_FIRST: bool = true;
 
 fn col_m(col: i64) -> f64 {
     (col as f64 + 0.5) * V
@@ -34,14 +35,14 @@ fn row_m() -> f64 {
 
 /// The bellwing with vaulttree crowns only, no larva deaths (loads stay as laid), a one-tick
 /// surplus hold, no full-clutch wait, no nest brake, one clutch per body (a long interval),
-/// the feed-first line `line` and a nest search of `search_m`.
-fn layer_config(search_m: f64, line: f64) -> FaunaConfig {
+/// the feed-first switch `feed_first` and a nest search of `search_m`.
+fn layer_config(search_m: f64, feed_first: bool) -> FaunaConfig {
     let mut cfg = with_larva(|t| {
         t.vaulttree_share = 1.0;
         t.death_per_s = 0.0;
         t.crowd_death_per_s = 0.0;
         t.lay_least_loaded = true;
-        t.lay_trip_fed_min = line;
+        t.lay_feed_first = feed_first;
     });
     let phys = &mut cfg.founders[BW.index()];
     phys.flight.as_mut().expect("a flyer").nest_search_m = search_m;
@@ -100,6 +101,18 @@ fn eligible_share(fauna: &Fauna, id: u64) -> f64 {
     sc.reproduction.surplus_reserve(&sc) / sc.reserve_of(a.body)
 }
 
+/// She waits to feed (second round): starving (her emergency latch) and not full of eggs.
+fn waits(fauna: &Fauna, id: u64) -> bool {
+    let a = animal(fauna, id);
+    let sc = crate::body::effective_config(fauna.config(), &a);
+    a.emergency && !crate::larva::full_of_eggs(&a, &sc)
+}
+
+/// Her fed share at her lineage's wake line, where her emergency latch goes on.
+fn wake_share(fauna: &Fauna) -> f64 {
+    1.0 - fauna.config().founder(BW).wake_hunger
+}
+
 fn searches(fauna: &Fauna) -> u64 {
     fauna.view().ledger.nest_searches_by_founder[BW.index()]
 }
@@ -137,13 +150,13 @@ fn here_on(g: LarvaGoal, t: (Site, u64)) -> bool {
 
 // ------------------------------------------------------------------ feed before the trip
 
-/// What the starving layer's chain did: ticks of her first sip, of her fed share first at the
-/// line, of her first laying flight and of her clutch, her fed share just before the clutch,
-/// and the census's waiting count over the first second.
+/// What the starving layer's chain did: ticks of her first sip, of the first tick she no longer
+/// waits (her latch cleared or she is full of eggs), of her first laying flight and of her clutch,
+/// her fed share just before the clutch, and the census's waiting count over the first second.
 #[derive(Debug, PartialEq)]
 struct Chain {
     first_sip: Option<u32>,
-    at_line: Option<u32>,
+    ready: Option<u32>,
     set_out: Option<u32>,
     laid: Option<u32>,
     fed_at_lay: Option<f64>,
@@ -155,8 +168,9 @@ const HOUR: u32 = 72_000;
 
 /// A starving layer over a bloomcrown full of nectar (her food in reach), a crowned vaulttree
 /// `tree_col` columns east inside her 6 m search, her hold met, her fed share halfway between
-/// what pays for an egg and the line; the plants step every tick, as in a world. Stepped for up
-/// to `HOUR` ticks or until she lays. Panics on any laying flight taken under the line.
+/// what pays for an egg and her wake line (so her emergency latch goes on); the plants step
+/// every tick, as in a world. Stepped for up to `HOUR` ticks or until she lays. Panics on any
+/// laying flight taken while she waits (starving and not full of eggs).
 fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
     let mut world = world(64, 64, 16);
     let mut fc = flora_config();
@@ -172,18 +186,19 @@ fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
     }
     assert!(flora.view().stand_at(flower).expect("the flower").nectar > 0.0, "fixture: the flower holds nectar");
     let (_, top) = band(&flora, flower);
-    let mut fauna = Fauna::new(layer_config(6.0, LINE));
+    let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
     fauna.set_pool_threads(threads);
     let _ = fauna.sample_larva_laying();
     let id = flyer(&mut fauna, &world, col_m(14), row_m(), top + 0.05);
     let elig = eligible_share(&fauna, id);
-    assert!(elig < LINE - 0.05, "fixture: an egg is affordable well under the line ({elig})");
-    let start = 0.5 * (elig + LINE);
+    let wake = wake_share(&fauna);
+    assert!(elig < wake - 0.01, "fixture: an egg is affordable under the wake line ({elig}, {wake})");
+    let start = 0.5 * (elig + wake);
     set_reserve(&mut fauna, id, start, 0.0);
-    let mut chain = Chain { first_sip: None, at_line: None, set_out: None, laid: None, fed_at_lay: None, fed_first: 0 };
+    let mut chain = Chain { first_sip: None, ready: None, set_out: None, laid: None, fed_at_lay: None, fed_first: 0 };
     let mut rested = 0u32;
     for t in 0..HOUR {
-        let (pre, n) = (fed(&fauna, id), searches(&fauna));
+        let (pre, n, pre_waits) = (fed(&fauna, id), searches(&fauna), waits(&fauna, id));
         fauna.step(&world, &mut flora);
         flora.step(&mut world);
         if t == 20 {
@@ -192,8 +207,8 @@ fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
         if !alive(&fauna, id) {
             break;
         }
-        let post = fed(&fauna, id);
-        if fauna.steer_of(id) == Some(crate::Steer::FedRest) && post < LINE {
+        let (post, post_waits) = (fed(&fauna, id), waits(&fauna, id));
+        if fauna.steer_of(id) == Some(crate::Steer::FedRest) && post_waits {
             rested += 1;
         }
         if threads == 1 && t % 6000 == 0 {
@@ -211,11 +226,11 @@ fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
         if chain.first_sip.is_none() && fauna.view().ledger.bites > 0 {
             chain.first_sip = Some(t);
         }
-        if chain.at_line.is_none() && post >= LINE {
-            chain.at_line = Some(t);
+        if chain.ready.is_none() && !post_waits {
+            chain.ready = Some(t);
         }
         if searches(&fauna) > n {
-            assert!(pre.max(post) >= LINE - 1e-3, "tree {tree_col}, tick {t}: a laying flight under the line (fed {pre} -> {post})");
+            assert!(!pre_waits || !post_waits, "tree {tree_col}, tick {t}: a laying flight while she waits (fed {pre} -> {post})");
             chain.set_out.get_or_insert(t);
         }
         if clutches(&fauna) > 0 {
@@ -227,31 +242,32 @@ fn chain(threads: usize, tree_col: i64) -> (Chain, crate::larva::LarvaField) {
     }
     let a = fauna.view().animal(id).copied();
     eprintln!(
-        "chain tree {tree_col} at {threads} threads: start fed {start:.3} (egg pays at {elig:.3}); {chain:?}; ticks fed-resting under the line {rested}; alive {}; pose at end {:?}",
+        "chain tree {tree_col} at {threads} threads: start fed {start:.3} (egg pays at {elig:.3}); {chain:?}; ticks fed-resting while waiting {rested}; alive {}; pose at end {:?}",
         a.is_some(),
         a.map(|a| (a.pose.x, a.pose.z, a.pose.y_m))
     );
     (chain, fauna.view().larvae.clone())
 }
 
-/// **A starving layer on her own heuristic, food in reach: no laying flight under the line,
+/// **A starving layer on her own heuristic, food in reach: no laying flight while she waits,
 /// and she does lay** (the decision's "let starving bellwings feed before taking a laying
 /// trip", the whole chain on the real tick), with the crown 3 m and 5 m from her flower.
 ///
-/// - no laying flight (the nest reflex's booked search) on any tick she sits under the line;
+/// - no laying flight (the nest reflex's booked search) on any tick she waits (starving, not
+///   full of eggs);
 /// - she sips;
 /// - the census books her waiting (the gate firing in a stepped run);
 /// - she lays, on the tree, within one game hour;
 /// - the same chain and the same larva field at 1, 2 and 8 threads.
 ///
-/// Printed (the brief asks how long, and in what order): her first sip, her fed share reaching
-/// the line, her first laying flight, her clutch and her fed share then.
+/// Printed (the brief asks how long, and in what order): her first sip, the end of her wait,
+/// her first laying flight, her clutch and her fed share then.
 ///
 /// Catches: a gate that never lifts (she never lays), a gate that lets her fly starving, a
 /// heuristic that never feeds her to the line so she never sets out, a census that a real tick
 /// never reaches, a thread-dependent result.
 #[test]
-fn a_starving_layer_on_her_own_heuristic_takes_no_laying_flight_under_the_line_and_lays() {
+fn a_starving_layer_on_her_own_heuristic_takes_no_laying_flight_while_she_waits_and_lays() {
     for tree_col in [26, 34] {
         let (one, field) = chain(1, tree_col);
         assert!(one.fed_first >= 1, "tree {tree_col}: the census booked her waiting in a stepped tick: {one:?}");
@@ -265,26 +281,35 @@ fn a_starving_layer_on_her_own_heuristic_takes_no_laying_flight_under_the_line_a
     }
 }
 
-/// **The line reads the reserve above the brood** (the decision's "starving": hunger, which
-/// ignores the brood). A layer on her own heuristic, no flower anywhere, a crowned vaulttree
-/// 3 m off in her 6 m search, her hold met. With 0.6 of her cap in reserve of which 0.5 is
-/// brood (fed 0.1, under the 0.25 line) she takes no laying flight in 200 ticks and the census
-/// books her waiting; the same reserve with no brood (fed 0.6) sets out within those ticks.
+/// **Starving reads the reserve above the brood** (the decision's "starving": hunger, which
+/// ignores the brood, through the emergency latch). A layer on her own heuristic, no flower
+/// anywhere, a crowned vaulttree 3 m off in her 6 m search, her hold met. With 0.15 of her cap
+/// in reserve of which 0.1 is brood (fed 0.05, over the 0.9 wake line; the brood short of its
+/// 0.125 target, so not full of eggs) she takes no laying flight in 200 ticks and the census
+/// books her waiting; the same reserve with no brood (fed 0.15, hunger 0.85) sets out within
+/// those ticks. (First round: 0.6 of which 0.5 brood against the 0.25 line; a 0.5 brood is
+/// now full of eggs, which flies by the owner's exception.)
 ///
-/// Catches: the line read against the whole reserve, brood included.
+/// Catches: starving read against the whole reserve, brood included; full of eggs read from the
+/// whole reserve (0.15 of the cap pays for the full clutch).
 #[test]
 fn a_brooding_layer_starving_above_her_brood_takes_no_laying_flight() {
     let flights = |brood: f64| {
         let world = world(48, 64, 16);
         let mut flora = Flora::new(flora_config());
         let tree = vaulttree(&mut flora, &world, 26, ROW);
-        let mut cfg = layer_config(6.0, LINE);
+        let mut cfg = layer_config(6.0, FEED_FIRST);
         cfg.founders[BW.index()].core.reproduction.brood_share = 0.5;
         let mut fauna = Fauna::new(cfg);
         let _ = fauna.sample_larva_laying();
         let (low, _) = band(&flora, tree.0);
         let id = flyer(&mut fauna, &world, col_m(14), row_m(), low + 0.05);
-        set_reserve(&mut fauna, id, 0.6 - brood, brood);
+        set_reserve(&mut fauna, id, 0.15 - brood, brood);
+        {
+            let a = animal(&fauna, id);
+            let sc = crate::body::effective_config(fauna.config(), &a);
+            assert!(brood * cap_of(&fauna, id) < sc.reproduction.brood_target(&sc, a.body), "fixture: the brood short of its target");
+        }
         let mut got = 0;
         let mut waited = 0;
         for t in 0..200 {
@@ -297,20 +322,21 @@ fn a_brooding_layer_starving_above_her_brood_takes_no_laying_flight() {
         }
         (got, waited)
     };
-    let (starving, waited) = flights(0.5);
-    assert_eq!(starving, 0, "fed 0.1 above a 0.5 brood: no laying flight");
+    let (starving, waited) = flights(0.1);
+    assert_eq!(starving, 0, "fed 0.05 above a 0.1 brood: no laying flight");
     assert!(waited >= 1, "the census booked her waiting");
     let (fed_one, _) = flights(0.0);
-    assert!(fed_one > 0, "the same reserve with no brood (fed 0.6) sets out");
+    assert!(fed_one > 0, "the same reserve with no brood (fed 0.15) sets out");
 }
 
 /// **With no food in reach a starving layer never sets out** (the open design point: what she
 /// does then is the owner's call; this records it and holds only the decided part). No flower,
 /// a crowned vaulttree 5 m off in her 6 m search, her fed share 0.02 of her cap over what pays
-/// for an egg, under the 0.25 line, on her own heuristic, for up to 30 000 ticks (1500 game
-/// seconds, past the point her reserve stops paying for an egg at the shipped upkeep).
+/// for an egg, over her wake line (starving), no brood, on her own heuristic, for up to 30 000
+/// ticks (1500 game seconds, past the point her reserve stops paying for an egg at the shipped
+/// upkeep).
 ///
-/// Holds: no laying flight while she is under the line. Records (printed): whether she laid
+/// Holds: no laying flight while she waits (starving, not full of eggs). Records (printed): whether she laid
 /// (only at a crown she drifted into), when she stopped being able to pay for an egg, whether
 /// she lived, the census's waiting count.
 #[test]
@@ -318,7 +344,7 @@ fn with_no_food_in_reach_a_starving_layer_never_sets_out() {
     let world = world(48, 64, 16);
     let mut flora = Flora::new(flora_config());
     let tree = vaulttree(&mut flora, &world, 34, ROW);
-    let mut fauna = Fauna::new(layer_config(6.0, LINE));
+    let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
     let _ = fauna.sample_larva_laying();
     let (low, _) = band(&flora, tree.0);
     let id = flyer(&mut fauna, &world, col_m(14), row_m(), low + 0.05);
@@ -327,7 +353,7 @@ fn with_no_food_in_reach_a_starving_layer_never_sets_out() {
     let (mut unready_at, mut waited, mut died_at) = (None, 0, None);
     let mut laid_at = None;
     for t in 0..30_000u32 {
-        let (pre, n) = (fed(&fauna, id), searches(&fauna));
+        let (pre, n, pre_waits) = (fed(&fauna, id), searches(&fauna), waits(&fauna, id));
         fauna.step(&world, &mut flora);
         if laid_at.is_none() && clutches(&fauna) > 0 {
             let p = fauna.view().animal(id).map(|a| (a.pose.x, a.pose.z, a.pose.y_m));
@@ -338,7 +364,7 @@ fn with_no_food_in_reach_a_starving_layer_never_sets_out() {
             break;
         }
         let post = fed(&fauna, id);
-        assert!(searches(&fauna) == n || pre.max(post) >= LINE - 1e-3, "tick {t}: a laying flight under the line (fed {pre} -> {post})");
+        assert!(searches(&fauna) == n || !pre_waits || !waits(&fauna, id), "tick {t}: a laying flight while she waits (fed {pre} -> {post})");
         if unready_at.is_none() && post < eligible_share(&fauna, id) {
             unready_at = Some(t);
         }
@@ -375,7 +401,7 @@ fn loads_crossed_during_her_flight_turn_her_and_she_lays_on_the_less_loaded() {
     let mut flora = Flora::new(flora_config());
     let a = vaulttree(&mut flora, &world, 12, ROW);
     let b = vaulttree(&mut flora, &world, 36, ROW);
-    let mut fauna = Fauna::new(layer_config(6.0, LINE));
+    let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
     let (low, _) = band(&flora, a.0);
     let start = col_m(12) + 3.25;
     let id = flyer(&mut fauna, &world, start, row_m(), low + 0.05);
@@ -440,7 +466,7 @@ fn at_the_crown_her_search_sent_her_to_she_lays_there() {
     let mut flora = Flora::new(flora_config());
     let a = vaulttree(&mut flora, &world, 8, ROW);
     let b = vaulttree(&mut flora, &world, 28, ROW);
-    let mut fauna = Fauna::new(layer_config(6.0, LINE));
+    let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
     eggs(&mut fauna, a, 40.0);
     let (low, _) = band(&flora, a.0);
     let id = flyer(&mut fauna, &world, col_m(8), row_m(), low + 0.05);
@@ -491,7 +517,7 @@ fn spread(threads: usize, n: usize, together: bool) -> Spread {
     let world = world(64, 64, 16);
     let mut flora = Flora::new(flora_config());
     let trees: Vec<(Site, u64)> = [8i64, 28, 48].iter().map(|&x| vaulttree(&mut flora, &world, x, ROW)).collect();
-    let mut fauna = Fauna::new(layer_config(8.0, LINE));
+    let mut fauna = Fauna::new(layer_config(8.0, FEED_FIRST));
     fauna.set_pool_threads(threads);
     let (low, _) = band(&flora, trees[0].0);
     let start = col_m(18);
@@ -555,7 +581,7 @@ fn a_crown_that_loses_its_leaf_before_she_arrives_takes_no_clutch() {
     let mut flora = Flora::new(flora_config());
     let a = vaulttree(&mut flora, &world, 12, ROW);
     let b = vaulttree(&mut flora, &world, 40, ROW);
-    let mut fauna = Fauna::new(layer_config(6.0, LINE));
+    let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
     eggs(&mut fauna, a, 10.0);
     let (low, _) = band(&flora, a.0);
     let start = col_m(26);
@@ -608,7 +634,7 @@ fn loads_compare_across_the_wrap_and_per_unit_of_leaf_and_the_switch_off_is_the_
         let a = vaulttree(&mut flora, &world, 9, ROW);
         let b = vaulttree(&mut flora, &world, 54, ROW);
         let radius = flora.config().species(Plant::Vaulttree).crown_radius_m_at(flora.view().stand_at(a.0).expect("a").wood);
-        let mut fauna = Fauna::new(layer_config(6.0, LINE));
+        let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
         let reach = fauna.config().founder(BW).larva.expect("larva").lay_reach_m;
         assert!(radius + reach < 2.375, "fixture: at x = 0 she is in neither crown's laying disc ({radius} + {reach})");
         eggs(&mut fauna, if loaded_first { a } else { b }, 10.0);
@@ -633,7 +659,7 @@ fn loads_compare_across_the_wrap_and_per_unit_of_leaf_and_the_switch_off_is_the_
             assert!(left > 0.0 && left < 0.01 * leaf, "fixture: the thin crown keeps a sliver of leaf ({left} of {leaf})");
             assert!(crate::larva::stand_hosts(&fv, fv.stand_at(thin.0).expect("thin")), "fixture: still a host");
         }
-        let mut fauna = Fauna::new(layer_config(6.0, LINE));
+        let mut fauna = Fauna::new(layer_config(6.0, FEED_FIRST));
         eggs(&mut fauna, thin, 2.0);
         eggs(&mut fauna, full, 20.0);
         let (low, _) = band(&flora, full.0);
@@ -648,7 +674,7 @@ fn loads_compare_across_the_wrap_and_per_unit_of_leaf_and_the_switch_off_is_the_
         let mut flora = Flora::new(flora_config());
         let a = vaulttree(&mut flora, &world, 8, ROW);
         let b = vaulttree(&mut flora, &world, 28, ROW);
-        let mut cfg = layer_config(6.0, LINE);
+        let mut cfg = layer_config(6.0, FEED_FIRST);
         cfg.founders[BW.index()].larva.as_mut().expect("larva").lay_least_loaded = false;
         let mut fauna = Fauna::new(cfg);
         eggs(&mut fauna, if loaded_here { a } else { b }, 40.0);
@@ -662,10 +688,10 @@ fn loads_compare_across_the_wrap_and_per_unit_of_leaf_and_the_switch_off_is_the_
 
 /// **The two knobs round-trip by name, and a table saved before them loads with the
 /// shipped behaviour** (the project's save rule: state by field name, old saves load).
-/// Serialized, the bellwing's larva table carries `lay_least_loaded` and `lay_trip_fed_min`
-/// by those names with the values set; read back it is equal. With both names removed (a
-/// table saved before ECO-BW) it loads with the switch on and the line at the bellwing's
-/// shipped value, and is otherwise equal.
+/// Serialized, the bellwing's larva table carries `lay_least_loaded` and `lay_feed_first` (the
+/// first round's `lay_trip_fed_min`, second round) by those names with the values set; read
+/// back it is equal. With both names removed (a table saved before ECO-BW) it loads with both
+/// switches on, and is otherwise equal.
 ///
 /// Catches: a renamed or unsaved knob; an old table refused or loaded with the switch off.
 #[test]
@@ -673,19 +699,19 @@ fn the_two_knobs_round_trip_by_name_and_an_old_table_loads() {
     let shipped = FaunaConfig::default().founders[BW.index()].larva.expect("the bellwing's larva table");
     let mut t = shipped;
     t.lay_least_loaded = !shipped.lay_least_loaded;
-    t.lay_trip_fed_min = 0.4;
+    t.lay_feed_first = !shipped.lay_feed_first;
     let v = serde_json::to_value(t).expect("serializes");
     assert_eq!(v["lay_least_loaded"], serde_json::json!(!shipped.lay_least_loaded));
-    assert_eq!(v["lay_trip_fed_min"], serde_json::json!(0.4));
+    assert_eq!(v["lay_feed_first"], serde_json::json!(!shipped.lay_feed_first));
     let back: crate::larva::Larva = serde_json::from_value(v).expect("reads back");
     assert_eq!(back.lay_least_loaded, t.lay_least_loaded);
-    assert_eq!(back.lay_trip_fed_min, t.lay_trip_fed_min);
+    assert_eq!(back.lay_feed_first, t.lay_feed_first);
 
     let mut old = serde_json::to_value(shipped).expect("serializes");
     let m = old.as_object_mut().expect("a table");
-    assert!(m.remove("lay_least_loaded").is_some() && m.remove("lay_trip_fed_min").is_some());
+    assert!(m.remove("lay_least_loaded").is_some() && m.remove("lay_feed_first").is_some());
     let loaded: crate::larva::Larva = serde_json::from_value(old).expect("an old table loads");
     assert!(loaded.lay_least_loaded, "an old table spreads (the shipped switch)");
-    assert_eq!(loaded.lay_trip_fed_min, shipped.lay_trip_fed_min, "an old table has the shipped line");
+    assert!(loaded.lay_feed_first, "an old table feeds first (the shipped switch)");
     assert_eq!(serde_json::to_value(loaded).unwrap(), serde_json::to_value(shipped).unwrap(), "otherwise the same table");
 }
