@@ -365,19 +365,36 @@ fn a_bloomcrown_holds_nectar_through_day_and_night_and_refills_at_night() {
 // ------------------------------------------------------------------ lanternberry
 
 /// **A grove of lanternberries fruits out of step.** Sixteen full-grown bushes, four
-/// voxels apart, held at noon, nobody eating, the shipped fruit numbers: after two hours to
-/// settle, sampled every minute for four hours, the share hanging fruit is never all and
-/// never none, and its mean is between 0.5 and 0.85 (sparser than always). A bush eaten
-/// out rests (FLOWER-FRUIT, Wrysk 2026-10-09): at its next plant tick its crop is over and
-/// a rest is drawn, with no fruit.
+/// voxels apart, held at noon, nobody eating, the shipped fruit numbers on the shipped plant
+/// clock: after two hours to settle, sampled every minute for four hours, the share hanging
+/// fruit is never all and never none, its mean is the crop's hanging time over its cycle,
+/// and under 0.85 (sparser than always). A bush eaten out rests (FLOWER-FRUIT, Wrysk 2026-10-09): at its next plant step
+/// its crop is over and a rest is drawn, with no fruit.
+///
+/// The plants step on the clock the simulation runs them on ([`Flora::step_clocked`], one
+/// plant step per `step_every` ticks): the world is never stepped, only its tick counter is
+/// moved, so its sun stays where the fixture put it. Six hours is the requirement's own span
+/// (the crop's cycle is about an hour: a 15 min flowering, a crop hanging up to 30 min and a
+/// mean 15 min rest), which per-tick plant steps made 432,000 of; the clock makes it 10,800.
 #[test]
 fn a_lanternberry_grove_fruits_out_of_step_and_an_eaten_bush_rests() {
     let mut w = world(20, 12, 20, &[], noon());
     // The plain is never stepped (no rain), so the bushes drink nothing and it never dries.
     let mut c = FloraConfig::default();
     c.lanternberry.transpiration_m3_per_s = 0.0;
+    // The whole layer on each plant step rather than spread over the clock in slices (a
+    // scheduling numeric: every site steps once per `step_every` ticks either way).
+    c.plant_slices = 1;
     let mut flora = Flora::new(c);
     let sc = flora.config().lanternberry.clone();
+    let every = flora.config().step_every as usize;
+    assert!(every > 1, "fixture: the shipped plant clock steps the plants every few ticks");
+    // One world tick: the plants' clocked step, then the clock moves (the world itself, its
+    // water and its sun, is not stepped).
+    let tick = |flora: &mut Flora, w: &mut World| {
+        flora.step_clocked(w, 1);
+        w.advance_tick();
+    };
     let mut sites = Vec::new();
     for i in 0..4 {
         for j in 0..4 {
@@ -388,11 +405,11 @@ fn a_lanternberry_grove_fruits_out_of_step_and_an_eaten_bush_rests() {
     }
     let fruiting = |f: &Flora| sites.iter().filter(|&&s| f.view().stand_at(s).is_some_and(|st| st.fruit > 0.0)).count();
     for _ in 0..ticks(7200.0) {
-        flora.step(&mut w);
+        tick(&mut flora, &mut w);
     }
     let (mut sum, mut n, mut some_bare, mut some_hung) = (0.0, 0, 0, 0);
     for t in 0..ticks(4.0 * 3600.0) {
-        flora.step(&mut w);
+        tick(&mut flora, &mut w);
         if t % ticks(60.0) == 0 {
             let k = fruiting(&flora);
             assert!(sites.iter().all(|&s| flora.view().stand_at(s).is_some()), "the grove lives");
@@ -404,16 +421,26 @@ fn a_lanternberry_grove_fruits_out_of_step_and_an_eaten_bush_rests() {
         }
     }
     let mean = sum / f64::from(n);
-    assert!((0.5..=0.85).contains(&mean), "mean share hanging fruit {mean}");
+    // A bush hangs fruit for its crop's hanging time out of each cycle: the flowering, the
+    // crop hanging until it falls (nobody eats) and the mean rest. On the shipped numbers
+    // that is 1800 s of 3600, one half; the band was "0.5 and up" before FLOWER-FRUIT added
+    // the flowering and left the mean on its edge. 0.1 either side holds the sampling: 16
+    // bushes, about four cycles each in the window, exponential rests.
+    let expected = sc.fruit_drop_s / (sc.flower_s + sc.fruit_drop_s + sc.fruit_rest_s);
+    assert!((mean - expected).abs() <= 0.1, "mean share hanging fruit {mean}, against {expected} from the cycle");
+    assert!(mean <= 0.85, "sparser than always: mean share hanging fruit {mean}");
     assert!(some_bare as f64 >= 0.9 * f64::from(n), "some bush stands bare almost always: {some_bare} of {n}");
     assert_eq!(some_hung, n as usize);
 
-    // Eaten out, once its set is made: it rests, bare.
+    // Eaten out, once its set is made: from its next plant step it rests, bare.
     let made = |st: &cubarium_voxel_flora::Stand| st.fruit > 0.0 && st.crop.to_make == 0.0;
     let s = sites.iter().copied().find(|&s| flora.view().stand_at(s).is_some_and(made)).expect("one hangs");
     assert!(flora.take_stand_fruit(s, 1e9).is_some());
+    for _ in 0..every {
+        tick(&mut flora, &mut w);
+    }
     for _ in 0..ticks(60.0) {
-        flora.step(&mut w);
+        tick(&mut flora, &mut w);
         let st = flora.view().stand_at(s).expect("alive");
         assert!(st.fruit == 0.0 && st.fruit_rest_s > 0.0, "it rests, bare: {st:?} (mean rest {} s)", sc.fruit_rest_s);
     }
