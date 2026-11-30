@@ -5701,6 +5701,12 @@ impl<'a> FloraView<'a> {
         &self.stands[on_site(self.stands, site)]
     }
 
+    /// Locate a stand by identity, using a caller's last known site when current.
+    pub fn stand_by_id_near(&self, id: u64, hint: Option<Site>) -> Option<&'a Stand> {
+        hint.and_then(|site| self.stands_on(site).iter().find(|s| s.id == id))
+            .or_else(|| self.stands.iter().find(|s| s.id == id))
+    }
+
     pub fn ground_at(&self, site: Site) -> Option<&'a Ground> {
         self.ground
             .binary_search_by_key(&site, |g| g.site)
@@ -6255,7 +6261,7 @@ pub struct Flora {
     ground: Vec<Ground>,
     ledger: FloraLedger,
     /// The latticevines and their covered faces ([`cover`]).
-    cover: Cover,
+    cover: cubarium_voxel::shared::Shared<Cover>,
     /// Sky visibility per site, sorted by site: pure terrain geometry, so it is dropped
     /// whole when the world's `terrain_version` moves and refilled lazily. A `Vec` with
     /// a binary search, never a `HashMap`: this layer iterates nothing unordered. Saved
@@ -6298,7 +6304,7 @@ pub struct Flora {
     /// **Burrs** riding animals' coats ([`Flora::carry_burrs`]), in pickup order: this
     /// layer's material in transit, saved with it.
     #[serde(default)]
-    pub(crate) burrs: Vec<Burr>,
+    pub(crate) burrs: cubarium_voxel::shared::Shared<Vec<Burr>>,
     /// Every carrier's place at the last burr pass, sorted by id.
     #[serde(default)]
     pub(crate) burr_marks: Vec<CarrierMark>,
@@ -6423,7 +6429,7 @@ impl Flora {
             stands: Vec::new(),
             ground: Vec::new(),
             ledger: FloraLedger::default(),
-            cover: Cover::default(),
+            cover: Default::default(),
             sky: Vec::new(),
             sky_version: None,
             sky_world: None,
@@ -6433,7 +6439,7 @@ impl Flora {
             attempts: None,
             crowns: CrownCache::default(),
             drink: step::DrinkSlot::default(),
-            burrs: Vec::new(),
+            burrs: Default::default(),
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
@@ -6550,8 +6556,17 @@ impl Flora {
         &self.deliveries
     }
 
-    /// [`Flora::deliveries`], taken rather than borrowed, for a caller that wants to keep
-    /// them past the next tick.
+    /// The current cover held for an asynchronous reader.
+    pub fn shared_cover(&self) -> std::sync::Arc<Cover> {
+        self.cover.snapshot()
+    }
+
+    /// The carried burrs held for an asynchronous reader.
+    pub fn shared_burrs(&self) -> std::sync::Arc<Vec<Burr>> {
+        self.burrs.snapshot()
+    }
+
+    /// Take this tick’s delivery receipts so the caller can keep them past the next tick.
     pub fn take_deliveries(&mut self) -> Vec<DeliveryReceipt> {
         std::mem::take(&mut self.deliveries)
     }
@@ -7990,7 +8005,7 @@ impl cubarium_voxel::memory::HeapBytes for Flora {
         r.vec(&child(p, "stands"), &self.stands);
         r.vec(&child(p, "sky"), &self.sky);
         r.vec(&child(p, "deliveries"), &self.deliveries);
-        r.vec(&child(p, "burrs"), &self.burrs);
+        self.burrs.heap_bytes(r, &child(p, "burrs"));
         r.vec(&child(p, "burr_marks"), &self.burr_marks);
         r.vec(&child(p, "death_log"), &self.death_log);
         self.config.heap_bytes(r, &child(p, "config"));
