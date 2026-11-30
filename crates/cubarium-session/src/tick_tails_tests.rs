@@ -226,8 +226,9 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
         ("weather minute", min, 0, 0),
         ("vitals second", u64::from(hz), 0, 0),
         ("vitals minute", min, 0, 0),
-        ("plant slices (even)", 2, 0, 0),
     ];
+    // PLANT-EVERY-TICK: the plant slices are on every tick (40 on the 40-tick clock), so they
+    // are on no piece's tick more than another's and are not counted here.
     let most = |after: bool| {
         let mut worst = (0usize, 0u64, Vec::new());
         for t in 0..2 * min {
@@ -253,7 +254,6 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
             .filter(|(_, every, _, p)| *p % 20 != 0 && on_phase(t, *every, *p))
             .map(|p| p.0)
             .collect();
-        assert!(moved.is_empty() || t % 2 == 1, "step {t}: {moved:?} share it with a plant slice");
         let others = pieces.iter().filter(|(_, every, _, p)| on_phase(t, *every, *p)).count();
         assert!(moved.is_empty() || others == 1, "tick {t}: {moved:?} shares its tick");
     }

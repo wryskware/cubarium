@@ -2024,7 +2024,7 @@ Every number of the voxel world's `Config`, the plants' `FloraConfig` and the an
 | `flora.initial_mineral` | 1.0 | mineral per site | [0, inf) | yes | D | placeholder | mineral a site is provisioned with |
 | `flora.seed_check_s` | 30.0 | s | [0, inf) |  | N | numerics | how often a banked site is tested |
 | `flora.step_every` | 40 | ticks | [1, inf) |  | N | numerics | the plant clock: one plant step per this many world ticks |
-| `flora.plant_slices` | 20 | slices | [1, inf) |  | N | numerics | the plant step spread: slices of the world stepped one per clock tick (1 = whole) |
+| `flora.plant_slices` | 40 | slices | [1, inf) |  | N | numerics | the plant step spread: slices of the world stepped one per clock tick (1 = whole) |
 | `flora.plant_slice_tile` | 16 | columns | [0, inf) |  | N | numerics | the slices' shape: 0 = bands of x, n = n x n tiles dealt in a shuffle |
 | `flora.upkeep_q10` | 2.0 | x per 10 C | (0, inf) | 1–4 | - | placeholder | Q10 of plant upkeep around the climate's mean |
 | `flora.wind_tries` | 4 | tries | [1, inf) | 1–16 | - | placeholder | a wind seed's draws before the donor keeps its package |

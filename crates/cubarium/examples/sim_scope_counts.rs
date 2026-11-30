@@ -8,8 +8,11 @@
 //! milliseconds.
 //!
 //! ```text
-//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1]
+//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1] [slices=N] [schedule=1]
 //! ```
+//! `slices=N` sets the loaded plant layer's `plant_slices` (a save keeps the count its config
+//! names). `schedule=1` prints, per counted tick, the periodic work it carried: the stands of
+//! the plant slice it stepped.
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
 //! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
@@ -258,7 +261,7 @@ fn animal_counts(sim: &Sim, due_sum: &mut BTreeMap<String, u64>, print: bool) ->
     due_all
 }
 
-fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: bool) {
+fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: bool, schedule: bool) {
     profile::reset();
     let mut act = cubarium_voxel_fauna::act_profile::Window::default();
     let s0 = sim.world().water_sleep_stats();
@@ -296,8 +299,15 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
         let membership = || [Count::ActGroundProbes, Count::ActGroundRuns, Count::ActGroundEntries,
             Count::SeedSitesDue, Count::SeedSitesRefiled].map(profile::count);
         let previous = slice_work.then(membership);
+        let carried = || [Count::SliceStands].map(profile::count);
+        let carried0 = carried();
+        let at = sim.world().tick();
         let (t, c) = (Instant::now(), cpu_ms());
         sim.step();
+        if schedule {
+            let [stands] = std::array::from_fn(|i| carried()[i] - carried0[i]);
+            println!("schedule at tick {at} (mod 40: {}): slice stands {stands}", at % 40);
+        }
         by_step[step] = by_step[step].min(t.elapsed().as_secs_f64() * 1e3);
         if let Some(previous) = previous {
             let now = membership();
@@ -453,12 +463,18 @@ fn main() -> Result<()> {
     let threads = get("threads", 8) as usize;
     let (warm, ticks, serial) = (get("warm", 40), get("ticks", 80), get("serial", 0));
     let slice_work = get("slice_work", 0) != 0;
+    let schedule = get("schedule", 0) != 0;
     let raining = arg(&args, "rain").as_deref() == Some("steady");
 
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
-    let prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
+    let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
+    if let Some(n) = arg(&args, "slices") {
+        let mut c = prepared.flora.config().clone();
+        c.plant_slices = n.parse().expect("slices");
+        prepared.flora.replace_config(c).map_err(anyhow::Error::msg)?;
+    }
     let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
     create::set_water_every(&mut sim, exec.water_every);
     create::open_closed_outlet(&mut sim);
@@ -490,7 +506,7 @@ fn main() -> Result<()> {
     water_counts(&sim);
     plant_counts(&sim);
     animal_counts(&sim, &mut BTreeMap::new(), true);
-    window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" }, slice_work);
+    window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" }, slice_work, schedule);
     if let Some(dir) = arg(&args, "save_out") {
         cubarium_session::store::save_whole(std::path::Path::new(&dir), sim.world(), sim.flora(), sim.fauna())?;
         println!("saved the world at tick {} to {dir}", sim.world().tick());
@@ -503,15 +519,15 @@ fn main() -> Result<()> {
     let bio = get("bio", 0);
     if bio > 0 {
         sim.set_mode(cubarium_voxel_sim::ScheduleMode::FrozenWater);
-        window(&mut sim, bio, raining, "plants and animals alone, every thread", slice_work);
+        window(&mut sim, bio, raining, "plants and animals alone, every thread", slice_work, false);
         sim.set_threads(1);
-        window(&mut sim, bio, raining, "plants and animals alone, one thread", slice_work);
+        window(&mut sim, bio, raining, "plants and animals alone, one thread", slice_work, false);
         sim.set_mode(cubarium_voxel_sim::ScheduleMode::Live);
         sim.set_threads(threads);
     }
     if serial > 0 {
         sim.set_threads(1);
-        window(&mut sim, serial, raining, "one thread", slice_work);
+        window(&mut sim, serial, raining, "one thread", slice_work, false);
     }
     Ok(())
 }

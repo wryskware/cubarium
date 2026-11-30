@@ -681,6 +681,8 @@ fn spread_edits_begin(flora: &mut Flora, world: &World, act: &Active, threads: u
         }
     };
     let mine = act.stands_indexed(&flora.stands, cols.as_ref(), threads);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SliceStands, mine.len() as u64);
     flora.column_scratch = cols.map(|mut cols| {
         cols.sync = crate::columns::ColumnSync::Live;
         cols

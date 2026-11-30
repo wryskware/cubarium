@@ -371,10 +371,12 @@ pub enum Count {
     ActGroundEntries,
     SeedSitesDue,
     SeedSitesRefiled,
+    /// SCHEDULE: the stands in a spread plant step's slice, once per slice step.
+    SliceStands,
 }
 
 impl Count {
-    pub const ALL: [Count; 42] = [
+    pub const ALL: [Count; 43] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -417,6 +419,7 @@ impl Count {
         Count::ActGroundEntries,
         Count::SeedSitesDue,
         Count::SeedSitesRefiled,
+        Count::SliceStands,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -468,6 +471,7 @@ impl Count {
             Count::ActGroundEntries => "plant.act_ground: entries selected",
             Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
             Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
+            Count::SliceStands => "plant step: stands in the slice stepped",
         }
     }
 }
