@@ -78,10 +78,14 @@ impl Room {
         if self.quiet < QUIET_READS {
             return false;
         }
-        let shrunk = fit(self.peak);
+        // The window's largest ask was under half the room: down to half again that ask (the
+        // independent tests found the code asked for a peak under a third, against the rule
+        // written above; an ask at 5M of the 4K room's 12.4M never gave memory back).
+        let peak = self.peak;
+        let shrunk = fit(peak);
         self.peak = 0;
         self.quiet = 0;
-        if 2 * shrunk <= now {
+        if 2 * peak <= now && shrunk < now {
             self.jobs = shrunk;
             return true;
         }

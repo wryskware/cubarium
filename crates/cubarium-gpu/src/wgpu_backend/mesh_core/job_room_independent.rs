@@ -121,6 +121,29 @@ impl Lcg {
 /// read past seven eighths, and then to at least half again that read; it shrinks only after
 /// at least 120 quiet reads in a row, and then to at least half again the largest of the last
 /// 120 (never under what the window asked).
+/// The stated rule's own boundary (added by the parent with the fix): a window whose largest
+/// ask was under half the room gives memory back, down to half again that ask; one whose
+/// largest ask was over half keeps the room.
+#[test]
+fn the_job_room_shrinks_when_the_windows_peak_was_under_half_of_it() {
+    let full = cap(PX4K);
+    for (peak, shrinks) in [(5_000_000u64, true), (full / 2, true), (full / 2 + 4096, false), (full * 3 / 4, false)] {
+        let mut r = Room::starting(FLOOR_JOBS);
+        assert!(r.asked(full, PX4K, FLOOR_JOBS));
+        for i in 0..QUIET_READS {
+            let changed = r.asked(peak, PX4K, FLOOR_JOBS);
+            assert_eq!(changed, shrinks && i + 1 == QUIET_READS, "peak {peak}, read {i}");
+        }
+        let now = room(&r, PX4K);
+        if shrinks {
+            assert!(now >= half_again(peak) && now < half_again(peak) + 4096 && now < full, "peak {peak}: room {now}");
+            assert!(peak * 8 <= now * 7, "peak {peak}: the shrunk room {now} would grow again at once");
+        } else {
+            assert_eq!(now, full, "peak {peak}");
+        }
+    }
+}
+
 #[test]
 fn the_job_room_keeps_its_laws_over_a_long_mixed_run_of_read_backs() {
     let sizes = [96 * 64, 1920 * 1080, 2560 * 1440, PX4K];
