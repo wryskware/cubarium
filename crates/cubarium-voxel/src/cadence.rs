@@ -17,6 +17,7 @@
 //! | step (mod 20) | piece | its constant, its clock | period (default) |
 //! |---|---|---|---|
 //! | every | the plant slices (`cubarium-voxel-flora`, slice k on slot k of the plant clock) | world tick | 1 (each slice 40) |
+//! | every | the animals' water map: one run of a twentieth of the ripple-snails' walking-graph faces, run `t mod 20` on fauna tick `t` (`cubarium-voxel-fauna`'s `maps::water`, MAPS-SPREAD) | fauna tick | 1 (each run 20) |
 //! | 0 | the weather's minute | world tick | 1200 |
 //! | 1, 11 | the animals' cue field | [`FAUNA_FIELD`] = 2, fauna tick | 10 |
 //! | 3 | the slow water phases | [`SLOW_WATER`] = 3, world tick | 20 water steps |
@@ -37,6 +38,12 @@
 //! is a multiple of 10 or 20, so distinct steps mod 20 (and the cue field off the others' steps
 //! mod 10) keep them apart. A knob that sets another period can bring two together again;
 //! nothing breaks, they only share a tick.
+//!
+//! Two of the animals' maps are not phased, and the table names them so that no one looks
+//! for them: the water map's film facts (every face, every `maps.water_film_every_s`, 2 s,
+//! counted from the tick the map was built) and the forage index (`maps::forage`, read on the
+//! ticks a glider is due a decision, which its age sets; patched from the plants' change list,
+//! built whole when its keys say so or every `maps.forage_safety_refresh_s`, 10 s).
 //!
 //! The larva field and the weather keep the places they had: the larva field and the colony
 //! phase on its clock (their schedule is the larva clock's, which the layer's tests and its

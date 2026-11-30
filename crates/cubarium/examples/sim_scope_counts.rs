@@ -12,7 +12,7 @@
 //! ```
 //! `slices=N` sets the loaded plant layer's `plant_slices` (a save keeps the count its config
 //! names). `schedule=1` prints, per counted tick, the periodic work it carried: the stands of
-//! the plant slice it stepped.
+//! the plant slice it stepped, the water map's faces re-read and distances searched again.
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
 //! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
@@ -299,14 +299,15 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
         let membership = || [Count::ActGroundProbes, Count::ActGroundRuns, Count::ActGroundEntries,
             Count::SeedSitesDue, Count::SeedSitesRefiled].map(profile::count);
         let previous = slice_work.then(membership);
-        let carried = || [Count::SliceStands].map(profile::count);
+        let carried = || [Count::SliceStands, Count::WaterMapFaces, Count::WaterMapSearched].map(profile::count);
         let carried0 = carried();
         let at = sim.world().tick();
         let (t, c) = (Instant::now(), cpu_ms());
         sim.step();
         if schedule {
-            let [stands] = std::array::from_fn(|i| carried()[i] - carried0[i]);
-            println!("schedule at tick {at} (mod 40: {}): slice stands {stands}", at % 40);
+            let now = carried();
+            let [stands, faces, searched] = std::array::from_fn(|i| now[i] - carried0[i]);
+            println!("schedule at tick {at} (mod 40: {}): slice stands {stands}, water map faces read {faces}, distances searched {searched}", at % 40);
         }
         by_step[step] = by_step[step].min(t.elapsed().as_secs_f64() * 1e3);
         if let Some(previous) = previous {
