@@ -4116,3 +4116,7 @@ mod feed_subscription_tests;
 #[cfg(test)]
 #[path = "tick_tails_tests.rs"]
 mod tick_tails_tests;
+
+#[cfg(test)]
+#[path = "tick_tails_indep_tests.rs"]
+mod tick_tails_indep_tests;
