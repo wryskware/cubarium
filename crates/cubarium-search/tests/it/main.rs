@@ -1,6 +1,7 @@
 //! Integration tests share one executable; keep new suites as modules here.
 
 mod budget_feasibility;
+mod build_id;
 mod es_antithetic;
 mod es_repair;
 mod harness;

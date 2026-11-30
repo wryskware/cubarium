@@ -10,6 +10,8 @@
 //! is not reloadable (`game/cubarium.gdextension`), so nothing is lost by never unmapping it.
 
 fn main() {
+    // Without it Cargo re-runs this script on any change to the package's files.
+    println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-arg-cdylib=-Wl,-z,nodelete");
     }

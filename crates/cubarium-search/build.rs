@@ -1,18 +1,31 @@
 //! Stamps a build ID into every result row, so a replay can say which binary produced it.
+//!
+//! Only release builds are stamped from git here (the ones shipped to remote workers, whose
+//! connect check compares the ID, and the ones studies run). Dev and test builds stamp
+//! nothing (an empty `CUBARIUM_SEARCH_BUILD`) and watch no git file, and `evaluate::BUILD_ID`
+//! asks git at run time: a watched `HEAD` or index re-ran this script on every commit or
+//! `git add`, and a re-run rebuilds this crate and every crate after it (cubarium-session,
+//! cubarium, cubarium-godot), whatever the commit touched (BUILD-QUICK, 2026-11-29).
 
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CUBARIUM_SEARCH_BUILD");
-    // Without these, Cargo reuses the stamp until build.rs itself changes, so every recorded
-    // build ID drifts to whatever commit was checked out when the crate was last rebuilt.
-    for path in git_watch_paths() {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-    let id = std::env::var("CUBARIUM_SEARCH_BUILD")
-        .ok()
-        .unwrap_or_else(git_id);
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let id = match std::env::var("CUBARIUM_SEARCH_BUILD").ok() {
+        Some(id) => id,
+        None if release => {
+            // Without these, Cargo reuses the stamp until build.rs itself changes, so every
+            // recorded build ID drifts to whatever commit was checked out when the crate was
+            // last rebuilt.
+            for path in git_watch_paths() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+            git_id()
+        }
+        None => String::new(),
+    };
     println!("cargo:rustc-env=CUBARIUM_SEARCH_BUILD={id}");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     println!("cargo:rustc-env=CUBARIUM_SEARCH_FLAGS={}", build_flags());
