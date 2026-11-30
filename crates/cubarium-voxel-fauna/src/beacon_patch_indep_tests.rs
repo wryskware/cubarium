@@ -496,11 +496,12 @@ fn each_cause_of_a_reread_alone_and_mixed_gives_a_full_build() {
 
 /// **Case 1: a load, the first read on the layer as loaded, a vine sip before any plant
 /// step.** The session's path loads the plants with `decode_in_world` and steps them as they
-/// come (no config set again: `cubarium-session` `store::load_save`, `create::ready_sim`). A
-/// loaded cover is not indexed: until something indexes it every flowering face is its own
-/// bloom, so a full build lists one bloom per face. A consumer's sip indexes it (the faces
-/// group into blooms, `faces_per_bloom` 4), with no plant step and no change of the crowns'
-/// generation. The read after must be the full build of the indexed cover: at 1 slice (the
+/// come (no config set again: `cubarium-session` `store::load_save`, `create::ready_sim`).
+/// Since LOAD-EQUAL a loaded cover is indexed at the load, as the running layer's is (before
+/// it, every flowering face was its own bloom until a consumer's sip indexed the cover): the
+/// read just after the load already lists the blooms a full build lists, and a sip, with no
+/// plant step and no change of the crowns' generation, regroups nothing. The read after the
+/// sip must be the full build of the cover: at 1 slice (the
 /// tree) and 2 slices (the cells), on the change list and on the whole read (plant clock off).
 #[test]
 fn a_load_then_a_vine_sip_before_any_plant_step_reads_as_a_full_build() {
@@ -522,7 +523,7 @@ fn a_load_then_a_vine_sip_before_any_plant_step_reads_as_a_full_build() {
         let (view, fv) = (run.s.world.view(), run.s.flora.view());
         run.cached.refresh_clocked(&view, &fv, run.nf, run.clock);
         let fresh = full_build(&run.s.world, &run.s.flora, run.nf);
-        assert_ne!(bloom_entries(&loaded), bloom_entries(&fresh), "fixture: the sip regrouped the blooms ({} before)", bloom_entries(&loaded));
+        assert_eq!(bloom_entries(&loaded), bloom_entries(&fresh), "a loaded cover is indexed at the load: the read just loaded lists the full build's blooms");
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             assert_law(&run.cached, &fresh, &run.s.world, &mut Rng(5), &format!("slices {slices} clock {clock}: sipped after the load"))
         }));

@@ -380,10 +380,18 @@ pub enum Count {
     ActGroundEntries,
     SeedSitesDue,
     SeedSitesRefiled,
+    /// SCHEDULE: the stands in a spread plant step's slice, once per slice step.
+    SliceStands,
+    /// SCHEDULE: the walking-graph faces the animals' water map re-read.
+    WaterMapFaces,
+    /// SCHEDULE: the water map's nodes whose distance was searched again.
+    WaterMapSearched,
+    /// SCHEDULE: the animals' cue fields updated (detritus, fungal, film, scent).
+    CueFieldUpdates,
 }
 
 impl Count {
-    pub const ALL: [Count; 46] = [
+    pub const ALL: [Count; 50] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -430,6 +438,10 @@ impl Count {
         Count::ActGroundEntries,
         Count::SeedSitesDue,
         Count::SeedSitesRefiled,
+        Count::SliceStands,
+        Count::WaterMapFaces,
+        Count::WaterMapSearched,
+        Count::CueFieldUpdates,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -485,6 +497,10 @@ impl Count {
             Count::ActGroundEntries => "plant.act_ground: entries selected",
             Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
             Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
+            Count::SliceStands => "plant step: stands in the slice stepped",
+            Count::WaterMapFaces => "water map: walking-graph faces re-read",
+            Count::WaterMapSearched => "water map: nodes whose distance was searched again",
+            Count::CueFieldUpdates => "cue fields updated",
         }
     }
 }

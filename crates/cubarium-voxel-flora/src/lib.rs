@@ -144,9 +144,15 @@ mod first_tick_lookup_indep_tests;
 #[cfg(test)]
 mod review_sim_fix_tests;
 #[cfg(test)]
+mod plant_threads_tests;
+#[cfg(test)]
 mod oracle_check_tests;
 #[cfg(test)]
 mod review_sim_fix_indep_tests;
+#[cfg(test)]
+mod plant_threads_worlds;
+#[cfg(test)]
+mod plant_threads_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -3745,9 +3751,13 @@ pub struct FloraConfig {
     /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
     /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
     /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
-    /// **20** (PLANT-SPREAD F, 2026-11-03): one slice every other tick of the default clock;
-    /// it was 40, one a tick, which cost more per clock on the terrarium save (round E's
-    /// timing: +18 % against +10 % for 20). A scheduling numeric, not ecology.
+    /// **40** (PLANT-EVERY-TICK, 2026-11-30; Wrysk: "half-size plant slices every tick (40
+    /// slices per 2 s instead of 20 on alternating ticks, same 2 s period)"): one half-size
+    /// slice on every tick of the default clock, so no tick carries the plant work alone
+    /// and none goes without it. It was 20 (PLANT-SPREAD F, 2026-11-03), one slice every
+    /// other tick, when a slice's fixed costs made 40 dearer per clock (round E: +18 %
+    /// against +10 %); PLANT-SLICE-COST made those costs follow the slice. A saved world
+    /// at a retired count takes the current default. Other named counts are kept.
     pub plant_slices: u32,
     /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
     /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
@@ -4002,7 +4012,7 @@ impl Default for FloraConfig {
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
             step_every: 40,
-            plant_slices: 20,
+            plant_slices: 40,
             plant_slice_tile: 16,
             sprout_after_arming: true,
             upkeep_q10: 2.0,

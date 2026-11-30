@@ -4876,9 +4876,9 @@ pub struct CensusPredation {
 pub const LAY_GATES: [&str; 7] = ["surplus", "interval", "clutch_wait", "wall", "site", "crowded", "seeking"];
 
 /// **A walk off a crowded nest** (SHREDDER-NEST, [`Reproduction::nest_seek`]): the free egg
-/// face a refused layer is walking to and the tick it set out. Session state, never saved:
-/// after a load the body is refused again at its next laying and looks again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// face a refused layer is walking to and the tick it set out. Saved with the body
+/// (LOAD-EQUAL): a loaded body walks on as the body never saved does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct NestTrip {
     pub(crate) target: Site,
     pub(crate) since: u64,
@@ -5187,6 +5187,10 @@ impl Fauna {
             .filter(|f| seen[f.index()] && self.config.founder(*f).flight.is_none())
             .collect();
         self.set_pool_threads(threads);
+        // LOAD-EQUAL: a loaded scent field's levels on the loaded terrain, before the first
+        // tick's world step can move it.
+        let core = self.core_mut();
+        core.scent.adopt_loaded(view);
         self.warm_routes(view, &walking);
         for f in Founder::ALL {
             if seen[f.index()] {
@@ -5321,6 +5325,21 @@ impl Clone for Fauna {
         let mut copy = Fauna::from_parts(self.core().clone(), self.roster().clone());
         // ECS-S9: the save extensions' state (a colonist's components) comes along.
         self.clone_exts_into(&mut copy);
+        // LOAD-EQUAL: a mind is saved state, so a copy carries each body's memory as a load
+        // does (waiting for the copy's driver to install a controller that reads it): the copy
+        // saves as its original, and a copy driven again goes on as the original would. Its
+        // controllers are still not copied (`FounderControllers`' `Clone`).
+        let pending = &self.roster().side().brain_memory;
+        let mut minds: Vec<(u64, BrainMemory)> =
+            self.controllers.memories().into_iter().filter(|(id, _)| !pending.contains_key(id)).collect();
+        minds.extend(pending.iter().map(|(id, m)| (*id, m.clone())));
+        if !minds.is_empty() {
+            copy.lane(|cx| {
+                for (id, m) in minds {
+                    cx.side.brain_memory.insert(id, m);
+                }
+            });
+        }
         copy
     }
 }
@@ -5566,9 +5585,9 @@ pub struct FaunaCore {
     /// Independent derived caches for observational place queries.
     #[serde(skip)]
     pub(crate) place_queries: places::QueryCaches,
-    /// **The scent field** (SENSES-CORE, [`scent::ScentField`]). Not saved: it refills
-    /// within a few half-lives of a load.
-    #[serde(skip)]
+    /// **The scent field** (SENSES-CORE, [`scent::ScentField`]). LOAD-EQUAL: its levels are
+    /// saved (the graph is rebuilt from the loaded terrain); a save from before has none.
+    #[serde(default)]
     pub(crate) scent: scent::ScentField,
     /// **The static beacons** (S3, [`light::Beacons`]): flowers and glowcaps, rebuilt on the
     /// plant clock. Not saved.
@@ -5589,11 +5608,14 @@ pub struct FaunaCore {
     /// Session state, off in every ordinary world; not saved and not copied.
     #[serde(skip)]
     pub(crate) dry: dry::DryTeachers,
-    /// CONTRACTS: the calls emitted since the last hearing ([`calls`]). Session state.
-    #[serde(skip)]
+    /// Pending calls in emission order, the order the next hearing pass consumes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) calls: Vec<calls::CallEvent>,
-    /// CONTRACTS: each caller's last call of each kind, for its cooldown. Session state.
-    #[serde(skip)]
+    /// CONTRACTS: each caller's last call of each kind, for its cooldown. LOAD-EQUAL: saved
+    /// (a cooldown under way is history: a loaded caller that forgot it called again at
+    /// once), in key order; the entries past every cooldown are dropped at each tick's start
+    /// ([`calls::forget_cooled`]), so it holds only the calls still cooling.
+    #[serde(default, with = "crate::calls::last_call_serde")]
     pub(crate) last_call: FxHashMap<(u64, u8), u64>,
     /// NUTS: the tree checks' readout ([`treecheck::CheckTally`]). Session state.
     #[serde(skip)]
@@ -5691,6 +5713,8 @@ pub struct HostSwitchTally {
 
 /// **LJ-QUEST's readout** ([`Fauna::hatch_quests`]), since construction or load: what came
 /// of the hatchlings that hatched with no host in contact. A diagnostic; no rule reads it.
+/// The quests are saved and the readout is not: a load counts the quests then in flight as
+/// set out, so `set_out` = `hosted` + `gave_up` + `grew` + the hatchlings still seeking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HatchQuestTally {
     /// Hatchlings that hatched hostless and set out to find a host.
@@ -5707,7 +5731,7 @@ pub struct HatchQuestTally {
 
 /// **Which layer set a founder's held actions** on its last controller sample (EDGE's
 /// readout, [`Fauna::steer_of`]): its own heuristic, or the reflex that overrode it last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Steer {
     /// Not driven (no controller, or a non-finite observation): rest.
     Rest,
@@ -8103,11 +8127,23 @@ impl Fauna {
     /// `false` when the body does not exist or the lineage has no factory. This is how a
     /// driver re-installs controllers over a whole layer — after a load, or after
     /// changing what a lineage is driven by.
+    ///
+    /// LOAD-EQUAL: a mind is saved state, so a reinstall keeps it: the body's memory (a loaded
+    /// one no controller has taken yet, else its old controller's) goes into the new controller
+    /// when that one reads it ([`Controller::restore`]); one of another kind starts fresh.
     pub fn install_founder_controller(&mut self, animal_id: u64, founder: Founder) -> bool {
         let Some(controller) = self.factories.make(founder) else {
             return false;
         };
-        self.set_controller(animal_id, controller)
+        let pending = self.roster().side().brain_memory.contains_key(&animal_id);
+        let carried = if pending { None } else { self.controllers.memory_of(animal_id) };
+        if !self.set_controller(animal_id, controller) {
+            return false;
+        }
+        if let Some(m) = carried {
+            self.controllers.restore(animal_id, &m);
+        }
+        true
     }
 
     pub fn set_controller(&mut self, animal_id: u64, controller: Box<dyn Controller>) -> bool {
@@ -8115,6 +8151,18 @@ impl Fauna {
             return false;
         }
         self.controllers.set(animal_id, controller);
+        // LOAD-EQUAL: a loaded body's controller memory goes back at once, not at its first
+        // sample: the step reads a controller between its samples too (what its last answer
+        // was for, whether it is at a carcass). A controller that cannot read it (another
+        // kind: a heuristic put on a body whose saved mind is a brain's, before the driver puts
+        // the brain back) leaves it waiting for the next controller, as before its first sample.
+        if let Some(m) = self.roster().side().brain_memory.get(&animal_id).cloned()
+            && self.controllers.restore(animal_id, &m)
+        {
+            self.lane(|cx| {
+                cx.side.brain_memory.remove(&animal_id);
+            });
+        }
         true
     }
 
@@ -8310,7 +8358,7 @@ impl Fauna {
     pub fn force_own(&mut self, animal_id: u64, on: bool) {
         self.lane(|cx| {
             if on {
-                cx.side.forced_own.insert(animal_id, ());
+                cx.side.forced_own.insert(animal_id, crate::side::On);
             } else {
                 cx.side.forced_own.remove(&animal_id);
             }

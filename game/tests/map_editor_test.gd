@@ -78,6 +78,13 @@ func check(ok: bool, what: String) -> void:
 		failures += 1
 
 
+## EDITOR-PROMPTS: Blank, Generate, Load, Back and Esc ask first while the map is unsaved
+## (map_editor_unsaved_prompt_test.gd tests the question); here they are meant to act.
+func answer_unsaved() -> void:
+	if has_main and main.dialog.is_open() and main.dialog._message.text.begins_with(editor.UNSAVED_FIRST_LINE):
+		main.dialog._confirm()
+
+
 func skip(what: String) -> void:
 	print("SKIP (no extension: the shell cannot load) " + what)
 
@@ -153,6 +160,7 @@ func run() -> void:
 	check(not editor.save_button.disabled, "Save becomes available on the new map frame")
 	editor.ground.text = ""
 	editor.blank()
+	answer_unsaved()
 	check(not last("blank")["args"][0].has("ground_m"), "empty ground height leaves the session default optional")
 	settle()
 	view.frame_generation += 1
@@ -160,6 +168,7 @@ func run() -> void:
 	editor.seed.text = "41"
 	editor.preset_choice.index = 0
 	editor.generate_button.pressed.emit()
+	answer_unsaved()
 	check(last("generate")["args"] == [{"size": size_id, "preset": editor.terrains[0]["name"], "seed": 41}],
 		"Generate sends catalog size, terrain preset id and integer seed")
 	check(editor.progress.visible and editor.status_label.text.contains("generate"), "Generate shows working progress")
@@ -251,6 +260,7 @@ func run() -> void:
 	await checkpoint_3()
 	if has_main:
 		editor.pages["Map"].get_child(-1).pressed.emit()
+		answer_unsaved()
 		check(not main.editor_mode and not editor.visible and main.menu.visible and main.menu.startup,
 			"Back to title closes the editor without offering a living-world save")
 	else:
@@ -265,6 +275,7 @@ func run() -> void:
 		main.menu.buttons["map"].pressed.emit()
 		editor.blank()
 		main.escape()
+		answer_unsaved()
 		check(editor.session.map_state()["state"] == "none" and main.menu.visible,
 			"leaving during an operation closes the fake and returns to title")
 	else:
@@ -291,7 +302,7 @@ func checkpoint_2() -> void:
 		editor.toggle_panel()
 	editor.size_choice.index = 0
 	editor.ground.text = ""
-	editor.blank()
+	editor.blank(true)
 	settle()
 	view.frame_generation += 1
 	editor.show_tab("Water")
@@ -602,7 +613,7 @@ func checkpoint_3() -> void:
 	if not editor.panel.visible:
 		editor.toggle_panel()
 	editor.size_choice.index = 0
-	editor.blank()
+	editor.blank(true)
 	check(not editor.stage_tools_enabled("Terrain"), "no tool acts while Blank works")
 	settle()
 	editor.show_tab("Terrain")

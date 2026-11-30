@@ -13,14 +13,14 @@
 //! - a small world with flowers, bellwings and seedporters, saved, loaded and stepped, saves the
 //!   same bytes at one thread and at eight, with ranges of one (every build split), and the
 //!   same bytes on the old paths (the scan, no split).
-//! A characterisation, ignored because it fails: a world saved and loaded mid-run against the
-//! same world never saved.
+//! LOAD-EQUAL: a world saved and loaded mid-run steps as the same world never saved (every
+//! kind the scene holds, a save at every tick of a plant clock, one thread and eight).
 
 use super::beacon_live_tests::scene;
 use super::*;
 use crate::{Command, Fauna, FaunaConfig, Founder, StartingStores};
 use cubarium_voxel::{Command as WorldCommand, Material, World};
-use cubarium_voxel_flora::{Face, Flora};
+use cubarium_voxel_flora::{Face, Flora, Site};
 use std::sync::atomic::Ordering;
 
 type Built = (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, Face)>);
@@ -59,7 +59,7 @@ fn pool_of_eight() -> usize {
 /// own bloom until the plants step).
 fn layers(seed: u64) -> (World, Flora, Flora) {
     let (world, flora, ..) = scene(seed);
-    let decoded = cubarium_voxel_flora::snapshot::decode(&cubarium_voxel_flora::snapshot::encode(&flora)).expect("decodes");
+    let decoded = cubarium_voxel_flora::snapshot::decode_unindexed(&cubarium_voxel_flora::snapshot::encode(&flora)).expect("decodes");
     (world, flora, decoded)
 }
 
@@ -158,12 +158,15 @@ fn save(world: &World, flora: &Flora, fauna: &Fauna) -> Bytes {
     (world.save(), cubarium_voxel_flora::snapshot::encode(flora), fauna.save())
 }
 
-/// Read the layers back and give every founder body its heuristic again (the one safe load's
-/// work, done here as the fixture did it at introduction).
+/// Read the layers back, prepare the animals on the loaded world as `Sim::new` does (their
+/// routes, and since LOAD-EQUAL their scent field on the loaded terrain) and give every
+/// founder body its heuristic again (the one safe load's work, done here as the fixture did
+/// it at introduction).
 fn load(b: &Bytes) -> (World, Flora, Fauna) {
     let world = World::load(&b.0).expect("world loads");
     let flora = cubarium_voxel_flora::snapshot::decode_in_world(&b.1, &world).expect("flora loads");
     let mut fauna = Fauna::load(&b.2).expect("fauna loads");
+    fauna.prepare_routes(&world.view(), 1);
     drive(&mut fauna);
     (world, flora, fauna)
 }
@@ -248,8 +251,8 @@ fn stepped_load(saved: &Bytes, threads: usize, min: usize, scan: bool) -> (Bytes
 
 /// **A loaded world steps to the same bytes at one thread and at eight, and on the old
 /// paths.** The scene with bellwings and seedporters, run, saved, loaded and stepped through
-/// the first tick (the animals reading the unindexed layer: its face map, every flower face
-/// its own bloom, a full beacon build) and on past several plant steps. Three runs from the
+/// the first tick (a full beacon build; since LOAD-EQUAL on the layer the load indexed) and on
+/// past several plant steps. Three runs from the
 /// same bytes: the old paths (the scan forced, every build one range, one thread); one thread
 /// with ranges of one; eight threads with ranges of one (every full build split over the pool).
 /// All three save the same bytes.
@@ -261,7 +264,9 @@ fn a_loaded_world_steps_to_the_same_bytes_at_one_and_eight_threads_and_on_the_ol
         let saved = save(&world, &flora, &fauna);
         // The old paths first, before any pool exists in this process.
         let (old, unindexed) = stepped_load(&saved, 1, usize::MAX, true);
-        assert!(unindexed, "fixture {seed}: the first tick after the load is not a plant step");
+        // LOAD-EQUAL: the load indexes the cover, so the first tick reads the blooms of the
+        // world never saved (FIRST-TICK's unindexed face map is no longer a load's path).
+        assert!(!unindexed, "seed {seed}: the load indexed the plants' layer");
         let (one, _) = stepped_load(&saved, 1, 1, false);
         let pool = pool_of_eight();
         assert!(pool >= 2, "the compute pool has workers ({pool})");
@@ -275,91 +280,166 @@ fn a_loaded_world_steps_to_the_same_bytes_at_one_and_eight_threads_and_on_the_ol
     }
 }
 
-/// **Characterisation (older than FIRST-TICK): a world saved and loaded mid-run against the
-/// same world never saved.** Until the plants' first step after a load, `bloom_of` names every
-/// flower face its own bloom, so the first beacon build after a load lists more flower beacons
-/// than the running world's. Does the loaded world then step to other bytes, and is that list
-/// the cause? From one running world, every mix of each layer carried on in memory (a clone)
-/// or read back from its bytes, every body given a fresh heuristic as a load does; each is
-/// stepped beside the all-in-memory run, and the first tick whose saved bytes differ is
-/// named per layer. The full load is asserted equal to the run never saved.
-///
-/// Found 2026-11-30 (seed 5, 41 ticks run, 40 stepped): it is not. Loading the world alone
-/// changes nothing. Loading the plants alone gives 35 flower beacons on the first tick against
-/// 14 and differs from tick 1; the same with the plants indexed before that tick gives 14 and
-/// never differs, so the unindexed blooms are the plants' whole share. Loading the animals
-/// alone also differs from tick 1 (their bytes read back and saved again are the same, and
-/// preparing their routes as `Sim::new` does changes nothing): a second cause in the animals'
-/// unsaved state. Run with `--run-ignored only --no-capture` for the table.
-#[test]
-#[ignore = "characterisation: a world saved and loaded mid-run diverges from tick 1 (the plants' unindexed blooms, and unsaved animal state); see the doc"]
-fn a_world_saved_and_loaded_mid_run_steps_as_the_world_never_saved() {
-    let (world, flora, fauna) = running(5, BEFORE);
-    let saved = save(&world, &flora, &fauna);
-    let (lw, _, la) = load(&saved);
-    // `(world, plants, animals)` read back from bytes, or carried on in memory.
-    let arm = |w: bool, f: bool, a: bool| -> (World, Flora, Fauna) {
-        let mut fauna = if a { la.clone() } else { fauna.clone() };
-        drive(&mut fauna);
-        (
-            if w { lw.clone() } else { world.clone() },
-            if f { cubarium_voxel_flora::snapshot::decode_in_world(&saved.1, &lw).expect("flora loads") } else { flora.clone() },
-            fauna,
-        )
-    };
-    let run = |(mut w, mut f, mut a): (World, Flora, Fauna)| -> (usize, Vec<Bytes>) {
-        tick(&mut w, &mut f, &mut a, 1);
-        let flowers = a.beacons.list.iter().filter(|b| b.kind == BeaconKind::Flower).count();
-        let mut out = vec![save(&w, &f, &a)];
-        for _ in 1..AFTER {
-            tick(&mut w, &mut f, &mut a, 1);
-            out.push(save(&w, &f, &a));
-        }
-        (flowers, out)
-    };
-    let (ref_flowers, reference) = run(arm(false, false, false));
-    let first_diff = |got: &[Bytes]| -> String {
-        let at = |k: usize| got.iter().zip(&reference).position(|(g, r)| [g.0 != r.0, g.1 != r.1, g.2 != r.2][k]);
-        let name = |o: Option<usize>| o.map_or("never".to_string(), |t| format!("tick {}", t + 1));
-        format!("world {}, plants {}, animals {}", name(at(0)), name(at(1)), name(at(2)))
-    };
-    let mut report = format!("in memory: {ref_flowers} flower beacons on the first tick");
-    let mut full_equal = true;
-    // `(world, plants, animals)` loaded; then the plants indexed before the first tick (a crop
-    // of a face no vine covers: the index built, nothing else changed), and the animals' routes
-    // prepared as `Sim::new` prepares a loaded layer's.
-    let arms = [
-        (true, false, false, false, false),
-        (false, true, false, false, false),
-        (false, true, false, true, false),
-        (false, false, true, false, false),
-        (false, false, true, false, true),
-        (true, true, true, false, false),
-        (true, true, true, true, true),
+// ------------------------------------------------------------ LOAD-EQUAL
+
+/// The beacon scene with every kind it can hold at work: bellwings and seedporters (flyers at
+/// flowers, gliders roosting on the vine), lanternjaws, frondgrazers, littershredders,
+/// capgnawers and ripple-snails, a Veilhound pack on a den, bellwing larvae on the vine and
+/// buried lanternjaw and bellwing clutches, each body on its heuristic; on one thread from its
+/// introduction for `ticks`. The kinds that took, by name.
+fn rich(seed: u64, ticks: u32) -> (World, Flora, Fauna, Vec<&'static str>) {
+    let (mut world, mut flora, faces, ..) = scene(seed);
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let d = world.config().depth;
+    let kinds = [
+        Founder::Bellwing,
+        Founder::Seedporter,
+        Founder::Lanternjaw,
+        Founder::Browser,
+        Founder::Blind,
+        Founder::Capgnawer,
+        Founder::RippleSnail,
     ];
-    for (w, f, a, index, routes) in arms {
-        let (lw, mut lf, mut la) = arm(w, f, a);
-        if index {
-            assert!(lf.crop(Face::new(0, 0, 0, cubarium_voxel_flora::FaceDir::NegX), 1.0).is_none(), "fixture: an uncovered face");
-            assert!(!blooms_unindexed(&lf), "the crop indexed the plants' layer");
-        }
-        if routes {
-            la.prepare_routes(&lw.view(), 1);
-        }
-        let (flowers, got) = run((lw, lf, la));
-        let mut read = [("world", w), ("plants", f), ("animals", a)].iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>().join("+");
-        if index {
-            read += ", plants indexed";
-        }
-        if routes {
-            read += ", routes prepared";
-        }
-        report += &format!("\n  {read} loaded: {flowers} flower beacons on the first tick; first difference: {}", first_diff(&got));
-        if w && f && a && !index && !routes {
-            full_equal = got == reference;
+    for k in 0..21u32 {
+        let founder = kinds[k as usize % kinds.len()];
+        let (x, z) = (2 + (k * 7) % 26, (k * 5) % d);
+        fauna.apply(&world, Command::IntroduceFounder { x: i64::from(x), z, founder, stores: StartingStores::FULL, heading_rad: 0.3 * f64::from(k) });
+    }
+    let den = Site { x: 14, y: 3, z: 6 };
+    let pack = fauna.apply(&world, Command::FoundPack { den, founder: Founder::Chorister, stores: StartingStores::FULL, heading_rad: 0.0 });
+    for (lineage, x) in [(Founder::Lanternjaw, 6u32), (Founder::Bellwing, 20)] {
+        fauna.apply(&world, Command::BuryClutch { site: Site { x, y: 3, z: 3 }, lineage, eggs: 4 });
+    }
+    let vine = flora.view().cover.vines()[0].id;
+    let sc = fauna.config().founder(Founder::Bellwing).core;
+    let organic = 20.0 * 2.0 * sc.reproduction.egg_organic;
+    let cohort = crate::larva::Cohort {
+        count: 20.0,
+        organic,
+        mineral: sc.n_tissue * organic,
+        energy: sc.energy_density * organic,
+        age_s: sc.reproduction.incubation_s + 1.0,
+        unfed_s: 0.0,
+        mother: None,
+    };
+    let root = Site { x: faces[0].x - 1, y: faces[0].y - 1, z: faces[0].z };
+    fauna.introduce_larvae_on(&flora, Founder::Bellwing, crate::larva::LarvaHost::Vine(vine), root, Some(faces[0]), cohort);
+    drive(&mut fauna);
+    let mut took = Vec::new();
+    for f in kinds.iter().chain([&Founder::Chorister]) {
+        if fauna.animals().iter().any(|a| a.founder == Some(*f)) {
+            took.push(if *f == Founder::Chorister { "Veilhound" } else { f.name() });
         }
     }
-    report += &format!("\n  the animals' bytes read back and saved again are the same: {}", la.save() == saved.2);
-    eprintln!("{report}");
-    assert!(full_equal, "the loaded world diverged from the running one:\n{report}");
+    if pack {
+        took.push("a pack");
+    }
+    if !fauna.view().clutches.is_empty() {
+        took.push("clutches");
+    }
+    for _ in 0..ticks {
+        tick(&mut world, &mut flora, &mut fauna, 1);
+    }
+    (world, flora, fauna, took)
+}
+
+/// **A world saved and loaded mid-run steps as the world never saved** (LOAD-EQUAL). From one
+/// running world (`rich`), the world never saved is stepped on and its three layers' bytes
+/// kept after every tick; a save taken at each tick of one plant clock (the plants step every
+/// fifth tick: a save just before, on and after a plant step) is loaded as a load does it (the
+/// layers read back, every body given its heuristic) and stepped beside it. World, plant and
+/// animal bytes are equal after every tick, at one thread and at eight, on three seeds, saved
+/// early and late.
+///
+/// Before LOAD-EQUAL (2026-11-30, seed 5 of the bellwing and seedporter scene) a load
+/// differed from tick 1: the plants' cover read every flower face as its own bloom until the
+/// plants stepped (35 flower beacons against 14), the bodies lost what they were in the middle
+/// of (a flyer's flush, a seedporter's check walk, among the side state a save dropped), and
+/// every heuristic started its memory afresh (a re-driven run that never saved differs from
+/// tick 1 too: `heuristic_memory_carries_the_world_not_a_fresh_heuristic`).
+#[test]
+fn a_world_saved_and_loaded_mid_run_steps_as_the_world_never_saved() {
+    const AFTER: u32 = 30;
+    let clock = 5u32;
+    let pool = pool_of_eight();
+    assert!(pool >= 2, "the compute pool has workers ({pool})");
+    let mut cases = 0;
+    // Saved early (36 ticks: the bodies just out) and later (120: calls cooling, hunts under
+    // way; a caller's cooldown was the last unsaved history found, at seed 5's 120).
+    for (seed, before) in [(5u64, 36u32), (41, 36), (23, 36), (5, 120), (23, 120)] {
+        for threads in [1usize, 8] {
+            let (mut world, mut flora, mut fauna, took) = rich(seed, before);
+            for want in ["bellwing", "seedporter", "lanternjaw"] {
+                assert!(took.iter().any(|t| t.contains(want)), "fixture {seed}: {want} in the scene ({took:?})");
+            }
+            let mut kept = vec![save(&world, &flora, &fauna)];
+            for _ in 0..clock + AFTER {
+                tick(&mut world, &mut flora, &mut fauna, threads);
+                kept.push(save(&world, &flora, &fauna));
+            }
+            assert_ne!(kept[0], kept[kept.len() - 1], "fixture {seed}: the world moved");
+            for at in 0..clock as usize {
+                let (mut w, mut f, mut a) = load(&kept[at]);
+                for t in 1..=AFTER as usize {
+                    tick(&mut w, &mut f, &mut a, threads);
+                    let got = save(&w, &f, &a);
+                    let want = &kept[at + t];
+                    let what = format!("seed {seed}, {threads} threads, run {before}, saved {at} ticks into the plant clock, {t} ticks after the load ({took:?})");
+                    assert!(got.0 == want.0, "{what}: the world's bytes differ");
+                    assert!(got.1 == want.1, "{what}: the plants' bytes differ");
+                    assert!(got.2 == want.2, "{what}: the animals' bytes differ");
+                }
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 50);
+}
+
+/// **The heuristics' memory is part of the world** (LOAD-EQUAL): the same running world with
+/// every body handed a fresh heuristic steps otherwise than the world itself (the oracle that
+/// the memory is load-bearing, so the equality above is not vacuous), and a save and load
+/// carries it: the loaded world steps as the world itself.
+#[test]
+fn heuristic_memory_carries_the_world_not_a_fresh_heuristic() {
+    let (world, flora, fauna, _) = rich(5, 36);
+    let saved = save(&world, &flora, &fauna);
+    let run = |(mut w, mut f, mut a): (World, Flora, Fauna)| -> Vec<u8> {
+        for _ in 0..20 {
+            tick(&mut w, &mut f, &mut a, 1);
+        }
+        a.save()
+    };
+    let mut fresh = fauna.clone();
+    // A clone carries each body's mind as a load does; the oracle's copy forgets them first.
+    fresh.side_mut(|t| {
+        let ids: Vec<u64> = t.brain_memory.keys().copied().collect();
+        assert!(!ids.is_empty(), "fixture: the clone carries the minds");
+        for id in ids {
+            t.brain_memory.remove(&id);
+        }
+    });
+    drive(&mut fresh);
+    let fresh = run((world.clone(), flora.clone(), fresh));
+    let loaded = run(load(&saved));
+    let itself = run((world, flora, fauna));
+    assert!(fresh != itself, "fixture: a fresh heuristic steps otherwise");
+    assert!(loaded == itself, "the loaded world steps as the world never saved");
+}
+
+/// **A presence-only side kind survives a save** (LOAD-EQUAL): a forced own step and a
+/// hatchling's first quest hold no value, and `Some(())` wrote the bytes `None` writes, so a
+/// load dropped them; written as `true`, they come back.
+#[test]
+fn a_presence_only_side_kind_survives_a_save() {
+    let (_, _, mut fauna, _) = rich(5, 1);
+    let id = fauna.animals()[0].id;
+    fauna.side_mut(|t| {
+        t.forced_own.insert(id, crate::side::On);
+        t.hatch_quests.insert(id, crate::side::On);
+    });
+    let back = Fauna::load(&fauna.save()).expect("the save loads");
+    assert!(back.side().forced_own.get(&id).is_some(), "the forced own step comes back");
+    assert!(back.side().hatch_quests.get(&id).is_some(), "the quest comes back");
+    assert_eq!(back.save(), fauna.save(), "read back, the same bytes");
 }

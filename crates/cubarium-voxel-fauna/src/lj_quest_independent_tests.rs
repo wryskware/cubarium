@@ -535,7 +535,7 @@ fn tally_still_balances_when_a_seeking_juvenile_grows() {
 }
 
 #[test]
-fn saving_mid_quest_loads_the_same_parcel_as_a_free_juvenile() {
+fn saving_mid_quest_loads_the_same_parcel_still_on_its_quest() {
     let (w, mut flora, mut f) = scene(knobs());
     let id = quest(&mut f, &w, &mut flora, EGG, 71);
     f.tick += 2;
@@ -551,12 +551,17 @@ fn saving_mid_quest_loads_the_same_parcel_as_a_free_juvenile() {
     );
     assert_eq!(a.attached, None);
     assert!(a.body < loaded.config().founder(Founder::Lanternjaw).core.birth_body);
-    assert_eq!((loaded.hatch_seekers(), loaded.host_seekers()), (0, 0));
-    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally::default());
+    // LOAD-EQUAL: the quest is saved (until then it loaded a free juvenile).
+    assert_eq!((loaded.hatch_seekers(), loaded.host_seekers()), (f.hatch_seekers(), f.host_seekers()));
+    // The readout counts from the load, and the one quest in flight at the load set out within it.
+    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally { set_out: 1, ..crate::HatchQuestTally::default() });
     same_stocks(before, stocks(&loaded));
-    host(&mut loaded, 8.5, 8.5);
+    let expected_host = host(&mut loaded, 8.5, 8.5);
     seek(&mut loaded, &w);
-    assert_eq!(loaded.animal_by_id(id).unwrap().attached, None);
+    host(&mut f, 8.5, 8.5);
+    seek(&mut f, &w);
+    assert_eq!(loaded.animal_by_id(id).unwrap().attached, Some(Attachment { host: expected_host }));
+    assert_eq!(loaded.animal_by_id(id).unwrap().attached, f.animal_by_id(id).unwrap().attached, "a host taken as the layer never saved takes it");
     balanced(&loaded);
 }
 

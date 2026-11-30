@@ -140,6 +140,15 @@ pub fn decode_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Flora> {
     decode_with_world(bytes, Some(world))
 }
 
+/// **The decode before LOAD-EQUAL**: [`decode`] with the cover's working indexes left for the
+/// plants' first step, so its face lookups take the unindexed path (FIRST-TICK's face map,
+/// every flower face its own bloom). No load reads a layer so any more; for the tests of
+/// that path.
+#[doc(hidden)]
+pub fn decode_unindexed(bytes: &[u8]) -> anyhow::Result<Flora> {
+    decode_with(bytes, None, &FloraConfig::default(), crate::registry::registry(), false)
+}
+
 fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flora> {
     decode_over(bytes, world, &FloraConfig::default(), crate::registry::registry())
 }
@@ -152,6 +161,16 @@ pub(crate) fn decode_over(
     world: Option<&World>,
     defaults: &FloraConfig,
     registry: &cubarium_voxel::registry::Registry,
+) -> anyhow::Result<Flora> {
+    decode_with(bytes, world, defaults, registry, true)
+}
+
+fn decode_with(
+    bytes: &[u8],
+    world: Option<&World>,
+    defaults: &FloraConfig,
+    registry: &cubarium_voxel::registry::Registry,
+    index: bool,
 ) -> anyhow::Result<Flora> {
     use cubarium_voxel::statecodec::{Head, head};
     let mut moved_to = None;
@@ -204,6 +223,11 @@ pub(crate) fn decode_over(
         flora.replace_config(current).map_err(|e| {
             anyhow::anyhow!("the saved flora config at its new defaults is not one a plant can live under: {e}")
         })?;
+    }
+    // LOAD-EQUAL: the cover's indexes and blooms too, so the first reader sees the blooms a
+    // layer never saved shows (not every flower face its own bloom until the plants step).
+    if index {
+        flora.index_cover_after_load();
     }
     Ok(flora)
 }

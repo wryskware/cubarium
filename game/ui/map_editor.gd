@@ -52,6 +52,9 @@ const FACE_NORMALS := [Vector3i(0, 0, -1), Vector3i(0, 1, 0), Vector3i(0, 0, 1),
 ## committing from its start and has no Cancel (contract §3.5).
 const CANCELLABLE := ["blank", "generate", "load", "add_water", "rebuild_water", "populate", "fill", "apply_life"]
 const INPUTS_CHANGED := "Water inputs changed · Rebuild to apply them."
+## The first line of every question before unsaved map work is dropped (ask_unsaved), the app
+## Quit prompt's own first line (main.gd request_quit).
+const UNSAVED_FIRST_LINE := "This map has unsaved changes.\n\n"
 const GROUPS := [["errors", "Errors"], ["expectations", "Expectations"], ["removed", "Removed by edits"]]
 ## The unseen notices kept for the status line when the panel opens (the newest; the count
 ## still counts every one).
@@ -337,6 +340,29 @@ func unsaved() -> bool:
 	if edit_tickets.values().any(func(op): return op != "checks_run"):
 		return true
 	return ticket >= 0 and not operation in ["save", "load"]
+
+
+## Ask before an action drops unsaved map work (Wrysk 2026-11-30, design/direction.md "Map Editor
+## unsaved-changes prompt"), in the app Quit prompt's words and dialog (main.gd request_quit).
+## True when the action must not run now: the question is asked and confirming runs `action`, or
+## a question is already open (one at a time, never stacked). False when nothing is unsaved, or
+## without a shell (the editor scene by itself has no dialog): the action runs as before.
+## Cancel leaves everything as it was and gives the focus back to the control that had it.
+func ask_unsaved(question: String, ok_text: String, action: Callable) -> bool:
+	if shell == null or shell.dialog == null:
+		return false
+	var dialog = shell.dialog
+	if dialog.has_method("is_open") and dialog.is_open():
+		return true
+	if not unsaved():
+		return false
+	var focus := get_viewport().gui_get_focus_owner()
+	dialog.ask(UNSAVED_FIRST_LINE + question, ok_text, func(_text): action.call(); return "")
+	if focus != null and dialog.has_signal("visibility_changed"):
+		dialog.visibility_changed.connect(func():
+			if not dialog.visible and is_instance_valid(focus) and focus.is_visible_in_tree():
+				focus.grab_focus(), CONNECT_ONE_SHOT)
+	return true
 
 
 func show_tab(which: String) -> void:
@@ -654,7 +680,9 @@ func _begin(method: String, args: Array, op: String) -> void:
 	refresh()
 
 
-func blank() -> void:
+## Blank and Generate replace the map: with unsaved work they ask first (ask_unsaved), after the
+## form is checked, so a refused form never asks and a cancelled question changes nothing.
+func blank(confirmed := false) -> void:
 	if _working() or sizes.is_empty():
 		return
 	var spec := {"size": sizes[size_choice.index]["id"], "kind": "flat"}
@@ -664,22 +692,38 @@ func blank() -> void:
 			refresh()
 			return
 		spec["ground_m"] = ground.text.to_float()
+	if not confirmed and ask_unsaved("Start a blank map without saving?", "Blank without saving", blank.bind(true)):
+		return
 	_begin("map_blank", [spec], "blank")
 
 
-func generate() -> void:
+func generate(confirmed := false) -> void:
 	if _working() or sizes.is_empty() or terrains.is_empty():
 		return
 	var text := seed.text.strip_edges()
-	if text == "":
-		text = str(randi())
-		seed.text = text
-	if not text.is_valid_int() or text.begins_with("-") or text.to_int() < 0 or str(text.to_int()) != text:
+	if text != "" and (not text.is_valid_int() or text.begins_with("-") or text.to_int() < 0 or str(text.to_int()) != text):
 		_message = "Seed must be a whole number from 0 to 9223372036854775807."
 		refresh()
 		return
+	# Asked before an empty seed is filled in, so Cancel leaves the field as it was.
+	if not confirmed and ask_unsaved("Generate a new map without saving?", "Generate without saving", generate.bind(true)):
+		return
+	if text == "":
+		text = str(randi())
+		seed.text = text
 	_begin("map_generate", [{"size": sizes[size_choice.index]["id"],
 		"preset": terrains[preset_choice.index]["name"], "seed": text.to_int()}], "generate")
+
+
+## Load replaces the map (the one already open too, back to its saved state): with unsaved work
+## it asks first.
+func load_map(dir: String, title: String, confirmed := false) -> void:
+	if _working():
+		return
+	if not confirmed and ask_unsaved("Load \"%s\" without saving?" % title, "Load without saving",
+			load_map.bind(dir, title, true)):
+		return
+	_begin("map_load", [dir], "load")
 
 
 func save_map(confirmed := false) -> void:
@@ -1793,7 +1837,7 @@ func list_maps() -> void:
 			Kit.button_text(row).text += " · unavailable"
 		else:
 			var dir: String = info.get("dir", info.get("path", maps_root.path_join(title)))
-			row.pressed.connect(func(): _begin("map_load", [dir], "load"))
+			row.pressed.connect(load_map.bind(dir, title))
 		row.disabled = row.disabled or _working()
 		load_rows.add_child(row)
 	if listed.is_empty():

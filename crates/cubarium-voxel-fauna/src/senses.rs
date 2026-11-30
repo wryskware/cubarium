@@ -886,29 +886,39 @@ impl Senses {
         self.film.update(view, fv);
     }
 
-    /// [`Senses::update`] as three independent jobs, one per field (ECS-S6): the detritus,
+    /// [`Senses::update`] as independent jobs, one per field (ECS-S6): the detritus,
     /// fungal and film fields share nothing but what they read (the world and the plants), so
     /// the step runs them side by side ([`crate::par::run`]) and each comes out as its own
     /// serial update would leave it, whatever the thread count. Each large cue sweep
     /// uses disjoint node ranges on that same pool; sparse sweeps stay serial.
+    ///
+    /// FIELD-PHASES: only the fields `due` names (detritus, fungal, film), each on its own
+    /// phase of the update period; for the same reason, which tick a field updates on changes
+    /// nothing in the others.
     pub(crate) fn update_jobs<'a>(
         &'a mut self,
         view: &'a VoxelView<'a>,
         fv: &'a FloraView<'a>,
         threads: usize,
-    ) -> [crate::par::Job<'a, ()>; 3] {
+        due: [bool; 3],
+    ) -> Vec<crate::par::Job<'a, ()>> {
         let Senses { field, fungal, film, .. } = self;
-        [
-            Box::new(move || {
-                field.update_with_threads(view, fv, threads);
-            }),
-            Box::new(move || {
-                fungal.update_with_threads(view, fv, threads);
-            }),
-            Box::new(move || {
-                film.update_with_threads(view, fv, threads);
-            }),
-        ]
+        let mut jobs: Vec<crate::par::Job<'a, ()>> = Vec::with_capacity(3);
+        for (k, f) in [field, fungal, film].into_iter().enumerate() {
+            if due[k] {
+                jobs.push(Box::new(move || {
+                    f.update_with_threads(view, fv, threads);
+                }));
+            }
+        }
+        jobs
+    }
+
+    /// The three cue fields' bit-exact text (detritus, fungal, film), for a test that tells
+    /// which of them a tick updated.
+    #[cfg(test)]
+    pub(crate) fn fields_text(&self) -> [String; 3] {
+        [format!("{:?}", self.field), format!("{:?}", self.fungal), format!("{:?}", self.film)]
     }
 
     /// Settle the field against a layout: at most [`SETTLE_MAX_UPDATES`] updates, stopping

@@ -265,6 +265,14 @@ A 3 px notched cyan line sits 6 px outside the focused thing, with an 18 px cyan
     `art/gen/runs/ui-round5-2026-10-26/sheets/mapeditor-outside-closeup.png` and `mapeditor-outside.png` (C, G, H,
     I, J), `mapeditor-between.png` and `mapeditor-between-closeup.png` (C to G), A to C in `mapeditor-abc.png`
     (not in git).
+  - Unsaved changes (Wrysk, 2026-11-30, `design/direction.md` "Map Editor unsaved-changes prompt"): while the
+    map has unsaved changes, or an edit or a map request is still in flight, Back to title, Esc (and the pad's
+    Start or B), Load, Blank and Generate ask first, in the app Quit prompt's dialog and form: "This map has
+    unsaved changes." over "Leave without saving?" (Back to title, Esc), "Load "<name>" without saving?",
+    "Start a blank map without saving?" or "Generate a new map without saving?", with Cancel and a confirm
+    button that names the action ("Leave without saving", "Load without saving", "Blank without saving",
+    "Generate without saving"). Cancel leaves the editor as it was; with nothing unsaved the action runs at
+    once. The wording of the second lines and buttons is a working choice, Wrysk's to change.
 
 - At 23 px the Lanternjaw entry is taller than the panel. The entry scrolls and fades out at the bottom, and the buttons stay fixed below it.
 - Prey chips wrap to four rows. The real screen needs a decision on long entries.

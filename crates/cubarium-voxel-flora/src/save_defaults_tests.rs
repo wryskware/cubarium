@@ -1,6 +1,6 @@
 //! SAVE-DEFAULTS for the plant layer (Wrysk, 2026-11-30: "yes existing saves take new
-//! defaults"): `flora.plant_slices` lists 20 as a retired default (PLANT-EVERY-TICK moves it to
-//! 40 on the `schedule` branch). These tests load under defaults where it is already 40
+//! defaults"): `flora.plant_slices` lists 20 as a retired default after PLANT-EVERY-TICK.
+//! These tests exercise a 20-to-40 transition
 //! ([`crate::snapshot::decode_over`]), with the real registry.
 //!
 //! The clock census reads each stand's steps off a clock that adds the step's `dt` and nothing
@@ -15,7 +15,7 @@ use crate::{Command, Flora, FloraConfig, Species};
 
 const EVERY: u64 = 40;
 
-/// The code defaults as they stand once the slices' default is 40.
+/// The target count for this transition fixture.
 fn defaults_at_40() -> FloraConfig {
     FloraConfig { plant_slices: 40, ..FloraConfig::default() }
 }
@@ -36,12 +36,11 @@ fn a_save_at_the_retired_slice_count_loads_at_the_new_one_and_another_count_is_k
     }
 }
 
-/// Under today's defaults (20 on main) the retired 20 equals the default: a save at 20 loads
-/// at 20, and so does every other knob.
+/// If the current default is also listed as retired, every knob survives a load unchanged.
 #[test]
 fn a_retired_value_equal_to_the_current_default_changes_nothing() {
-    let config = FloraConfig::default();
-    let back = crate::snapshot::decode(&encode(&Flora::new(config.clone()))).expect("loads");
+    let config = FloraConfig { plant_slices: 20, ..FloraConfig::default() };
+    let back = decode_over(&encode(&Flora::new(config.clone())), None, &config, crate::registry::registry()).expect("loads");
     assert_eq!(back.config(), &config);
 }
 
