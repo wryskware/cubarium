@@ -56,12 +56,18 @@ struct Scene {
 /// The plain, its wall and vine, and the stands, on a clock of `step_every` ticks over
 /// `slices` slices, grown three plant periods so that flowers hold nectar.
 fn scene(seed: u64, step_every: u32, slices: u32) -> Scene {
+    scene_at(seed, step_every, slices, V)
+}
+
+/// [`scene`] on voxels of `v` metres (a small voxel puts a glowcap's cap a few cells tall, so
+/// its head moves with its mycelium).
+fn scene_at(seed: u64, step_every: u32, slices: u32, v: f64) -> Scene {
     let mut rng = Rng(seed);
     let mut world = World::empty(VoxelConfig {
         width: W,
         height: H,
         depth: D,
-        voxel_m: V,
+        voxel_m: v,
         seed,
         day: DayClock { start_hour: 11.0, ..DayClock::default() },
         ..VoxelConfig::default()
@@ -244,20 +250,21 @@ fn assert_law(cached: &Beacons, fresh: &Beacons, world: &World, rng: &mut Rng, w
         (a, b) => panic!("{what}: indexed by cells {} against the full build's {}", a.is_some(), b.is_some()),
     }
     let ring = world.view().config.wrap_m();
-    let top = f64::from(SY + 10) * V;
+    let v = world.view().config.voxel_m;
+    let top = f64::from(SY + 10) * v;
     let mut points: Vec<(f64, f64, f64)> = (0..8)
-        .map(|_| (rng.unit() * f64::from(W) * V, f64::from(SY) * V + rng.unit() * (top - f64::from(SY) * V), rng.unit() * f64::from(D) * V))
+        .map(|_| (rng.unit() * f64::from(W) * v, f64::from(SY) * v + rng.unit() * (top - f64::from(SY) * v), rng.unit() * f64::from(D) * v))
         .collect();
     // At the wrap: beside x = 0, the stands on column W-1 are a voxel away.
-    points.push((0.1 * V, f64::from(SY + 1) * V, 10.5 * V));
-    points.push((f64::from(W) * V - 0.1 * V, f64::from(SY + 1) * V, 9.5 * V));
+    points.push((0.1 * v, f64::from(SY + 1) * v, 10.5 * v));
+    points.push((f64::from(W) * v - 0.1 * v, f64::from(SY + 1) * v, 9.5 * v));
     for p in points {
         let dist = |b: &Beacon| {
             let (dx, dz) = ring.delta((p.0, p.2), (b.x, b.z));
             let dy = b.y_m - p.1;
             (dx * dx + dy * dy + dz * dz).sqrt()
         };
-        for r in [0.6, 2.5] {
+        for r in [2.4 * v, 10.0 * v] {
             let brute: Vec<usize> = (0..cached.list.len()).filter(|&k| dist(&cached.list[k]) <= r).collect();
             let got = cached.nearby(p, ring, r);
             assert!(got.iter().all(|&k| k < cached.list.len()), "{what}: a place past the list near {p:?}");
@@ -266,12 +273,12 @@ fn assert_law(cached: &Beacons, fresh: &Beacons, world: &World, rng: &mut Rng, w
         }
         for (spread, limit) in [(0.3, 1), (0.8, 6), (2.0, 40)] {
             let threshold = 1e-4 * rng.unit();
-            let strongest = |b: &Beacons| -> Vec<_> { b.strongest_flowers(p, ring, V, 1.0, spread, 1.0, threshold, limit).into_iter().map(|i| bits(&b.list[i])).collect() };
+            let strongest = |b: &Beacons| -> Vec<_> { b.strongest_flowers(p, ring, v, 1.0, spread, 1.0, threshold, limit).into_iter().map(|i| bits(&b.list[i])).collect() };
             assert_eq!(strongest(cached), strongest(fresh), "{what}: the strongest flowers at {p:?}");
             for floor in [1e-3, 0.05, 0.5, 2.0] {
                 assert_eq!(
-                    cached.flowers_reach_floor(p, ring, V, 1.0, spread, 1.0, threshold, floor),
-                    fresh.flowers_reach_floor(p, ring, V, 1.0, spread, 1.0, threshold, floor),
+                    cached.flowers_reach_floor(p, ring, v, 1.0, spread, 1.0, threshold, floor),
+                    fresh.flowers_reach_floor(p, ring, v, 1.0, spread, 1.0, threshold, floor),
                     "{what}: the floor {floor} at {p:?}"
                 );
             }
@@ -287,12 +294,16 @@ struct Run {
     threads: usize,
     nf: f64,
     clock: bool,
+    /// The last reference, and how many beacons' heads (their height) moved between two
+    /// reads of which the later built nothing whole: the cases a skipped re-read would miss.
+    last: Option<Beacons>,
+    heads_moved: usize,
 }
 
 impl Run {
     fn new(s: Scene, seed: u64, threads: usize) -> Run {
         let nf = crate::FaunaConfig::default().scent.nectar_full;
-        let mut r = Run { s, cached: Beacons::default(), rng: Rng(seed ^ 0xbeac), threads, nf, clock: true };
+        let mut r = Run { s, cached: Beacons::default(), rng: Rng(seed ^ 0xbeac), threads, nf, clock: true, last: None, heads_moved: 0 };
         r.read("the first read");
         r
     }
@@ -304,10 +315,21 @@ impl Run {
 
     /// Read the patched beacons, then hold them to a full build; the reference returned.
     fn read(&mut self, what: &str) -> Beacons {
+        let full_before = self.cached.full;
         let (view, fv) = (self.s.world.view(), self.s.flora.view());
         self.cached.refresh_clocked(&view, &fv, self.nf, self.clock);
         let fresh = full_build(&self.s.world, &self.s.flora, self.nf);
+        if self.cached.full == full_before
+            && let Some(last) = &self.last
+        {
+            self.heads_moved += fresh
+                .list
+                .iter()
+                .filter(|b| last.list.iter().any(|a| a.x == b.x && a.z == b.z && a.kind == b.kind && a.y_m.to_bits() != b.y_m.to_bits()))
+                .count();
+        }
         assert_law(&self.cached, &fresh, &self.s.world, &mut self.rng, what);
+        self.last = Some(fresh.clone());
         fresh
     }
 
@@ -384,32 +406,40 @@ fn the_beacons_are_a_full_build_on_the_plants_own_clock_at_1_2_and_20_slices() {
 #[test]
 fn each_cause_of_a_reread_alone_and_mixed_gives_a_full_build() {
     let seed = 29;
-    let mut s = scene(seed, 10, 2);
+    let mut s = scene_at(seed, 10, 2, 0.05);
     // A flower empty at the first build: it becomes a beacon when it fills.
     let newcomer = s.flowering[s.flowering.len() - 1];
     let _ = s.flora.take_stand_nectar(newcomer, 1e9);
     let mut run = Run::new(s, seed, 1);
-    let head = |b: &Beacons, site: Site| {
-        b.list.iter().find(|x| x.x == (f64::from(site.x) + 0.5) * V && x.z == (f64::from(site.z) + 0.5) * V).map(|x| x.y_m.to_bits())
-    };
-    // Wood moved by a take, alone: until a glowcap's head moves in the full build.
-    let mut heads_moved = 0;
-    for round in 0..6 {
+    // Wood moved by a take, alone: caps grazed bare (only then is mycelium offered), the
+    // mycelium taken, read with no plant step between; then the caps regrow.
+    for round in 0..4 {
         run.tick_through_a_plant_step();
-        let before = run.read(&format!("mycelium round {round}: before"));
+        run.read(&format!("mycelium round {round}: before"));
         let mark = run.plant_mark();
         let glowcaps = run.s.glowcaps.clone();
+        let mut took = 0.0;
         for g in glowcaps {
-            let wood = run.s.flora.view().stands.iter().find(|st| st.site == g && st.species == Species::Glowcap).map_or(0.0, |st| st.wood);
-            let _ = run.s.flora.take_mycelium(g, 0.3 * wood);
+            for _ in 0..20 {
+                let _ = run.s.flora.take_foliage_of(g, FaceLayer::Fungus, 1e9, &(i64::MIN..=i64::MAX));
+            }
+            took += run.s.flora.take_mycelium(g, 1e9).map_or(0.0, |t| t.organic);
+            let fv = run.s.flora.view();
+            if let Some(st) = fv.stands.iter().find(|st| st.site == g && st.species == Species::Glowcap) {
+                eprintln!("round {round} glowcap {g:?}: wood {} foliage {} edible caps {} edible mycelium {}", st.wood, st.foliage, fv.edible_foliage(st), fv.edible_mycelium(st));
+            } else {
+                eprintln!("round {round} glowcap {g:?}: gone");
+            }
         }
+        eprintln!("round {round}: mycelium taken {took}");
         run.tick();
         assert_eq!(run.plant_mark(), mark, "fixture: no plant step between the take and the read");
-        let after = run.read(&format!("mycelium round {round}: after"));
-        heads_moved += run.s.glowcaps.iter().filter(|&&g| head(&before, g).is_some() && head(&after, g).is_some() && head(&before, g) != head(&after, g)).count();
+        run.read(&format!("mycelium round {round}: after"));
+        for k in 0..15 {
+            run.tick();
+            run.read(&format!("mycelium round {round}: regrowing {k}"));
+        }
     }
-    eprintln!("glowcap heads moved by takes alone: {heads_moved}");
-    assert!(heads_moved > 0, "fixture: a mycelium take moved a glowcap's head between two reads with no plant step");
     // A flower emptied across ticks: dropped at one read, back after a plant step refills it.
     let flower = run.s.cluster[0];
     run.tick_through_a_plant_step();
@@ -457,9 +487,11 @@ fn each_cause_of_a_reread_alone_and_mixed_gives_a_full_build() {
     }
     let newcomer_lit = run.s.flora.view().stands.iter().any(|st| st.site == newcomer && st.nectar > 0.0);
     eprintln!(
-        "newcomer in flower at the end: {newcomer_lit}; {} listed, {} whole, {} full, {} stands afresh, {} blooms afresh",
-        run.cached.listed, run.cached.whole, run.cached.full, run.cached.afresh, run.cached.blooms
+        "newcomer in flower at the end: {newcomer_lit}; heads moved under a patch: {}; {} listed, {} whole, {} full, {} stands afresh, {} blooms afresh",
+        run.heads_moved, run.cached.listed, run.cached.whole, run.cached.full, run.cached.afresh, run.cached.blooms
     );
+    assert!(run.cached.afresh > 0, "fixture: a built entry's wood moved");
+    assert!(run.heads_moved > 0, "fixture: a beacon's head moved between two reads that built nothing whole");
 }
 
 /// **Case 1: a load, the first read on the layer as loaded, a vine sip before any plant
@@ -588,7 +620,7 @@ fn invalidations_between_ticks_give_a_full_build() {
     let mut twin = Run { s: Scene {
         world: run.s.world.clone(), flora: run.s.flora.clone(), faces: run.s.faces.clone(), flowering: run.s.flowering.clone(),
         glowcaps: run.s.glowcaps.clone(), cluster: run.s.cluster.clone(),
-    }, cached: run.cached.clone(), rng: Rng(9), threads: 1, nf: run.nf, clock: true };
+    }, cached: run.cached.clone(), rng: Rng(9), threads: 1, nf: run.nf, clock: true, last: None, heads_moved: 0 };
     for k in 0..12 {
         let mut a = Rng(500 + k);
         let mut b = Rng(500 + k);
