@@ -432,16 +432,22 @@ fn deadband_sym(v: f64, deadband: f64) -> f64 {
 }
 
 /// The controller table: one controller per founder body that has one, keyed by animal
-/// id in id order. Controller memory is **driver-owned session state, not world
-/// state**: it is skipped by the fauna snapshot (a loaded layer's founders rest until
-/// their driver installs controllers again), and cloning a fauna starts the copy
-/// without it — cloning a body does not clone a mind.
+/// id in id order. The controllers are the driver's: a loaded layer's founders rest until
+/// their driver installs controllers again, and a cloned fauna starts without them. Their
+/// **memory** is saved state (LOAD-EQUAL): the snapshot writes it, and a load or a clone holds
+/// it for the body until a controller that reads it is installed (`Fauna::set_controller`).
 #[derive(Default)]
 pub struct FounderControllers {
     entries: Vec<(u64, Box<dyn Controller>)>,
 }
 
 impl FounderControllers {
+    /// Body `id`'s controller's memory, when it has a controller that keeps one.
+    pub fn memory_of(&self, id: u64) -> Option<BrainMemory> {
+        let at = self.entries.binary_search_by_key(&id, |e| e.0).ok()?;
+        self.entries[at].1.memory()
+    }
+
     /// Install or replace one body's controller, keeping the id order.
     pub fn set(&mut self, id: u64, controller: Box<dyn Controller>) {
         match self.entries.binary_search_by_key(&id, |e| e.0) {
@@ -581,9 +587,8 @@ impl FounderControllers {
 }
 
 impl Clone for FounderControllers {
-    /// Controller memory is not world state and is not cloned: the copy starts
-    /// mindless, the same way a snapshot does. Installing fresh controllers is what a
-    /// fresh episode does.
+    /// The controllers are not cloned: the copy starts without them, as a load does
+    /// (`Fauna`'s `Clone` carries their memory for the body, as the snapshot does).
     fn clone(&self) -> Self {
         FounderControllers::default()
     }

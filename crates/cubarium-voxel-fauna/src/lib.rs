@@ -5326,6 +5326,21 @@ impl Clone for Fauna {
         let mut copy = Fauna::from_parts(self.core().clone(), self.roster().clone());
         // ECS-S9: the save extensions' state (a colonist's components) comes along.
         self.clone_exts_into(&mut copy);
+        // LOAD-EQUAL: a mind is saved state, so a copy carries each body's memory as a load
+        // does (waiting for the copy's driver to install a controller that reads it): the copy
+        // saves as its original, and a copy driven again goes on as the original would. Its
+        // controllers are still not copied (`FounderControllers`' `Clone`).
+        let pending = &self.roster().side().brain_memory;
+        let mut minds: Vec<(u64, BrainMemory)> =
+            self.controllers.memories().into_iter().filter(|(id, _)| !pending.contains_key(id)).collect();
+        minds.extend(pending.iter().map(|(id, m)| (*id, m.clone())));
+        if !minds.is_empty() {
+            copy.lane(|cx| {
+                for (id, m) in minds {
+                    cx.side.brain_memory.insert(id, m);
+                }
+            });
+        }
         copy
     }
 }
@@ -5699,6 +5714,8 @@ pub struct HostSwitchTally {
 
 /// **LJ-QUEST's readout** ([`Fauna::hatch_quests`]), since construction or load: what came
 /// of the hatchlings that hatched with no host in contact. A diagnostic; no rule reads it.
+/// The quests are saved and the readout is not: a load counts the quests then in flight as
+/// set out, so `set_out` = `hosted` + `gave_up` + `grew` + the hatchlings still seeking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HatchQuestTally {
     /// Hatchlings that hatched hostless and set out to find a host.
@@ -8111,11 +8128,23 @@ impl Fauna {
     /// `false` when the body does not exist or the lineage has no factory. This is how a
     /// driver re-installs controllers over a whole layer — after a load, or after
     /// changing what a lineage is driven by.
+    ///
+    /// LOAD-EQUAL: a mind is saved state, so a reinstall keeps it: the body's memory (a loaded
+    /// one no controller has taken yet, else its old controller's) goes into the new controller
+    /// when that one reads it ([`Controller::restore`]); one of another kind starts fresh.
     pub fn install_founder_controller(&mut self, animal_id: u64, founder: Founder) -> bool {
         let Some(controller) = self.factories.make(founder) else {
             return false;
         };
-        self.set_controller(animal_id, controller)
+        let pending = self.roster().side().brain_memory.contains_key(&animal_id);
+        let carried = if pending { None } else { self.controllers.memory_of(animal_id) };
+        if !self.set_controller(animal_id, controller) {
+            return false;
+        }
+        if let Some(m) = carried {
+            self.controllers.restore(animal_id, &m);
+        }
+        true
     }
 
     pub fn set_controller(&mut self, animal_id: u64, controller: Box<dyn Controller>) -> bool {
@@ -8125,9 +8154,12 @@ impl Fauna {
         self.controllers.set(animal_id, controller);
         // LOAD-EQUAL: a loaded body's controller memory goes back at once, not at its first
         // sample: the step reads a controller between its samples too (what its last answer
-        // was for, whether it is at a carcass).
-        if let Some(m) = self.roster().side().brain_memory.get(&animal_id).cloned() {
-            self.controllers.restore(animal_id, &m);
+        // was for, whether it is at a carcass). A controller that cannot read it (another
+        // kind: a heuristic put on a body whose saved mind is a brain's, before the driver puts
+        // the brain back) leaves it waiting for the next controller, as before its first sample.
+        if let Some(m) = self.roster().side().brain_memory.get(&animal_id).cloned()
+            && self.controllers.restore(animal_id, &m)
+        {
             self.lane(|cx| {
                 cx.side.brain_memory.remove(&animal_id);
             });

@@ -553,7 +553,8 @@ fn saving_mid_quest_loads_the_same_parcel_still_on_its_quest() {
     assert!(a.body < loaded.config().founder(Founder::Lanternjaw).core.birth_body);
     // LOAD-EQUAL: the quest is saved (until then it loaded a free juvenile).
     assert_eq!((loaded.hatch_seekers(), loaded.host_seekers()), (f.hatch_seekers(), f.host_seekers()));
-    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally::default());
+    // The readout counts from the load, and the one quest in flight at the load set out within it.
+    assert_eq!(loaded.hatch_quests(), crate::HatchQuestTally { set_out: 1, ..crate::HatchQuestTally::default() });
     same_stocks(before, stocks(&loaded));
     host(&mut loaded, 8.5, 8.5);
     seek(&mut loaded, &w);

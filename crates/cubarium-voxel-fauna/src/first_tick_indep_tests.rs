@@ -403,6 +403,14 @@ fn heuristic_memory_carries_the_world_not_a_fresh_heuristic() {
         a.save()
     };
     let mut fresh = fauna.clone();
+    // A clone carries each body's mind as a load does; the oracle's copy forgets them first.
+    fresh.side_mut(|t| {
+        let ids: Vec<u64> = t.brain_memory.keys().copied().collect();
+        assert!(!ids.is_empty(), "fixture: the clone carries the minds");
+        for id in ids {
+            t.brain_memory.remove(&id);
+        }
+    });
     drive(&mut fresh);
     let fresh = run((world.clone(), flora.clone(), fresh));
     let loaded = run(load(&saved));
