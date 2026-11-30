@@ -344,11 +344,18 @@ const ALLOWED: usize = 10;
 
 /// The map's own bookkeeping, checked on every counted frame with it on: each shade-pass sun
 /// ask (`rcLit`'s) is put to the map, and the extra pass's asks lie between its full shades'
-/// suns and those plus its probes (a probe asks only for a face turned to the sun).
-fn check_asks(c: &WorkCounts, what: &str) -> (u32, u32) {
+/// suns and those plus its probes (a probe asks only for a face turned to the sun). Where a
+/// fine model's shadow already darkens a point wholly (`fine`), `rcSun` answers before the map
+/// is asked, so the asks may fall short of the suns.
+fn check_asks(c: &WorkCounts, what: &str, fine: bool) -> (u32, u32) {
     let r = c.sun_map_read;
-    assert_eq!(r.shade_asks, c.shade_suns, "{what}: shade asks put to the map ({r:?}, {} suns)", c.shade_suns);
-    assert!(r.extra_asks >= c.extra_suns && r.extra_asks <= c.extra_suns + c.probes, "{what}: extra asks {r:?} against {} suns and {} probes", c.extra_suns, c.probes);
+    let suns = c.extra_suns + c.probes;
+    if fine {
+        assert!(r.shade_asks <= c.shade_suns && r.extra_asks <= suns, "{what}: asks {r:?} past {} shade suns or {suns} extra", c.shade_suns);
+    } else {
+        assert_eq!(r.shade_asks, c.shade_suns, "{what}: shade asks put to the map ({r:?}, {} suns)", c.shade_suns);
+        assert!(r.extra_asks >= c.extra_suns && r.extra_asks <= suns, "{what}: extra asks {r:?} against {} suns and {} probes", c.extra_suns, c.probes);
+    }
     assert!(r.shade_mapped <= r.shade_asks && r.extra_mapped <= r.extra_asks, "{what}: {r:?}");
     (r.shade_asks + r.extra_asks, r.shade_mapped + r.extra_mapped)
 }
@@ -368,7 +375,7 @@ fn off_and_on(rig: &mut Rig, core: &mut RenderCore, scene: &Scene, look: CoreLoo
     for ((what, view), off) in views().into_iter().zip(&offs) {
         fab.switch(rig, core, true);
         let on = mesh_shot(rig, core, scene, &view, look);
-        let (a, m) = check_asks(&core.work_counts(&rig.gpu).unwrap(), what);
+        let (a, m) = check_asks(&core.work_counts(&rig.gpu).unwrap(), what, false);
         asks += a;
         mapped += m;
         rows.push((what, differing(&on, off), a, m));
@@ -427,7 +434,7 @@ fn an_unsure_map_draws_the_switch_off_picture_and_a_lit_one_loses_the_shadows() 
             assert_eq!(differing(&on, &off), 0, "{primary}, {case}: the unsure map's picture differs from the switch-off one");
             if counted {
                 let c = core.work_counts(&rig.gpu).unwrap();
-                let (asks, mapped) = check_asks(&c, case);
+                let (asks, mapped) = check_asks(&c, case, false);
                 assert!(asks > 0 && mapped == 0, "{primary}, {case}: {mapped} of {asks} asks answered");
             }
             // Back to a sure map for the next case.
@@ -483,7 +490,7 @@ fn the_fine_models_shadow_multiplies_in_first_with_the_map_on() {
         let d = differing(&on, &off);
         assert!(d <= ALLOWED, "{primary}: with the map on the picture differs from off at {d} pixels");
         if mesh {
-            let (asks, mapped) = check_asks(&core.work_counts(&rig.gpu).unwrap(), primary);
+            let (asks, mapped) = check_asks(&core.work_counts(&rig.gpu).unwrap(), primary, true);
             assert!(asks > 0 && mapped * 10 >= asks * 9, "{primary}: the map answered {mapped} of {asks}");
         }
         // The fine sun writes its whole header again for the change (the map's words with it):
