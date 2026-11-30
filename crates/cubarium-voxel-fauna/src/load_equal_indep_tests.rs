@@ -564,6 +564,9 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
         unz(include_bytes!("testdata/load-equal-old-animals.bin")),
     );
     let (mut w, mut f, mut a) = populated(5, Topology::Ring);
+    // The old save was written when still water's tolerance was 1e-4 cells of head, and a save
+    // holds its config: the run it is compared with names that value, whatever the default is now.
+    w.set_water_sleep(cubarium_voxel::WaterSleep { still_head_cells: 1e-4, ..w.config().water_sleep.clone() });
     for _ in 0..60 {
         tick(&mut w, &mut f, &mut a, 1);
     }
