@@ -1989,7 +1989,6 @@ fn exchange_run(
     let spring_cols = crate::voxel_phase!(ExchangeSpring, {
         if pipes_on { spring_substep(w) } else { Vec::new() }
     });
-    let written = w.free.take_after_fall();
     if w.wet.len() == 0 {
         if pipes_on {
             w.pipe_flow.clear();
@@ -2018,11 +2017,9 @@ fn exchange_run(
     census_substep(w);
     // Sleeping columns, when this substep's fall checked them; otherwise every column runs.
     let sleeping = w.config.water_sleep.enabled && std::mem::take(&mut w.water_sleep.checked);
-    // The pipes first, straight after the fall: they read each column's supported stack, and
-    // the fall has just closed every gap in it. The local exchange after them may still draw a
-    // cave mouth's cell out from under a standing column; the next fall refills it before the
-    // pipes look again (a stack read through such a gap would see the column's water above it
-    // as falling, and a shaft over a cave would never level).
+    // An empty exchange above keeps the fall's view for a later delivery. Close the
+    // write window only when a pass consumes that view, or the next fall replaces it.
+    let written = w.free.take_after_fall();
     if sleeping {
         match written {
             Some(cols) => {
@@ -2031,6 +2028,11 @@ fn exchange_run(
             None => w.water_sleep.state.include_plane(),
         }
     }
+    // The pipes first, straight after the fall: they read each column's supported stack, and
+    // the fall has just closed every gap in it. The local exchange after them may still draw a
+    // cave mouth's cell out from under a standing column; the next fall refills it before the
+    // pipes look again (a stack read through such a gap would see the column's water above it
+    // as falling, and a shaft over a cave would never level).
     if pipes_on {
         if sleeping {
             for &col in &spring_cols { w.water_sleep.state.include_delivery(grid, col); }
