@@ -5,11 +5,17 @@
 //! arithmetic of the scan it replaced, in the scan's order — so it finds what the scan found.
 //!
 //! The bins are uniform on each axis (the axis divided into whole bins no narrower than the
-//! asked size), so a body `reach` away round a wrapped axis is at most `ceil(reach / bin) + 1`
-//! bins away. A ring's `z` is clamped into its end bins, which only brings a body outside the
-//! ring nearer in bins than it is in metres. Exact: no knob.
+//! asked size, so the period is a whole number of bins): a body within `reach` round a wrapped
+//! axis lies in a bin of `floor((q ± reach) / bin)` taken round the axis, read with a margin of
+//! a millionth of a bin against rounding. A ring's `z` is clamped into its end bins, and so is
+//! the query's interval, which only brings a body outside the ring nearer in bins than it is in
+//! metres. Exact: no knob.
 
 use cubarium_voxel::{Wrap, WrapM};
+
+/// A margin on a query's interval, bins, against rounding in the bin arithmetic (a tolerance,
+/// not a knob).
+const BIN_EPS: f64 = 1e-6;
 
 /// Body indices binned by `(x, z)`, as a counting sort: bin `b` holds `items[start[b]..start[b + 1]]`.
 #[derive(Clone, Debug, Default)]
@@ -94,22 +100,27 @@ impl BodyBins {
     /// `out` (cleared first). A reach that is not a finite number reads every bin.
     pub(crate) fn around(&self, x: f64, z: f64, reach: f64, out: &mut Vec<u32>) {
         out.clear();
-        let steps = |width: f64, n: u32| -> u32 {
-            if n == 1 {
-                0
-            } else if reach.is_finite() {
-                let r = (reach.max(0.0) / width).ceil() + 1.0;
-                if r >= f64::from(n) { n } else { r as u32 }
-            } else {
-                n
+        // The bins `lo..=hi` (unwrapped) the interval `q ± reach` meets; the whole axis when it
+        // is one bin, the reach or the query is not a number, or the interval is as long.
+        let interval = |q: f64, period: f64, wraps: bool, width: f64, n: u32| -> (i64, i64) {
+            let whole = (0, i64::from(n) - 1);
+            if n == 1 || !reach.is_finite() || !q.is_finite() {
+                return whole;
             }
+            let q = if wraps { q.rem_euclid(period) } else { q };
+            let r = reach.max(0.0);
+            let lo = ((q - r) / width - BIN_EPS).floor();
+            let hi = ((q + r) / width + BIN_EPS).floor();
+            if hi - lo + 1.0 >= f64::from(n) {
+                return whole;
+            }
+            if wraps { (lo as i64, hi as i64) } else { ((lo as i64).clamp(whole.0, whole.1), (hi as i64).clamp(whole.0, whole.1)) }
         };
-        let (rx, rz) = (steps(self.bx, self.nx), steps(self.bz, self.nz));
-        let b = self.bin_of(x, z);
-        let (cx, cz) = (b % self.nx, b / self.nx);
+        let (x0, x1) = interval(x, self.x_m, true, self.bx, self.nx);
+        let (z0, z1) = interval(z, self.depth_m, self.wrap_z, self.bz, self.nz);
         let wrap = Wrap { width: self.nx, depth: self.nz, wrap_z: self.wrap_z };
-        let rows = wrap.z_span(cz, rz);
-        for ix in wrap.x_span(cx, rx).iter() {
+        let rows = wrap.z_interval(z0, z1).expect("an interval clamped into the axis meets it");
+        for ix in wrap.x_interval(x0, x1).iter() {
             for iz in rows.iter() {
                 let bin = (iz * self.nx + ix) as usize;
                 out.extend_from_slice(&self.items[self.start[bin] as usize..self.start[bin + 1] as usize]);
