@@ -3353,3 +3353,21 @@ mod tick_tail_fruit_indep_tests;
 
 #[cfg(test)]
 mod maps_independent_tests;
+
+#[cfg(test)]
+mod pool_map_tests {
+    use super::{POOL_MAP_MIN, pool_map};
+
+    /// TICK-TAIL-2: `pool_map` gives what one pass in order gives, at any thread count, for a
+    /// list below one job's least, of exactly a few jobs' worth, and of an uneven length.
+    #[test]
+    fn pool_map_is_the_serial_map_in_order_at_any_thread_count() {
+        for n in [0, 1, POOL_MAP_MIN - 1, 4 * POOL_MAP_MIN, 7 * POOL_MAP_MIN + 13] {
+            let items: Vec<u64> = (0..n as u64).map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15)).collect();
+            let serial: Vec<u64> = items.iter().map(|x| x.rotate_left(7) ^ 3).collect();
+            for threads in [1, 2, 3, 8] {
+                assert_eq!(pool_map(threads, &items, |x| x.rotate_left(7) ^ 3), serial, "{n} items at {threads} threads");
+            }
+        }
+    }
+}
