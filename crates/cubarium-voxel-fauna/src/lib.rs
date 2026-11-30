@@ -8306,7 +8306,7 @@ impl Fauna {
     pub fn force_own(&mut self, animal_id: u64, on: bool) {
         self.lane(|cx| {
             if on {
-                cx.side.forced_own.insert(animal_id, ());
+                cx.side.forced_own.insert(animal_id, crate::side::On);
             } else {
                 cx.side.forced_own.remove(&animal_id);
             }

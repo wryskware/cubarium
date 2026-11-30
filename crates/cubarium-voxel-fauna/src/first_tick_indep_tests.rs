@@ -410,3 +410,20 @@ fn heuristic_memory_carries_the_world_not_a_fresh_heuristic() {
     assert!(fresh != itself, "fixture: a fresh heuristic steps otherwise");
     assert!(loaded == itself, "the loaded world steps as the world never saved");
 }
+
+/// **A presence-only side kind survives a save** (LOAD-EQUAL): a forced own step and a
+/// hatchling's first quest hold no value, and `Some(())` wrote the bytes `None` writes, so a
+/// load dropped them; written as `true`, they come back.
+#[test]
+fn a_presence_only_side_kind_survives_a_save() {
+    let (_, _, mut fauna, _) = rich(5, 1);
+    let id = fauna.animals()[0].id;
+    fauna.side_mut(|t| {
+        t.forced_own.insert(id, crate::side::On);
+        t.hatch_quests.insert(id, crate::side::On);
+    });
+    let back = Fauna::load(&fauna.save()).expect("the save loads");
+    assert!(back.side().forced_own.get(&id).is_some(), "the forced own step comes back");
+    assert!(back.side().hatch_quests.get(&id).is_some(), "the quest comes back");
+    assert_eq!(back.save(), fauna.save(), "read back, the same bytes");
+}

@@ -1035,7 +1035,7 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
     let was = fauna.side.lying_up.contains_key(&id);
     let now = lies_up(tac, wound, was);
     if now && !was {
-        fauna.side.lying_up.insert(id, ());
+        fauna.side.lying_up.insert(id, crate::side::On);
     } else if !now && was {
         fauna.side.lying_up.remove(&id);
     }
@@ -1088,7 +1088,7 @@ pub(crate) fn seed_lying_up(fauna: &mut crate::live::Cx<'_>) {
         .map(|a| (a.id, [a.pose.x, a.pose.z]))
         .collect();
     for (id, at) in up {
-        fauna.side.lying_up.insert(id, ());
+        fauna.side.lying_up.insert(id, crate::side::On);
         // Never given up: it lies up where it stands, not off a default point.
         let m = fauna.side.hounds.entry(id).or_default();
         if m.gave_up_tick == 0 {

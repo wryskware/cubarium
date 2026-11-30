@@ -607,13 +607,13 @@ side_table! {
         check_walks: crate::treecheck::CheckWalk,
         nest_trips: crate::NestTrip,
         nest_flights: u64,
-        forced_own: (),
-        lying_up: (),
+        forced_own: crate::side::On,
+        lying_up: crate::side::On,
         kickers_seen: Vec<crate::Track>,
         flushes: crate::flush::Flush,
         host_quests: u64,
         pit_escape: u64,
-        hatch_quests: (),
+        hatch_quests: crate::side::On,
     }
     session {
         // Teacher labels, a cache only a brain's tail reads, a loaded brain's memory until
@@ -624,6 +624,24 @@ side_table! {
         brain_memory: crate::BrainMemory,
         hound_teach: crate::HoundTeach,
         hunt_paths: crate::PackPath,
+    }
+}
+
+/// **A saved kind that is only there or not** (a forced own step, a lying-up, a hatchling's
+/// first quest). LOAD-EQUAL: written as `true`, because `Some(())` and `None` write the same
+/// bytes (nil) and such a kind would load absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct On;
+
+impl Serialize for On {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(true)
+    }
+}
+
+impl<'de> Deserialize<'de> for On {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<On, D::Error> {
+        bool::deserialize(d).map(|_| On)
     }
 }
 
