@@ -415,23 +415,39 @@ impl Sleep {
     /// A whole sky draw from a packed, partial top changes only its last addend.
     /// Keep the original anchor subtraction and the separately rounded bottom-up sum.
     /// Writes below the top, an unknown stack or an unfitted journal take the full check.
-    pub fn discount_surface(&mut self, col: usize, taken: f64, free: &[f64], marks: super::Marks<'_>, eps: f64) -> u64 {
-        self.discount(col, taken);
-        if !self.in_pool(col) || !marks.only_row(col, self.pools.t[col]) || !self.pools.surface[col].is_finite()
-            || !(self.pools.top_fill[col] > 0.0) {
-            return 0;
-        }
-        let row = self.pools.t[col] as usize;
-        let fill = free[row * self.plane + col];
-        if super::is_full(fill) { return 1; }
-        self.pools.top_fill[col] = fill;
-        self.pools.surface[col] = row as f64 + fill;
-        let sum = self.pools.prefix[col] + fill;
-        if (sum - self.anchor[col]).abs() <= eps {
-            marks.checked_fall(col);
-        }
-        marks.anchored(col);
-        1
+    pub fn discount_draws(
+        &mut self, exec: &Exec<'_>, free: &[f64], marks: super::Marks<'_>, eps: f64,
+        draw: impl Fn(usize) -> Option<f64> + Sync,
+    ) -> u64 {
+        let anchor = F64s::new(&mut self.anchor);
+        let Pools { of, t, surface, top_fill, prefix, .. } = &mut self.pools;
+        let surface = F64s::new(surface);
+        let top_fill = F64s::new(top_fill);
+        let plane = self.plane;
+        exec.columns(plane, |cols| {
+            let mut reads = 0;
+            for col in cols {
+                if self.asleep[col] == 0 { continue; }
+                let Some(taken) = draw(col) else { continue };
+                let new_anchor = anchor.load(col) - taken;
+                anchor.store(col, new_anchor);
+                let row = t[col];
+                if of[col] == NO_POOL || !marks.only_row(col, row) || !surface.load(col).is_finite()
+                    || !(top_fill.load(col) > 0.0) {
+                    continue;
+                }
+                let fill = free[row as usize * plane + col];
+                reads += 1;
+                if super::is_full(fill) { continue; }
+                top_fill.store(col, fill);
+                surface.store(col, f64::from(row) + fill);
+                if ((prefix[col] + fill) - new_anchor).abs() <= eps {
+                    marks.checked_fall(col);
+                }
+                marks.anchored(col);
+            }
+            reads
+        }).into_iter().sum()
     }
 
     /// **Before the fall**: size the state and wake every sleeper the host woke.

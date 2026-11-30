@@ -531,7 +531,7 @@ pub fn step(world: &mut World, threads: usize) {
     begin(world);
     crate::voxel_phase!(WorldStep, {
         rain(world);
-        evaporate(world);
+        evaporate_with(world, threads);
         let substeps = world.config.water_substeps.max(1);
         let sub_dt = DT / substeps as f64;
         crate::voxel_phase!(Substeps, {
@@ -602,6 +602,11 @@ pub(crate) fn prescribed_rain(w: &mut World) {
 }
 
 pub fn evaporate(w: &mut World) {
+    evaporate_with(w, 1);
+}
+
+/// Use the water leg's pool for the sleeping columns' uniform draw.
+pub fn evaporate_with(w: &mut World, threads: usize) {
     // Measurement only. An early return inside the phase skips `after`, and every early
     // return in these phases comes before any water has moved, so nothing is missed.
     #[cfg(feature = "profile")]
@@ -635,7 +640,11 @@ pub fn evaporate(w: &mut World) {
             }
         }
         if sleeping {
-            uniform_draw(w, &drawn);
+            if w.water_sleep.force_written {
+                uniform_draw(w, &drawn);
+            } else {
+                uniform_draw_on(w, &drawn, threads);
+            }
         }
         w.ledger.evaporation_out += debited;
         release(w, debited);
@@ -659,21 +668,38 @@ fn uniform_draw(w: &mut World, drawn: &[(f64, bool)]) {
         return;
     };
     let wet = |col: usize| masks[col * words..(col + 1) * words].iter().any(|&m| m != 0);
-    let marks = w.free.journal().marks();
     let state = &mut w.water_sleep.state;
     for col in 0..drawn.len() {
         let (taken, whole) = drawn[col];
         if !whole || taken <= 0.0 || !state.is_asleep(col) {
             continue;
         }
-        let level = grid
-            .neighbours(col)
-            .iter()
-            .all(|&n| n == cubarium_rules::water::NONE || drawn[n].1 || (!wet(n) && drawn[n].0 == 0.0));
-        if level {
-            w.water_sleep.draw_reads += state.discount_surface(col, taken, &w.free, marks, w.config.water_sleep.eps);
+        if grid.neighbours(col).iter().all(|&n| {
+            n == cubarium_rules::water::NONE || drawn[n].1 || (!wet(n) && drawn[n].0 == 0.0)
+        }) {
+            state.discount(col, taken);
         }
     }
+}
+
+/// Every column reads the completed draw, including neighbours in the next band.
+/// Only its own anchor and cached surface can change.
+fn uniform_draw_on(w: &mut World, drawn: &[(f64, bool)], threads: usize) {
+    let grid = w.config.water_grid();
+    let Some(masks) = w.wet.columns() else { return };
+    let draw = |col: usize| {
+        let (taken, whole) = drawn[col];
+        if !whole || taken <= 0.0 { return None; }
+        let level = grid.neighbours(col).iter().all(|&n| {
+            n == cubarium_rules::water::NONE || drawn[n].1 ||
+                (drawn[n].0 == 0.0 && grid.column(masks, n).iter().all(|&word| word == 0))
+        });
+        level.then_some(taken)
+    };
+    let marks = w.free.journal().marks();
+    w.water_sleep.draw_reads += with_exec(grid.plane(), threads, |exec| {
+        w.water_sleep.state.discount_draws(&exec, &w.free, marks, w.config.water_sleep.eps, draw)
+    });
 }
 
 /// What one tick of the closed budget's rain put down ([`deliver_sky`]).
@@ -4043,7 +4069,7 @@ mod unread_tests {
         let initial = lake();
         for threads in [1, 2, 8] {
             compare_writer(&initial, threads, "uniform evaporation", |w| {
-                evaporate(w);
+                evaporate_with(w, threads);
                 assert!(w.ledger.evaporation_out > 0.0);
             });
             compare_writer(&initial, threads, "lake floor drain", |w| {
@@ -4064,7 +4090,7 @@ mod unread_tests {
             });
             compare_writer(&initial, threads, "rain then uniform evaporation", |w| {
                 assert!(w.apply(Command::RainPulse { volume_m3: 0.03125 }) > 0.0);
-                evaporate(w);
+                evaporate_with(w, threads);
                 assert!(w.ledger.evaporation_out > 0.0);
             });
             compare_writer(&initial, threads, "soil contact and root draw", |w| {
