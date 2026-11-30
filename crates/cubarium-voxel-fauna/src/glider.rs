@@ -3312,4 +3312,8 @@ impl crate::Fauna {
 mod seedporter_index_tests;
 
 #[cfg(test)]
+#[path = "tick_tail_fruit_indep_tests.rs"]
+mod tick_tail_fruit_indep_tests;
+
+#[cfg(test)]
 mod maps_independent_tests;
