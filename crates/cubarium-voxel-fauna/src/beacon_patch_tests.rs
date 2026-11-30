@@ -260,6 +260,15 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> (Beac
                 Event::Load => {
                     let bytes = cubarium_voxel_flora::snapshot::encode(&flora);
                     flora = cubarium_voxel_flora::snapshot::decode_in_world(&bytes, &world).expect("the plants load");
+                    // As after a real load: the beacons are not saved, and the first read is
+                    // of the layer not yet indexed (every flower face its own bloom); the
+                    // plants' next step indexes it, and the blooms must be cut again.
+                    cached = Beacons::default();
+                    let (view, fv) = (world.view(), flora.view());
+                    cached.refresh_clocked(&view, &fv, nf, true);
+                    let mut fresh = Beacons::default();
+                    fresh.refresh_clocked(&view, &fv, nf, true);
+                    assert_full_build(&cached, &fresh, &world, &mut rng, &format!("seed {seed} tick {tick}: just loaded"));
                 }
                 Event::Flood => {
                     let sites: Vec<Site> = flora.view().stands.iter().filter(|s| s.species == Species::Bloomcrown).map(|s| s.site).collect();

@@ -939,8 +939,10 @@ impl Beacons {
         // nectar (a face left flower, it filled); then only the stands are read entry by
         // entry. A withdrawal is read entry by entry as before, and a listed face out of
         // flower moved nothing a beacon reads.
-        // BEACON-PATCH: a reshape alone (the blooms cut afresh when the layer is indexed after
-        // a load) lists no face, and re-reads them too.
+        // BEACON-PATCH: a full build no longer clears the reshape stamp (it records the cover's
+        // count), so the blooms are re-read for a reshape since the last read, listed faces or
+        // not. (The blooms cut afresh when a loaded layer is first indexed are no reshape: the
+        // crowns' generation is 0 until that step, and every read until then builds whole.)
         let reshaped = self.reshapes != Some(fv.cover.reshapes());
         let blooms_afresh = self.grid.is_some()
             && (reshaped
