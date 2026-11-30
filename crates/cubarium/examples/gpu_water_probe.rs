@@ -13,7 +13,8 @@
 //! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`. SIM-BENCH: each
 //! `window` and the `summary` carry `tick_ms` (one tick's wall time: p50, p95, p99, max, by
 //! nearest rank over the measured ticks) and the summary `ticks_per_s` and `phase_order` (every
-//! phase in tick order, with whether it is a total that contains others); the bench
+//! phase in tick order, with whether it is a total that contains others), and `warmed` the first
+//! three ticks after the load (`first_ticks_ms`) and the warm ticks' `warm_tick_ms`; the bench
 //! (`scripts/sim-bench/`) reads these.
 
 #![recursion_limit = "256"]
@@ -185,13 +186,19 @@ fn main() -> Result<()> {
         sim.step();
     };
     let t_warm = Instant::now();
+    let mut warm_tick_ms = Vec::with_capacity(warm as usize);
     for _ in 0..warm {
+        let t_tick = Instant::now();
         step(&mut sim);
+        warm_tick_ms.push(t_tick.elapsed().as_secs_f64() * 1e3);
     }
     let warm_s = t_warm.elapsed().as_secs_f64();
+    // The first ticks after a load build what the save does not hold; they are not the steady tick.
+    let first: Vec<f64> = warm_tick_ms.iter().copied().take(3).collect();
     println!(
         "{}",
         json!({"kind": "warmed", "arm": arm, "warm_s": warm_s, "warm_ms_per_tick": warm_s * 1e3 / warm.max(1) as f64,
+            "first_ticks_ms": first, "warm_tick_ms": tick_stats(&warm_tick_ms),
             "device": sim.water_backend().device(), "gpu_off": sim.water_backend().is_off()})
     );
     let mut total_ns: BTreeMap<String, f64> = BTreeMap::new();
