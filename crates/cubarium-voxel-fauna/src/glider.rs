@@ -2520,15 +2520,33 @@ const POOL_MAP_MIN: usize = 256;
 /// whatever the thread count; the chunks come back in order ([`crate::par::run`]).
 fn pool_map<T: Sync, R: Send + 'static>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let ranges = crate::par::ranges(items.len(), threads, POOL_MAP_MIN);
-    if ranges.len() <= 1 {
+    // While this thread waits on the pool it runs other bodies of the pass, whose rules may
+    // come here too. One that does runs its list on this thread instead of waiting again, so
+    // a body's rule nests at most one deep on a thread however many bodies the world has (a
+    // second wait inside the first would nest without bound on the pool's 2 MiB stacks).
+    if ranges.len() <= 1 || POOL_MAP_WAITING.get() {
         return items.iter().map(&f).collect();
     }
+    struct Waiting;
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            POOL_MAP_WAITING.set(false);
+        }
+    }
+    POOL_MAP_WAITING.set(true);
+    let _waiting = Waiting;
     let f = &f;
     let jobs: Vec<crate::par::Job<'_, Vec<R>>> = ranges.into_iter().map(|r| {
         let part = &items[r];
         Box::new(move || part.iter().map(f).collect::<Vec<R>>()) as crate::par::Job<'_, Vec<R>>
     }).collect();
     crate::par::run(threads, jobs).into_iter().flatten().collect()
+}
+
+thread_local! {
+    /// Whether this thread is inside a [`pool_map`] wait on the pool (it changes no result: a
+    /// list mapped on this thread and one mapped on the pool give the same values in order).
+    static POOL_MAP_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A vine fruit offer's fare held back until its line is found clear ([`fruit_offers_from`]):

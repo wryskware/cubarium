@@ -694,9 +694,8 @@ impl Breadth {
                 if self.dist[j] == 0 {
                     self.dist[j] = d + 2;
                     self.queue.push(j as u32);
-                    if nodes.contains(&j) {
-                        left -= 1;
-                    }
+                    // `left` counted a node listed twice twice: take it off as often.
+                    left -= nodes.iter().filter(|&&n| n == j).count();
                 }
             }
         }

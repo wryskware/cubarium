@@ -15,7 +15,9 @@
 //! asks `pool_map` for 8 (a pool smaller than the thread count asked).
 //!
 //! The rules also record how deep bodies nest on one thread (a body's rule running inside
-//! another's wait), printed for the report: nothing in the contract bounds it.
+//! another's wait). This pass first measured 3 to 15 deep, growing with the body count; since
+//! then a `pool_map` reached while its thread already waits in one runs on that thread, so a
+//! rule nests at most one deep (depth 2), which `check` asserts.
 
 use super::pool_map;
 use crate::ecs::Emit;
@@ -138,6 +140,7 @@ fn check(n: usize, threads: usize) {
             assert_eq!(*age, before.wrapping_add(step), "{kind} pass at {threads} threads: body {id} visited once");
         }
     }
+    assert!(MAX_DEPTH.load(Ordering::Relaxed) <= 2, "a rule nested {} deep on one thread: a wait inside a wait", MAX_DEPTH.load(Ordering::Relaxed));
     eprintln!("TICK-TAIL-2 nest: {n} bodies, {threads} threads, pool {}: deepest nesting {} rules on one thread, {} rules ran nested", crate::par::pool_threads(), MAX_DEPTH.load(Ordering::Relaxed), NESTED.load(Ordering::Relaxed));
 }
 
