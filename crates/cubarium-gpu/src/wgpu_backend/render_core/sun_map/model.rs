@@ -682,7 +682,7 @@ pub struct Read {
     pub lit: u8,
     pub dark: u8,
 }
-/// The point is outside the window or not in its cell.
+/// The point is outside the window or not in its cell, or its cell is off the world.
 pub const L_OUT: u8 = 1;
 /// The nearest texel's line crosses a part-way cell.
 pub const L_FADE: u8 = 2;
@@ -726,7 +726,11 @@ pub fn read_at(f: &Frame, at: &dyn Fn([i32; 2]) -> Texel, world: &World, p: V3, 
     let t = [dot(rel, f.u) * f.pitch - 0.5, dot(rel, f.v) * f.pitch - 0.5];
     let i0 = [t[0].floor(), t[1].floor()];
     let in_cell = (0..3).all(|a| (p[a] - (cell[a] as f32 + 0.5)).abs() <= 0.5 + 1e-3);
-    if !(in_cell && i0[0] >= 0.0 && i0[1] >= 0.0 && i0[0] + 1.0 < f.side[0] as f32 && i0[1] + 1.0 < f.side[1] as f32) {
+    // SUN-MAP-FIX2: an ask from a cell off the world (under it, or past a strip's end) is the
+    // ray's: its march stops at once there (dark under the world, lit past an end), which no
+    // texel speaks of, while the map's witness would read the world's cell beside it.
+    let on_world = cell[1] >= 0 && !world.off_z(cell[2]);
+    if !(in_cell && on_world && i0[0] >= 0.0 && i0[1] >= 0.0 && i0[0] + 1.0 < f.side[0] as f32 && i0[1] + 1.0 < f.side[1] as f32) {
         return Read { said: -1, lit: L_OUT, dark: 0 };
     }
     let fr = [t[0] - i0[0], t[1] - i0[1]];
@@ -938,11 +942,10 @@ pub(crate) mod tests {
                         continue;
                     }
                     for (axis, dir) in [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1)] {
+                        // A face asked from the cell across it, under the world or past a
+                        // strip's end too (SUN-MAP-FIX2: the map leaves those to the ray).
                         let mut open = [x, y, z];
                         open[axis] += dir;
-                        if open[1] < 0 || world.off_z(open[2]) {
-                            continue;
-                        }
                         let across = world.opacity(open);
                         if across >= 1.0 && own >= 1.0 {
                             continue;

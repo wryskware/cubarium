@@ -287,7 +287,8 @@ var<private> RC_SM_ASKS: u32;
 var<private> RC_SM_MAPPED: u32;
 // SUN-MAP-SHARE: why the map was unsure of this invocation's asks, by what the ray then
 // found (the passes' counters, `SunMapReads`): 0..2 the ray lit (0 the point outside the
-// window, not in its cell, under another top, or the nearest texel's tile not valid; 1 the
+// window, not in its cell, its cell off the world, under another top, or the nearest
+// texel's tile not valid; 1 the
 // nearest texel not sure of its square; 2 the ray not in front of the plane that texel lands
 // on), 3..6 the ray dark (3 the point outside, or a texel's tile not valid; 4 the caster
 // the map sees past the ray's reach; 5 the cell the
@@ -366,7 +367,8 @@ fn smOwnShade(cell: vec3<i32>) -> bool {
 // point are not convex, so four shadowed texels that see two casters can stand round a strip
 // of light between the two shadows narrower than a texel, and four lit ones round the corner
 // of a shadow. It is unsure where a texel's tile is not valid, where `p` is outside the
-// window or not in `cell` (a figure asks from half a voxel out), where the map was built
+// window or not in `cell` (a figure asks from half a voxel out), where `cell` is off the
+// world (under it, or past a strip's end: the ray stops there at once), where the map was built
 // under another shown top, and for a shadow whose caster may lie past the ray's reach.
 fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
     RC_SM_ASKS += 1u;
@@ -381,7 +383,10 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
     var res = -1;
     var whyLit = 0u;
     var whyDark = 0u;
-    if (inCell && smTop() == TOP && all(i0 >= vec2(0.0)) && all(i0 + 1.0 < vec2<f32>(size))) {
+    // SUN-MAP-FIX2: an ask from a cell off the world (under it, or past a strip's end) is the
+    // ray's: its march stops at once there, which no texel speaks of.
+    let onWorld = cell.y >= 0 && !offZ(cell.z);
+    if (inCell && onWorld && smTop() == TOP && all(i0 >= vec2(0.0)) && all(i0 + 1.0 < vec2<f32>(size))) {
         let f = t - i0;
         let dp = -dot(rel, sun);
         let unit = smUnit();

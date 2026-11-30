@@ -232,10 +232,8 @@ fn check(sc: &Scene, frame: Frame, rules: Rules, asks: &[(V3, I3)], what: &str, 
     let world = sc.world();
     let map = Lazy::new(&world, frame, true, rules);
     for &(p, cell) in asks {
-        // Asks from past a strip's end: `a_face_at_a_strips_end_asked_from_past_it_is_the_marchs`.
-        if !sc.wrap_z && !(0..sc.d).contains(&cell[2]) {
-            continue;
-        }
+        // Asks from past a strip's end are asked too (SUN-MAP-FIX2: the map leaves them to the
+        // ray; `a_face_at_a_strips_end_asked_from_past_it_is_the_marchs`).
         let said = map.read(p, cell).said;
         let t = truth(sc, p, cell, frame.sun);
         tally.asks += 1;
@@ -573,18 +571,25 @@ fn own_asks_inside_a_whole_cell_are_dark_and_part_way_ones_are_never_lit() {
 /// strip's end, as `rcLit` asks a face (from the cell across it). The sun leans toward +z, so
 /// the ray from p runs into the floor cell. Every march of the renderer (`rcSun`,
 /// `mrPlantSun`, `World::ray`) stops at once in a cell past a strip's end (`offZ`): it says
-/// lit. The map must then not say dark. (The model's own search never asks from past a strip's
-/// end: `model.rs` `asks` skips those faces.)
+/// lit. The map must then not say dark.
+///
+/// SUN-MAP-FIX2 sharpens this to the law the map now keeps: it leaves such an ask to the ray
+/// (-1), and so the bottom face of a floor cell asked from under the world (the march: dark).
+/// Why not "not dark" alone: the ray an unsure ask gets is the one the frame draws with, and
+/// the hardware's from past the strip's end does not stop there and can meet the floor's
+/// faces (dark), so a lit answer would be as wrong on that path as a dark one is on the
+/// march's. Nothing in a texel speaks of a cell off the world, so neither answer is sure.
 #[test]
 fn a_face_at_a_strips_end_asked_from_past_it_is_the_marchs() {
     let sc = Scene::new(8, 4, 8, false).floor();
-    let (p, cell) = ([3.5, 0.5, 0.0], [3, 0, -1]);
     let world = sc.world();
-    for sun in [unit([0.2, 1.0, 0.6]), unit([-0.3, 1.0, 1.5])] {
-        assert_eq!(truth(&sc, p, cell, sun), Truth::Lit);
-        for f in frames(sun, [4.0, 1.0, 2.0], sc.top) {
-            let said = Lazy::new(&world, f, true, Rules::NOW).read(p, cell).said;
-            assert_ne!(said, 0, "the map calls the strip's end face at {p:?} (asked from {cell:?}) dark; the march stops past the end and calls it lit (sun {sun:?}, pitch {})", f.pitch);
+    for (p, cell, ray) in [([3.5, 0.5, 0.0], [3, 0, -1], Truth::Lit), ([3.5, 0.0, 3.5], [3, -1, 3], Truth::Dark)] {
+        for sun in [unit([0.2, 1.0, 0.6]), unit([-0.3, 1.0, 1.5])] {
+            assert_eq!(truth(&sc, p, cell, sun), ray);
+            for f in frames(sun, [4.0, 1.0, 2.0], sc.top) {
+                let said = Lazy::new(&world, f, true, Rules::NOW).read(p, cell).said;
+                assert_eq!(said, -1, "the map answers {said} at {p:?} asked from {cell:?}, off the world; the march stops there at once ({ray:?}) and the map must leave it to the ray (sun {sun:?}, pitch {})", f.pitch);
+            }
         }
     }
 }
