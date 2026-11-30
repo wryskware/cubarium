@@ -582,8 +582,11 @@ impl ShadeCap {
         }
     }
 
-    fn immediates(self) -> [f32; 4] {
-        [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), f32::from(u8::from(self.classes))]
+    /// The extra pass's `msCap`: `w` holds the class bit (1) and FIX-R4's `recast` bit (2,
+    /// [`MeshCore::set_recast_probes`]).
+    fn immediates(self, recast: bool) -> [f32; 4] {
+        let w = u8::from(self.classes) | (u8::from(recast) << 1);
+        [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), f32::from(w)]
     }
 }
 
@@ -711,6 +714,9 @@ pub struct MeshCore {
     pub(crate) last_laps: (u32, u32),
     /// FAR-512: the extra pass split into its plan, its jobs and itself (on by default).
     split_extra: bool,
+    /// FIX-R4: a debug switch, the capped extra pass casting a probed texel's sun again in
+    /// its full shade, as before (off by default: the shade takes the probe's).
+    recast_probes: bool,
     timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
@@ -1872,6 +1878,7 @@ impl MeshCore {
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
             split_extra: true,
+            recast_probes: false,
             timing: super::timing::Timing::default(),
             prev_view_proj: None,
             build_ms: 0.0,
@@ -2746,6 +2753,14 @@ impl MeshCore {
         self.split_extra = on;
     }
 
+    /// FIX-R4: a debug switch. On, a capped texel whose class probe cast its sun and which is
+    /// then shaded in full casts that sun again (before FIX-R4); off (the default), the full
+    /// shade takes the probe's answer. The same picture either way; the work counters'
+    /// `probes_lost`, `probes_reused` and `extra_suns` show the difference.
+    pub fn set_recast_probes(&mut self, on: bool) {
+        self.recast_probes = on;
+    }
+
     /// FAR-512: the last frame's shade and extra counters (`mesh_shade.wgsl`'s `MS_N_*`), with
     /// counting on; waits on the GPU.
     pub fn work_counts(&self, gpu: &Gpu) -> Result<[u32; super::work_count::WorkCounter::SLOTS]> {
@@ -3085,7 +3100,7 @@ impl MeshCore {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(pipe);
-                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates()));
+                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes)));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, cam_group, &[]);
                 pass.set_bind_group(2, g.extra_group, &[]);
@@ -3109,7 +3124,7 @@ impl MeshCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(extra);
-            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates()));
+            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes)));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);

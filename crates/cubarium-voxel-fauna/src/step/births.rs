@@ -1991,6 +1991,12 @@ pub(super) fn dormant_eggs(
     // The adults of each egg's lineage within the block's radius (LJ-QUEST: counted, for the
     // block's max-of-N); one buffer for the bank.
     let mut adults_near: Vec<f64> = Vec::new();
+    // SIM-SMALL: the bodies that can count, binned once for the bank (a body farther than
+    // both radii neither blocks nor is heard), each egg reading the bins in reach in body
+    // order — the scan's bodies and order, without every body for every egg.
+    let reach = pc.hatch_suppress_m.max(pc.footfall_radius_m);
+    let mut bins: Option<crate::body_bins::BodyBins> = None;
+    let mut near: Vec<u32> = Vec::new();
     let mut k = 0;
     while k < fauna.clutches.len() {
         let c = fauna.clutches[k];
@@ -2016,7 +2022,13 @@ pub(super) fn dormant_eggs(
         }
         let (ex, ez) = ((f64::from(c.site.x) + 0.5) * v, (f64::from(c.site.z) + 0.5) * v);
         adults_near.clear();
-        for a in &fauna.animals {
+        let bins = bins.get_or_insert_with(|| {
+            let points = fauna.animals.iter().enumerate().filter(|(_, a)| a.founder.is_some() && !crate::anchored(a));
+            crate::body_bins::BodyBins::build(ring, reach, points.map(|(i, a)| (i as u32, a.pose.x, a.pose.z)))
+        });
+        bins.around(ex, ez, reach, &mut near);
+        for &ai in &near {
+            let a = &fauna.animals[ai as usize];
             let Some(f) = a.founder else { continue };
             // COLONY C1: a colony makes no footfall and is no lanternjaw.
             if crate::anchored(a) {
@@ -2117,13 +2129,20 @@ pub(crate) fn bearing_host(
     let ring = ring.into();
     let fauna = &fauna.see();
     let most = fauna.config.parasite_max_per_host;
-    let riders = |id: u64| {
-        fauna
-            .animals
-            .iter()
-            .chain(newborns)
-            .filter(|a| a.attached == Some(crate::Attachment { host: id }))
-            .count()
+    // SIM-SMALL: every host's riders counted in one pass, the first time a candidate needs
+    // its count (a pass over every body per candidate before).
+    let mut counts: Option<rustc_hash::FxHashMap<u64, usize>> = None;
+    let mut riders = |id: u64| {
+        let counts = counts.get_or_insert_with(|| {
+            let mut m = rustc_hash::FxHashMap::default();
+            for a in fauna.animals.iter().chain(newborns) {
+                if let Some(at) = a.attached {
+                    *m.entry(at.host).or_insert(0) += 1;
+                }
+            }
+            m
+        });
+        counts.get(&id).copied().unwrap_or(0)
     };
     let mut best: Option<(f64, Animal)> = None;
     for a in &fauna.animals {

@@ -119,13 +119,15 @@ mod step;
 pub mod study;
 mod touched;
 pub use touched::{TouchCursor, Touched, TouchedSince};
-pub use spread::SliceCensus;
+pub use spread::{SliceCensus, SpreadWork, take_spread_work};
 #[cfg(test)]
 mod touched_tests;
 #[cfg(test)]
 mod fm2_tests;
 #[cfg(test)]
 mod plant_spread_indep_tests;
+#[cfg(test)]
+mod plant_slices_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -5526,6 +5528,7 @@ impl CrownCache {
             self.crowns = crowns;
         }
         debug_assert!(self.crowns.iter().zip(stands).all(|(c, s)| current(c, s)), "a kept stand is the same stand");
+        crate::spread::work(|w| w.crowns_moved += self.crowns.len() as u64);
         self.patch_index(dirty, splices, wrap);
         self.touched.epoch(splices.clone(), ground_all);
         self.spread_epoch += 1;
@@ -5604,6 +5607,11 @@ impl CrownCache {
         }
         starts[plane] = near.len() as u32;
         debug_assert!(near.iter().all(|&i| i != u32::MAX), "a clean column lists only kept stands");
+        crate::spread::work(|w| {
+            w.reach_patches += 1;
+            w.reach_patch_entries += near.len() as u64;
+            w.reach_patch_map += map.len() as u64;
+        });
         self.near_spare = std::mem::replace(&mut self.near, near);
         self.indexed = Some(self.crowns.len());
     }
@@ -5641,6 +5649,10 @@ impl CrownCache {
                 fill[col] += 1;
             });
         }
+        crate::spread::work(|w| {
+            w.reach_builds += 1;
+            w.reach_build_entries += near.len() as u64;
+        });
         self.width = width;
         self.depth = depth;
         self.wrap_z = wrap.wrap_z;

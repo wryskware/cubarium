@@ -33,10 +33,10 @@
 //! Nothing in the app calls this yet: RF-SWITCH wires it.
 #![forbid(unsafe_code)]
 
-mod compose;
-mod derive;
-mod life_bins;
-mod sky;
+pub(crate) mod compose;
+pub(crate) mod derive;
+pub(crate) mod life_bins;
+pub(crate) mod sky;
 
 pub use compose::{COMPOSE_BUDGET, ComposeStats, FeedCounters, SCRUB, VOLUME_USAGE};
 pub use derive::{Columns, FeedColumns, ROOF_USAGE, SkyBox, SkyBoxes, roof_storage_ok};
