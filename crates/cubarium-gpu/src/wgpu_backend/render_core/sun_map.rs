@@ -5,6 +5,8 @@ use std::ops::Range;
 mod feed;
 #[cfg(test)]
 pub(crate) mod model;
+#[cfg(test)]
+mod model_indep;
 
 pub(super) const TILE: u32 = 32;
 const MAX_SIDE: u32 = 4096;
