@@ -89,6 +89,11 @@ mod snail_stuck_tests;
 #[path = "../ecs_life_tests.rs"]
 mod ecs_life_tests;
 
+// SCHEDULE-TESTS: the cue fields' phases (FIELD-PHASES), tested independently.
+#[cfg(test)]
+#[path = "../field_phases_indep_tests.rs"]
+mod field_phases_indep_tests;
+
 /// What a respiration is for, as [`FaunaLedger`](crate::FaunaLedger) books it. Upkeep,
 /// motor, digestion, failed gestation, hunts and healing each have a split counter;
 /// provisioning loss is included only in `respired_out` and its provisioning readouts.

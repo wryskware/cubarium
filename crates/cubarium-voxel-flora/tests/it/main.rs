@@ -39,6 +39,7 @@ mod plant_spread;
 mod plant_spread_indep;
 mod plant_slices_work;
 mod plant_every_tick;
+mod plant_schedule_indep;
 mod plant_clock_rates;
 mod plant_water;
 mod registry;
