@@ -564,6 +564,20 @@ mod tests {
         }
     }
 
+    /// SUN-MAP-FIX2: a look builds and reads the map where it asks for it, under every sun
+    /// but the timing-only terrain sun (whose ray lets plants, logs and interim animals
+    /// through, so a map that sees them would answer against it), and nowhere by default.
+    #[test]
+    fn the_map_is_read_under_every_sun_that_asks_but_the_terrain_sun() {
+        use super::super::{CoreLook, SunPath};
+        assert!(!CoreLook::default().sun_map_on());
+        for sun in [SunPath::March, SunPath::Hardware, SunPath::HardwarePlantMarch, SunPath::HardwareTerrain] {
+            assert!(!CoreLook { sun, sun_map: false, ..CoreLook::default() }.sun_map_on(), "{sun:?}: a map nobody asked for");
+            let asked = CoreLook { sun, sun_map: true, ..CoreLook::default() }.sun_map_on();
+            assert_eq!(asked, sun != SunPath::HardwareTerrain, "{sun:?}");
+        }
+    }
+
     #[test]
     fn one_dig_and_a_seam_plant_only_owe_the_tiles_their_cells_project_onto() {
         let mut s = Schedule::default();

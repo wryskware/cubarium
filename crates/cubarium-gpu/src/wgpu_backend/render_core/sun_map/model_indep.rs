@@ -518,6 +518,45 @@ fn square_never_answers_against_the_ray_at_a_shadows_edge() {
     assert!(all.lit > 0 && all.dark > 0, "fixture: the map answered nothing one way ({})", all.line());
 }
 
+/// SUN-MAP-FIX2: **Square: a whole cell asked from on its own edge, where that edge lies on
+/// the border between two texels' squares.** Under a sun in the x-y plane from -x, U is -z,
+/// and under one in the z-y plane from +z, U is -x: the device's window then puts its texels'
+/// borders on whole z (or x), on the cells' own faces. A lone cube in the air, a pillar and a
+/// slab on a floor, each asked from inside itself on a grid of its faces with their edges and
+/// corners, under suns 9, 30 and 60 degrees up. By hand: an ask on the cube's edge at z = 8
+/// (its -z face) is inside the cube (dark: the ray reads the cell it leaves from first); the
+/// texel it reads lies across the border, its square (half a texel, U = -z) reaching from
+/// z = 8 - 1/pitch to z = 8 exactly, so the cube's shadow (z 8..9) meets that square at its
+/// edge alone, and the builder's `f32` decides whether it counts: a square of half exactly half
+/// a texel can leave the cube out, its code 0, and the ask is then answered lit. The allowance
+/// (`SM_REACH`, 0.505 texel, and `SM_REACH_F32`) counts it. The tests before this caught a
+/// square of exactly half a texel only at the torus's seam (the corner x = 0, z = 0, where
+/// U = 0 under any sun).
+#[test]
+fn square_holds_a_whole_cell_asked_from_its_own_edge_on_a_texels_border() {
+    let mut sc = Scene::new(16, 7, 16, false).floor();
+    sc.put([8, 3, 8], 1.0);
+    for y in 1..4 {
+        sc.put([5, y, 10], 1.0);
+    }
+    for x in 9..12 {
+        sc.put([x, 1, 4], 1.0);
+    }
+    let asked: Vec<(V3, I3)> = asks(&sc, [3..13, 1..5, 3..12], [0; 3]).into_iter().filter(|&(_, c)| sc.op(c) >= 1.0).collect();
+    let mut all = Tally::default();
+    let mut inside = 0;
+    for up in [9.0f32, 30.0, 60.0] {
+        for sun in [sun_at(up, 180.0), sun_at(up, 90.0)] {
+            for f in frames(sun, [8.0, 2.0, 8.0], sc.top) {
+                check(&sc, f, Rules::NOW, &asked, &format!("a whole cell asked from its own edge, sun {sun:?}"), &mut all);
+                inside += asked.len();
+            }
+        }
+    }
+    report("whole cells asked from their own edges", &all);
+    assert!(inside > 0 && all.dark > 0, "fixture: no ask from inside a whole cell answered ({})", all.line());
+}
+
 /// **Own: an ask from inside a whole caster is dark, and one from inside a part-way cell is
 /// never answered from the map's lit side.** Cells on a floor: a whole one standing on it
 /// (a log), a whole one in the air (a crown cell, a hard interim animal), a part-way one in

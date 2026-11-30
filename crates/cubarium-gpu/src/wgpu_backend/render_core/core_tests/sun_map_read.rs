@@ -514,4 +514,227 @@ mod traced {
             assert!(core.hardware_sun_drawn(), "{sun:?}: the frame did not trace");
         }
     }
+    /// A leafy rig on a device with ray queries, `scene` loaded and the hardware sun handed
+    /// in, or `None` (skipped).
+    fn hw_rig(scene: &Scene) -> Option<(Rig, RenderCore)> {
+        allow_ray_queries(true);
+        let opened = Gpu::open();
+        allow_ray_queries(false);
+        let gpu = match opened {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                eprintln!("skipped: no GPU device ({e})");
+                return None;
+            }
+        };
+        if !gpu.ray_queries() {
+            eprintln!("skipped: the device has no ray queries");
+            return None;
+        }
+        let mut rig = leafy_rig(gpu);
+        load_leafy(&mut rig, scene);
+        let mut core = rig.core();
+        let pipes = RtxPipelines::build(&rig.gpu, core.mesh_pipelines()).expect("hardware sun pipelines");
+        core.set_hardware_sun(&rig.gpu, pipes).expect("hand in the hardware sun");
+        Some((rig, core))
+    }
+
+    /// SUN-MAP-FIX2: **the timing-only terrain sun with the map asked for draws its own
+    /// picture and builds no map.** `CoreLook { sun: HardwareTerrain, sun_map: true }` was
+    /// accepted, and there the map (which sees plants, logs and interim animals) answered
+    /// against that sun's ray (which lets them through) at each one's shadow. The core now
+    /// runs that look with the map off ([`CoreLook::sun_map_on`]): on the stoppers' world
+    /// (crowns, a log, interim animals), its picture is the one with the map not asked for,
+    /// byte for byte, no map stands, and no ask is put to one.
+    #[test]
+    fn the_terrain_sun_with_the_map_asked_for_draws_its_own_picture() {
+        let scene = stoppers();
+        let Some((rig, mut core)) = hw_rig(&scene) else { return };
+        let (what, view) = views().remove(0);
+        let look = mesh(SunPath::HardwareTerrain);
+        let off = mesh_shot(&rig, &mut core, &scene, &view, look);
+        assert!(core.hardware_sun_drawn(), "{what}: the terrain sun's frame did not trace");
+        core.set_counting(&rig.gpu, true);
+        for _ in 0..3 {
+            let asked = mesh_shot(&rig, &mut core, &scene, &view, on(look));
+            assert!(core.hardware_sun_drawn(), "{what}: the terrain sun's frame with the map asked for did not trace");
+            assert_eq!(core.sun_map_settled(), None, "a world sun map stands under the terrain sun");
+            assert_eq!(core.work_counts(&rig.gpu).unwrap().sun_map_read, Default::default(), "asks put to a map under the terrain sun");
+            assert_eq!(differing(&asked, &off), 0, "{what}: the terrain sun's picture changes with the map asked for");
+        }
+        // And the same core builds it again for the app's sun.
+        let _ = settled(&rig, &mut core, &|rig, core| mesh_shot(rig, core, &scene, &view, on(mesh(SunPath::HardwarePlantMarch))));
+        rig.no_errors();
+    }
+
+    /// Floor (top at y = 2), a terrain block x 10..13, y 2..4, z 8..11 and a lone terrain cell
+    /// at (20, 2, 14), with an overhang over it at (21, 4, 14).
+    fn terrain_blocks() -> Scene {
+        let mut s = Scene::empty().floor();
+        for x in 10..13 {
+            for y in 2..4 {
+                for z in 8..11 {
+                    s.solid(x, y, z, 2);
+                }
+            }
+        }
+        s.solid(20, 2, 14, 2);
+        s.solid(21, 4, 14, 2);
+        s
+    }
+
+    /// Asks from a terrain cell itself, on its faces that the sun leaves it by (a fine model's,
+    /// figure's or water's ask can stand in a terrain cell; the march reads that cell first and
+    /// is dark there, the hardware's ray starts past the face and does not): every exposed face
+    /// of [`terrain_blocks`]'s cells above the floor turned to `sun`, and the floor's top in
+    /// x 4..30, z 4..20, each at 3 x 3 points off its edges.
+    fn terrain_asks(scene: &Scene, sun: [f32; 3]) -> Vec<([f32; 3], [i32; 3])> {
+        const AT: [f32; 3] = [0.25, 0.5, 0.75];
+        let solid = |c: [i32; 3]| c.iter().all(|&v| v >= 0) && c[0] < W as i32 && c[1] < H as i32 && c[2] < D as i32 && scene.cells[idx(c[0] as u32, c[1] as u32, c[2] as u32)] != VoxelTexel::default();
+        let mut out = Vec::new();
+        for z in 0..D as i32 {
+            for y in 1..H as i32 {
+                for x in 0..W as i32 {
+                    let c = [x, y, z];
+                    if !solid(c) || (y == 1 && !((4..30).contains(&x) && (4..20).contains(&z))) {
+                        continue;
+                    }
+                    for (axis, dir) in [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1)] {
+                        let mut across = c;
+                        across[axis] += dir;
+                        if solid(across) || sun[axis] * dir as f32 <= 0.0 {
+                            continue;
+                        }
+                        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+                        for i in AT {
+                            for j in AT {
+                                let mut p = c.map(|v| v as f32);
+                                p[axis] += if dir > 0 { 1.0 } else { 0.0 };
+                                p[a] += i;
+                                p[b] += j;
+                                out.push((p, c));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Each ask's `[sun, map]` on the device: `rcSun` of the hardware (`mesh_rtx.wgsl`, up to
+    /// its probe) under `MR_SUN` `mr_sun`, with the map asked first (`map`) or not (its ray then
+    /// cast along the map's sun, as an unsure ask's is), and `rcSunMap`'s answer.
+    fn hw_probe(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])], mr_sun: u32, map: bool) -> Vec<[f32; 2]> {
+        use super::super::super as core;
+        let core_src = core::source().unwrap();
+        assert_eq!(core_src.matches("fn rcSun(").count(), 1);
+        let rtx = crate::wgpu_backend::mesh_core::rtx::RTX;
+        let mut sun = rtx.split("// --- the probe").next().unwrap().replace("@group(3) @binding(1) var<uniform> mr: MrOpts;", "");
+        let ask = "let mapped = smOn();";
+        assert_eq!(sun.matches(ask).count(), 1, "the hardware rcSun no longer asks the map as the probe expects");
+        if !map {
+            sun = sun.replacen(ask, "let mapped = false; L = smSun();", 1);
+        }
+        let src = format!(
+            "enable wgpu_ray_query;\n{}\n{sun}\n{}",
+            core_src.replace("fn rcSun(", "fn rcSunMarch("),
+            r#"
+@group(2) @binding(24) var<storage,read_write> smProbeAsks: array<vec4<f32>>;
+@compute @workgroup_size(64) fn hwSunProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
+    rcSetup();
+    let i = gid.x;
+    if (i < arrayLength(&smProbeAsks) / 2u) {
+        let p = smProbeAsks[2u * i].xyz;
+        let cell = vec3<i32>(smProbeAsks[2u * i + 1u].xyz);
+        let m = rcSunMap(p, cell);
+        let s = rcSun(p, cell);
+        smProbeAsks[2u * i] = vec4(s, f32(m), 0.0, 0.0);
+    }
+}"#
+        );
+        let p = rig.r.params();
+        let mut constants = core::life::module_constants(&src, core::Specialization(core::CorePipelines::spec_of(&p)), p.wrap_z).unwrap();
+        constants.retain(|(k, _)| k != "MR_SUN");
+        constants.push(("MR_SUN".to_owned(), f64::from(mr_sun)));
+        let constants: Vec<_> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let gpu = &rig.gpu;
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let layout = core::layout(gpu, "hardware sun probe", &[core::entry(24, core::storage_buffer(false), wgpu::ShaderStages::COMPUTE)]);
+        let rt = core::layout(gpu, "hardware sun probe tlas", &[core::entry(0, wgpu::BindingType::AccelerationStructure { vertex_return: false }, wgpu::ShaderStages::COMPUTE)]);
+        let (world_layout, world) = rig.r.world_inputs().unwrap();
+        let pipe = crate::pipeline_cache::ray_query_turn(|| {
+            core::compute(gpu, "hardware sun probe", &module, "hwSunProbe", &[Some(world_layout), Some(&c.cam_layout), Some(&layout), Some(&rt)], &constants)
+        });
+        let words: Vec<f32> = asks.iter().flat_map(|&(p, cell)| [p[0], p[1], p[2], 0.0, cell[0] as f32, cell[1] as f32, cell[2] as f32, 0.0]).collect();
+        let buf = gpu.buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (words.len() * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buf, 0, bytemuck::cast_slice(&words));
+        let group = core::group(gpu, "hardware sun probe", &layout, &[(24, buf.as_entire_binding())]);
+        let tlas = c.hw.rtx.as_ref().expect("the hardware sun's structures").tlas();
+        let rt_group = core::group(gpu, "hardware sun probe tlas", &rt, &[(0, tlas.as_binding())]);
+        let mut enc = gpu.encoder("hardware sun probe");
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, world, &[0]);
+            pass.set_bind_group(1, &c.cam_group, &[]);
+            pass.set_bind_group(2, &group, &[]);
+            pass.set_bind_group(3, &rt_group, &[]);
+            pass.dispatch_workgroups((asks.len() as u32).div_ceil(64), 1, 1);
+        }
+        gpu.queue.submit([enc.finish()]);
+        let back = read_words(gpu, &buf, buf.size()).unwrap();
+        (0..asks.len()).map(|i| [f32::from_bits(back[8 * i]), f32::from_bits(back[8 * i + 1])]).collect()
+    }
+
+    /// SUN-MAP-FIX2: **under the hardware sun (`MR_SUN` 1 and 3), an ask whose own cell is
+    /// terrain is the hardware's, the map on or off.** `smOwnShade` darkens an ask whose own
+    /// cell stops the sun whole, but not terrain: the march reads its own cell first (dark
+    /// either way), the hardware's ray does not (`mrSun`: the terrain from 1e-3 along the ray,
+    /// `mrRun` and `mrPlantSun` read a stop or plant cell alone). From the faces the sun leaves
+    /// a terrain cell by ([`terrain_asks`]) that ray is lit wherever nothing stands sunward;
+    /// with the map on each ask must get what it gets with the map off. Rejects an own-cell
+    /// rule that darkens terrain (SUN-MAP-TESTS' mutant (d)).
+    #[test]
+    fn under_the_hardware_sun_an_ask_from_a_terrain_cell_is_the_hardwares() {
+        let scene = terrain_blocks();
+        let Some((mut rig, mut core)) = hw_rig(&scene) else { return };
+        let view = CoreCamera::orthographic([20.0, 2.0, 12.0], 0.0, 90.0, 26.0).view(PIC);
+        let unit = |v: [f32; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|x| x / l)
+        };
+        let mut failures = Vec::new();
+        let (mut asked, mut lit, mut shade) = (0, 0, 0);
+        for sun in [unit([0.62, 0.74, 0.25]), unit([-0.55, 0.70, -0.45])] {
+            let mut l = crate::weather::noon(&rig.r.params());
+            l.sun = sun;
+            rig.r.force_look_for_test(l);
+            rig.target.draw(&rig.gpu, &mut rig.r, ()).unwrap();
+            let _ = settled(&rig, &mut core, &|rig, core| mesh_shot(rig, core, &scene, &view, on(mesh(SunPath::Hardware))));
+            assert!(core.hardware_sun_drawn(), "the frame did not trace");
+            let asks = terrain_asks(&scene, sun);
+            for mr_sun in [1, 3] {
+                let off = hw_probe(&rig, &core, &asks, mr_sun, false);
+                let on_ = hw_probe(&rig, &core, &asks, mr_sun, true);
+                for ((&(p, cell), o), n) in asks.iter().zip(&off).zip(&on_) {
+                    asked += 1;
+                    lit += usize::from(o[0] >= 1.0);
+                    shade += usize::from(o[0] <= 0.0);
+                    if o[0] != n[0] {
+                        failures.push(format!("sun {sun:?}, MR_SUN {mr_sun}: ask {p:?} from the terrain cell {cell:?}: the hardware {} with the map off, {} with it on (the map said {})", o[0], n[0], n[1]));
+                    }
+                }
+            }
+        }
+        rig.no_errors();
+        eprintln!("asks from a terrain cell: {asked}, the hardware lit at {lit} and dark at {shade} with the map off");
+        assert!(failures.is_empty(), "{} failures: {:#?}", failures.len(), &failures[..failures.len().min(13)]);
+        assert!(lit > 0 && shade > 0, "fixture: the hardware's ray from a terrain cell lit nowhere or dark nowhere");
+    }
 }

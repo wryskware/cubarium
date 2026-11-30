@@ -284,6 +284,16 @@ impl CoreLook {
         }
     }
 
+    /// SUN-MAP-FIX2: **whether a frame of this look builds and reads the world sun map**: as
+    /// [`Self::sun_map`] asks, but never under the timing-only terrain sun
+    /// ([`SunPath::HardwareTerrain`]). That sun's ray lets every plant, log and interim animal
+    /// through, so a map that sees them answers against it at each one's shadow; the frame
+    /// draws that sun's own picture instead, and the map's counters stay at nothing. (Not an
+    /// error: a timing run that sets both still runs.)
+    pub fn sun_map_on(&self) -> bool {
+        self.sun_map && self.sun != SunPath::HardwareTerrain
+    }
+
     /// **The hardware sun's pipelines a frame of this look draws with** (WARM-KEY): its sun at
     /// its mesh's sample count; `None` where none is traced (the ray primary, or the march).
     /// What the app warms ahead ([`super::mesh_core::rtx::RtxPipelines::build_for`]).
@@ -2756,11 +2766,12 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
-        if look.sun_map != self.sun_map.is_some() {
-            let bytes = if look.sun_map { sun_map::SunMap::extra_bytes(sun_map::SunMap::side(&renderer.params())) } else { 0 };
+        let map_on = look.sun_map_on();
+        if map_on != self.sun_map.is_some() {
+            let bytes = if map_on { sun_map::SunMap::extra_bytes(sun_map::SunMap::side(&renderer.params())) } else { 0 };
             self.fine_sun.world_room(gpu, bytes);
             let mut failed = None;
-            self.sun_map = if look.sun_map {
+            self.sun_map = if map_on {
                 match sun_map::SunMap::new(gpu, renderer, &self.fine_sun.buffer, &self.bricks) {
                     Ok(map) => Some(Box::new(map)),
                     Err(error) => { self.fine_sun.world_room(gpu, 0); failed = Some(error); None }
