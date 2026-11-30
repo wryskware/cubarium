@@ -16,6 +16,11 @@
 //!    flyer's sip, a glider's whole act (not yet ported), the pollen brush and the speed
 //!    record. Two eaters on one stock keep the first-come order of their ids; strike
 //!    outcomes stay [`Hit`] events applied after the act (`step::finish`).
+//!
+//! **ACT-TAILS:** the reads of a walker's bite (no hunter, no hand picker) and a flyer's sip
+//! are made in pass 1 ([`plan_tail`]); pass 2 takes such a plan's withdrawal and books only
+//! when the plants' change list says nothing the search read has moved since ([`Fresh`]), and
+//! otherwise searches again at the body's turn, so the world is pass 2's alone.
 
 use super::*;
 #[cfg(feature = "profile")]
@@ -328,7 +333,7 @@ pub(super) fn act_serial(
                 let _planned = ap::nested(Stage::Planned);
                 #[cfg(test)]
                 tails_tests::count(true);
-                let FeedPlan { found, site_y, .. } = *p;
+                let FeedPlan { found, site_y, fragment, .. } = *p;
                 #[cfg(debug_assertions)]
                 {
                     let live = feed_gate(&fauna.animals[i], view, &manifest, feed).map(|(pose, site_y)| {
@@ -346,7 +351,7 @@ pub(super) fn act_serial(
                     Found::Refused | Found::Nothing => false,
                     Found::Bite(s) => {
                         fresh.field_bitten |= matches!(s.meal, body::Meal::Field { .. });
-                        bite_take(fauna, i, view, flora, &manifest, &phys, site_y, Some(s))
+                        bite_take(fauna, i, view, flora, &manifest, &phys, site_y, Some(s), fragment)
                     }
                 }
             } else {
@@ -424,6 +429,9 @@ pub(super) struct FeedPlan {
     site_y: u32,
     found: Found,
     region: Region,
+    /// A littershredder's litter meal: the ground's length and the faces its meal fragments
+    /// ([`cubarium_voxel_flora::Flora::litter_fragment_reach`]), read with the search.
+    fragment: Option<(usize, Vec<u32>)>,
 }
 
 /// What a planned bite found.
@@ -544,7 +552,7 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
             #[cfg(feature = "profile")]
             let _plan = ap::nested(Stage::EatPlan);
             let Some((pose, site_y)) = feed_gate(&me, view, manifest, *feed) else {
-                return Some(Plan::Feed(Box::new(FeedPlan { me, site_y: 0, found: Found::Refused, region: Region::none() })));
+                return Some(Plan::Feed(Box::new(FeedPlan { me, site_y: 0, found: Found::Refused, region: Region::none(), fragment: None })));
             };
             let cols = body::mouth_columns(view, &pose, geometry);
             let found = match bite_search(o, &fv, view, &me, &cols, site_y, geometry, manifest, phys, *feed) {
@@ -552,7 +560,16 @@ fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sip
                 None => Found::Nothing,
             };
             let region = Region::mouth(&fv, view, &cols, phys.eating_diet());
-            Some(Plan::Feed(Box::new(FeedPlan { me, site_y, found, region })))
+            // The meal's fragmenting is the costliest part of a shredder's take: its faces are
+            // found here too, and marked at the take while the ground keeps its entries.
+            let fragment = match &found {
+                Found::Bite(s) if me.founder == Some(Founder::Blind) && s.bite > 0.0 => match s.meal {
+                    body::Meal::Pool { site, food: Food::Litter } => plants.litter_fragment_reach(view, site).map(|r| (fv.ground.len(), r)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            Some(Plan::Feed(Box::new(FeedPlan { me, site_y, found, region, fragment })))
         }
         Tail::Sip { manifest, shape, feed, .. } if sips => {
             #[cfg(feature = "profile")]
@@ -2655,7 +2672,7 @@ pub(super) fn founder_feed(
     }
     let cols = body::mouth_columns(view, &pose, geometry);
     let found = bite_search(&*fauna, &flora.view(), view, &fauna.animals[i], &cols, site_y, geometry, manifest, phys, effort);
-    bite_take(fauna, i, view, flora, manifest, phys, site_y, found)
+    bite_take(fauna, i, view, flora, manifest, phys, site_y, found, None)
 }
 
 /// [`founder_feed`]'s gate: a body that wants food (the eating latch, repair 2 item 3), with
@@ -2812,7 +2829,8 @@ pub(super) fn bite_search(
 
 /// [`founder_feed`]'s withdrawal and books, from its search: the patch's offer noted, then
 /// one withdrawal through the plant layer's own `take_*` and everything it books, in the
-/// order the bite always booked them. Whether the body fed.
+/// order the bite always booked them. Whether the body fed. `fragment` is a plan's
+/// fragmenting ([`FeedPlan::fragment`]), used while the ground has kept its entries.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bite_take(
     fauna: &mut crate::live::Cx<'_>,
@@ -2823,6 +2841,7 @@ pub(super) fn bite_take(
     phys: &crate::FounderPhysiology,
     site_y: u32,
     found: Option<BiteSearch>,
+    fragment: Option<(usize, Vec<u32>)>,
 ) -> bool {
     let Some(BiteSearch { meal, stock, food, guard, bite, noted, open_bite, layers, plant, carcass_of, bitten, host_before }) = found else {
         return false;
@@ -2857,7 +2876,23 @@ pub(super) fn bite_take(
         body::Meal::Pool { site, food } => match food {
             Food::Litter => {
                 let taken = flora.take_litter(site, bite);
-                if taken.is_some() && founder == Founder::Blind { flora.fragment_litter_world(view, site); }
+                if taken.is_some() && founder == Founder::Blind {
+                    #[cfg(feature = "profile")]
+                    let _fragment = ap::nested(Stage::Fragment);
+                    // ACT-TAILS: the faces the plan found, while the ground has kept its
+                    // entries (the indices still name them); else found here.
+                    match fragment {
+                        Some((len, reach)) if flora.view().ground.len() == len => {
+                            debug_assert_eq!(
+                                flora.litter_fragment_reach(view, site).as_deref(),
+                                Some(&reach[..]),
+                                "ACT-TAILS: a planned fragmenting is the serial one"
+                            );
+                            flora.fragment_litter_at(&reach)
+                        }
+                        _ => flora.fragment_litter_world(view, site),
+                    }
+                }
                 taken
             },
             Food::Carrion => flora.take_carrion(site, bite),
@@ -2897,7 +2932,11 @@ pub(super) fn bite_take(
     {
         fauna.ledger_mut().eaten_carrion_by_founder_prey[founder.index()][prey] += taken.organic;
     }
+    #[cfg(feature = "profile")]
+    let ingest = ap::nested(Stage::Ingest);
     let taken = ingest_bite(fauna, i, flora, food, taken);
+    #[cfg(feature = "profile")]
+    drop(ingest);
     if let Some(plant) = plant {
         fauna.ledger_mut().bites_by_plant[plant.index()] += 1;
         fauna.ledger_mut().eaten_by_plant[plant.index()] += taken.organic;

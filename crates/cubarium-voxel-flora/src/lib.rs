@@ -7001,45 +7001,69 @@ impl Flora {
     /// same distance test picks the same faces as [`Flora::fragment_litter_scan`], which a
     /// radius too wide for the box (half the world or more, or not finite) still uses.
     pub fn fragment_litter_world(&mut self, world: &VoxelView<'_>, site: Site) {
+        match self.litter_fragment_reach(world, site) {
+            Some(reach) => self.fragment_litter_at(&reach),
+            None => self.fragment_litter_scan(world, site),
+        }
+    }
+
+    /// The faces [`Flora::fragment_litter_world`] marks for a meal at `site`, read only: their
+    /// indices in the ground as it stands, ascending. `None` where it walks every face instead
+    /// (a radius of half the world or more, or not finite, or a site off the world's columns).
+    /// ACT-TAILS: a shredder's meal finds them in the act's parallel pass; the indices hold
+    /// while the ground gains and loses no entry.
+    pub fn litter_fragment_reach(&self, world: &VoxelView<'_>, site: Site) -> Option<Vec<u32>> {
         let radius = self.config.litter_fragment_radius_m / world.config.voxel_m;
         let wrap = world.config.wrap();
         let reach = radius.abs();
         if !(reach < f64::from(wrap.width.min(wrap.depth)) / 2.0)
             || wrap.col(i64::from(site.x), i64::from(site.z)) != Some((site.x, site.z))
         {
-            self.fragment_litter_scan(world, site);
-            return;
+            return None;
         }
         // Every face with an integer offset within `reach` on each axis lies in the box. The
         // box is narrowed in the sorted ground axis by axis, `x` run, then column, then row.
         let r = reach.floor() as i64;
         let width = f64::from(wrap.width);
         let r2 = radius * radius;
-        let duration = self.config.litter_fragment_duration_s;
         let (sx, sy, sz) = (i64::from(site.x), i64::from(site.y), i64::from(site.z));
         let xs = axis_runs(sx, r, wrap.width, true);
         let zs = axis_runs(sz, r, wrap.depth, wrap.wrap_z);
         let (y0, y1) = ((sy - r).max(0) as u32, u32::try_from(sy + r).unwrap_or(u32::MAX));
+        let mut out = Vec::new();
         for &(x0, x1) in xs.iter().flatten() {
             let band = site_run(&self.ground, Site { x: x0, y: 0, z: 0 }, Site { x: x1, y: u32::MAX, z: u32::MAX });
-            let band = &mut self.ground[band];
             for x in x0..=x1 {
-                let column = site_run(band, Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
-                let column = &mut band[column];
+                let column = site_run(&self.ground[band.clone()], Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
+                let column = band.start + column.start..band.start + column.end;
                 for y in y0..=y1 {
                     for &(z0, z1) in zs.iter().flatten() {
-                        let row = site_run(column, Site { x, y, z: z0 }, Site { x, y, z: z1 });
-                        for ground in &mut column[row] {
-                            let dx = (f64::from(ground.site.x) - f64::from(site.x)).abs();
+                        let row = site_run(&self.ground[column.clone()], Site { x, y, z: z0 }, Site { x, y, z: z1 });
+                        for k in column.start + row.start..column.start + row.end {
+                            let g = self.ground[k].site;
+                            let dx = (f64::from(g.x) - f64::from(site.x)).abs();
                             let dx = dx.min(width - dx);
-                            let dy = f64::from(ground.site.y) - f64::from(site.y);
-                            let dz = wrap.dz(sz, i64::from(ground.site.z)) as f64;
+                            let dy = f64::from(g.y) - f64::from(site.y);
+                            let dz = wrap.dz(sz, i64::from(g.z)) as f64;
                             if dx * dx + dy * dy + dz * dz <= r2 {
-                                ground.fragmented_s = duration;
+                                out.push(k as u32);
                             }
                         }
                     }
                 }
+            }
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+
+    /// Mark the faces `reach` names ([`Flora::litter_fragment_reach`] on this ground) fragmented
+    /// for the configured time.
+    pub fn fragment_litter_at(&mut self, reach: &[u32]) {
+        let duration = self.config.litter_fragment_duration_s;
+        for &k in reach {
+            if let Some(g) = self.ground.get_mut(k as usize) {
+                g.fragmented_s = duration;
             }
         }
     }
