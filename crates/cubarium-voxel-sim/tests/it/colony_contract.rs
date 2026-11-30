@@ -432,7 +432,10 @@ fn a_material_mismatch_is_refused_and_its_stock_returns() {
     let soil = [3, TOP, 3];
     let fill = colony::request_cell(sim.fauna_mut(), soil, Material::Air, Material::Rock, Some(supply)).unwrap();
     let dig = colony::request_cell(sim.fauna_mut(), [4, TOP, 3], Material::Rock, Material::Air, None).unwrap();
-    sim.step();
+    // One period of steps holds exactly one flush, wherever the flush's phase puts it.
+    for _ in 0..10 {
+        sim.step();
+    }
     assert_eq!(colony::take_receipt(sim.fauna_mut(), fill).map(|r| r.outcome), Some(Outcome::Rejected(Reject::MaterialChanged)));
     assert_eq!(colony::take_receipt(sim.fauna_mut(), dig).map(|r| r.outcome), Some(Outcome::Rejected(Reject::MaterialChanged)));
     assert_eq!((material(&sim, soil), material(&sim, [4, TOP, 3])), (Material::Soil, Material::Soil), "the world unchanged");
@@ -526,7 +529,7 @@ fn the_flush_writes_capped_batches_in_op_order_a_period_apart() {
         sim.step();
         let p = colony::commit_pass(sim.fauna());
         if p.flushed {
-            assert_eq!(t % period, 0);
+            assert!(cubarium_voxel::cadence::on_phase(t, period, cubarium_voxel::cadence::COLONY_FLUSH), "tick {t}");
             backlog.push(p.backlog);
         }
         for (k, c) in cells.iter().enumerate() {
@@ -1012,7 +1015,7 @@ fn defect_a_dig_under_a_standing_colonist_does_not_remove_it() {
     let under = [a.site.x, a.site.y, a.site.z];
     assert_eq!(material(&sim, under), Material::Soil, "fixture: it stands on soil");
     colony::request_cell(sim.fauna_mut(), under, Material::Soil, Material::Air, None).unwrap();
-    for _ in 0..5 {
+    for _ in 0..10 {
         sim.step();
     }
     assert_eq!(material(&sim, under), Material::Air, "fixture: the dig flushed");

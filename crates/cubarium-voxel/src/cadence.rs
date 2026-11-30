@@ -8,26 +8,33 @@
 //! period is unchanged. It is a pure function of the tick count, which the save holds, so a
 //! loaded world keeps the schedule it had.
 //!
-//! The residues mod 20 (one simulated second) the default world uses, with their periods:
+//! The pieces read different clocks, so the table below gives each piece's place as **the
+//! world's tick at the start of the step that carries it**, mod 20 (one simulated second); the
+//! constants are residues of the clock the piece itself reads. The world's own pieces read that
+//! tick; the animals' pieces read the fauna's tick, which is one higher; the publication runs
+//! after the step, one higher again than the step's start.
 //!
-//! | residue | piece | period (default) |
-//! |---|---|---|
-//! | odd | the plant slices (`cubarium-voxel-flora`) | 2 |
-//! | 0 | the larva field and the colony phase ([`LARVA`]), the weather's minute, the session's vitals (second and minute) | 200, 1200, 20 |
-//! | 2, 12 | the animals' cue field ([`FAUNA_FIELD`]) | 10 |
-//! | 4 | the slow water phases ([`SLOW_WATER`]) | 20 water steps |
-//! | 6 | the walking graphs' water read ([`ROUTE_WATER`]) | 20 |
-//! | 8 | the observer's publication ([`PUBLISH`]) | 20 |
-//! | 10 | the colonists' terrain flush ([`COLONY_FLUSH`]) | 20 |
-//! | 16 | the colonists' scavenge pass ([`SCAVENGE`]) | 100 |
-//! | 18 | the colonists' wall wear ([`WEAR`]) | 200 |
+//! | step (mod 20) | piece | its constant, its clock | period (default) |
+//! |---|---|---|---|
+//! | even | the plant slices (`cubarium-voxel-flora`, slice k on slot 2k of the plant clock) | world tick | 2 |
+//! | 0 | the weather's minute | world tick | 1200 |
+//! | 1, 11 | the animals' cue field | [`FAUNA_FIELD`] = 2, fauna tick | 10 |
+//! | 3 | the slow water phases | [`SLOW_WATER`] = 3, world tick | 20 water steps |
+//! | 5 | the walking graphs' water read | [`ROUTE_WATER`] = 6, fauna tick | 20 |
+//! | 7 | the observer's publication | [`PUBLISH`] = 8, the tick after the step | 20 |
+//! | 9 | the colonists' terrain flush | [`COLONY_FLUSH`] = 9, world tick | 20 |
+//! | 15 | the colonists' scavenge pass | [`SCAVENGE`] = 15, world tick | 100 |
+//! | 17 | the colonists' wall wear | [`WEAR`] = 17, world tick | 200 |
+//! | 19 | the larva field and the colony phase ([`LARVA`] = 0, fauna tick), the session's vitals | | 200, 20 |
 //!
-//! Two pieces of periods `a` and `b` meet exactly when their phases agree mod `gcd(a, b)`;
-//! every period above is a multiple of 10 or 20, so distinct residues mod 20 (and the cue field
-//! off the other pieces' residues mod 10) keep them apart. A knob that sets another period can
-//! bring two together again; nothing breaks, they only share a tick.
+//! The world's own pieces sit on odd steps because the plant slices take the even ones (the
+//! independent test pass found the first table had them on the slices' steps). Two pieces of
+//! periods `a` and `b` meet exactly when their steps agree mod `gcd(a, b)`; every period above
+//! is a multiple of 10 or 20, so distinct steps mod 20 (and the cue field off the others' steps
+//! mod 10) keep them apart. A knob that sets another period can bring two together again;
+//! nothing breaks, they only share a tick.
 //!
-//! Residue 0 keeps the pieces that were left where they were: the larva field and the colony
+//! The larva field and the weather keep the places they had: the larva field and the colony
 //! phase on its clock (their schedule is the larva clock's, which the layer's tests and its
 //! design notes count from tick 0), and the weather's and the vitals' small reads. Every other
 //! piece moved off it.
@@ -36,20 +43,20 @@
 pub const FAUNA_FIELD: u64 = 2;
 /// The slow water phases, drainage and the water table ([`crate::World::slow_water_due`]), in
 /// water steps.
-pub const SLOW_WATER: u64 = 4;
+pub const SLOW_WATER: u64 = 3;
 /// The walking graphs' shared water read (`route_water_every_s`).
 pub const ROUTE_WATER: u64 = 6;
 /// The observer's publication (`cubarium-observatory`'s `Cadence::sim_s`).
 pub const PUBLISH: u64 = 8;
 /// The colonists' terrain flush (`SettlementConfig::edit_period_s`).
-pub const COLONY_FLUSH: u64 = 10;
+pub const COLONY_FLUSH: u64 = 9;
 /// The larva field (`Larva::step_s`) and the colony phase that runs on its clock: left on the
 /// old schedule, the other pieces moved off it.
 pub const LARVA: u64 = 0;
 /// The colonists' scavenge pass (`scavenge_period_s`).
-pub const SCAVENGE: u64 = 16;
+pub const SCAVENGE: u64 = 15;
 /// The colonists' wall wear (`wear_period_s`).
-pub const WEAR: u64 = 18;
+pub const WEAR: u64 = 17;
 
 /// Whether tick `tick` is one of the work's: `tick ≡ phase (mod every)`; every tick when
 /// `every` is 0 or 1.
@@ -124,27 +131,24 @@ mod tests {
     /// The default residues: no two pieces share a tick (the module table).
     #[test]
     fn the_default_phases_never_meet() {
-        // (period, phase) of every piece in the table, the plant slices included.
-        let pieces: [(u64, u64); 12] = [
-            (2, 1),
-            (1200, 0),
-            (10, FAUNA_FIELD),
+        // (period, the step that carries it: the world's tick at the step's start), by the
+        // clock each piece reads: the world's tick as it is, the fauna's tick and the
+        // publication one lower than their constants.
+        let fauna = |phase: u64| (phase + 19) % 20;
+        let pieces: [(u64, u64); 9] = [
+            (2, 0),
+            (10, fauna(FAUNA_FIELD)),
             (20, SLOW_WATER),
-            (20, ROUTE_WATER),
-            (20, PUBLISH),
+            (20, fauna(ROUTE_WATER)),
+            (20, fauna(PUBLISH)),
             (20, COLONY_FLUSH),
-            (200, LARVA),
             (100, SCAVENGE),
             (200, WEAR),
-            // The vitals' second; its minute is the weather's.
-            (20, 0),
-            (1200, 0),
+            (200, fauna(LARVA)),
         ];
         for t in 0..12_000u64 {
             let due: Vec<usize> = (0..pieces.len()).filter(|&i| on_phase(t, pieces[i].0, pieces[i].1)).collect();
-            // Residue 0's pieces share it on purpose (the module note).
-            let shared_zero = due.iter().all(|&i| pieces[i].1 % 20 == 0);
-            assert!(due.len() <= 1 || shared_zero, "tick {t}: {due:?} meet");
+            assert!(due.len() <= 1, "step {t}: {due:?} meet");
         }
     }
 }

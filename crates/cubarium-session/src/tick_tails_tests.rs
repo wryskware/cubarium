@@ -209,20 +209,24 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
     let ticks = cubarium_voxel::ticks_at_least_one;
     let hz = cubarium_voxel::TICK_HZ;
     let min = cubarium_voxel::weather::TICKS_PER_MIN;
-    // (name, period, phase before, phase after)
+    // (name, period, step before, step after): a piece's step is the world's tick at the start
+    // of the step that carries it. The world's own pieces read that tick; the animals' pieces
+    // read the fauna's tick and the publication the tick after the step, both one higher, so
+    // their step is their constant less one (`cadence.rs`'s table).
+    let one_lower = |phase: u64| (phase + 19) % 20;
     let pieces: Vec<(&str, u64, u64, u64)> = vec![
-        ("cue field", cubarium_voxel_fauna::UPDATE_TICKS, 0, cadence::FAUNA_FIELD),
+        ("cue field", cubarium_voxel_fauna::UPDATE_TICKS, 0, one_lower(cadence::FAUNA_FIELD)),
         ("slow water", u64::from(world.slow_water_every.max(1)), 0, cadence::SLOW_WATER),
-        ("route water", ticks(fauna.teachers.route_water_every_s), 1, cadence::ROUTE_WATER),
-        ("publication", ticks(cubarium_observatory::Cadence::default().sim_s), 0, cadence::PUBLISH),
-        ("larva+colony", cubarium_voxel_fauna::colony::stride_ticks(&fauna), 0, cadence::LARVA),
+        ("route water", ticks(fauna.teachers.route_water_every_s), 1, one_lower(cadence::ROUTE_WATER)),
+        ("publication", ticks(cubarium_observatory::Cadence::default().sim_s), 0, one_lower(cadence::PUBLISH)),
+        ("larva+colony", cubarium_voxel_fauna::colony::stride_ticks(&fauna), 0, one_lower(cadence::LARVA)),
         ("colonist flush", fauna.settlement.edit_period_ticks(hz), 0, cadence::COLONY_FLUSH),
         ("colonist scavenge", ticks(fauna.settlement.wood_meat.scavenge_period_s), 0, cadence::SCAVENGE),
         ("colonist wear", ticks(fauna.settlement.dig.wear_period_s), 0, cadence::WEAR),
         ("weather minute", min, 0, 0),
         ("vitals second", u64::from(hz), 0, 0),
         ("vitals minute", min, 0, 0),
-        ("plant slices (odd)", 2, 1, 1),
+        ("plant slices (even)", 2, 0, 0),
     ];
     let most = |after: bool| {
         let mut worst = (0usize, 0u64, Vec::new());
@@ -249,6 +253,7 @@ fn tick_tails_the_periodic_pieces_no_longer_stack() {
             .filter(|(_, every, _, p)| *p % 20 != 0 && on_phase(t, *every, *p))
             .map(|p| p.0)
             .collect();
+        assert!(moved.is_empty() || t % 2 == 1, "step {t}: {moved:?} share it with a plant slice");
         let others = pieces.iter().filter(|(_, every, _, p)| on_phase(t, *every, *p)).count();
         assert!(moved.is_empty() || others == 1, "tick {t}: {moved:?} shares its tick");
     }
