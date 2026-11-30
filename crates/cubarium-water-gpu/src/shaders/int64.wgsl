@@ -3,7 +3,7 @@
 // (lo, hi) halves, and every add, subtraction, compare, min, max, division, shift, product and
 // conversion is written out here on u32s with the carry and borrow explicit. So the water asks
 // a device for no `SHADER_INT64`, and no driver's 64-bit lowering is in the path at all.
-// `tests/u64_free.rs` walks every kernel and fails on any 64-bit scalar; `tests/gpu_int64.rs`
+// `tests/u64_free.rs` walks every kernel and fails on any 64-bit scalar; `tests/it/gpu_int64.rs`
 // holds these helpers against Rust's u64 on the device.
 //
 // Why: consumer GPUs have no 64-bit integer ALU, so every driver emulates u64 on u32 pairs, and
