@@ -31,6 +31,32 @@ pub const HEADER_WORDS: usize = 64;
 /// The byte the heights start at (two unorm16 a word, rows of [`MAP`] texels): past the
 /// hidden cells, at a copy's 256-byte alignment.
 pub const HEIGHTS_AT: u64 = (((HEADER_WORDS + HIDDEN_CAP) * 4) as u64).next_multiple_of(256);
+pub(super) const BASE_WORDS: u32 = (HEIGHTS_AT / 4) as u32 + MAP * MAP / 2 + super::fine::MAX_ENTRIES as u32;
+
+/// World sun map ABI in rcExtra. Words 24..45 inclusive, integers unless marked f32:
+/// 24 on, 25 width, 26 height, 27 first depth word (row major, even texel low half).
+/// 28..30 unit vector toward the sun, 31..33 U, 34..36 V, 37..39 world-space origin
+/// (lower-index corner on the sun-side plane), all f32. UV = dot(P-origin, U/V) times
+/// word 40 (f32 texels/voxel). Word 41 is voxels/depth unit (f32), 65535 is a miss.
+/// A depth is dot(origin-P, sun) of the point where the texel's line enters its first whole
+/// caster, to half a quantization unit.
+/// 42 and 43 are absolute word offsets of the texels' first code bits and of the valid mask,
+/// least significant bit first in row-major order, per texel and per 32×32 tile. 44 is the
+/// exclusive shown top the map was built under (SUN-MAP-JOIN: published again so the reader
+/// can refuse a map of another cut; a cut change also replaces the front bank with one of no
+/// valid tile, the same frame). 45 is the absolute word offset of the texels' second code
+/// bits, a bit a texel as the first (both banks' lie past both banks, so words 42 and 43 keep
+/// their places). A texel's code (SUN-MAP-SHARE; first bit + 2 x second) says what of its own
+/// square is clear of cells that stop any sun: 0 all in front of the plane its line lands on,
+/// 1 or 2 what is in front of that plane and level with or sunward of the cell the line
+/// landed from along the first or second of the two other axes, 3 nothing known (the texel
+/// answers no ask lit; a shadow is still answered, by a cell read from the world).
+/// Use the receiver's unwrapped lap. A lookup outside the window is unsure.
+/// `sun_map::Window::words` writes these words and `rcore.wgsl`'s `sm*` accessors read them;
+/// `sun_map::tests::the_header_words_the_builder_writes_are_the_words_the_reader_reads`
+/// fails if the two drift.
+pub(super) const WORLD_HEADER: usize = 24;
+
 /// The map's format: a voxel's height over the world's height.
 pub const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 /// Below this sun height (the y of the unit vector toward it) the fine models cast no shadow;
@@ -211,7 +237,7 @@ impl FineSun {
     pub(crate) fn new(gpu: &Gpu, world: [u32; 3]) -> FineSun {
         let buffer = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core fine sun"),
-            size: HEIGHTS_AT + u64::from(MAP) * u64::from(MAP) * 2 + super::fine::MAX_ENTRIES as u64 * 4,
+            size: u64::from(BASE_WORDS) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -228,6 +254,35 @@ impl FineSun {
         sun.header[2] = MAP;
         sun.header[3] = (HEIGHTS_AT / 4) as u32;
         sun
+    }
+
+    /// Make rcExtra anew with `bytes` of world sun map past the fine sun's words (0: none),
+    /// at the world sun map's switch only. Every group that binds it is made again by the
+    /// caller (SUN-MAP-JOIN: the core's, Life's and the mesh core's), so no copy of the old
+    /// buffer is kept; this frame's [`Self::write`] and [`Self::record_copy`] fill the new one.
+    pub(super) fn world_room(&mut self, gpu: &Gpu, bytes: u64) {
+        self.buffer = gpu.buffer(&wgpu::BufferDescriptor {
+            label: Some(if bytes == 0 { "core fine sun" } else { "core fine and world sun" }),
+            size: u64::from(BASE_WORDS) * 4 + bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.header[WORLD_HEADER..].fill(0);
+        self.header_written = false;
+        self.hidden_owed = true;
+        self.casting_plants.clear();
+    }
+
+    pub(super) fn world_header(&mut self, gpu: &Gpu, words: &[u32; super::sun_map::HEADER]) {
+        let saved = &mut self.header[WORLD_HEADER..WORLD_HEADER + words.len()];
+        if saved != words {
+            gpu.queue.write_buffer(&self.buffer, (WORLD_HEADER * 4) as u64, bytemuck::cast_slice(words));
+            saved.copy_from_slice(words);
+        }
+    }
+
+    pub(super) fn casters_changed(&self, casting: &[u32]) -> bool {
+        self.hidden_owed || self.casting_plants != casting
     }
 
     /// The device bytes it holds.
@@ -292,7 +347,7 @@ impl FineSun {
             }
         }
         if !self.header_written || head != self.header {
-            gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head));
+            gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&head[..WORLD_HEADER]));
             self.header = head;
             self.header_written = true;
         }

@@ -37,6 +37,7 @@ pub mod core_modules;
 pub mod fine;
 pub mod fine_live;
 pub mod fine_sun;
+pub mod sun_map;
 pub mod life;
 mod layer_b;
 pub mod particles;
@@ -187,6 +188,8 @@ pub struct CoreLook {
     /// RTX-APP: how the mesh primary's sun ray finds what stops it (the march by default;
     /// the app's [`CoreLook::app`] traces it in hardware where it can).
     pub sun: SunPath,
+    /// Build the world sun depth map before shading.
+    pub sun_map: bool,
 }
 
 /// RTX-APP (Wrysk, 2026-10-20: "yes enable in app"): how the mesh primary's sun ray (its
@@ -281,6 +284,16 @@ impl CoreLook {
         }
     }
 
+    /// SUN-MAP-FIX2: **whether a frame of this look builds and reads the world sun map**: as
+    /// [`Self::sun_map`] asks, but never under the timing-only terrain sun
+    /// ([`SunPath::HardwareTerrain`]). That sun's ray lets every plant, log and interim animal
+    /// through, so a map that sees them answers against it at each one's shadow; the frame
+    /// draws that sun's own picture instead, and the map's counters stay at nothing. (Not an
+    /// error: a timing run that sets both still runs.)
+    pub fn sun_map_on(&self) -> bool {
+        self.sun_map && self.sun != SunPath::HardwareTerrain
+    }
+
     /// **The hardware sun's pipelines a frame of this look draws with** (WARM-KEY): its sun at
     /// its mesh's sample count; `None` where none is traced (the ray primary, or the march).
     /// What the app warms ahead ([`super::mesh_core::rtx::RtxPipelines::build_for`]).
@@ -312,6 +325,7 @@ impl Default for CoreLook {
             water_screen: None,
             water_weather: None,
             sun: SunPath::March,
+            sun_map: false,
         }
     }
 }
@@ -486,6 +500,40 @@ impl CoreTimes {
     }
 }
 
+/// SUN-MAP-READ: of the mesh passes' sun asks (`rcSun`: each `rcLit`'s and the cap's probes),
+/// those put to the world sun map (all of them while it is on) and those it answered, lit or
+/// shadowed; the rest cast the ray. Zero with the map off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SunMapReads {
+    pub shade_asks: u32,
+    pub shade_mapped: u32,
+    pub extra_asks: u32,
+    pub extra_mapped: u32,
+    /// SUN-MAP-JOIN: the plant shade's (`rcore_plant.wgsl` `PL_N_MAP_ASKS`, `PL_N_MAPPED`).
+    pub plant_asks: u32,
+    pub plant_mapped: u32,
+    /// SUN-MAP-SHARE: each pass's asks the map was unsure of, by why and by what the ray then
+    /// found ([`SunMapReads::WHY`], `rcore.wgsl` `RC_SM_WHYS`). The slots of a pass add up to
+    /// its asks less its answered.
+    pub shade_why: [u32; 8],
+    pub extra_why: [u32; 8],
+    pub plant_why: [u32; 8],
+}
+
+impl SunMapReads {
+    /// What each slot of the `*_why` counts is.
+    pub const WHY: [&str; 8] = [
+        "lit: the point is outside the window, not in its cell, or its tile is not built",
+        "lit: the nearest texel is not sure of its square",
+        "lit: the ray is not in front of the plane the nearest texel lands on",
+        "dark: the point is outside the window, or a tile is not built",
+        "dark: the caster the map sees is past the ray's reach",
+        "dark: the cell the map points at is not a whole caster",
+        "dark: no cell to read (the caster too near, a cell's edge, no depth)",
+        "part light",
+    ];
+}
+
 /// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
 /// shade and extra passes (`mesh_shade.wgsl` `MS_N_*`), the plant passes (`rcore_plant.wgsl`
 /// `PL_N_*`) and the laps and instances drawn. Sun queries are the hardware's where
@@ -493,6 +541,7 @@ impl CoreTimes {
 /// `RenderCore::set_plant_hardware_sun`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkCounts {
+    pub sun_map: sun_map::Counts,
     /// Shade: pixels whose main texel was shaded (of them stamped cells'), pixels listed for
     /// the extra pass, sun queries.
     pub main: u32,
@@ -541,6 +590,8 @@ pub struct WorkCounts {
     pub glyph_laps: u32,
     pub life: life::LifeDraws,
     pub hardware_sun: bool,
+    /// SUN-MAP-READ: the mesh passes' sun asks put to the world sun map and those it answered.
+    pub sun_map_read: SunMapReads,
     /// WATER-FAR: the water layer's shade and extra passes and its draws.
     pub water: super::mesh_core::water::WaterCounts,
 }
@@ -707,6 +758,7 @@ pub struct RenderCore {
     sky_cut: skycut::SkyCut,
     /// MODELS-SHADOW: the fine models' sun map and the hidden cells ([`fine_sun`]).
     fine_sun: fine_sun::FineSun,
+    sun_map: Option<Box<sun_map::SunMap>>,
     /// RTX-APP: the hardware sun ([`SunPath::Hardware`]).
     #[cfg(feature = "rtx")]
     hw: HardwareSun,
@@ -1519,6 +1571,7 @@ impl RenderCore {
             split_plants: true,
             sky_cut,
             fine_sun,
+            sun_map: None,
             #[cfg(feature = "rtx")]
             hw: HardwareSun::default(),
             water_layer,
@@ -1536,6 +1589,7 @@ impl RenderCore {
 
     /// Rebuild the whole brick hierarchy from the uploaded cells; its GPU time, ms.
     pub fn rebuild_bricks(&mut self, gpu: &Gpu) -> Result<Option<f64>> {
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
         self.mesh_stale_under(None);
         self.water_layer.mark_stale();
         let all = self.bricks.dims1;
@@ -1552,6 +1606,7 @@ impl RenderCore {
     /// [`Self::update_tiles`], told what the terrain did under the tiles
     /// ([`Self::record_tiles_with`]).
     pub fn update_tiles_with(&mut self, gpu: &Gpu, tiles: &[TileBox], terrain: TerrainChange<'_>) -> Result<Option<f64>> {
+        self.sun_changes(Some(tiles), terrain);
         match self.tile_regions(tiles) {
             Some(regions) => {
                 self.mesh_stale_under(Some(tiles));
@@ -2156,6 +2211,7 @@ impl RenderCore {
         let p = self.life.work_counts(gpu)?;
         let laps = self.mesh.as_ref().map_or((0, 0), |m| m.last_laps);
         Ok(WorkCounts {
+            sun_map: self.sun_map.as_ref().map_or_else(Default::default, |m| m.counts),
             main: m[0],
             listed: m[1],
             shade_suns: m[2],
@@ -2187,6 +2243,17 @@ impl RenderCore {
             glyph_laps: laps.1,
             life: self.life.last_draws,
             hardware_sun: self.hardware_sun_drawn(),
+            sun_map_read: SunMapReads {
+                shade_asks: m[24],
+                shade_mapped: m[25],
+                extra_asks: m[26],
+                extra_mapped: m[27],
+                plant_asks: p[8],
+                plant_mapped: p[9],
+                shade_why: std::array::from_fn(|i| m[28 + i]),
+                extra_why: std::array::from_fn(|i| m[36 + i]),
+                plant_why: std::array::from_fn(|i| p[10 + i]),
+            },
             water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })
     }
@@ -2270,6 +2337,33 @@ impl RenderCore {
     }
 
     /// MODELS-SHADOW: the device bytes of the fine sun map and its buffer.
+    /// SUN-MAP-JOIN: with the world sun map on (`CoreLook::sun_map`), whether it holds every
+    /// tile of its window for the frame just drawn (no second map sweeping in, nothing owed),
+    /// so the next frame at rest rebuilds nothing; `None` with it off. For tests and capture
+    /// tools that want the map whole before they take a picture.
+    pub fn sun_map_settled(&self) -> Option<bool> {
+        self.sun_map.as_ref().map(|m| m.settled())
+    }
+
+    /// SUN-MAP-EDGES: the world sun map's texels as the frame just drawn read them, counted:
+    /// all, those whose line meets a whole caster, and those of code 1, 2 and 3 (SUN-MAP-SHARE:
+    /// clear only beside an inner corner along the first or the second other axis; nothing
+    /// known clear). Reads the map back; for capture tools.
+    pub fn sun_map_texels(&self, gpu: &Gpu) -> Result<Option<[u64; 5]>> {
+        let buf = &self.fine_sun.buffer;
+        let head = super::life_feed::read_words(gpu, buf, (fine_sun::HEADER_WORDS * 4) as u64)?;
+        let h = &head[fine_sun::WORLD_HEADER..fine_sun::WORLD_HEADER + sun_map::HEADER];
+        if self.sun_map.is_none() || h[0] == 0 {
+            return Ok(None);
+        }
+        let all = super::life_feed::read_words(gpu, buf, buf.size())?;
+        let n = u64::from(h[1]) * u64::from(h[2]);
+        let words = |at: u32| &all[at as usize..at as usize + (n / 32) as usize];
+        let coded = |first: bool, second: bool| words(h[18]).iter().zip(words(h[21])).map(|(a, b)| u64::from((if first { *a } else { !*a } & if second { *b } else { !*b }).count_ones())).sum::<u64>();
+        let hits = all[h[3] as usize..h[3] as usize + (n / 2) as usize].iter().map(|w| u64::from(w & 0xFFFF != 0xFFFF) + u64::from(w >> 16 != 0xFFFF)).sum();
+        Ok(Some([n, hits, coded(true, false), coded(false, true), coded(true, true)]))
+    }
+
     pub fn fine_sun_bytes(&self) -> u64 {
         self.fine_sun.bytes()
     }
@@ -2510,6 +2604,7 @@ impl RenderCore {
     /// timing slot is given back.
     pub fn timed_discarded(&mut self) {
         self.timing.discard();
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
     }
 
     /// Whether the targets were made anew.
@@ -2671,6 +2766,27 @@ impl RenderCore {
         let (_, world) = renderer
             .world_inputs()
             .context("the renderer has not finished a frame yet")?;
+        let map_on = look.sun_map_on();
+        if map_on != self.sun_map.is_some() {
+            let bytes = if map_on { sun_map::SunMap::extra_bytes(sun_map::SunMap::side(&renderer.params())) } else { 0 };
+            self.fine_sun.world_room(gpu, bytes);
+            let mut failed = None;
+            self.sun_map = if map_on {
+                match sun_map::SunMap::new(gpu, renderer, &self.fine_sun.buffer, &self.bricks) {
+                    Ok(map) => Some(Box::new(map)),
+                    Err(error) => { self.fine_sun.world_room(gpu, 0); failed = Some(error); None }
+                }
+            } else { None };
+            // SUN-MAP-JOIN: `rcExtra` is a new buffer; every group that binds it (the core's,
+            // Life's for plants, figures, fine models and the live fine pass, the mesh core's
+            // for terrain and water) is made again over it, so all read the one map.
+            let (cells, generation) = self.sky_cut.cells();
+            self.cam_group = Self::cam_group_of(gpu, &self.cam_layout, &self.cam_buffer, (&self.bricks.l1.view, &self.bricks.l2.view), &cells, &self.fine_sun.buffer);
+            self.sky_cut_gen = generation;
+            self.life.set_extra(gpu, &self.fine_sun.buffer, &cells, generation);
+            if let Some(mesh) = &mut self.mesh { mesh.set_extra(gpu, &self.fine_sun.buffer); }
+            if let Some(error) = failed { return Err(error); }
+        }
         let rebuilt = self.ensure_targets(gpu, size);
         self.ensure_ray_targets(gpu, matches!(look.primary, Primary::Ray));
         let mesh_samples = match look.primary {
@@ -2803,7 +2919,14 @@ impl RenderCore {
             self.life.fine = Some(frame);
         }
         let casting = self.life.fine.as_ref().filter(|_| window.is_some()).map_or(&[][..], |f| f.casting_plants.as_slice());
+        if let Some(map) = &mut self.sun_map && self.fine_sun.casters_changed(casting) {
+            map.all(sun_map::PLANT);
+        }
         self.fine_sun.write(gpu, window, casting);
+        if let Some(map) = &mut self.sun_map {
+            let header = map.record(gpu, encoder, renderer, view, size, shown_top, plan_only, &self.fine_sun.buffer);
+            self.fine_sun.world_header(gpu, &header);
+        }
         let t = self.targets.as_ref().unwrap();
         let eff_cap = self.effective_shade_cap(size.1);
         if let (Some(samples), Some(mesh)) = (mesh_samples, self.mesh.as_mut()) {
@@ -3260,6 +3383,7 @@ impl RenderCore {
     /// meshes stale. A tile whose cells changed only in water or appearance never sends the
     /// mesh primary back to its classes, however many tiles there are.
     pub fn record_tiles_typed(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>, mesh: MeshMark<'_>) {
+        self.sun_changes(tiles, terrain);
         let all = [((0, 0, 0), self.bricks.dims1)];
         let regions = tiles.and_then(|t| self.tile_regions(t));
         match mesh {
@@ -3284,12 +3408,34 @@ impl RenderCore {
         }
     }
 
+    fn sun_changes(&mut self, tiles: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        let Some(map) = &mut self.sun_map else { return };
+        let dims = self.world_size;
+        match tiles {
+            Some(tiles) => for t in tiles {
+                let b = skycut::CellBox { x:t.x.clone(), y:0..dims.1, z:t.z.clone() };
+                map.dirty(&b,dims,self.wrap_z,if matches!(terrain,TerrainChange::Unknown) { sun_map::TERRAIN } else { sun_map::PLANT });
+            },
+            None => map.all(sun_map::TERRAIN),
+        }
+        if let TerrainChange::Cells(boxes) = terrain {
+            for b in boxes { map.dirty(b,dims,self.wrap_z,sun_map::TERRAIN); }
+        }
+    }
+
     /// **RENDER-FEED: what the GPU world's columns tell the core** (RF-SWITCH, the plan's §4.4):
     /// the water surfaces over `water` are rebuilt (`None`: all of them, `mark_stale`), and the
     /// slicer's sky fan follows `terrain` as a patch's would. The bricks are not touched: the
     /// GPU world's own hierarchy pass rebuilds them (`WorldFeed::record_hierarchy`, over
     /// [`Self::bricks`]), and the meshes are the pack thread's.
     pub fn feed_columns(&mut self, water: Option<&[TileBox]>, terrain: TerrainChange<'_>) {
+        if let Some(map) = &mut self.sun_map {
+            match terrain {
+                TerrainChange::Unknown => map.all(sun_map::TERRAIN),
+                TerrainChange::Cells(boxes) => for b in boxes { map.dirty(b,self.world_size,self.wrap_z,sun_map::TERRAIN); },
+                TerrainChange::None => {}
+            }
+        }
         match water {
             None => self.water_layer.mark_stale(),
             Some([]) => {}
@@ -3369,6 +3515,7 @@ impl RenderCore {
     /// - layouts and pipelines: the world layout is shared by its entries on the device
     ///   ([`CorePipelines::fits`]), so a renderer of the same world and switches matches them.
     pub fn rebind(&mut self, gpu: &Gpu, renderer: &VoxelRenderer) {
+        if let Some(map) = &mut self.sun_map { map.all(sun_map::TERRAIN); }
         self.bricks.build1 = group(gpu, "core bricks 1", &self.bricks.build1_layout, &[
             (0, wgpu::BindingResource::TextureView(renderer.light_volume_view())),
             (1, wgpu::BindingResource::TextureView(&self.bricks.l1.view)),
@@ -3428,7 +3575,7 @@ impl RenderCore {
                 Ok(())
             }
             Err(e) => {
-                self.timing.discard();
+                self.timed_discarded();
                 Err(e)
             }
         }
