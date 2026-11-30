@@ -57,6 +57,8 @@ pub(crate) fn rows() -> Vec<Row> {
             .grade("N")
             .prov("numerics"),
         p("water_sleep.still_head_cells", "cells of head", nonneg, "sleeping water: a sky-open face is still within this head difference and still_speed_m_per_s; both limits are multiplied by wake_factor for a sleeper (0 with speed 0: every flow stirs)")
+            // STILL-TOLERANCE (2026-11-30) moved the default from 1e-4.
+            .retired(&[1e-4])
             .grade("N")
             .prov("numerics"),
         p("water_sleep.still_speed_m_per_s", "m/s", nonneg, "sleeping water: the fastest depth-averaged flow a still face carries")

@@ -132,6 +132,10 @@ mod plant_spread_indep_tests;
 #[cfg(test)]
 mod plant_slices_indep_tests;
 #[cfg(test)]
+mod save_defaults_tests;
+#[cfg(test)]
+mod save_defaults_indep_tests;
+#[cfg(test)]
 mod plant_slice_cost_indep_tests;
 #[cfg(test)]
 mod first_tick_lookup_tests;
@@ -3753,7 +3757,7 @@ pub struct FloraConfig {
     /// and none goes without it. It was 20 (PLANT-SPREAD F, 2026-11-03), one slice every
     /// other tick, when a slice's fixed costs made 40 dearer per clock (round E: +18 %
     /// against +10 %); PLANT-SLICE-COST made those costs follow the slice. A saved world
-    /// keeps the count its config names. A scheduling numeric, not ecology.
+    /// at a retired count takes the current default. Other named counts are kept.
     pub plant_slices: u32,
     /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
     /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
@@ -6597,7 +6601,8 @@ impl Flora {
 
     pub fn replace_config(&mut self, config: FloraConfig) -> Result<(), String> {
         config.validate()?;
-        self.config = config;
+        let old = std::mem::replace(&mut self.config, config);
+        self.carry_slice_clock(&old);
         for s in &mut self.stands {
             s.resync_layers(self.config.species(s.species));
         }
@@ -6611,6 +6616,29 @@ impl Flora {
 
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// **The per-slice clock under a new slice map** ([`spread::carry_since`]): when the
+    /// config just replaced (`old`) spread the step over other slices or tiles than the new
+    /// one, each new slice's count of ticks since it last stepped is carried from the old
+    /// slices its columns belonged to. A 20-to-40 load accounts for each elapsed tick once.
+    /// A stand can be visited again later in the clock that contains the load.
+    /// Left to the clock (which reseeds every slice from the stalest) when
+    /// either side steps whole, the layer has not stepped spread since it was made or loaded,
+    /// or the world's size is not known yet (no crowns indexed against a world).
+    fn carry_slice_clock(&mut self, old: &FloraConfig) {
+        let (from, to) = (spread::slices_of(old), spread::slices_of(&self.config));
+        if from <= 1 || to <= 1 || self.slice_since.len() != from as usize {
+            return;
+        }
+        if from == to && old.plant_slice_tile == self.config.plant_slice_tile {
+            return;
+        }
+        let Some(wrap) = self.crowns.wrap() else { return };
+        let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
+        let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
+        self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
+        self.spread_map = None;
     }
 
     /// This tick's delivery receipts: who sent a package, where it landed and how much of

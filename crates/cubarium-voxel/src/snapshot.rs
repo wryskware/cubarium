@@ -612,6 +612,13 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
         crate::savedoc::from_doc_skipping(&doc, &Config::default(), crate::config::SKIPPED_FIELDS)
             .context("the voxel world snapshot's config")?;
     crate::savedoc::note_ignored("voxel world", &ignored);
+    // SAVE-DEFAULTS: a knob at a retired default takes its current one. A world knob with
+    // retired defaults is one a loaded world takes changed (`World::loaded_knob_admitted`),
+    // and the solver's sleep cache is never saved, so the world below starts afresh under it
+    // as `World::set_loaded_knob` would leave it.
+    let (config, moved) = crate::savedoc::take_new_defaults(config, &Config::default(), crate::registry::world())
+        .context("the voxel world snapshot's config")?;
+    crate::savedoc::note_moved("voxel world", &moved);
     let mut world = World::from_state(config, state);
     world
         .validate_loaded()

@@ -303,3 +303,51 @@ fn the_coverage_names_a_row_with_no_number() {
     }
     spec::coverage(&abc(), &[&Two { a: 1.0, b: 2.0 }]);
 }
+
+/// SAVE-DEFAULTS (Wrysk, 2026-11-30: "yes existing saves take new defaults"): a world saved
+/// at a retired default of the still-water tolerance (`1e-4`, before STILL-TOLERANCE) loads
+/// at today's default; a world saved at any other value, today's default included, keeps it;
+/// nothing else in the config moves.
+#[test]
+fn a_world_saved_at_a_retired_default_loads_at_the_current_one() {
+    let base = Config { width: 4, height: 4, depth: 1, ..Config::default() };
+    let current = base.water_sleep.still_head_cells;
+    let row = registry::world().row_for("world.water_sleep.still_head_cells").unwrap();
+    assert!(registry::world().was_default(&row.path, registry::KnobNumber::Float(1e-4)) && current != 1e-4, "the tolerance's default moved off 1e-4");
+    let set = 2.5e-4;
+    assert!(!registry::world().was_default(&row.path, registry::KnobNumber::Float(set)) && set != current);
+    for (saved, want) in [(1e-4, current), (set, set), (current, current)] {
+        let mut config = base.clone();
+        config.water_sleep.still_head_cells = saved;
+        let world = World::from_terrain(config.clone(), vec![Material::Air; config.cells()]).unwrap();
+        let loaded = snapshot::decode(&snapshot::encode(&world)).unwrap();
+        let mut expected = config;
+        expected.water_sleep.still_head_cells = want;
+        assert_eq!(loaded.config(), &expected, "saved at {saved}");
+        // And a save the new code writes reads back as it was written.
+        let again = snapshot::decode(&snapshot::encode(&loaded)).unwrap();
+        assert_eq!(again.config(), &expected, "the round trip of a world saved at {saved}");
+    }
+}
+
+/// A world knob with retired defaults is one a loaded world can take changed, and is not
+/// rescaled with the voxel (a rescaled saved value would never equal the retired one).
+#[test]
+fn every_world_knob_with_retired_defaults_is_one_a_loaded_world_takes() {
+    let rows: Vec<_> = registry::world().rows().iter().filter(|r| r.has_retired_defaults()).collect();
+    assert!(!rows.is_empty());
+    for row in rows {
+        assert!(World::loaded_knob_admitted(&row.path), "`{}` has retired defaults but a loaded world refuses it", row.path);
+        assert_eq!(row.scale, registry::Scale::None, "`{}`", row.path);
+    }
+}
+
+/// The guard on a default changing (SAVE-DEFAULTS): the world's code defaults are the values
+/// `design/parameters.md` shows. A failure names the knob, says whether saves holding the old
+/// value follow (`Row::retired`), and how to regenerate the dump.
+#[test]
+fn the_world_defaults_are_the_ones_the_parameter_dump_shows() {
+    let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/parameters.md")).unwrap();
+    let moved = registry::world().defaults_moved_since(&Config::default(), &md).unwrap();
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}

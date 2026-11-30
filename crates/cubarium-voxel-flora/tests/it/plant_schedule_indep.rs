@@ -47,12 +47,14 @@ fn layer(slices: u32) -> FloraConfig {
 
 /// A bloomcrown on one column of every 2 x 2 tile of a 40 x 8 plot, after the world has run
 /// `start` ticks alone (the layer begins on world tick `start`).
-fn planted(slices: u32, start: u64) -> (Flora, World) {
+fn planted(slices: u32, start: u64, period: u64) -> (Flora, World) {
     let mut world = plot(40, 8);
     for _ in 0..start {
         world.step();
     }
-    let mut flora = Flora::new(layer(slices));
+    let mut config = layer(slices);
+    config.step_every = period as u32;
+    let mut flora = Flora::new(config);
     for x in (0..40).step_by(2) {
         for z in (0..8).step_by(2) {
             assert!(flora.apply(&world, Command::Seed { x, z, species: Species::Bloomcrown, wood: 0.4 }), "seed at ({x}, {z})");
@@ -108,19 +110,19 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 /// **Every stand once a clock with exactly the ticks since its last step, from any starting
-/// tick, at 20 (the old saved count) and 40 slices; the same census after a save and load on
+/// tick, at alternating-tick and every-tick cadences; the same census after a save and load on
 /// every tick, and at 2 and 8 threads.** The layer begins on world ticks 0, 1, 17 and 39 (any
 /// phase of the clock). For each stand: its steps are a clock apart, its first comes within
 /// the first clock, and after each the time it was given equals the ticks since the layer
-/// began. At 40 slices every tick steps some stand; at 20, only the even world ticks do,
-/// every one of them (a saved world that names 20 runs as it did).
+/// began. At 40 slices every tick steps some stand; at 19 slices on a 38-tick clock, only the even world ticks do,
+/// every one of them. Both named counts survive a save.
 #[test]
 fn every_stand_steps_once_a_clock_with_its_exact_time_across_loads_and_threads() {
-    for slices in [40u32, 20] {
+    for (slices, period) in [(40u32, E), (19, 38)] {
         for start in [0u64, 1, 17, 39] {
             let label = format!("{slices} slices, layer begun on world tick {start}");
-            let ticks = 3 * E + 7;
-            let (mut a, mut wa) = planted(slices, start);
+            let ticks = 3 * period + 7;
+            let (mut a, mut wa) = planted(slices, start, period);
             let ids: Vec<u64> = a.view().stands.iter().map(|s| s.id).collect();
             let whole = run(&mut a, &mut wa, ticks, 1, |_, _| {});
             for (k, (world_tick, moved)) in whole.iter().enumerate() {
@@ -128,24 +130,24 @@ fn every_stand_steps_once_a_clock_with_its_exact_time_across_loads_and_threads()
                 if slices == 40 || even {
                     assert!(!moved.is_empty(), "{label}: run tick {} (world tick {world_tick}) stepped no stand", k + 1);
                 } else {
-                    assert!(moved.is_empty(), "{label}: odd world tick {world_tick} stepped stands with 20 slices");
+                    assert!(moved.is_empty(), "{label}: odd world tick {world_tick} stepped stands with {slices} slices");
                 }
             }
             let per = steps_of(&whole);
             assert_eq!(per.len(), ids.len(), "{label}: every stand stepped");
             for (id, s) in &per {
-                assert!(s[0].0 <= E, "{label}: stand {id} first stepped on run tick {}, past the first clock", s[0].0);
-                assert!(s.windows(2).all(|w| w[1].0 - w[0].0 == E), "{label}: stand {id} stepped on run ticks {:?}, not a clock apart", s.iter().map(|x| x.0).collect::<Vec<_>>());
+                assert!(s[0].0 <= period, "{label}: stand {id} first stepped on run tick {}, past the first clock", s[0].0);
+                assert!(s.windows(2).all(|w| w[1].0 - w[0].0 == period), "{label}: stand {id} stepped on run ticks {:?}, not a clock apart", s.iter().map(|x| x.0).collect::<Vec<_>>());
                 for &(k, given) in s {
                     assert!(close(given, k as f64 * DT), "{label}: stand {id} after its step on run tick {k} was given {given} s, not the {} s since the layer began", k as f64 * DT);
                 }
             }
             // A save and load after every tick; 2 and 8 threads.
-            let (mut b, mut wb) = planted(slices, start);
+            let (mut b, mut wb) = planted(slices, start, period);
             let loaded = run(&mut b, &mut wb, ticks, 1, |_, f| reload(f));
             assert!(loaded == whole, "{label}: the census with a load after every tick differs");
             for threads in [2usize, 8] {
-                let (mut c, mut wc) = planted(slices, start);
+                let (mut c, mut wc) = planted(slices, start, period);
                 let other = run(&mut c, &mut wc, ticks, threads, |_, _| {});
                 assert!(other == whole, "{label}: the census at {threads} threads differs");
                 let bits = |f: &Flora| f.view().stands.iter().map(|s| (s.id, s.dry_s.to_bits(), s.wood.to_bits())).collect::<Vec<_>>();
@@ -170,7 +172,7 @@ fn a_live_change_of_plant_slices_loses_no_time_and_settles_within_two_clocks() {
     for (from, to) in [(20u32, 40u32), (40, 20), (40, 1), (1, 40), (40, 7), (7, 40), (40, 55)] {
         for at in [E, E + 1, E + 13, 2 * E - 1] {
             let label = format!("{from} -> {to} slices after run tick {at}");
-            let (mut f, mut w) = planted(from, 0);
+            let (mut f, mut w) = planted(from, 0, E);
             let census = run(&mut f, &mut w, at + 4 * E, 1, |call, flora| {
                 if call == at {
                     let mut c = flora.config().clone();
