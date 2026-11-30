@@ -836,7 +836,7 @@ fn sheet(out: &Path, sides: &[(PathBuf, String)], moments: &[(f64, String, u32)]
 /// stopped: hunkered, standing up again, asleep, awake.
 const POSES: [(&str, f64); 5] = [("walking", 4.0), ("hunkered", 5.0), ("standing", 1.5), ("asleep", 6.0), ("awake", 1.5)];
 /// The poses film's frame, world voxels across at the body.
-const POSES_ACROSS: f32 = 14.0;
+const POSES_ACROSS: f32 = 30.0;
 
 /// `poses OUT --name NAME [--models DIR] [--warm S] [--pool S]` (SIZE-OPTIONS): one frondgrazer
 /// on the patch, drawn adult, fine off (the coarse figure: the far level of detail, the model
