@@ -19,8 +19,10 @@
 //! The handlers only queue the signal; a thread of this library takes it and saves, and
 //! never calls Godot. One line per signal goes to stderr.
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 #[cfg(unix)]
 use std::sync::Arc;
@@ -55,8 +57,40 @@ static ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// One save at a time from this module's threads.
 static SAVING: Mutex<()> = Mutex::new(());
 
-/// The app's explicit initial/quit save, joined during teardown.
-static REQUEST: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// The app's explicit saves (initial, switch, load, quit): one worker thread takes them in
+/// order from its queue; teardown closes the queue and joins it once it has done them.
+static REQUEST: Mutex<Option<Worker>> = Mutex::new(None);
+
+/// Worker threads started for [`request`]: one for the process (another only if one ended).
+static WORKERS_STARTED: AtomicUsize = AtomicUsize::new(0);
+
+struct Worker {
+    queue: Sender<SessionStop>,
+    thread: JoinHandle<()>,
+}
+
+impl Worker {
+    fn start() -> std::io::Result<Worker> {
+        let (queue, asked) = std::sync::mpsc::channel::<SessionStop>();
+        let thread = std::thread::Builder::new().name("cubarium-save-request".into()).spawn(move || {
+            for session in asked {
+                // A save that panics reports as failed, and the worker goes on to the next
+                // request: every request reports exactly once.
+                let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| save_running(&[session], SAVE_TIMEOUT)))
+                    .unwrap_or_else(|_| Outcome::Nothing("the save stopped on an internal error".into()));
+                report(&outcome, true);
+            }
+        })?;
+        WORKERS_STARTED.fetch_add(1, Ordering::SeqCst);
+        Ok(Worker { queue, thread })
+    }
+
+    /// Close the queue and join the thread once it has done every request in it.
+    fn finish(self) {
+        drop(self.queue);
+        let _ = self.thread.join();
+    }
+}
 static NOTICES: Mutex<Vec<SaveNotice>> = Mutex::new(Vec::new());
 
 #[derive(serde::Serialize)]
@@ -75,27 +109,26 @@ pub(crate) fn take_notices() -> Vec<SaveNotice> {
 ///
 /// A request made while an earlier one is still writing (or has reported but not yet
 /// exited) is queued behind it, never refused: each request reports exactly once, in order.
+/// Refused only once the library is being torn down (nothing would join a new worker) or
+/// when no worker thread can be started.
 pub(crate) fn request(session: SessionStop) -> Result<(), String> {
-    let mut request = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
-    let previous = request.take();
-    let spawned = std::thread::Builder::new()
-        .name("cubarium-save-request".into())
-        .spawn(move || {
-            if let Some(previous) = previous {
-                let _ = previous.join();
-            }
-            let outcome = save_running(&[session], SAVE_TIMEOUT);
-            report(&outcome, true);
-        });
-    match spawned {
-        Ok(handle) => {
-            *request = Some(handle);
-            Ok(())
-        }
-        // The closure (and the earlier handle in it) is gone; that thread still runs and
-        // reports on its own, it is just no longer joined at teardown.
-        Err(e) => Err(format!("starting the autosave: {e}")),
+    let mut worker = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
+    if STOPPING.load(Ordering::SeqCst) {
+        return Err("the app is closing".into());
     }
+    if worker.is_none() {
+        *worker = Some(Worker::start().map_err(|e| format!("starting the autosave: {e}"))?);
+    }
+    let sent = worker.as_ref().map(|w| w.queue.send(session).is_ok());
+    if sent == Some(true) {
+        return Ok(());
+    }
+    // The worker ended (it does not, short of a panic outside a save): joined, and the next
+    // request starts another.
+    if let Some(ended) = worker.take() {
+        ended.finish();
+    }
+    Err("the autosave worker ended".into())
 }
 
 pub(crate) fn report(outcome: &Outcome, requested: bool) {
@@ -379,8 +412,9 @@ pub(crate) fn stopping() {
 /// a `SIGTERM`, `SIGINT` or `SIGUSR1` has its default action.
 pub(crate) fn stop() {
     stopping();
-    if let Some(request) = REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = request.join();
+    let worker = REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(worker) = worker {
+        worker.finish();
     }
     #[cfg(unix)]
     {
@@ -548,9 +582,38 @@ mod tests {
             assert_eq!((n.kind, n.requested), ("autosaved", true), "{}", n.text);
         }
         assert!(cubarium_session::store::read_meta(&home).unwrap().loadable());
-        if let Some(h) = REQUEST.lock().unwrap().take() {
-            h.join().unwrap();
+        if let Some(w) = REQUEST.lock().unwrap().take() {
+            w.finish();
         }
+        stop.shutdown();
+    }
+
+    /// APP-QUIT: requests share one worker thread, and teardown's `stop` returns only once
+    /// every queued request has reported (a quit's save is done first), the first one saved;
+    /// after it a request is refused, since nothing would join a new worker. Relies on
+    /// nextest's process per test (the statics are the process's).
+    #[test]
+    fn requests_share_one_worker_and_stop_finishes_the_queue_first() {
+        let (scratch, session) = tiny_world("request-worker");
+        let root = scratch.0.join("saves");
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.join("World 1 (autosave)");
+        session.attach_home(&home);
+        let stop = session.stopper();
+        let started = WORKERS_STARTED.load(Ordering::SeqCst);
+        for _ in 0..3 {
+            assert_eq!(request(stop.clone()), Ok(()));
+        }
+        assert_eq!(WORKERS_STARTED.load(Ordering::SeqCst) - started, 1, "three requests, one thread");
+        super::stop();
+        let notices = take_notices();
+        assert_eq!(notices.len(), 3, "each queued request reported before stop returned");
+        assert!(notices.iter().all(|n| n.requested));
+        assert_eq!(notices[0].kind, "autosaved", "{}", notices[0].text);
+        assert_eq!(notices[0].path.as_deref(), Some(home.display().to_string().as_str()));
+        assert!(cubarium_session::store::read_meta(&home).unwrap().loadable());
+        assert!(request(stop.clone()).is_err(), "no request is taken once the library is torn down");
+        assert!(REQUEST.lock().unwrap().is_none(), "the refused request started no worker");
         stop.shutdown();
     }
 
