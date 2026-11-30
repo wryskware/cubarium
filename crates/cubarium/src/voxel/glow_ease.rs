@@ -259,6 +259,11 @@ impl GlowEase {
         self.instances.get(&cell).is_some_and(|i| !i.live)
     }
 
+    /// Whether the last target list contained this cell.
+    pub(crate) fn targeted(&self, cell: u32) -> bool {
+        self.instances.get(&cell).is_some_and(|i| i.live)
+    }
+
     /// Whether any cell is ramping out.
     pub fn holding(&self) -> bool {
         self.instances.values().any(|i| !i.live)

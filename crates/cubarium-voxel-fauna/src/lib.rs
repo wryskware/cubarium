@@ -4999,9 +4999,16 @@ impl Fauna {
         world.resource::<live::Roster>()
     }
 
-    /// The current host cohorts held for an asynchronous reader.
-    pub fn shared_larvae(&self) -> std::sync::Arc<larva::LarvaField> {
-        self.core().larvae.snapshot()
+    /// Freeze the variable-sized fauna inputs for one render packet.
+    pub fn render_inputs(&self) -> RenderInputs {
+        let core = self.core();
+        RenderInputs {
+            animals: self.roster().shared_animals(),
+            config: core.config.clone(),
+            larvae: core.larvae.snapshot(),
+            clutches: core.clutches.snapshot(),
+            events: core.colony_events.snapshot(),
+        }
     }
 
     /// The bodies, in id order ([`Fauna::roster`]'s rows; [`FaunaView::animals`]).
@@ -5263,6 +5270,15 @@ impl std::ops::DerefMut for Fauna {
     }
 }
 
+/// Immutable fauna buffers for an asynchronous renderer.
+pub struct RenderInputs {
+    pub animals: std::sync::Arc<Vec<Animal>>,
+    pub config: std::sync::Arc<FaunaConfig>,
+    pub larvae: std::sync::Arc<larva::LarvaField>,
+    pub clutches: std::sync::Arc<Vec<Clutch>>,
+    pub events: std::sync::Arc<Vec<colony::ColonyEvent>>,
+}
+
 /// **A body being written between ticks** ([`Fauna::body_mut`]): a copy of it, read and
 /// written through `Deref`/`DerefMut`, put back (its component and its roster row, in a lane)
 /// when the guard drops.
@@ -5400,7 +5416,7 @@ pub struct FaunaCore {
     /// most recent [`colony::COLONY_EVENT_CAP`], oldest first, written in the colony step and
     /// the bite (serial code). Read by no rule. Not saved: empty after a load.
     #[serde(skip)]
-    colony_events: Vec<colony::ColonyEvent>,
+    colony_events: cubarium_voxel::shared::Shared<Vec<colony::ColonyEvent>>,
     /// **Colony P1 (CONTRACT): this tick's strike intents** ([`ecs::ExtLane::strike_intent`]):
     /// `(hunter, prey)` a colony job asked for at its boundary, in the order asked (the
     /// boundary's id order). The act drains them through the strike machine (J-WOOD-MEAT);
@@ -5412,7 +5428,7 @@ pub struct FaunaCore {
     /// The clutches standing in the world, in the order they were laid — which is
     /// parent id order within a tick and tick order between ticks, so every pass over
     /// them is the same order however the world runs.
-    clutches: Vec<Clutch>,
+    clutches: cubarium_voxel::shared::Shared<Vec<Clutch>>,
     /// **The larva field** (LARVA): the larva lineages' young on their hosts' leaves, which
     /// this layer owns until they emerge, die or are eaten.
     #[serde(default)]
@@ -7294,9 +7310,9 @@ impl FaunaCore {
             world_wrap: None,
             tick: 0,
             anchored_aside: Vec::new(),
-            colony_events: Vec::new(),
+            colony_events: Default::default(),
             strike_intents: Vec::new(),
-            clutches: Vec::new(),
+            clutches: Default::default(),
             larvae: Default::default(),
             ledger: live::Books::new(FaunaLedger::default()),
             born_by_founder: live::Books::new([0; Founder::COUNT]),
@@ -8347,7 +8363,7 @@ impl Fauna {
         // of that lineage's future bodies. Keep egg counts and incubation clocks.
         let mut core = self.edit_core();
         let mut clutches = std::mem::take(&mut core.clutches);
-        for c in &mut clutches {
+        for c in clutches.iter_mut() {
             let k = config.founder(c.lineage).mass_scale / core.config.founder(c.lineage).mass_scale;
             if k == 1.0 {
                 continue;
@@ -9137,12 +9153,13 @@ impl live::Apply<'_> {
 // All body/config fields are inline (the physiology table is Copy).
 cubarium_voxel::heap_struct!(Animal {});
 cubarium_voxel::heap_struct!(Clutch {});
+cubarium_voxel::heap_struct!(colony::ColonyEvent {});
 cubarium_voxel::heap_struct!(FaunaConfig {});
 cubarium_voxel::heap_struct!(Founder {});
 crate::memory::owner!(FaunaCore {
-    vectors [anchored_aside, colony_events, clutches, seed_voids, pack_events, calls, packs]
+    vectors [anchored_aside, seed_voids, pack_events, calls, packs]
     maps [last_call]
-    fields [config, larvae, census_readout, larva_laying, controllers, grid_scratch, factories,
+    fields [config, larvae, colony_events, clutches, census_readout, larva_laying, controllers, grid_scratch, factories,
         tap, open_air, pack_routes, route_l0, route_water, place_queries, scent,
         beacons, carcass_sites, face_sky, dry, ledges, nest, pack_paths, den_paths, pup_den_paths]
 });

@@ -6465,7 +6465,7 @@ pub struct Flora {
     /// **Burrs** riding animals' coats ([`Flora::carry_burrs`]), in pickup order: this
     /// layer's material in transit, saved with it.
     #[serde(default)]
-    pub(crate) burrs: Vec<Burr>,
+    pub(crate) burrs: cubarium_voxel::shared::Shared<Vec<Burr>>,
     /// Every carrier's place at the last burr pass, sorted by id.
     #[serde(default)]
     pub(crate) burr_marks: Vec<CarrierMark>,
@@ -6600,7 +6600,7 @@ impl Flora {
             attempts: None,
             crowns: CrownCache::default(),
             drink: step::DrinkSlot::default(),
-            burrs: Vec::new(),
+            burrs: Default::default(),
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
@@ -6712,6 +6712,11 @@ impl Flora {
     /// The current cover held for an asynchronous reader.
     pub fn shared_cover(&self) -> std::sync::Arc<Cover> {
         self.cover.snapshot()
+    }
+
+    /// The carried burrs held for an asynchronous reader.
+    pub fn shared_burrs(&self) -> std::sync::Arc<Vec<Burr>> {
+        self.burrs.snapshot()
     }
 
     /// Take this tick’s delivery receipts so the caller can keep them past the next tick.
@@ -8129,7 +8134,7 @@ impl cubarium_voxel::memory::HeapBytes for Flora {
         r.vec(&child(p, "stands"), &self.stands);
         r.vec(&child(p, "sky"), &self.sky);
         r.vec(&child(p, "deliveries"), &self.deliveries);
-        r.vec(&child(p, "burrs"), &self.burrs);
+        self.burrs.heap_bytes(r, &child(p, "burrs"));
         r.vec(&child(p, "burr_marks"), &self.burr_marks);
         r.vec(&child(p, "death_log"), &self.death_log);
         self.config.heap_bytes(r, &child(p, "config"));

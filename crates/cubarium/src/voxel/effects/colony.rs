@@ -206,6 +206,18 @@ impl Track {
 pub(super) struct Route {
     pub points: Arc<[[f32; 3]]>,
     pub ground: (f32, f32),
+    length: f32,
+    radius: f32,
+}
+
+impl Route {
+    fn from_points(points: &[[f32; 3]], nest: [f32; 3], ground: (f32, f32)) -> Self {
+        let points: Arc<[[f32; 3]]> = points.iter()
+            .map(|p| [p[0] - nest[0], p[1] - nest[1], p[2] - nest[2]]).collect();
+        let length = len(&points);
+        let radius = points.iter().map(|p| norm(*p)).fold(0.0, f32::max);
+        Self { points, ground, length, radius }
+    }
 }
 
 /// Where a route's ends stand, quantized: it is rebuilt only when one moves.
@@ -291,7 +303,7 @@ pub(super) fn route(
         let low = *pts.last().unwrap();
         pts.push([2.0 * nest[0] - low[0], low[1], 2.0 * nest[2] - low[2]]);
         helix(t, host.ground_y, host.top_y, radius, turn, pi, false, &mut pts);
-        return Route { points: pts.iter().map(|p| [p[0] - nest[0], p[1] - nest[1], p[2] - nest[2]]).collect(), ground: (0.0, 0.0) };
+        return Route::from_points(&pts, nest, (0.0, 0.0));
     }
     // The host's column on the lap nearest the nest.
     let dx = relative([nest[0], 0.0, 0.0], [host.x, 0.0, 0.0], width)[0];
@@ -352,10 +364,7 @@ pub(super) fn route(
     if host.top_y > host.ground_y + lift {
         helix(host, host.ground_y + lift, host.top_y, r_host, turn, back, false, &mut pts);
     }
-    Route {
-        points: pts.iter().map(|p| [p[0] - nest[0], p[1] - nest[1], p[2] - nest[2]]).collect(),
-        ground: (ground_from, ground_to),
-    }
+    Route::from_points(&pts, nest, (ground_from, ground_to))
 }
 
 /// `n` specks rounded onto a ladder of √2 steps (1, 1.4, 2, 2.8, …), so a trail's count moves
@@ -519,7 +528,7 @@ pub(super) fn observe(
                 fx.routes.0.insert(id, (key, r));
             }
             let r = &fx.routes.0[&id].1;
-            let length = len(&r.points);
+            let length = r.length;
             if !(length > 0.0) || !(c.trail_speed_vox_s > 0.0) {
                 continue;
             }
@@ -536,7 +545,7 @@ pub(super) fn observe(
             }
             let period = length / c.trail_speed_vox_s;
             let jitter = look::trail_jitter(c.trail_tone);
-            let bound = r.points.iter().map(|p| norm(*p)).fold(0.0, f32::max) + jitter + c.trail_size_vox;
+            let bound = r.radius + jitter + c.trail_size_vox;
             let b = match hunted.host {
                 LarvaHost::Stand(id) => id,
                 LarvaHost::Vine(id) => id,

@@ -914,7 +914,7 @@ impl crate::Fauna {
     book_writes!();
 }
 
-crate::memory::owner!(Roster { vectors [rows, homeless] maps [] fields [side] });
+crate::memory::owner!(Roster { vectors [homeless] maps [] fields [rows, side] });
 impl<T: cubarium_voxel::memory::HeapBytes> cubarium_voxel::memory::HeapBytes for Books<T> {
     const HAS_HEAP: bool = T::HAS_HEAP;
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {

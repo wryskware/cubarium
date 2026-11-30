@@ -528,8 +528,12 @@ fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
         assert!(std::ptr::eq(f.cover, live.cover));
         assert!(std::ptr::eq(a.larvae, fauna.view().larvae));
         assert!(std::ptr::eq(a.animals, fauna.view().animals));
+        assert!(std::ptr::eq(a.config, fauna.view().config));
+        assert!(std::ptr::eq(a.clutches, fauna.view().clutches));
+        assert!(std::ptr::eq(a.colony_events, fauna.view().colony_events));
+        assert!(std::ptr::eq(f.burrs, live.burrs));
         let packet = enc.encode_snapshot(&mut snap, f64::from(k) * 0.05);
-        if k == 1 {
+        if k > 0 {
             assert!(Arc::ptr_eq(last_glow.as_ref().unwrap(), packet.glow.as_ref().unwrap()));
         }
         if k > 0 && crate::sink::gpu::pack_timer::enabled() {
@@ -548,6 +552,12 @@ fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
         }
         last_glow = packet.glow;
     }
+    let held_count = snap.scene_views().2.animals.len();
+    assert!(fauna.apply(&world, AnimalCommand::IntroduceFounder {
+        x: 4, z: 1, founder: Founder::Browser, stores: StartingStores::FULL, heading_rad: 0.0,
+    }));
+    assert_eq!(fauna.view().animals.len(), held_count + 1);
+    assert_eq!(snap.scene_views().2.animals.len(), held_count);
 }
 
 /// STEP3-FLORA-TESTS: the independent pass's tests, on these fixtures.

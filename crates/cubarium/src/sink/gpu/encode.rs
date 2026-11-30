@@ -1402,8 +1402,15 @@ impl Encoder {
             // Stock-only nectar edits need not change a tile byte. An immutable cover
             // identity includes those edits as well as flower arrivals and departures.
             let quiet = self.sparse && same_cover && since.is_some() && !out.marks.whole
-                && self.stands.dirty().is_empty() && out.marks.is_empty()
-                && self.glow_packet.as_ref().is_some_and(|g| g.vines.same_ramps(&self.vine_fades))
+                && self.glow_packet.as_ref().is_some_and(|g| {
+                    g.vines.same_ramps(&self.vine_fades)
+                        && (out.marks.is_empty() || (g.steady.is_empty() && self.carcass_cells.is_empty()))
+                })
+                && self.ease.as_ref().is_none_or(|ease| self.stands.dirty().iter().all(|&g| {
+                    let (x, y, z) = self.stands.xyz(g);
+                    let cell = VoxelStaging::index(view.config.width, view.config.height, x, y, z) as u32;
+                    !ease.targeted(cell) && self.stands.emission(self.stands.at_index(g)).is_none()
+                }))
                 && self.ease.as_mut().is_none_or(|ease| ease.advance_unchanged(now));
             if !quiet {
                 self.glow_packet = Some(Arc::new(self.mark_glow(view, flora, now)));

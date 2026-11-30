@@ -26,6 +26,15 @@ impl<T: Clone> DerefMut for Shared<T> {
     }
 }
 
+impl<'a, T> IntoIterator for &'a Shared<Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl<T: crate::memory::HeapBytes> crate::memory::HeapBytes for Shared<T> {
     fn heap_bytes(&self, r: &mut crate::memory::Report, path: &str) {
         self.0.heap_bytes(r, path);

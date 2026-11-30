@@ -369,7 +369,7 @@ impl PackSnapshot {
             cover: self.shared_cover().map_or(&f.cover, Arc::as_ref),
             // No crown cache, no field: as `Mirror::views`.
             crowns: CrownCache::none(),
-            burrs: &f.burrs,
+            burrs: self.scene_shares.as_ref().map_or(&f.burrs[..], |s| s.burrs.as_slice()),
             field: cubarium_voxel_flora::GroundCover::none(),
         }
     }
@@ -377,13 +377,13 @@ impl PackSnapshot {
     fn fauna_view(&self) -> FaunaView<'_> {
         let a = &self.fauna;
         FaunaView {
-            config: &a.config,
+            config: self.scene_shares.as_ref().map_or(&a.config, |s| &*s.fauna.config),
             tick: a.tick,
-            animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.animals.as_slice()),
-            clutches: &a.clutches,
-            larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.larvae),
+            animals: self.scene_shares.as_ref().map_or(&a.animals[..], |s| s.fauna.animals.as_slice()),
+            clutches: self.scene_shares.as_ref().map_or(&a.clutches[..], |s| s.fauna.clutches.as_slice()),
+            larvae: self.scene_shares.as_ref().map_or(&a.larvae, |s| &*s.fauna.larvae),
             ledger: &a.ledger,
-            colony_events: &a.colony_events,
+            colony_events: self.scene_shares.as_ref().map_or(&a.colony_events[..], |s| s.fauna.events.as_slice()),
         }
     }
 }
@@ -740,7 +740,7 @@ impl SnapshotCopier {
 
     /// The live session can lend its immutable roster, host cohorts and vine cover to the packet.
     pub fn fill_live_scene(&mut self, view: &VoxelView<'_>, flora: &cubarium_voxel_flora::Flora, fauna: &cubarium_voxel_fauna::Fauna, feed: &mut FieldFeed, snap: &mut PackSnapshot) {
-        let shared = SceneShares { cover: flora.shared_cover(), animals: fauna.roster().shared_animals(), larvae: fauna.shared_larvae() };
+        let shared = SceneShares { cover: flora.shared_cover(), burrs: flora.shared_burrs(), fauna: fauna.render_inputs() };
         self.fill_scene_parts(view, flora.view(), fauna.view(), Some(shared), feed, snap);
     }
 
@@ -862,16 +862,16 @@ impl SnapshotCopier {
                         a.animals.clear();
                         a.animals.extend_from_slice(fauna.animals);
                         a.larvae.clone_from(fauna.larvae);
+                        burrs.clear();
+                        burrs.extend_from_slice(flora.burrs);
+                        a.config.clone_from(fauna.config);
+                        a.clutches.clear();
+                        a.clutches.extend_from_slice(fauna.clutches);
+                        a.colony_events.clear();
+                        a.colony_events.extend_from_slice(fauna.colony_events);
                     }
-                    burrs.clear();
-                    burrs.extend_from_slice(flora.burrs);
-                    a.config.clone_from(fauna.config);
                     a.tick = fauna.tick;
-                    a.clutches.clear();
-                    a.clutches.extend_from_slice(fauna.clutches);
                     a.ledger = *fauna.ledger;
-                    a.colony_events.clear();
-                    a.colony_events.extend_from_slice(fauna.colony_events);
                     rest_ms = ms(t);
                 });
             });
@@ -1042,8 +1042,8 @@ impl SnapshotCopier {
 
 struct SceneShares {
     cover: Arc<Cover>,
-    animals: Arc<Vec<Animal>>,
-    larvae: Arc<cubarium_voxel_fauna::larva::LarvaField>,
+    burrs: Arc<Vec<Burr>>,
+    fauna: cubarium_voxel_fauna::RenderInputs,
 }
 
 // The render snapshot follows the stock journal. The drink receipt and fragmentation
@@ -1365,6 +1365,15 @@ impl Mirror {
 impl cubarium_voxel::memory::HeapBytes for PackSnapshot {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, path: &str) {
         use cubarium_voxel::memory::child;
+        if let Some(s) = &self.scene_shares {
+            s.cover.heap_bytes(r, &child(path, "flora.cover"));
+            s.burrs.heap_bytes(r, &child(path, "flora.burrs"));
+            s.fauna.config.heap_bytes(r, &child(path, "fauna.config"));
+            s.fauna.animals.heap_bytes(r, &child(path, "fauna.animals"));
+            s.fauna.larvae.heap_bytes(r, &child(path, "fauna.larvae"));
+            s.fauna.clutches.heap_bytes(r, &child(path, "fauna.clutches"));
+            s.fauna.events.heap_bytes(r, &child(path, "fauna.colony_events"));
+        }
         self.world.heap_bytes(r, &child(path, "world"));
         self.flora.heap_bytes(r, &child(path, "flora"));
         self.fauna.heap_bytes(r, &child(path, "fauna"));

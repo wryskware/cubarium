@@ -62,6 +62,44 @@ fn same(a: &Encoded, b: &Encoded, what: &str) {
     assert!(glow(a) == glow(b), "{what}: steady glow");
 }
 
+/// The film's current strength and the time it has eased both matter. The dense
+/// encoder revisits every site, including sites whose last film was just removed.
+#[test]
+fn sparse_film_matches_the_full_walk_through_edits_removals_and_quiet_frames() {
+    use cubarium_voxel_flora::Ground;
+    let world = plot(24, 8, 0.25, |_| 0.6);
+    let flora = Flora::new(FloraConfig { voxel_m: 0.25, ..Default::default() });
+    let fauna = Fauna::new(FaunaConfig::default());
+    let (mut sparse, mut dense) = pair(&world, true);
+    let mut ground = Vec::<Ground>::new();
+    let mut rng = 71u32;
+    let mut marked = false;
+    for frame in 0..120 {
+        let mut delta = StandChanges::default();
+        if frame < 88 && frame % 4 != 3 {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            let site = Site { x: (rng >> 16) % 8, y: 2, z: 1 };
+            let slot = ground.binary_search_by_key(&site, |g| g.site);
+            if rng % 3 == 0 {
+                if let Ok(i) = slot { ground.remove(i); }
+            } else {
+                let stock = flora.config().film_capacity_per_m2 * 0.25_f64.powi(2)
+                    * f64::from(1 + (rng >> 8) % 8) / 8.0;
+                let i = slot.unwrap_or_else(|i| { ground.insert(i, Ground::new(site, 0.0)); i });
+                ground[i].film = stock;
+            }
+            delta.ground.push(site);
+        }
+        let f = FloraView { ground: &ground, ..flora.view() };
+        let now = f64::from(frame) * 0.11;
+        let a = sparse.encode_since(&world.view(), f, fauna.view(), now, Some(&delta));
+        let b = dense.encode_since(&world.view(), f, fauna.view(), now, Some(&delta));
+        marked |= !a.marks.words.is_empty();
+        same(&a, &b, &format!("film frame {frame}"));
+    }
+    assert!(marked);
+}
+
 /// A soil strip `width × depth` at `voxel_m`, two voxels deep, row `z` wetted to `pore(z)` of
 /// its capacity, and a rock wall across `z = 6` (`x` 14..=22, `y` 3..=5).
 fn plot(width: u32, depth: u32, voxel_m: f64, pore: impl Fn(u32) -> f64) -> World {

@@ -2195,7 +2195,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
     // 1. Carriers gone since the last pass.
     if !burrs.is_empty() {
         let mut kept = Vec::with_capacity(burrs.len());
-        for b in std::mem::take(burrs) {
+        for b in std::mem::take(&mut **burrs) {
             if present.binary_search_by_key(&b.carrier, |c| c.id).is_ok() {
                 kept.push(b);
                 continue;
@@ -2211,7 +2211,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             touched.ground(site);
             drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, site);
         }
-        *burrs = kept;
+        **burrs = kept;
     }
 
     let mut marks: Vec<CarrierMark> = Vec::with_capacity(present.len());
@@ -2234,7 +2234,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
         let mut carried = 0u32;
         if moved > 0.0 || burrs.iter().any(|b| b.carrier == c.id && b.walked_m >= b.hold_m) {
             let mut kept = Vec::with_capacity(burrs.len());
-            for mut b in std::mem::take(burrs) {
+            for mut b in std::mem::take(&mut **burrs) {
                 if b.carrier != c.id {
                     kept.push(b);
                     continue;
@@ -2250,7 +2250,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
                     kept.push(b);
                 }
             }
-            *burrs = kept;
+            **burrs = kept;
         }
         carried += burrs.iter().filter(|b| b.carrier == c.id).count() as u32;
         // 3. Pickup, on a step onto a new face.
