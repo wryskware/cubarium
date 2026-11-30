@@ -199,6 +199,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cached_surface_is_valid_only_for_writes_to_its_own_row() {
+        let cols = [AtomicU32::new(0)];
+        let flags = [AtomicU16::new(Marks::WRITTEN)];
+        let m = Marks::new(&cols, 1, 64).track(&flags);
+        m.mark(0, 5);
+        assert!(!m.only_row(0, 5)); // Unknown since load.
+        m.anchored(0);
+        m.mark(0, 5);
+        m.mark(0, 5);
+        m.checked_fall(0);
+        assert!(m.only_row(0, 5));
+        assert!(m.pool_written(0));
+        assert!(!m.written(0));
+        m.mark(0, 4); // Same journal band.
+        assert!(!m.only_row(0, 5));
+        assert!(!m.only_row(0, 4));
+        assert!(m.written(0));
+        m.anchored(0);
+        m.mark(0, 5);
+        m.disturb(0); // Terrain edit, unknown row.
+        assert!(!m.only_row(0, 5));
+    }
+
+    #[test]
     fn a_row_marks_its_band_and_the_bands_either_side_it_touches() {
         let cols: [AtomicU32; 1] = [AtomicU32::new(0)];
         let m = Marks::new(&cols, 3, 32);

@@ -3929,10 +3929,6 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
     out
 }
 
-/// Tiny function fixtures for [`fall`] alone: the sparse snapshot must move water exactly
-/// as the wet-column walk did, one cell per call, and keep the wet set honest. In-module so
-/// the private `wet` set can be checked directly
-/// (`design/handoffs/voxel-sparse-fall-2026-09-18.md`).
 #[cfg(test)]
 mod unread_tests {
     use super::*;
@@ -4004,12 +4000,14 @@ mod unread_tests {
                 w.apply(Command::AddWater { x, y: 2, z, volume_m3: 1.0 / 11.0 });
             }
         }
-        compare_writer(&w, 2, "CPU upload quantization", |w| {
-            let i = w.config.index(0, 2, 0);
-            let before = w.free[i];
-            gpu::fills(w);
-            assert_ne!(before.to_bits(), w.free[i].to_bits());
-        });
+        for threads in [1, 2, 8] {
+            compare_writer(&w, threads, "CPU upload quantization", |w| {
+                let i = w.config.index(0, 2, 0);
+                let before = w.free[i];
+                gpu::fills(w);
+                assert_ne!(before.to_bits(), w.free[i].to_bits());
+            });
+        }
     }
 
     #[test]
@@ -4044,6 +4042,26 @@ mod unread_tests {
     fn sleeping_writers_match_a_full_read_at_each_thread_count() {
         let initial = lake();
         for threads in [1, 2, 8] {
+            compare_writer(&initial, threads, "uniform evaporation", |w| {
+                evaporate(w);
+                assert!(w.ledger.evaporation_out > 0.0);
+            });
+            compare_writer(&initial, threads, "lake floor drain", |w| {
+                w.config.lake_drain_m2_per_s = 0.1;
+                w.lake_drain = vec![(0, 2, 0)];
+                let before = w.aquifer_m3;
+                lake_drain(w, DT);
+                assert!(w.aquifer_m3 > before);
+            });
+            compare_writer(&initial, threads, "displaced water", |w| {
+                w.apply(Command::SetMaterial { x: 0, y: 2, z: 0, material: Material::Bedrock });
+                assert_eq!(w.free[w.config.index(0, 2, 0)], 0.0);
+            });
+            compare_writer(&initial, threads, "sleep reset with a pending edit", |w| {
+                w.apply(Command::RemoveWater { x: 0, y: 2, z: 0, volume_m3: 0.002 });
+                w.set_water_sleep(w.config.water_sleep);
+                assert!(!w.water_column_asleep(0));
+            });
             compare_writer(&initial, threads, "rain then uniform evaporation", |w| {
                 assert!(w.apply(Command::RainPulse { volume_m3: 0.03125 }) > 0.0);
                 evaporate(w);
@@ -4095,6 +4113,10 @@ mod unread_tests {
     }
 }
 
+/// Tiny function fixtures for [`fall`] alone: the sparse snapshot must move water exactly
+/// as the wet-column walk did, one cell per call, and keep the wet set honest. In-module so
+/// the private `wet` set can be checked directly
+/// (`design/handoffs/voxel-sparse-fall-2026-09-18.md`).
 #[cfg(test)]
 mod fall_tests {
     use super::fall;
