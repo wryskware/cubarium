@@ -286,7 +286,7 @@ fn loaded_night_clock_is_rebuilt_at_the_next_tick() {
 }
 
 #[test]
-fn drop_session_plans_are_recomputed_after_postcard_load() {
+fn drop_plans_load_as_they_were() {
     let w = plain(48, 16, 24);
     let mut f = Fauna::new(configured());
     let i = introduce(&mut f, &w, Founder::Seedporter, 8, 6);
@@ -311,6 +311,10 @@ fn drop_session_plans_are_recomputed_after_postcard_load() {
         },
     ); });
     let back = Fauna::load(&f.save()).unwrap();
-    assert!(back.side().trapped.is_empty() && back.side().drop_plans.is_empty());
+    // LOAD-EQUAL: a trapped clock and a chosen jump load as they were (they were session
+    // state, recomputed after a load).
+    assert_eq!(back.side().trapped.get(&a.id), f.side().trapped.get(&a.id));
+    assert_eq!(back.side().drop_plans.get(&a.id), f.side().drop_plans.get(&a.id));
+    assert!(back.side().trapped.get(&a.id).is_some() && back.side().drop_plans.get(&a.id).is_some());
     assert_eq!(back.config, f.config);
 }

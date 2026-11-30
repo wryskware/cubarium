@@ -380,6 +380,7 @@ pub enum Count {
     ActGroundEntries,
     SeedSitesDue,
     SeedSitesRefiled,
+<<<<<<< HEAD
     GridStandRows,
     GridStandChanged,
     GridStandShift,
@@ -395,6 +396,20 @@ pub enum Count {
 
 impl Count {
     pub const ALL: [Count; 57] = [
+=======
+    /// SCHEDULE: the stands in a spread plant step's slice, once per slice step.
+    SliceStands,
+    /// SCHEDULE: the walking-graph faces the animals' water map re-read.
+    WaterMapFaces,
+    /// SCHEDULE: the water map's nodes whose distance was searched again.
+    WaterMapSearched,
+    /// SCHEDULE: the animals' cue fields updated (detritus, fungal, film, scent).
+    CueFieldUpdates,
+}
+
+impl Count {
+    pub const ALL: [Count; 50] = [
+>>>>>>> main
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -441,6 +456,7 @@ impl Count {
         Count::ActGroundEntries,
         Count::SeedSitesDue,
         Count::SeedSitesRefiled,
+<<<<<<< HEAD
         Count::GridStandRows,
         Count::GridStandChanged,
         Count::GridStandShift,
@@ -452,6 +468,12 @@ impl Count {
         Count::BeaconBloomReads,
         Count::BeaconBloomGroups,
         Count::BeaconFacesChanged,
+=======
+        Count::SliceStands,
+        Count::WaterMapFaces,
+        Count::WaterMapSearched,
+        Count::CueFieldUpdates,
+>>>>>>> main
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -507,6 +529,7 @@ impl Count {
             Count::ActGroundEntries => "plant.act_ground: entries selected",
             Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
             Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
+<<<<<<< HEAD
             Count::GridStandRows => "grid splice: replacement stand records read",
             Count::GridStandChanged => "grid splice: changed stand keys or stocks",
             Count::GridStandShift => "grid splice: other stand records shifted",
@@ -518,6 +541,12 @@ impl Count {
             Count::BeaconBloomReads => "beacon patch: flower-phase members read",
             Count::BeaconBloomGroups => "beacon patch: bloom groups evaluated",
             Count::BeaconFacesChanged => "beacon patch: changed flower-phase slots",
+=======
+            Count::SliceStands => "plant step: stands in the slice stepped",
+            Count::WaterMapFaces => "water map: walking-graph faces re-read",
+            Count::WaterMapSearched => "water map: nodes whose distance was searched again",
+            Count::CueFieldUpdates => "cue fields updated",
+>>>>>>> main
         }
     }
 }

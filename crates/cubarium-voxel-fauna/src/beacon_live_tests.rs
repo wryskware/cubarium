@@ -47,7 +47,7 @@ pub(super) fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>
     scene_on(seed, cubarium_voxel::Topology::Ring)
 }
 
-fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
+pub(super) fn scene_on(seed: u64, topology: cubarium_voxel::Topology) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
     let mut rng = Rng(seed);
     let mut world = World::empty(VoxelConfig {
         width: W,
@@ -532,7 +532,7 @@ fn a_beacon_build_split_over_the_pool_is_the_serial_build() {
     let full = FaunaConfig::default().scent.nectar_full;
     for seed in [5u64, 23] {
         let (world, flora, ..) = scene(seed);
-        let decoded = cubarium_voxel_flora::snapshot::decode(&cubarium_voxel_flora::snapshot::encode(&flora)).expect("decodes");
+        let decoded = cubarium_voxel_flora::snapshot::decode_unindexed(&cubarium_voxel_flora::snapshot::encode(&flora)).expect("decodes");
         for (what, layer) in [("stepped", &flora), ("decoded", &decoded)] {
             let build = |world: &World, split: (usize, usize)| -> Built {
                 let (view, fv) = (world.view(), layer.view());

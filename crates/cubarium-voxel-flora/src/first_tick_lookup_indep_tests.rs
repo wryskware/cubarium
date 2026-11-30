@@ -110,7 +110,7 @@ fn flora(world: &World) -> (Flora, VineId, VineId) {
 }
 
 fn round_trip(flora: &Flora) -> Flora {
-    crate::snapshot::decode(&crate::snapshot::encode(flora)).expect("decodes")
+    crate::snapshot::decode_unindexed(&crate::snapshot::encode(flora)).expect("decodes")
 }
 
 /// The scan the old path ran: the first record holding `f`, in slot order.

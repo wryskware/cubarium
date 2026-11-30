@@ -501,6 +501,13 @@ impl FaceExtra {
 /// A slot filed in no slice's list.
 const NO_SLICE: u16 = u16::MAX;
 
+/// PLANT-THREADS: the fewest vines, and the fewest faces, a worker is handed (a vine's root
+/// box read costs a few microseconds, a face's wall read or step a tenth of one).
+const VINE_CHUNK: usize = 64;
+const FACE_CHUNK: usize = 512;
+/// The fewest due vines whose spread checks make a task (a walk is a few microseconds).
+const SPREAD_CHUNK: usize = 8;
+
 /// **The faces by the slice that steps them** (PLANT-SPREAD F, vines by root): a vine and
 /// every face it owns step with the slice its root's column falls in
 /// ([`crate::spread::SliceMap::slice_of`]). Per slice, the slots its vines own, in no fixed
@@ -1824,6 +1831,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         ..
     } = flora;
     let cover: &mut Cover = cover;
+    cubarium_voxel::voxel_seq!(sp, "cover.prep.build");
     cover.ensure_built(config.vine_bloom_shape());
     cover.slice_by(map);
     cover.rt.stepping = Some((k, Vec::new()));
@@ -1845,6 +1853,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         cover.rt.light_version = Some(view.terrain_version);
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.roots");
     // A vine whose root support is gone (or built over) dies whole.
     let mut vi = 0;
     while vi < cover.vines.len() {
@@ -1867,6 +1876,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         ledger.vine_deaths += 1;
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.eligible");
     // Faces that stopped being eligible go the same way (highest slot first, so no slot
     // still to clear moves).
     let mut gone: Vec<usize> = Vec::new();
@@ -1898,9 +1908,11 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         book_removed(ledger, e, cf.organic(vc));
         ledger.vine_faces_lost += 1;
     }
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.stepping");
     let mine = cover.slice_slots(k);
     let stepping: Vec<u32> = (0..cover.vines.len() as u32).filter(|&vi| mine_vine(&cover.vines[vi as usize])).collect();
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.light");
     let need_light: Vec<u32> = mine.iter().copied().filter(|&s| cover.rt.extra[s as usize].light.is_nan()).collect();
     if !need_light.is_empty() {
         let key = |f: Face| {
@@ -1933,6 +1945,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
         }
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.totals");
     // The walks this slice's vines are owed; every other vine keeps its own for its slice.
     cover.rt.dirty.sort_unstable();
     cover.rt.dirty.dedup();
@@ -1962,6 +1975,7 @@ pub(crate) fn prep_slice(flora: &mut Flora, world: &World, map: &crate::spread::
             a.light_leaf += x.light * cf.leafiness;
         }
     }
+    cubarium_voxel::voxel_seq_next!(sp, "cover.prep.walks");
     let mut walk = Vec::new();
     for id in walk_now {
         if let Some(vi) = vine_at(&cover.vines, id) {
@@ -1984,6 +1998,7 @@ pub(crate) fn drink_wants(
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
     dt: f64,
+    threads: usize,
 ) -> usize {
     wants.clear();
     let Flora { config, cover, .. } = flora;
@@ -1992,7 +2007,7 @@ pub(crate) fn drink_wants(
     // this cut demand met, so humid air is no drought.
     let air = config.transpiration_scale_of(view);
     if vc.seep_drinker {
-        return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt);
+        return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt, threads);
     }
     // PLANT-SPREAD F: on a spread step, the slice's vines ([`prep_slice`]).
     for vi in cover.stepping_vines() {
@@ -2046,7 +2061,189 @@ pub(crate) fn drink_wants(
 ///   a vine on a wet cliff stays awake on a dry foot, one on a dry wall over a dry foot
 ///   goes dormant, and a saturated face counts as field capacity so a few seeping faces do
 ///   not outvote a dry cover. A vine with no faces reads its root.
+///
+/// PLANT-THREADS: the root boxes are read by chunks of vines and the faces' walls by chunks
+/// of faces, each a read of the world and of its own vine or face alone; what a face adds to
+/// its vine's sums is then added in face order on one thread, as the one loop added it.
+#[allow(clippy::too_many_arguments)]
 fn seep_wants(
+    cover: &mut Cover,
+    vc: &VineConfig,
+    view: &VoxelView<'_>,
+    box_: &mut Vec<usize>,
+    drinkable: &mut Vec<f64>,
+    wants: &mut Vec<(u32, u32, f64)>,
+    air: f64,
+    dt: f64,
+    threads: usize,
+) -> usize {
+    #[cfg(test)]
+    if step::serial_reference() {
+        return seep_wants_serial(cover, vc, view, box_, drinkable, wants, air, dt);
+    }
+    let _ = (box_, drinkable);
+    #[derive(Clone, Copy, Default)]
+    struct Acc {
+        avail: f64,
+        mu: f64,
+        root_demand: f64,
+        wall_demand: f64,
+        water: f64,
+        faces: u32,
+        light_eff: f64,
+        leaf_eff: f64,
+    }
+    /// What one face adds to its vine's sums: read off the world and the face alone.
+    #[derive(Clone, Copy)]
+    struct FaceRead {
+        /// The owner's index, `u32::MAX` when it is gone.
+        vi: u32,
+        water: f64,
+        light_eff: f64,
+        leaf_eff: f64,
+        /// Whether the face asks for water at all, and of that what its root box is asked.
+        asks: bool,
+        root: f64,
+        /// The wall voxel asked and how much, `u32::MAX` for none.
+        wall: u32,
+        to_wall: f64,
+    }
+    cubarium_voxel::voxel_seq!(spots, "vine_wants.lists");
+    let n = cover.vines.len();
+    let mut acc = vec![Acc::default(); n];
+    // Every root box, read once and kept (concatenated) for its share below.
+    let mut cells: Vec<usize> = Vec::new();
+    let mut stock: Vec<f64> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = vec![(0, 0); n];
+    // PLANT-SPREAD F: on a spread step, the slice's vines and their faces ([`prep_slice`]).
+    let vines = cover.stepping_vines();
+    let slots: Vec<usize> = match &cover.rt.stepping {
+        Some((k, _)) => cover.slice_slots(*k).into_iter().map(|s| s as usize).collect(),
+        None => (0..cover.faces.len()).collect(),
+    };
+    cubarium_voxel::voxel_seq_next!(spots, "vine_wants.boxes");
+    {
+        let all = &cover.vines;
+        let boxes = step::for_chunks_floor(vines.len(), threads, VINE_CHUNK, &mut Vec::new(), || (Vec::new(), Vec::new()), |range, scratch: &mut (Vec<usize>, Vec<f64>)| {
+            cubarium_voxel::voxel_spot!("vine_wants.boxes.workers", {
+                let mut read: Vec<(f64, usize)> = Vec::with_capacity(range.len());
+                let (mut cells, mut stock) = (Vec::new(), Vec::new());
+                for &vi in &vines[range] {
+                    let (water, band, _) =
+                        step::read_root_box(view, all[vi].root, vc.rooting_depth, vc.rooting_radius, f64::INFINITY, &mut scratch.0, &mut scratch.1);
+                    read.push((if band > 0.0 { water / band } else { 0.0 }, scratch.0.len()));
+                    cells.extend_from_slice(&scratch.0);
+                    stock.extend_from_slice(&scratch.1);
+                }
+                (read, cells, stock)
+            })
+        });
+        // In vine order: each box's place in the kept lists is the one loop's.
+        let mut next = vines.iter();
+        for (read, c, s) in boxes {
+            let mut at = cells.len();
+            cells.extend_from_slice(&c);
+            stock.extend_from_slice(&s);
+            for (avail, len) in read {
+                let vi = *next.next().expect("a read per stepping vine");
+                acc[vi].avail = avail;
+                acc[vi].mu = step::ramp(avail, vc.wilt_water, vc.full_water);
+                spans[vi] = (at, at + len);
+                at += len;
+            }
+        }
+    }
+    // The faces: each one's wall read, demand and split.
+    cubarium_voxel::voxel_seq_next!(spots, "vine_wants.faces");
+    let mats = &view.config.materials;
+    let mut face_wants: Vec<(u32, u32, f64)> = Vec::new();
+    {
+        let (all, faces, extra, acc_read) = (&cover.vines, &cover.faces, &cover.rt.extra, &acc);
+        let reads = step::for_chunks_floor(slots.len(), threads, FACE_CHUNK, &mut Vec::new(), || (), |range, _| {
+            cubarium_voxel::voxel_spot!("vine_wants.faces.workers", {
+                slots[range]
+                    .iter()
+                    .map(|&s| {
+                        let cf = &faces[s];
+                        let gone = FaceRead { vi: u32::MAX, water: 0.0, light_eff: 0.0, leaf_eff: 0.0, asks: false, root: 0.0, wall: u32::MAX, to_wall: 0.0 };
+                        let Some(vi) = vine_at(all, cf.owner) else {
+                            return gone;
+                        };
+                        let x = &extra[s];
+                        let a = &acc_read[vi];
+                        let wall = (x.voxel < UNRESOLVED - 1).then_some(x.voxel as usize);
+                        let avail_wall = wall.map_or(0.0, |i| step::available_water(mats, view.material[i], view.pore(i)));
+                        let mu_wall = step::ramp(avail_wall, vc.wilt_water, vc.full_water);
+                        let eff = a.mu.max(mu_wall);
+                        let leaf = cf.leafiness;
+                        let light = if x.light.is_finite() { x.light } else { 0.0 };
+                        let mut read = FaceRead { vi: vi as u32, water: a.avail.max(avail_wall.min(1.0)), light_eff: light * leaf * eff, leaf_eff: leaf * eff, ..gone };
+                        let demand = (vc.transpiration_m3_per_s * leaf * eff * air * dt).max(0.0);
+                        if demand <= 0.0 {
+                            return read;
+                        }
+                        let both = a.mu + mu_wall;
+                        let to_wall = if both > 0.0 { demand * mu_wall / both } else { 0.0 };
+                        read.asks = true;
+                        read.root = demand - to_wall;
+                        if let Some(i) = wall.filter(|_| to_wall > 0.0) {
+                            read.wall = i as u32;
+                            read.to_wall = to_wall;
+                        }
+                        read
+                    })
+                    .collect::<Vec<FaceRead>>()
+            })
+        });
+        // In face order, every sum the one loop's: a vine's faces lie in many chunks.
+        for r in reads.iter().flatten() {
+            if r.vi == u32::MAX {
+                continue;
+            }
+            let a = &mut acc[r.vi as usize];
+            a.water += r.water;
+            a.faces += 1;
+            a.light_eff += r.light_eff;
+            a.leaf_eff += r.leaf_eff;
+            if !r.asks {
+                continue;
+            }
+            a.root_demand += r.root;
+            if r.wall != u32::MAX {
+                a.wall_demand += r.to_wall;
+                face_wants.push((r.wall, r.vi, r.to_wall));
+            }
+        }
+    }
+    cubarium_voxel::voxel_seq_next!(spots, "vine_wants.share");
+    for &vi in &vines {
+        let a = &acc[vi];
+        let aux = &mut cover.rt.aux[vi];
+        aux.mu = if aux.light_leaf > 0.0 {
+            a.light_eff / aux.light_leaf
+        } else if aux.leaf > 0.0 {
+            a.leaf_eff / aux.leaf
+        } else {
+            a.mu
+        };
+        aux.demand = a.root_demand + a.wall_demand;
+        aux.drank = 0.0;
+        cover.vines[vi].water = if a.faces > 0 { a.water / f64::from(a.faces) } else { a.avail };
+        let (lo, hi) = spans[vi];
+        step::share_over_box(a.root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
+            wants.push((v as u32, vi as u32, share));
+        });
+    }
+    let seep_from = wants.len();
+    wants.extend_from_slice(&face_wants);
+    seep_from
+}
+
+/// [`seep_wants`] as one loop over the vines and one over the faces: what the threaded one
+/// must give, to the bit (`plant_threads_tests.rs`).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn seep_wants_serial(
     cover: &mut Cover,
     vc: &VineConfig,
     view: &VoxelView<'_>,
@@ -2208,7 +2405,7 @@ pub(crate) fn drink_done(flora: &mut Flora) {
 /// the contests over their faces; `bloom_tick` keys a bloom's start (the plant tick, or on a
 /// spread step the clock's own: the same for every slice of one clock, so a bloom whose
 /// faces belong to vines of several slices still starts on one clock).
-pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, span: u64, bloom_tick: u64) {
+pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, span: u64, bloom_tick: u64, threads: usize) {
     let tick = flora.tick;
     let dt = climate.dt;
     let view = world.view();
@@ -2234,6 +2431,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     let slice = cover.rt.stepping.as_ref().map(|(k, _)| *k);
     let listing = cover.rt.slicing.is_some();
 
+    cubarium_voxel::voxel_seq!(sp, "cover.grow.vines");
     // ---- 1. dormancy and the economy, per vine
     for &vi in &stepping {
         let a = cover.rt.aux[vi];
@@ -2317,6 +2515,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         }
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.faces");
     // ---- 2. one pass over the faces
     // The spur clock (plants-flowering-vines 2026-10-03): every face on its own, a random
     // rest between cycles whose mean sets the share in flower or fruit, and the amounts
@@ -2336,7 +2535,34 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         Some(k) => cover.slice_slots(k).into_iter().map(|s| s as usize).collect(),
         None => (0..cover.faces.len()).collect(),
     };
-    {
+    let pass = FacePass {
+        vc,
+        view: &view,
+        dt,
+        tick,
+        span,
+        bloom_tick,
+        world_seed,
+        rest_mean,
+        flowering,
+        blooms_on,
+        start_p,
+        nectar_amount,
+        fruit_amount,
+        wheel,
+        fall,
+        thr,
+        listing,
+    };
+    // PLANT-THREADS. A face's step writes its own record and its vine's reserve and reads
+    // nothing another face's step writes (`face_step`), so the vines are stepped apart: the
+    // vines cut into runs of about as many faces, a worker to a run, each taking its vines'
+    // faces in slot order. What the steps send to the ledger, the litter and the cover's
+    // lists is kept by slot and booked after in slot order: every sum is the one loop's.
+    let chunks = if step::serial_reference() { 1 } else { step::chunk_count_floor(slots.len(), threads, FACE_CHUNK) };
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("cover.grow.faces.runs", chunks as u64);
+    if chunks <= 1 {
         let Cover {
             vines,
             faces,
@@ -2344,218 +2570,160 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
             rt,
             ..
         } = cover;
+        let mut sink = FacesDirect { e, ledger, litter: &mut litter };
         for s in slots {
             let owner = faces[s].owner;
             let Some(vi) = vine_at(vines, owner) else {
                 continue;
             };
-            // The regreening gate, read before this face is borrowed: the face one step
-            // nearer the root was leafy when the tick began (or there is no such face).
-            let x = rt.extra[s];
+            let open = face_open(faces, &rt.extra, &rt.index, s, owner);
             let bloom = rt.blooms.name(s).unwrap_or(faces[s].face);
-            let open = faces[s].rooted
-                || x.dist == 0
-                || match x.parent {
-                    None => true,
-                    Some(p) => match rt.index.get(&p) {
-                        Some(&ps) if faces[ps as usize].owner == owner => {
-                            rt.extra[ps as usize].green0
-                        }
-                        _ => true,
-                    },
-                };
             let a = rt.aux[vi];
             let v = &mut vines[vi];
-            let f = &mut faces[s];
-            let (face, root) = (f.face, v.root);
-            let before = f.leafiness;
-            let was = (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits);
-
-            if a.leaf_scale < 1.0 && f.leafiness > 0.0 {
-                let kept = f.leafiness * a.leaf_scale;
-                let burned = (f.leafiness - kept) * vc.leaf_mass;
-                f.leafiness = kept;
-                book_respired(ledger, e, burned);
-            }
-            if v.dormant {
-                if f.leafiness > 0.0 {
-                    let dl = fall.min(f.leafiness);
-                    let lost = if f.leafiness - dl <= 1e-12 {
-                        std::mem::replace(&mut f.leafiness, 0.0)
-                    } else {
-                        f.leafiness -= dl;
-                        dl
-                    };
-                    drop_at(rt, s, &view, face, root, &mut litter, lost * vc.leaf_mass);
-                }
-            } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && v.reserve > 0.0 {
-                // Leaf out of the reserve at par: a vine's leaf has no construction cost.
-                let want = (vc.regrow_rate * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
-                f.leafiness += build_from(&mut v.reserve, want, 1.0) / vc.leaf_mass;
-                if 1.0 - f.leafiness < 1e-12 {
-                    f.leafiness = 1.0;
-                }
-            }
-
-            let was_flower = f.in_flower();
-            let was_flower_phase = f.spur == SpurPhase::Flower;
-            // Spurs.
-            match f.spur {
-                SpurPhase::Bare => {
-                    // A bare spur's timer is its rest; at or below 0 none is drawn yet,
-                    // and below 0 it is the time the spent phase already ran past its
-                    // end. Dormancy clears it, so a vine waking draws fresh rests face by
-                    // face.
-                    if v.dormant || !flowering {
-                        f.spur_timer_s = 0.0;
-                    } else if blooms_on {
-                        // POLLINATION: a bloom's faces wait for the bloom's start, a draw
-                        // keyed by the bloom and the tick, so every bare face of it buds on
-                        // the same tick and they keep step through the fixed phases. A face
-                        // that fell out of step (dormancy, a new face) joins the next start.
-                        f.spur_timer_s = 0.0;
-                        // The tick is a key part of its own: folded into the bloom's address
-                        // (`kb ^ tick`), neighbouring blooms would meet the same keys a few
-                        // ticks apart and start nearly together.
-                        let (ka, kb, kc) = bloom.key();
-                        let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), bloom_tick);
-                        if rng.unit() < start_p {
-                            let per_face = v.reserve / f64::from(a.faces.max(1));
-                            if per_face >= vc.spur_reserve_min {
-                                f.spur = SpurPhase::Bud;
-                                f.spur_timer_s = vc.bud_s;
-                            }
-                        }
-                    } else {
-                        if f.spur_timer_s <= 0.0 {
-                            // Exponential, keyed by the face and the tick: memoryless, so
-                            // the starts of a colony are scattered in time and place from
-                            // the first, and no event lines them up. The rest runs from
-                            // where the spent phase ended, so the overshoot is carried and
-                            // this step is the rest's first: a cycle is its phases and its
-                            // rest on any plant clock (`tests/plant_clock_rates.rs`).
-                            let (ka, kb, kc) = f.face.key();
-                            let mut rng =
-                                Rng::keyed(DOMAIN_SPUR, ka ^ world_seed.rotate_left(17), kb ^ tick, kc);
-                            let u = 1.0 - rng.unit();
-                            f.spur_timer_s += (-u.ln() * rest_mean).max(0.0);
-                        }
-                        f.spur_timer_s -= dt;
-                        if f.spur_timer_s <= EPS {
-                            // Without the reserve this start is skipped and a new rest is
-                            // drawn next tick: a short vine never queues its spurs up to
-                            // open together once it can pay.
-                            let per_face = v.reserve / f64::from(a.faces.max(1));
-                            if per_face >= vc.spur_reserve_min {
-                                f.spur = SpurPhase::Bud;
-                                f.spur_timer_s += vc.bud_s;
-                            } else {
-                                f.spur_timer_s = 0.0;
-                            }
-                        }
-                    }
-                }
-                SpurPhase::Bud => {
-                    if v.dormant {
-                        f.spur = SpurPhase::Bare;
-                        f.spur_timer_s = 0.0;
-                    } else {
-                        f.spur_timer_s -= dt;
-                        if f.spur_timer_s <= EPS {
-                            let n = nectar_amount.min(v.reserve).max(0.0);
-                            v.reserve -= n;
-                            f.nectar = n;
-                            f.visits = 0;
-                            f.spur = SpurPhase::Flower;
-                            f.spur_timer_s += vc.flower_s;
-                        }
-                    }
-                }
-                SpurPhase::Flower => {
-                    if v.dormant {
-                        v.reserve += f.nectar;
-                        f.nectar = 0.0;
-                        f.spur = SpurPhase::Bare;
-                        f.spur_timer_s = 0.0;
-                    } else {
-                        f.spur_timer_s -= dt;
-                        if f.spur_timer_s <= EPS {
-                            // What the visitors left is taken back; the beads set by
-                            // the visits (FLOWER-FRUIT) and are paid at `fruit_cost`, the
-                            // overhead respired.
-                            v.reserve += f.nectar;
-                            f.nectar = 0.0;
-                            let share = crate::pollinated_share(vc.pollination_floor, vc.pollination_visits, f64::from(f.visits));
-                            let cost = vc.fruit_cost.max(1.0);
-                            let b = (share * fruit_amount).min(v.reserve / cost).max(0.0);
-                            v.reserve -= cost * b;
-                            let overhead = (cost - 1.0) * b;
-                            if overhead > 0.0 {
-                                book_respired(ledger, e, overhead);
-                                ledger.fruit_overhead += overhead;
-                            }
-                            let visited = f.visits > 0;
-                            ledger.crops_set[usize::from(visited)] += 1;
-                            ledger.fruit_set[usize::from(visited)] += b;
-                            f.fruit = b;
-                            f.spur = SpurPhase::Fruit;
-                            f.spur_timer_s += vc.fruit_s;
-                        }
-                    }
-                }
-                SpurPhase::Fruit => {
-                    // Beads already set stay through a dormancy until eaten or spent.
-                    f.spur_timer_s -= dt;
-                    if f.spur_timer_s <= EPS {
-                        let b = f.fruit;
-                        f.fruit = 0.0;
-                        if b > 0.0 {
-                            drop_at(rt, s, &view, face, root, &mut litter, b);
-                        }
-                        f.spur = SpurPhase::Spent;
-                        f.spur_timer_s += vc.spent_s;
-                    }
-                }
-                SpurPhase::Spent => {
-                    f.spur_timer_s -= dt;
-                    if f.spur_timer_s <= EPS {
-                        // The overshoot, kept for the rest drawn next (never above 0, so
-                        // the bare spur does draw one).
-                        f.spur = SpurPhase::Bare;
-                        f.spur_timer_s = f.spur_timer_s.min(0.0);
-                    }
-                }
-            }
-
-            if was_flower != f.in_flower() {
+            let moves = face_step(&pass, &mut faces[s], &mut v.reserve, v.dormant, v.root, &a, open, bloom, &mut rt.extra[s].litter, &mut sink);
+            if let Some(on) = moves.flower {
                 if let Some(flowers) = rt.flower_slots.get_mut() {
-                    if f.in_flower() { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+                    if on { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
                 }
             }
-            if was_flower_phase != (f.spur == SpurPhase::Flower) {
+            if let Some(on) = moves.flower_phase {
                 if let Some(flowers) = rt.flower_phase_slots.get_mut() {
-                    if f.spur == SpurPhase::Flower { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
+                    if on { flowers.insert(s as u32); } else { flowers.remove(&(s as u32)); }
                 }
             }
-            if listing
-                && (f.leafiness.to_bits() != before.to_bits() || (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits) != was)
-            {
+            if moves.listed {
                 rt.listed.push(s as u32);
             }
-
-            // A face that crossed below the threshold this tick, or a weak one whose slot on
-            // the contest wheel is due.
-            if f.leafiness < thr
-                && !f.rooted
-                && (before >= thr
-                    || step::due_in_window(wheel - f.face.hash() % wheel, tick, span, wheel))
-            {
-                contest_queue.push(f.face);
+            if moves.contest {
+                contest_queue.push(faces[s].face);
+            }
+        }
+    } else {
+        let Cover {
+            vines,
+            faces,
+            contest_queue,
+            rt,
+            ..
+        } = cover;
+        // Each face's vine, by its place in the slot list (`u32::MAX`: its vine is gone).
+        let owner: Vec<u32> = {
+            let (vines, faces) = (&*vines, &*faces);
+            step::for_chunks_floor(slots.len(), threads, FACE_CHUNK, &mut Vec::new(), || (), |range, _| {
+                slots[range].iter().map(|&s| vine_at(vines, faces[s].owner).map_or(u32::MAX, |vi| vi as u32)).collect::<Vec<u32>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        // The vines cut into `chunks` runs by the faces they own (`cuts[k]..cuts[k + 1]`).
+        let mut cuts: Vec<usize> = vec![0];
+        {
+            let total: u64 = stepping.iter().map(|&vi| u64::from(rt.aux[vi].faces)).sum();
+            let mut held = 0u64;
+            for &vi in &stepping {
+                held += u64::from(rt.aux[vi].faces);
+                if cuts.len() < chunks && held * chunks as u64 >= total * cuts.len() as u64 {
+                    cuts.push(vi + 1);
+                }
+            }
+            cuts.resize(chunks, vines.len());
+            cuts.push(vines.len());
+        }
+        let parts: Vec<FacesPart> = {
+            let (vines, faces, extra, index, aux, blooms) = (&*vines, &*faces, &rt.extra, &rt.index, &rt.aux, &rt.blooms);
+            let (slots, owner, cuts, pass) = (&slots, &owner, &cuts, &pass);
+            step::par_map(chunks, threads, move |k| {
+                cubarium_voxel::voxel_spot!("cover.grow.faces.workers", {
+                    let (lo, hi) = (cuts[k], cuts[k + 1]);
+                    let mut part = FacesPart { reserve: vines[lo..hi].iter().map(|v| v.reserve).collect(), ..FacesPart::default() };
+                    for (at, &s) in slots.iter().enumerate() {
+                        let vi = owner[at] as usize;
+                        if vi < lo || vi >= hi {
+                            continue;
+                        }
+                        let mut f = faces[s];
+                        let open = face_open(faces, extra, index, s, f.owner);
+                        let bloom = blooms.name(s).unwrap_or(f.face);
+                        let mut litter_at = extra[s].litter;
+                        let v = &vines[vi];
+                        let moves = face_step(pass, &mut f, &mut part.reserve[vi - lo], v.dormant, v.root, &aux[vi], open, bloom, &mut litter_at, &mut FacesKept { slot: s as u32, events: &mut part.events });
+                        part.faces.push((s as u32, f));
+                        if let (None, Some(site)) = (extra[s].litter, litter_at) {
+                            part.litter_at.push((s as u32, site));
+                        }
+                        if let Some(on) = moves.flower {
+                            part.flower.push((s as u32, on));
+                        }
+                        if let Some(on) = moves.flower_phase {
+                            part.flower_phase.push((s as u32, on));
+                        }
+                        if moves.listed {
+                            part.listed.push(at as u32);
+                        }
+                        if moves.contest {
+                            part.contest.push(at as u32);
+                        }
+                    }
+                    part
+                })
+            })
+        };
+        // The records back, each face's and each vine's its own.
+        let mut events: Vec<(u32, FaceEvent)> = Vec::new();
+        let (mut listed, mut contest) = (vec![false; slots.len()], vec![false; slots.len()]);
+        for (k, part) in parts.iter().enumerate() {
+            for &(s, f) in &part.faces {
+                faces[s as usize] = f;
+            }
+            for &(s, site) in &part.litter_at {
+                rt.extra[s as usize].litter = Some(site);
+            }
+            for (v, &reserve) in vines[cuts[k]..cuts[k + 1]].iter_mut().zip(&part.reserve) {
+                v.reserve = reserve;
+            }
+            for &(s, on) in &part.flower {
+                if let Some(flowers) = rt.flower_slots.get_mut() {
+                    if on { flowers.insert(s); } else { flowers.remove(&s); }
+                }
+            }
+            for &(s, on) in &part.flower_phase {
+                if let Some(flowers) = rt.flower_phase_slots.get_mut() {
+                    if on { flowers.insert(s); } else { flowers.remove(&s); }
+                }
+            }
+            events.extend_from_slice(&part.events);
+            for &at in &part.listed {
+                listed[at as usize] = true;
+            }
+            for &at in &part.contest {
+                contest[at as usize] = true;
+            }
+        }
+        // In slot order, as the one loop sent them: a face's own in the order it sent them
+        // (the sort is stable, and each worker kept its faces ascending).
+        events.sort_by_key(|ev| ev.0);
+        let mut sink = FacesDirect { e, ledger, litter: &mut litter };
+        for (_, event) in events {
+            match event {
+                FaceEvent::Respired(organic) => sink.respired(organic),
+                FaceEvent::Litter(site, organic) => sink.litter(site, organic),
+                FaceEvent::FruitSet(overhead, visited, b) => sink.fruit_set(overhead, visited, b),
+            }
+        }
+        for (at, &s) in slots.iter().enumerate() {
+            if listed[at] {
+                rt.listed.push(s as u32);
+            }
+            if contest[at] {
+                contest_queue.push(faces[s].face);
             }
         }
     }
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.litter");
     flush_litter(config, ground, ledger, &mut litter);
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.contests");
     // ---- 3. contests
     let mut queue = std::mem::take(&mut cover.contest_queue);
     if let Some(k) = slice {
@@ -2572,6 +2740,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         contest(cover, c, f, thr, ledger);
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.starve");
     // ---- 4. starving vines lose their outermost runner
     let starving: Vec<VineId> = stepping
         .iter()
@@ -2583,6 +2752,7 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     }
     flush_litter(config, ground, ledger, &mut litter);
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.spread");
     // ---- 5. spread and sisters, for the vines due on the spread wheel
     let spread_period = cubarium_voxel::ticks_at_least_one(vc.spread_check_s);
     let due: Vec<VineId> = stepping
@@ -2593,10 +2763,20 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
         })
         .map(|v| v.id)
         .collect();
-    for id in due {
-        spread(cover, &view, id, vc, tick, ledger);
+    // PLANT-THREADS: each due vine's walk and what it would take, read on the threads off the
+    // cover as it stands; then taken in vine order on this thread (`spread_planned`).
+    let plans = if step::serial_reference() { Vec::new() } else { plan_spreads(cover, &view, vc, &due, threads) };
+    if plans.is_empty() {
+        for id in due {
+            spread(cover, &view, id, vc, tick, ledger);
+        }
+    } else {
+        for (id, plan) in due.into_iter().zip(plans) {
+            spread_planned(cover, &view, id, vc, tick, ledger, plan);
+        }
     }
 
+    cubarium_voxel::voxel_seq_next!(sp, "cover.grow.dead");
     // ---- 6. a vine with no faces left is dead: its reserve falls at its root
     // (PLANT-SPREAD F: on a spread step, the slice's own; a vine of another slice a contest
     // left bare dies on its slice's step.)
@@ -2627,20 +2807,312 @@ pub(crate) fn grow(flora: &mut Flora, world: &World, climate: step::Climate, spa
     }
 }
 
-/// Queue `organic` of face `s`'s tissue for the litter under it.
-fn drop_at(
-    rt: &mut Runtime,
-    s: usize,
-    view: &VoxelView<'_>,
-    face: Face,
+/// What the faces' pass reads that no face's step changes (PLANT-THREADS).
+#[derive(Clone, Copy)]
+struct FacePass<'a> {
+    vc: &'a VineConfig,
+    view: &'a VoxelView<'a>,
+    dt: f64,
+    tick: u64,
+    span: u64,
+    bloom_tick: u64,
+    world_seed: u64,
+    rest_mean: f64,
+    flowering: bool,
+    blooms_on: bool,
+    start_p: f64,
+    nectar_amount: f64,
+    fruit_amount: f64,
+    wheel: u64,
+    fall: f64,
+    thr: f64,
+    listing: bool,
+}
+
+/// What a face's step sends beyond its own record and its vine's reserve: the ledger's sums
+/// and the litter under it. On one thread they are booked as they come ([`FacesDirect`]); on
+/// several they are kept with the face's slot ([`FacesKept`]) and booked in slot order after.
+trait FaceSink {
+    /// Tissue burned for upkeep (dieback): respired.
+    fn respired(&mut self, organic: f64);
+    /// Tissue shed onto `site`.
+    fn litter(&mut self, site: Site, organic: f64);
+    /// A flower set `b` of fruit, `overhead` respired for it.
+    fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64);
+}
+
+struct FacesDirect<'a> {
+    e: f64,
+    ledger: &'a mut FloraLedger,
+    litter: &'a mut Vec<(Site, f64)>,
+}
+
+impl FaceSink for FacesDirect<'_> {
+    fn respired(&mut self, organic: f64) {
+        book_respired(self.ledger, self.e, organic);
+    }
+    fn litter(&mut self, site: Site, organic: f64) {
+        self.litter.push((site, organic));
+    }
+    fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64) {
+        if overhead > 0.0 {
+            book_respired(self.ledger, self.e, overhead);
+            self.ledger.fruit_overhead += overhead;
+        }
+        self.ledger.crops_set[usize::from(visited)] += 1;
+        self.ledger.fruit_set[usize::from(visited)] += b;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FaceEvent {
+    Respired(f64),
+    Litter(Site, f64),
+    FruitSet(f64, bool, f64),
+}
+
+struct FacesKept<'a> {
+    slot: u32,
+    events: &'a mut Vec<(u32, FaceEvent)>,
+}
+
+impl FaceSink for FacesKept<'_> {
+    fn respired(&mut self, organic: f64) {
+        self.events.push((self.slot, FaceEvent::Respired(organic)));
+    }
+    fn litter(&mut self, site: Site, organic: f64) {
+        self.events.push((self.slot, FaceEvent::Litter(site, organic)));
+    }
+    fn fruit_set(&mut self, overhead: f64, visited: bool, b: f64) {
+        self.events.push((self.slot, FaceEvent::FruitSet(overhead, visited, b)));
+    }
+}
+
+/// What a face's step changed that the cover's lists follow.
+#[derive(Clone, Copy)]
+struct FaceMoves {
+    /// Whether it is in flower now, when that changed; likewise in the flower phase.
+    flower: Option<bool>,
+    flower_phase: Option<bool>,
+    /// A stock a reader reads moved (a spread step's change list).
+    listed: bool,
+    /// It crossed below the contest threshold, or is weak and due on the contest wheel.
+    contest: bool,
+}
+
+/// The regreening gate of the face in slot `s` of vine `owner`: it is rooted or at the root,
+/// or the face one step nearer the root was leafy when the tick began (or there is none).
+fn face_open(faces: &[CoveredFace], extra: &[FaceExtra], index: &FxHashMap<Face, u32>, s: usize, owner: VineId) -> bool {
+    let x = &extra[s];
+    faces[s].rooted
+        || x.dist == 0
+        || match x.parent {
+            None => true,
+            Some(p) => match index.get(&p) {
+                Some(&ps) if faces[ps as usize].owner == owner => extra[ps as usize].green0,
+                _ => true,
+            },
+        }
+}
+
+/// **One face's step**: dieback, leaf fall or regrowth, and its spur's clock. It reads the
+/// world, the pass's numbers, its vine's tick-start record `a` and whether the vine is
+/// `dormant`, and writes its own record `f`, its vine's `reserve` (the vine's faces step in
+/// slot order, each on what the one before left), where its litter lands (`litter_at`, read
+/// once and kept) and `sink`. Nothing else: so the faces of two vines step in any order.
+#[allow(clippy::too_many_arguments)]
+fn face_step(
+    p: &FacePass<'_>,
+    f: &mut CoveredFace,
+    reserve: &mut f64,
+    dormant: bool,
     root: Site,
-    litter: &mut Vec<(Site, f64)>,
-    organic: f64,
-) {
-    let site = *rt.extra[s]
-        .litter
-        .get_or_insert_with(|| litter_site(view, face, root));
-    litter.push((site, organic));
+    a: &VineAux,
+    open: bool,
+    bloom: Face,
+    litter_at: &mut Option<Site>,
+    sink: &mut impl FaceSink,
+) -> FaceMoves {
+    let FacePass { vc, view, dt, tick, span, bloom_tick, world_seed, rest_mean, flowering, blooms_on, start_p, nectar_amount, fruit_amount, wheel, fall, thr, listing } = *p;
+    let face = f.face;
+    let before = f.leafiness;
+    let was = (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits);
+
+    if a.leaf_scale < 1.0 && f.leafiness > 0.0 {
+        let kept = f.leafiness * a.leaf_scale;
+        let burned = (f.leafiness - kept) * vc.leaf_mass;
+        f.leafiness = kept;
+        sink.respired(burned);
+    }
+    if dormant {
+        if f.leafiness > 0.0 {
+            let dl = fall.min(f.leafiness);
+            let lost = if f.leafiness - dl <= 1e-12 {
+                std::mem::replace(&mut f.leafiness, 0.0)
+            } else {
+                f.leafiness -= dl;
+                dl
+            };
+            sink.litter(*litter_at.get_or_insert_with(|| litter_site(view, face, root)), lost * vc.leaf_mass);
+        }
+    } else if open && f.leafiness < 1.0 && vc.regrow_rate > 0.0 && *reserve > 0.0 {
+        // Leaf out of the reserve at par: a vine's leaf has no construction cost.
+        let want = (vc.regrow_rate * dt).min(1.0 - f.leafiness) * vc.leaf_mass;
+        f.leafiness += build_from(reserve, want, 1.0) / vc.leaf_mass;
+        if 1.0 - f.leafiness < 1e-12 {
+            f.leafiness = 1.0;
+        }
+    }
+
+    let was_flower = f.in_flower();
+    let was_flower_phase = f.spur == SpurPhase::Flower;
+    // Spurs.
+    match f.spur {
+        SpurPhase::Bare => {
+            // A bare spur's timer is its rest; at or below 0 none is drawn yet,
+            // and below 0 it is the time the spent phase already ran past its
+            // end. Dormancy clears it, so a vine waking draws fresh rests face by
+            // face.
+            if dormant || !flowering {
+                f.spur_timer_s = 0.0;
+            } else if blooms_on {
+                // POLLINATION: a bloom's faces wait for the bloom's start, a draw
+                // keyed by the bloom and the tick, so every bare face of it buds on
+                // the same tick and they keep step through the fixed phases. A face
+                // that fell out of step (dormancy, a new face) joins the next start.
+                f.spur_timer_s = 0.0;
+                // The tick is a key part of its own: folded into the bloom's address
+                // (`kb ^ tick`), neighbouring blooms would meet the same keys a few
+                // ticks apart and start nearly together.
+                let (ka, kb, kc) = bloom.key();
+                let mut rng = Rng::keyed(DOMAIN_BLOOM, ka ^ world_seed.rotate_left(17), kb ^ (kc << 61), bloom_tick);
+                if rng.unit() < start_p {
+                    let per_face = *reserve / f64::from(a.faces.max(1));
+                    if per_face >= vc.spur_reserve_min {
+                        f.spur = SpurPhase::Bud;
+                        f.spur_timer_s = vc.bud_s;
+                    }
+                }
+            } else {
+                if f.spur_timer_s <= 0.0 {
+                    // Exponential, keyed by the face and the tick: memoryless, so
+                    // the starts of a colony are scattered in time and place from
+                    // the first, and no event lines them up. The rest runs from
+                    // where the spent phase ended, so the overshoot is carried and
+                    // this step is the rest's first: a cycle is its phases and its
+                    // rest on any plant clock (`tests/plant_clock_rates.rs`).
+                    let (ka, kb, kc) = f.face.key();
+                    let mut rng =
+                        Rng::keyed(DOMAIN_SPUR, ka ^ world_seed.rotate_left(17), kb ^ tick, kc);
+                    let u = 1.0 - rng.unit();
+                    f.spur_timer_s += (-u.ln() * rest_mean).max(0.0);
+                }
+                f.spur_timer_s -= dt;
+                if f.spur_timer_s <= EPS {
+                    // Without the reserve this start is skipped and a new rest is
+                    // drawn next tick: a short vine never queues its spurs up to
+                    // open together once it can pay.
+                    let per_face = *reserve / f64::from(a.faces.max(1));
+                    if per_face >= vc.spur_reserve_min {
+                        f.spur = SpurPhase::Bud;
+                        f.spur_timer_s += vc.bud_s;
+                    } else {
+                        f.spur_timer_s = 0.0;
+                    }
+                }
+            }
+        }
+        SpurPhase::Bud => {
+            if dormant {
+                f.spur = SpurPhase::Bare;
+                f.spur_timer_s = 0.0;
+            } else {
+                f.spur_timer_s -= dt;
+                if f.spur_timer_s <= EPS {
+                    let n = nectar_amount.min(*reserve).max(0.0);
+                    *reserve -= n;
+                    f.nectar = n;
+                    f.visits = 0;
+                    f.spur = SpurPhase::Flower;
+                    f.spur_timer_s += vc.flower_s;
+                }
+            }
+        }
+        SpurPhase::Flower => {
+            if dormant {
+                *reserve += f.nectar;
+                f.nectar = 0.0;
+                f.spur = SpurPhase::Bare;
+                f.spur_timer_s = 0.0;
+            } else {
+                f.spur_timer_s -= dt;
+                if f.spur_timer_s <= EPS {
+                    // What the visitors left is taken back; the beads set by
+                    // the visits (FLOWER-FRUIT) and are paid at `fruit_cost`, the
+                    // overhead respired.
+                    *reserve += f.nectar;
+                    f.nectar = 0.0;
+                    let share = crate::pollinated_share(vc.pollination_floor, vc.pollination_visits, f64::from(f.visits));
+                    let cost = vc.fruit_cost.max(1.0);
+                    let b = (share * fruit_amount).min(*reserve / cost).max(0.0);
+                    *reserve -= cost * b;
+                    let overhead = (cost - 1.0) * b;
+                    sink.fruit_set(overhead, f.visits > 0, b);
+                    f.fruit = b;
+                    f.spur = SpurPhase::Fruit;
+                    f.spur_timer_s += vc.fruit_s;
+                }
+            }
+        }
+        SpurPhase::Fruit => {
+            // Beads already set stay through a dormancy until eaten or spent.
+            f.spur_timer_s -= dt;
+            if f.spur_timer_s <= EPS {
+                let b = f.fruit;
+                f.fruit = 0.0;
+                if b > 0.0 {
+                    sink.litter(*litter_at.get_or_insert_with(|| litter_site(view, face, root)), b);
+                }
+                f.spur = SpurPhase::Spent;
+                f.spur_timer_s += vc.spent_s;
+            }
+        }
+        SpurPhase::Spent => {
+            f.spur_timer_s -= dt;
+            if f.spur_timer_s <= EPS {
+                // The overshoot, kept for the rest drawn next (never above 0, so
+                // the bare spur does draw one).
+                f.spur = SpurPhase::Bare;
+                f.spur_timer_s = f.spur_timer_s.min(0.0);
+            }
+        }
+    }
+
+    FaceMoves {
+        flower: (was_flower != f.in_flower()).then(|| f.in_flower()),
+        flower_phase: (was_flower_phase != (f.spur == SpurPhase::Flower)).then(|| f.spur == SpurPhase::Flower),
+        listed: listing && (f.leafiness.to_bits() != before.to_bits() || (f.spur, f.nectar.to_bits(), f.fruit.to_bits(), f.visits) != was),
+        // A face that crossed below the threshold this tick, or a weak one whose slot on
+        // the contest wheel is due.
+        contest: f.leafiness < thr && !f.rooted && (before >= thr || step::due_in_window(wheel - f.face.hash() % wheel, tick, span, wheel)),
+    }
+}
+
+/// A run of vines' faces stepped on a worker: what it hands back.
+#[derive(Default)]
+struct FacesPart {
+    /// Each face's record after its step, by slot.
+    faces: Vec<(u32, CoveredFace)>,
+    /// Litter sites read for the first time.
+    litter_at: Vec<(u32, Site)>,
+    /// The run's vines' reserves after their faces, from its first vine.
+    reserve: Vec<f64>,
+    events: Vec<(u32, FaceEvent)>,
+    /// Places in the pass's slot list: the faces listed, and those to contest.
+    listed: Vec<u32>,
+    contest: Vec<u32>,
+    flower: Vec<(u32, bool)>,
+    flower_phase: Vec<(u32, bool)>,
 }
 
 /// One contested face: its owner keeps it unless an owner of an adjacent face has strictly
@@ -2836,6 +3308,198 @@ fn spread(
     }
 }
 
+/// What [`spread`] reads for one vine that can pay for a face or a sister, read ahead of the
+/// vines' turns (PLANT-THREADS): its walk from the root, the sister it would root, or else
+/// the bare faces it would take, in the order it would take them.
+struct SpreadPlan {
+    walk: Vec<(u32, u32, Option<Face>)>,
+    sister: Option<(Site, usize)>,
+    can_spread: bool,
+    targets: Vec<(Face, u32, Face)>,
+}
+
+/// [`Cover::walk`] over a cover that is only read: the same faces in the same order, the
+/// visits kept in `seen` and not in the cover's own stamps.
+#[allow(clippy::too_many_arguments)]
+fn walk_read(
+    faces: &[CoveredFace],
+    index: &FxHashMap<Face, u32>,
+    c: &WorldConfig,
+    start: usize,
+    owner: VineId,
+    seen: &mut FxHashSet<u32>,
+    nbuf: &mut Vec<Face>,
+    out: &mut Vec<(u32, u32, Option<Face>)>,
+) {
+    out.clear();
+    seen.clear();
+    seen.insert(start as u32);
+    out.push((start as u32, 0, None));
+    let mut head = 0;
+    while head < out.len() {
+        let (slot, d, _) = out[head];
+        head += 1;
+        let here = faces[slot as usize].face;
+        neighbours(c, here, nbuf);
+        for &n in nbuf.iter() {
+            if let Some(&ns) = index.get(&n)
+                && faces[ns as usize].owner == owner
+                && seen.insert(ns)
+            {
+                out.push((ns, d + 1, Some(here)));
+            }
+        }
+    }
+}
+
+/// **The due vines' spread checks, read on the threads** (PLANT-THREADS): for each of `due`,
+/// `None` where [`spread`] would return before its walk, else its [`SpreadPlan`]. Empty when
+/// there are too few vines to share out: the caller then runs [`spread`] itself.
+///
+/// A plan reads the vine's own faces and record, which no other vine's spread writes, and
+/// two things another vine's spread does write: which faces are covered (a face it takes)
+/// and which sites hold a root (a sister it roots). Both only grow while the vines take
+/// their turns, so [`spread_planned`] can tell what a plan could not have read.
+fn plan_spreads(cover: &Cover, view: &VoxelView<'_>, vc: &VineConfig, due: &[VineId], threads: usize) -> Vec<Option<SpreadPlan>> {
+    let groups = step::chunk_count_floor(due.len(), 4 * threads, SPREAD_CHUNK);
+    if threads <= 1 || groups <= 1 {
+        return Vec::new();
+    }
+    let c = view.config;
+    let per = due.len().div_ceil(groups);
+    let (vines, faces, index, roots, aux) = (&cover.vines, &cover.faces, &cover.rt.index, &cover.rt.roots, &cover.rt.aux);
+    let new_cost = vc.spread_cost + vc.contest_threshold * vc.leaf_mass;
+    let plans = step::par_map(groups, threads, |g| {
+        cubarium_voxel::voxel_spot!("cover.grow.spread.workers", {
+            let mut seen: FxHashSet<u32> = FxHashSet::default();
+            let mut taken: FxHashSet<Face> = FxHashSet::default();
+            let mut nbuf: Vec<Face> = Vec::new();
+            due[(g * per).min(due.len())..((g + 1) * per).min(due.len())]
+                .iter()
+                .map(|&id| {
+                    let vi = vine_at(vines, id)?;
+                    let v = &vines[vi];
+                    let hold = vc.spread_hold * vc.spur_reserve_min * f64::from(aux[vi].faces.max(1));
+                    let spare = v.reserve - hold;
+                    let (can_spread, can_sister) = (spare >= new_cost, spare >= vc.sister_cost);
+                    if !can_spread && !can_sister {
+                        return None;
+                    }
+                    let mut plan = SpreadPlan { walk: Vec::new(), sister: None, can_spread, targets: Vec::new() };
+                    // [`Cover::walk_vine`]'s start: the root face, while the vine owns it.
+                    let Some(&start) = index.get(&v.root_face) else {
+                        return Some(plan);
+                    };
+                    if faces[start as usize].owner != id {
+                        return Some(plan);
+                    }
+                    walk_read(faces, index, c, start as usize, id, &mut seen, &mut nbuf, &mut plan.walk);
+                    if can_sister {
+                        'members: for &(s, d, _) in &plan.walk {
+                            if d < vc.sister_min_dist {
+                                continue;
+                            }
+                            for site in root_sites(c, faces[s as usize].face).into_iter().flatten() {
+                                if site != v.root
+                                    && !roots.contains_key(&site)
+                                    && view.material_at(site.x as i64, site.y, site.z) == Material::Soil
+                                    && view.is_support(site.x as i64, site.y, site.z)
+                                {
+                                    plan.sister = Some((site, s as usize));
+                                    break 'members;
+                                }
+                            }
+                        }
+                    }
+                    if plan.sister.is_none() && can_spread {
+                        taken.clear();
+                        for &(s, d, _) in &plan.walk {
+                            let here = faces[s as usize].face;
+                            neighbours(c, here, &mut nbuf);
+                            for &n in &nbuf {
+                                if !index.contains_key(&n) && taken.insert(n) && face_eligible(view, n) {
+                                    plan.targets.push((n, d, here));
+                                }
+                            }
+                        }
+                    }
+                    Some(plan)
+                })
+                .collect::<Vec<Option<SpreadPlan>>>()
+        })
+    });
+    plans.into_iter().flatten().collect()
+}
+
+/// **A vine's spread check off its plan** ([`plan_spreads`]), on its turn: what [`spread`]
+/// does, to the bit.
+///
+/// - The walk is the vine's own faces: no other vine's turn changed them.
+/// - A sister's site may have been rooted by a vine before this one: then the plan's search
+///   is not this turn's, and [`spread`] runs whole. A site the plan passed over for holding
+///   a root still holds it (no root leaves during the turns), so an untaken site found first
+///   is still the first.
+/// - A bare face of the plan may have been covered by a vine before this one: it is passed
+///   over, as [`spread`]'s own search on this turn would never have listed it. A face bare
+///   now was bare for the plan, so nothing is missing, and the order is the walk's.
+fn spread_planned(cover: &mut Cover, view: &VoxelView<'_>, id: VineId, vc: &VineConfig, tick: u64, ledger: &mut FloraLedger, plan: Option<SpreadPlan>) {
+    let Some(plan) = plan else {
+        return;
+    };
+    if plan.sister.is_some_and(|(site, _)| cover.rt.roots.contains_key(&site)) {
+        return spread(cover, view, id, vc, tick, ledger);
+    }
+    let c = view.config;
+    let e = vc.energy_density;
+    let Some(vi) = vine_at(&cover.vines, id) else {
+        return;
+    };
+    let new_cost = vc.spread_cost + vc.contest_threshold * vc.leaf_mass;
+    let hold = vc.spread_hold * vc.spur_reserve_min * f64::from(cover.rt.aux[vi].faces.max(1));
+    // [`Cover::walk_vine`]'s writes: the fresh distances.
+    for &(s, d, p) in &plan.walk {
+        let x = &mut cover.rt.extra[s as usize];
+        x.dist = d;
+        x.parent = p;
+    }
+    if plan.walk.is_empty() {
+        return;
+    }
+    if let Some((site, root_slot)) = plan.sister {
+        root_sister(cover, c, vi, site, root_slot, vc, tick, ledger);
+        return;
+    }
+    if plan.can_spread {
+        let root_face = cover.vines[vi].root_face;
+        for (n, d, from) in plan.targets {
+            if cover.rt.index.contains_key(&n) {
+                continue;
+            }
+            if cover.vines[vi].reserve - hold < new_cost {
+                break;
+            }
+            cover.vines[vi].reserve -= new_cost;
+            book_respired(ledger, e, vc.spread_cost - vc.runner_mass);
+            cover.add_face(
+                CoveredFace {
+                    face: n,
+                    owner: id,
+                    leafiness: vc.contest_threshold,
+                    rooted: n == root_face,
+                    spur: SpurPhase::Bare,
+                    spur_timer_s: 0.0,
+                    visits: 0,
+                    nectar: 0.0,
+                    fruit: 0.0,
+                },
+                d + 1,
+                Some(from),
+            );
+            ledger.vine_faces_spread += 1;
+        }
+    }
+}
+
 /// Root a sister of vine `vi` on `site`, its root arch on the face in `root_slot`. It takes
 /// the faces strictly nearer its root than the parent's along the parent's cover.
 #[allow(clippy::too_many_arguments)]
@@ -2897,6 +3561,19 @@ fn root_sister(
 /// (`alive_min / w_frac`).
 pub fn vine_seed_package(vc: &VineConfig) -> f64 {
     vc.runner_mass + vc.contest_threshold * vc.leaf_mass
+}
+
+impl Flora {
+    /// **LOAD-EQUAL: index a decoded cover** ([`crate::snapshot`]'s load): the working indexes
+    /// and the blooms built as the plants' first step would build them, so that a reader before
+    /// that step (the animals' first tick after a load: [`Cover::bloom_of`],
+    /// [`Cover::bloom_slots`]) gets the answers a layer never saved gives. Until FIRST-TICK the
+    /// first step built them; a decoded layer read before it named every flower face its own
+    /// bloom. One pass over the faces (the index) and one regrouping of each root cube's faces
+    /// (the blooms): the work the first step did, moved to the load.
+    pub(crate) fn index_cover_after_load(&mut self) {
+        self.cover.ensure_built(self.config.vine_bloom_shape());
+    }
 }
 
 impl Flora {

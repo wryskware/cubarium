@@ -255,7 +255,7 @@ fn wounded(f: &mut Fauna, id: u64) {
     animal_mut(f, id).reserve = 0.0;
     animal_mut(f, id).eating = true;
     f.side_mut(|s| {
-        s.lying_up.insert(id, ());
+        s.lying_up.insert(id, crate::side::On);
     });
 }
 

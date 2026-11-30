@@ -351,8 +351,13 @@ pub(crate) type Kinds = u64;
 macro_rules! side_table {
     (
         saved { $($sm:ident: $sv:ty),* $(,)? }
+        // A missing lie-up key invokes the old wound rule. A present nil means up.
+        saved_latch { lying_up: $latch:ty }
         session { $($m:ident: $v:ty),* $(,)? }
     ) => {
+        side_table!(@table { $($sm: $sv,)* } { lying_up: $latch, $($m: $v,)* });
+    };
+    (@table { $($sm:ident: $sv:ty,)* } { $($m:ident: $v:ty,)* }) => {
         /// Each kind's bit in [`Kinds`].
         #[allow(non_camel_case_types, dead_code)]
         #[derive(Clone, Copy)]
@@ -383,9 +388,11 @@ macro_rules! side_table {
         }
 
         /// **A body's saved side state**: the save record's second half, beside its `Animal`
-        /// (schema 95). Positional: a row added under `saved` is a schema bump.
+        /// By field name (SAVE-FORMAT): a row added under `saved` reads an older save as none.
         #[derive(Clone, Debug, Default, Serialize, Deserialize)]
         pub(crate) struct SavedSides {
+            #[serde(default, deserialize_with = "read_lying_up")]
+            pub(crate) lying_up: Option<Option<On>>,
             $(pub(crate) $sm: Option<$sv>,)*
         }
 
@@ -519,11 +526,12 @@ macro_rules! side_table {
 
             /// Body `id`'s saved entries.
             pub(crate) fn saved_of(&self, id: u64) -> SavedSides {
-                SavedSides { $($sm: self.$sm.get(&id).cloned(),)* }
+                SavedSides { lying_up: Some(self.lying_up.get(&id).copied()), $($sm: self.$sm.get(&id).cloned(),)* }
             }
 
             /// A loaded body's saved entries (a load builds its components from the projection).
             pub(crate) fn put_saved(&mut self, id: u64, s: SavedSides) {
+                if let Some(on) = s.lying_up.flatten() { self.lying_up.map.insert(id, on); }
                 $(if let Some(v) = s.$sm { self.$sm.map.insert(id, v); })*
             }
 
@@ -587,8 +595,9 @@ side_table! {
         heard: crate::calls::Heard,
         hounds: crate::Hound,
         groom_contacts: crate::groom::Contact,
-    }
-    session {
+        // LOAD-EQUAL: what a body is in the middle of (a walk, a wade, a flush, a lead, a
+        // quest, a trip, a lie-up, …) is saved with it, so a loaded body carries on as the
+        // body never saved does. Named fields: a save without one reads it as none.
         pressed: u64,
         steer: crate::Steer,
         walk_targets: (u64, u64, u64),
@@ -599,7 +608,6 @@ side_table! {
         drop_plans: crate::step::jump::DropPlan,
         rove: crate::step::rove::Rove,
         forage: crate::step::forage::Patch,
-        ls_teach: crate::intent::Teach,
         call_answer: u8,
         excursions: crate::roam::Excursion,
         mother_seen: crate::Track,
@@ -607,18 +615,46 @@ side_table! {
         check_walks: crate::treecheck::CheckWalk,
         nest_trips: crate::NestTrip,
         nest_flights: u64,
-        place_cache: crate::places::Cache,
-        pack_hint: &'static str,
-        brain_memory: crate::BrainMemory,
-        forced_own: (),
-        lying_up: (),
-        hound_teach: crate::HoundTeach,
+        forced_own: crate::side::On,
         kickers_seen: Vec<crate::Track>,
         flushes: crate::flush::Flush,
         host_quests: u64,
-        hunt_paths: crate::PackPath,
         pit_escape: u64,
-        hatch_quests: (),
+        hatch_quests: crate::side::On,
+    }
+    saved_latch { lying_up: crate::side::On }
+    session {
+        // Teacher labels, a cache only a brain's tail reads, a loaded brain's memory until
+        // its controller takes it, and the hunters' route fields (rebuilt on demand).
+        ls_teach: crate::intent::Teach,
+        place_cache: crate::places::Cache,
+        pack_hint: &'static str,
+        brain_memory: crate::BrainMemory,
+        hound_teach: crate::HoundTeach,
+        hunt_paths: crate::PackPath,
+    }
+}
+
+/// **A saved kind that is only there or not** (a forced own step, a lying-up, a hatchling's
+/// first quest). LOAD-EQUAL: written as `true`, because `Some(())` and `None` write the same
+/// bytes (nil) and such a kind would load absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct On;
+
+/// Serde calls this only for a present key, including a saved nil (the hound was up).
+fn read_lying_up<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<On>>, D::Error> {
+    Option::<On>::deserialize(d).map(Some)
+}
+
+impl Serialize for On {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bool(true)
+    }
+}
+
+impl<'de> Deserialize<'de> for On {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<On, D::Error> {
+        bool::deserialize(d).map(|_| On)
     }
 }
 

@@ -853,6 +853,30 @@ fn a_snails_drying_clock_rises_out_of_water_faster_on_drier_ground_and_resets_in
     assert!(fauna.view().animal(in_pond).unwrap().mobility.dryness < start, "the clock falls in water");
 }
 
+#[test]
+fn a_save_mid_drink_keeps_a_snails_remaining_dryness() {
+    let world = pond(8, 4, |_| 1.0);
+    let mut flora = Flora::new(FloraConfig::default());
+    let mut fauna = Fauna::new(FaunaConfig::default());
+    let id = introduce(&mut fauna, &world, SNAIL, 2, 2, EAST, HUNGRY_ADULT);
+    let start = 0.5 * amph(fauna.config()).lethal_fraction;
+    fauna.body_mut(id).mobility.dryness = start;
+    hold(&mut fauna, id, 0.0, 0.0);
+    fauna.step_with(&world, &mut flora, 1);
+    let at_save = fauna.view().animal(id).unwrap().mobility.dryness;
+    assert!(0.0 < at_save && at_save < start, "the snail has begun rehydrating");
+    let mut loaded = Fauna::load(&fauna.save()).unwrap();
+    let mut plants = cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&flora), &world).unwrap();
+    hold(&mut loaded, id, 0.0, 0.0);
+    for _ in 0..3 {
+        fauna.step_with(&world, &mut flora, 1);
+        loaded.step_with(&world, &mut plants, 1);
+        assert!(loaded.save() == fauna.save());
+        assert!(cubarium_voxel_flora::snapshot::encode(&plants) == cubarium_voxel_flora::snapshot::encode(&flora));
+    }
+    assert!(loaded.view().animal(id).unwrap().mobility.dryness < at_save);
+}
+
 /// **Held out of water past its clock it dies of desiccation, and the ledgers close.** A
 /// snail held still on damp ground with its clock a hair under lethal.
 #[test]
