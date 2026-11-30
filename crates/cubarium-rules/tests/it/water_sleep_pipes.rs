@@ -54,6 +54,7 @@ fn rearmed_sleeping_stack_drains_a_dried_receiver() {
             &mut wet,
             &p,
             Some(&mut SleepPass {
+                columns: None,
                 asleep: &asleep,
                 heads: &[0; 3],
                 woke: &mut woke,
@@ -78,6 +79,7 @@ fn rearmed_sleeping_stack_drains_a_dried_receiver() {
             &mut wet,
             &p,
             Some(&mut SleepPass {
+                columns: None,
                 asleep: &asleep,
                 heads: &[1, 1, 0],
                 woke: &mut woke,
@@ -174,7 +176,7 @@ fn the_local_exchange_adds_to_the_pipes_marks_and_never_clears_them() {
             &sky,
             &mut wet,
             &POND,
-            Some(&mut SleepPass { asleep: &asleep, heads: &[1; 3], woke: &mut woke, gave: &mut gave, took: &mut took }),
+            Some(&mut SleepPass { columns: None, asleep: &asleep, heads: &[1; 3], woke: &mut woke, gave: &mut gave, took: &mut took }),
         );
         assert_eq!(free, before, "{label}: fixture: the local exchange moved level sky-open water");
         assert_eq!(took, [0, 1, 0], "{label}: the pipes' `took` must survive the local exchange");
@@ -208,7 +210,7 @@ fn the_local_exchange_still_marks_what_it_feeds() {
             &[],
             &mut wet,
             &POND,
-            Some(&mut SleepPass { asleep: &asleep, heads: &[1; 3], woke: &mut woke, gave: &mut gave, took: &mut took }),
+            Some(&mut SleepPass { columns: None, asleep: &asleep, heads: &[1; 3], woke: &mut woke, gave: &mut gave, took: &mut took }),
         );
         assert!((free.iter().sum::<f64>() - total).abs() < 1e-12, "{label}: conservation");
         assert_ne!(took[0], 0, "{label}: the column the local exchange fed is marked");
