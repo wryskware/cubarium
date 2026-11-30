@@ -8,7 +8,7 @@ fn page_bytes(source: &str) -> String {
     format!("{indexed}\n{BYTE_JOBS}")
 }
 
-pub(super) fn colour() -> String {
+pub(crate) fn colour() -> String {
     let source = page_bytes(super::COLOUR_WGSL)
         .replace("outRows[i] = cellRow(i, cp.now);","outRows[i] = cellRow(physicalCell(i), cp.now);")
         .replace("let c = cells[i];\n    let e = cellRow(i, cp.now)", "let i = physicalCell(ordinal);\n    let c = cells[i];\n    let e = cellRow(i, cp.now)")
@@ -18,6 +18,6 @@ pub(super) fn colour() -> String {
     format!("{source}\n{}", include_str!("plant_cell_index.wgsl"))
 }
 
-pub(super) fn canopy() -> String {
+pub(crate) fn canopy() -> String {
     format!("{}\n{}",page_bytes(include_str!("../../../shaders/canopy_build.wgsl")),include_str!("plant_canopy.wgsl"))
 }
