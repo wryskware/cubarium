@@ -4006,6 +4006,31 @@ mod unread_tests {
     }
 
     #[test]
+    fn sky_writers_mark_the_surface_of_clean_sleepers() {
+        for threads in [1, 2, 8] {
+            let mut w = lake();
+            for _ in 0..4 { substep(&mut w, threads); }
+            let last = w.config.water_grid().plane() - 1;
+            assert!(!w.free.journal().marks().pool_written(last));
+            w.config.rain_m_per_s = 0.0001;
+            rain(&mut w);
+            for col in [0, last] {
+                assert!(w.free.journal().marks().written(col));
+                assert!(w.free.journal().marks().only_row(col, 2));
+            }
+            for _ in 0..4 { substep(&mut w, threads); }
+            assert!(!w.free.journal().marks().pool_written(last));
+            w.config.evaporation_m_per_s = 20.0;
+            evaporate_with(&mut w, threads);
+            for col in [0, last] {
+                assert_eq!(w.free[2 * w.config.water_grid().plane() + col], 0.0);
+                assert!(w.free.journal().marks().written(col));
+                assert!(w.free.journal().marks().only_row(col, 2));
+            }
+        }
+    }
+
+    #[test]
     fn roof_drip_and_upload_snap_reach_sleeping_columns() {
         let mut w = lake();
         w.apply(Command::SetMaterial { x: 1, y: 4, z: 0, material: Material::Soil });
