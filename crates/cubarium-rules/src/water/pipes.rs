@@ -623,9 +623,8 @@ struct Column<'a, 'f> {
     plane: usize,
     height: usize,
     col: usize,
-    /// The bands of this column's rows the apply wrote ([`super::marks`]).
+    /// Mark the exact row of a changed fill so a pool can reuse its lower stack.
     marks: super::Marks<'a>,
-    changed: u32,
 }
 
 impl Column<'_, '_> {
@@ -633,7 +632,7 @@ impl Column<'_, '_> {
     fn set(&mut self, y: usize, old: f64, new: f64) {
         self.free.store(y * self.plane + self.col, new);
         if self.marks.is_on() && new.to_bits() != old.to_bits() {
-            self.changed |= self.marks.rows(y);
+            self.marks.mark(self.col, y);
         }
         if (old > 0.0) != (new > 0.0) {
             let word = &mut self.words[y / MASK_ROWS];
@@ -809,7 +808,6 @@ fn apply(
                 height,
                 col: c,
                 marks: jm,
-                changed: 0,
             };
             let net = surf - out;
             let tc = if on[c] == 1 { top[c] } else { sky[c] };
@@ -823,7 +821,6 @@ fn apply(
                 left += col.add(row, v);
             }
             delta += col.delta;
-            jm.put(c, col.changed);
             moved += out;
             if left > 0.0 {
                 unplaced.push((c as u32, left));
