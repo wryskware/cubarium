@@ -18,7 +18,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::sink::gpu::voxel::encode::MarkGlow;
+use crate::sink::gpu::voxel::encode::{Encoded, MarkGlow};
 use cubarium_voxel_flora::{Carcass, CoveredFace, SpurPhase};
 
 /// A small fixed-seed generator (splitmix64): every failure replays from its seed.
@@ -376,7 +376,7 @@ struct Seen {
 fn change_packing_draws_what_dense_packing_draws_through_random_edits_and_clock_jumps() {
     let mut total = Seen::default();
     for (seed, tiles) in [(11u64, true), (12, false), (13, true)] {
-        let s = run_render_sequence(seed, tiles, 180);
+        let s = run_render_sequence(seed, tiles, 180, |_, _, _| {});
         eprintln!("seed {seed} tiles {tiles}: {s:?}");
         total.posts += s.posts;
         total.sparse_ground += s.sparse_ground;
@@ -396,7 +396,9 @@ fn change_packing_draws_what_dense_packing_draws_through_random_edits_and_clock_
     assert!(total.carcass_pairs > 0 && total.seed_faded_quietly > 0 && total.jumps > 0, "fixture: overlapping carcasses, seed fades on quiet posts, clock jumps: {total:?}");
 }
 
-fn run_render_sequence(seed: u64, tiles: bool, steps: u32) -> Seen {
+/// One random sequence (the test above); `each` gets every post's two packets, the change
+/// path's first, after the CPU checks.
+fn run_render_sequence(seed: u64, tiles: bool, steps: u32, mut each: impl FnMut(Encoded, Encoded, &World)) -> Seen {
     let mut rng = Rng(seed);
     let (mut world, mut flora) = busy_at(20, 0.25);
     {
@@ -548,6 +550,89 @@ fn run_render_sequence(seed: u64, tiles: bool, steps: u32) -> Seen {
             seen.rebuilt += 1;
         }
         last_glow = Some(gc);
+        each(pc, pd, &world);
     }
     seen
+}
+
+// ------------------------------------------------------------------ 5. on the device
+
+/// **On the device, the GPU world fed the change path's packets holds and draws what the one
+/// fed the dense path's packets does.** The random sequence above (vine flowers lit, bites,
+/// carcasses side by side, seed landings fading, nectar takes, skipped posts, clock jumps) is
+/// fed into two lit offscreen sinks; a few packets are staged together before a flip now and
+/// then (frames that withheld). After each flip and its compose, the two GPU worlds' terrain
+/// and mark lanes must be equal word for word, and at checkpoints the render core's pictures
+/// of a fixed camera equal byte for byte. Skipped when no device opens.
+#[test]
+fn on_the_device_the_change_fed_world_draws_what_the_dense_fed_world_draws() {
+    use cubarium_gpu::wgpu_backend::render_core::{CoreCamera, CoreLook};
+    use crate::sink::gpu::voxel::{OffscreenOptions, VoxelGpuSink};
+    let (world0, _) = busy_at(20, 0.25);
+    let mut cfg = encoder_config(&world0);
+    cfg.light.emission = true;
+    cfg.light.emit_fade_s = 0.4;
+    cfg.light.flower_nectar_glow = true;
+    cfg.px_per_voxel = 4;
+    cfg.textures = false;
+    cfg.vine_tiles = false;
+    cfg.light.volumetric = false;
+    let c = cfg.sim.world.clone();
+    let open = || -> Option<VoxelGpuSink<crate::sink::gpu::voxel::Offscreen>> {
+        let proj = crate::sink::gpu::voxel::Projection::new(cfg.tilt_degrees, cfg.px_per_voxel, cfg.raster_height, &c).unwrap();
+        match VoxelGpuSink::offscreen_with(&cfg, proj, None, OffscreenOptions::default()) {
+            Ok(mut s) => {
+                s.open_feed(&cfg, &c).expect("the GPU world");
+                Some(s)
+            }
+            Err(e) => {
+                eprintln!("skipped: no GPU device: {e:#}");
+                None
+            }
+        }
+    };
+    let (Some(mut change), Some(mut dense)) = (open(), open()) else { return };
+    let size = (120, 72);
+    let view = CoreCamera::orthographic([20.0, 3.0, 6.0], 0.0, 85.0, 12.0).view(size);
+    let look = CoreLook::default();
+    let mut posts = 0u32;
+    let mut pictures = 0u32;
+    let mut rng = Rng(0xD3);
+    run_render_sequence(12, false, 120, |pc, pd, world| {
+        change.stage_lists(Box::new(pc));
+        dense.stage_lists(Box::new(pd));
+        posts += 1;
+        // Now and then a frame withholds: the next flip carries several versions.
+        if posts > 1 && rng.chance(30) {
+            return;
+        }
+        for sink in [&mut change, &mut dense] {
+            sink.feed_frame(true).expect("the flip");
+            let mut frames = 0;
+            while sink.feed_withholds() || sink.feed_world.as_ref().unwrap().owed_compose() {
+                sink.feed_frame(false).expect("a frame");
+                frames += 1;
+                assert!(frames < 64, "the load or compose does not end");
+            }
+        }
+        let lanes = |s: &VoxelGpuSink<crate::sink::gpu::voxel::Offscreen>| s.feed_world.as_ref().unwrap().read_lanes(&s.gpu).expect("read back");
+        let (a, b) = (lanes(&change), lanes(&dense));
+        let bad_t = a.0.iter().zip(&b.0).filter(|(x, y)| x != y).count();
+        let bad_m = a.1.iter().zip(&b.1).filter(|(x, y)| x != y).count();
+        assert_eq!((bad_t, bad_m), (0, 0), "post {posts}: terrain and mark words differing between the change-fed and dense-fed GPU worlds");
+        if posts % 15 == 1 {
+            let picture = |s: &mut VoxelGpuSink<crate::sink::gpu::voxel::Offscreen>| {
+                s.stage_fed(&world.view());
+                s.free_frame(&view, look, size, true).expect("a free frame");
+                s.render_core(&view, look, size, None).expect("a picture").0
+            };
+            let (pa, pb) = (picture(&mut change), picture(&mut dense));
+            let differ = pa.chunks_exact(4).zip(pb.chunks_exact(4)).filter(|(x, y)| x != y).count();
+            assert_eq!(differ, 0, "post {posts}: pixels differing between the change-fed and dense-fed pictures");
+            let first = &pa[..4];
+            assert!(pa.chunks_exact(4).filter(|p| *p != first).count() > 100, "fixture: post {posts}: the picture shows something");
+            pictures += 1;
+        }
+    });
+    assert!(posts > 50 && pictures > 3, "fixture: posts {posts}, pictures {pictures}");
 }
