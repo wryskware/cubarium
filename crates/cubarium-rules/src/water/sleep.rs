@@ -440,6 +440,8 @@ impl Sleep {
             return;
         }
         let stats = self.stats;
+        let mut active = ColumnSet::default();
+        active.all(plane);
         *self = Sleep {
             plane,
             asleep: vec![0; plane],
@@ -450,7 +452,7 @@ impl Sleep {
             wet: vec![0; plane],
             asleep_cells: 0,
             flow_checked: false,
-            active: ColumnSet::default(),
+            active,
             previous: ColumnSet::default(),
             force_plane: self.force_plane,
             drifted: vec![0; plane],
@@ -602,6 +604,9 @@ impl Sleep {
         drifted: &[u32],
     ) {
         self.after_fall_with_faces(exec, grid, layout, wet, woken, drifted, None);
+        // This public interface lends writable movement masks to arbitrary callers.
+        // They may mark even a remote sleeper after the check.
+        self.include_plane();
     }
 
     /// A saved face can still carry discharge after its column dries. Discover its owner
@@ -693,6 +698,15 @@ impl Sleep {
             }
         }
         self.any_asleep = sleeping != 0;
+        if self.force_plane {
+            let moving = |c: usize| self.run[c] != 0 || self.drifted[c] != 0;
+            for col in 0..plane {
+                self.heads[col] = u8::from(self.run[col] != 0 || (self.any_asleep && asleep[col] != 0
+                    && (self.drifted[col] != 0 || grid.neighbours(col).into_iter().any(|n| n != NONE && moving(n)))));
+            }
+            self.active.all(plane);
+            return;
+        }
         // Every sleeper in this first ring is either disturbed itself or touches a
         // disturbance. Its proposals can reach another column beyond the ring.
         let mut looked = Vec::new();
