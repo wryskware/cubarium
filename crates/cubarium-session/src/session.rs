@@ -4148,3 +4148,7 @@ mod tick_tails_indep_tests;
 #[cfg(test)]
 #[path = "review_sim_fix_tests.rs"]
 mod review_sim_fix_tests;
+
+#[cfg(test)]
+#[path = "review_sim_fix_indep_tests.rs"]
+mod review_sim_fix_indep_tests;

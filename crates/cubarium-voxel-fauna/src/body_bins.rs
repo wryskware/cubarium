@@ -258,3 +258,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "body_bins_indep_tests.rs"]
+mod body_bins_indep_tests;
