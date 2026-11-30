@@ -183,7 +183,8 @@ fn crown_of(host: &Hosted, stand: u64, width: i32) -> (u32, u32, u32) {
 /// pointer is removed and the world runs (REVIEW-RENDER-FIX2: a removed plant leaves over
 /// its fade on the frame clock, which a paused world holds still): the pick stops naming it. (2) The browser is set down on the bare
 /// floor cell under the pointer (an animal walking in): the pick names it. (3) The browser is
-/// removed (it dies): the pick names no animal and still hits the floor. (4) The floor cell
+/// removed (it dies) and the world runs (REVIEW-RENDER-FIX3: a dead animal fades out on the
+/// same frame clock): the pick names no animal and still hits the floor. (4) The floor cell
 /// under the pointer is dug away: the pick's surface is no longer that cell. Rejects a pick
 /// kept from before the world changed while nothing on screen moved but the world.
 #[test]
@@ -215,10 +216,13 @@ fn a_still_pointer_picks_what_the_world_puts_under_it() {
     s.moved();
     pick_at(&host, px, Duration::from_secs(30), "the pick naming the browser that came under it", |p| p.animal == Some(s.animal));
 
-    // (3) The animal dies.
+    // (3) The animal dies, and the world runs: a dead animal fades out over `[figures]
+    // fade_s` on the frame clock (FigureTrack::push marks it gone at the tick's sim time,
+    // FigureTrack::frame draws it at 1 - blend(now - gone)), which a paused world holds
+    // still, so paused it stays drawn whole and a pick naming it is right.
     s.fauna.remove_body(s.animal).expect("fixture: the browser removed");
     s.moved();
-    pick_at(&host, px, Duration::from_secs(30), "the pick once the browser under it is gone", |p| p.animal.is_none() && p.hit.is_some());
+    s.pick_running(&host, px, Duration::from_secs(30), "the pick once the browser under it is gone", |p| p.animal.is_none() && p.hit.is_some());
 
     // (4) The floor cell is dug away.
     set(&mut s.world, cell.0, cell.1, cell.2, Material::Air);
