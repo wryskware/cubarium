@@ -1164,37 +1164,33 @@ impl FineRig {
 
     /// The littershredder's entry (SHREDDER-RIG: walk B and cropping A, Wrysk's pick).
     ///
-    /// - **Size** (SHREDDER-SIZE, Wrysk 2026-11-29: "the sizing should be consistent across
-    ///   LoD"): the rig is 0.375 m long, its adult coarse model 4 world voxels (0.5 m, cells
-    ///   x -2.5..1.5 round the anchor): drawn at 4/3 its size, the fine body is 0.5 m long at
-    ///   every level of its chain, and the hand-over to the coarse model keeps its length.
-    /// - **Offset**: the rig is centred on the body in x (and z, within 1.3 mm), so it sits
-    ///   half a voxel back, on the coarse model's middle. Up: the pose held at rest (the
-    ///   cropping clip's first frame, every foot planted; its own rest pose stands on its
-    ///   feeler tips) plants its claws 2.05 to 4.11 mm into the ground at 4/3 (1.54 to 3.09 at
-    ///   the rig's size), and the walk's lowest claw sits 4.30 to 5.54 mm down through its
-    ///   cycle. Raised 3.80 mm (0.0304 world voxels), the middle of both ranges, every claw at
-    ///   rest and the walk's planted claw in every frame stand within 1.75 mm of the ground,
-    ///   inside a fine voxel (1.95 mm).
-    /// - **Walk rate**: the walk clip carries the body 0.058 m/s at 4/3 (0.044 at the rig's
-    ///   size; a stride of 29 mm a 0.5 s cycle) while the sim walks it at 0.27 to 0.37 m/s
-    ///   (SHREDDER-APP, 600 s of 48 adults: median 0.32): matched, the legs would cycle 11 times
-    ///   a second. They step at 0.37 of the speed ratio instead (0.28 at the rig's size, times
-    ///   4/3: the same cadence at every speed as before), held within 0.75 and 2 times the
-    ///   clip's own rate (cadence bounds, not lengths: unchanged): the median walk sits on the
-    ///   2x bound, 4 cycles a second, the feet sliding rather than blurring.
+    /// - **Size** (SIZE-TRUE, Wrysk 2026-11-30: "lets keep the display representative of the
+    ///   actual simulation"): drawn at its own size (scale 1), the sim adult's 0.375 m, 3 world
+    ///   voxels, at every level of its chain, as its coarse model is (cells x -1.5..1.5 round
+    ///   the anchor, `assets/voxel-models/125/littershredder.cvm`). The scale knob stays for a
+    ///   later readjustment.
+    /// - **Offset**: the rig is centred on the body in x (and z, within 1.3 mm), on the coarse
+    ///   model's middle, the anchor. Up 2 mm: its clips plant each claw 1.5 to 3.1 mm into the
+    ///   ground (the cropping clip's first frame), so raised, the claws' lowest points stand at
+    ///   -1 to 0 mm, within a fine voxel (1.95 mm). Its own rest pose stands on its feeler tips
+    ///   with its feet up: at rest it holds the cropping clip's first frame (every foot planted).
+    /// - **Walk rate**: the walk clip carries the body 0.044 m/s (a 0.5 s cycle) while the sim
+    ///   walks it at 0.27 to 0.37 m/s (SHREDDER-APP, 600 s of 48 adults: median 0.32, about 7
+    ///   times the clip's): matched, the stub legs would cycle 14 times a second. They step at
+    ///   0.28 of the speed ratio instead, held within 0.75 and 2 times the clip's own rate:
+    ///   about 4 cycles a second at the sim's walk, the feet sliding rather than blurring.
     pub fn littershredder() -> FineRig {
         FineRig {
             dir: "art/gen/runs/shredder-rig-2026-11-27/rig".into(),
             per_world: 64,
-            scale: 4.0 / 3.0,
+            scale: 1.0,
             levels: 7,
-            offset: [-0.5, 0.0304, 0.0],
+            offset: [0.0, 0.016, 0.0],
             walk_clip: "walk".into(),
             eat_clip: "cropping".into(),
             rest_clip: "cropping".into(),
             rest_at_s: 0.0,
-            walk_rate: 0.37,
+            walk_rate: 0.28,
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
         }

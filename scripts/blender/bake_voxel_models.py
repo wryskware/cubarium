@@ -168,6 +168,14 @@ AS_SPECIMEN = {"bellwing", "capgnawer", "ripple-snail", "seedporter", "chorister
 # k = 0, its one-voxel body on the anchor's row; `floor=None` as on the candidates' sheet.
 LARVAE = {"lanternjaw-larva": "leechfork"}
 
+# SIZE-TRUE (Wrysk 2026-11-30: "lets keep the display representative of the actual
+# simulation"): founders (and their pose models) baked at the simulation's body size. The
+# half-voxel rule rounds every extent up by about a voxel (the 3-voxel littershredder baked
+# 4 long and 3 across its legs); for these, a cell is kept only inside the body's box
+# rounded to the nearest whole cells (`true_box`), so the adults are the sim's 3 x 1 x 1 and
+# 6 x 3 x 3 voxels. The other founders keep the old rule until they are rebaked on purpose.
+TRUE_SIZE = {"littershredder", "frondgrazer", "frondgrazer-hunker"}
+
 KIND = {"Foliage": L.F, "Trunk": L.T, "Drape": L.D, "Mat": L.MAT}
 
 
@@ -694,6 +702,49 @@ def own_cells(objs, vox, cells, bones):
         cells[(i, j, k)], bones[(i, j, k)] = slot, bone
 
 
+def nearest_cells(v):
+    """`v` cells rounded to the nearest whole number of them (halves up), at least one."""
+    return max(1, math.floor(v + 0.5))
+
+
+def true_box(objs, dims, vox):
+    """SIZE-TRUE: the cells (per axis, a `range` of i, j, k) a body of the sim's `dims`
+    (length, width, height in metres) fills, rounded to the nearest whole cells: along its
+    length and width as many as the dimension rounds to, centred as nearly as whole cells
+    allow on the middle of the built model's extent; up from the ground (k = 0) as many as
+    its height rounds to."""
+    lo, hi = [math.inf] * 3, [-math.inf] * 3
+    for ob in objs:
+        if not any(animal_role(A.slot_of(m.name)) for m in ob.data.materials):
+            continue
+        for v in ob.data.vertices:
+            for a in range(3):
+                lo[a] = min(lo[a], v.co[a])
+                hi[a] = max(hi[a], v.co[a])
+    box = []
+    for a in range(2):
+        n = nearest_cells(dims[a] / vox)
+        start = math.floor((lo[a] + hi[a]) / (2 * vox) - n / 2 + 0.5)
+        box.append(range(start, start + n))
+    box.append(range(0, nearest_cells(dims[2] / vox)))
+    return box
+
+
+def in_box(cells, box):
+    """`cells` (a dict by (i, j, k)) without those outside `box` (`true_box`)."""
+    return {key: v for key, v in cells.items() if all(key[a] in box[a] for a in range(3))}
+
+
+def founder_bin_box(f, n, objs, vox):
+    """SIZE-TRUE: bin `n`'s `true_box` for a founder in `TRUE_SIZE` (the sim's body at the
+    bin's scale, as `build_founder_bin` sizes it), else None."""
+    if f["name"] not in TRUE_SIZE:
+        return None
+    s0 = (f["body_min"] / f["body_max"]) ** (1.0 / 3.0)
+    s = s0 + (1.0 - s0) * n / (BINS - 1)
+    return true_box(objs, [f[k] * s for k in ("adult_length_m", "adult_width_m", "adult_height_m")], vox)
+
+
 def animal_cells(objs, vox, floor=0):
     """An animal's cells, as `cells_of` writes them: tag accent or body."""
     cells = voxelize_animal(objs, vox, floor)
@@ -1008,6 +1059,12 @@ def bake_animal(f, vox, out_dir):
         length, width, objs = build_founder_bin(f, n, vox)
         bones = {} if rigged else None
         raw = loftstrider_cells(objs, vox, bones) if name == "loftstrider" else voxelize_animal(objs, vox, 0, bones)
+        box = founder_bin_box(f, n, objs, vox)
+        if box is not None:
+            raw = in_box(raw, box)
+            if bones is not None:
+                bones = in_box(bones, box)
+            print(f"{vox} m {name} bin {n}: true size {[len(r) for r in box]} cells, x {box[0]} y {box[1]}", flush=True)
         if name in BIN_RIGS:
             # the bin is its own build, in metres
             rig_bins.append((length, 1.0 / vox, raw, bones, BIN_RIGS[name](n, bones, vox)))
