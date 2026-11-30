@@ -277,7 +277,7 @@ const D: u32 = 10;
 const SURFACE_Y: u32 = 2;
 
 /// A moist plain, stands on about half its faces.
-fn scene(seed: u64, topology: Topology, slices: u32, step_every: u32) -> (World, Flora) {
+fn scene(seed: u64, topology: Topology, slices: u32, step_every: u32, field: bool) -> (World, Flora) {
     let mut world = World::empty(VoxelConfig { width: W, height: H, depth: D, voxel_m: V, topology, seed, rain_m_per_s: 0.0, ..VoxelConfig::default() });
     let cap = Materials::DEFAULT.pore_capacity(Material::Soil) * world.config().voxel_volume();
     for z in 0..D {
@@ -290,6 +290,9 @@ fn scene(seed: u64, topology: Topology, slices: u32, step_every: u32) -> (World,
     }
     let mut fc = FloraConfig::for_voxel_size(V).drop_seeds_checked_each_tick();
     (fc.step_every, fc.plant_slices, fc.plant_slice_tile) = (step_every, slices, 2);
+    // With `field`, the ground covers live as the ground-cover field (GROUNDCOVER-1), whose
+    // deaths and drownings write the ground too.
+    fc.groundcover_field = field;
     for s in Species::ALL {
         fc.species_mut(s).propagule_rate = 3.0;
     }
@@ -367,6 +370,8 @@ fn same_grid(what: &str, a: &LiveGrid, b: &LiveGrid) {
 /// What a run of the law found, for the fixture checks that each path was taken.
 #[derive(Default)]
 struct Seen {
+    /// Refreshes that read the ground from the list.
+    by_list: u32,
     /// Refreshes that read the ground from the list though the layer's list had moved.
     moved_by_list: u32,
     /// Refreshes whose change list said the ground may have moved anywhere.
@@ -385,6 +390,8 @@ struct Run {
     /// The grid is brought up every this many ticks (the animals skip ticks).
     every: u32,
     ticks: u32,
+    /// The ground-cover field on.
+    field: bool,
 }
 
 /// **The law**: after every refresh the grid equals one built from nothing from the same
@@ -393,7 +400,7 @@ struct Run {
 /// and the grid never reads the ground from the list when the change list says it began
 /// afresh or that the ground may have moved anywhere.
 fn law(r: Run, seen: &mut Seen) {
-    let (mut world, mut flora) = scene(r.seed, r.topology, r.slices, r.step_every);
+    let (mut world, mut flora) = scene(r.seed, r.topology, r.slices, r.step_every, r.field);
     let mut rng = Rng(r.seed ^ 0x51ed);
     let fauna = crate::Fauna::new(crate::FaunaConfig::default());
     assert!(fauna.config.maps.plant_clock, "fixture: the grid on the plant clock");
@@ -443,7 +450,7 @@ fn law(r: Run, seen: &mut Seen) {
             None => true,
             Some(t) => t.ground_all || (moved && t.splices.is_none()),
         };
-        let what = format!("seed {} {:?} slices {} threads {} every {} tick {tick}", r.seed, r.topology, r.slices, r.threads, r.every);
+        let what = format!("seed {} {:?} slices {} threads {} every {} field {} tick {tick}", r.seed, r.topology, r.slices, r.threads, r.every, r.field);
         grid.refresh(&view, &fv, &fauna.view(), r.threads, (false, false));
         let mut fresh = LiveGrid::default();
         fresh.refresh(&view, &fv, &fauna.view(), r.threads, (false, false));
@@ -457,6 +464,7 @@ fn law(r: Run, seen: &mut Seen) {
                 Some(t) if t.ground_all => seen.ground_all += 1,
                 _ => {}
             }
+            seen.by_list += u32::from(grid.ground_by_list);
             if moved && grid.ground_by_list {
                 seen.moved_by_list += 1;
             }
@@ -470,7 +478,7 @@ fn law(r: Run, seen: &mut Seen) {
 fn the_grid_equals_a_rebuild_tick_after_tick_for_1_2_and_20_slices() {
     let mut seen = Seen::default();
     for (slices, step_every) in [(1, 4), (2, 4), (20, 40)] {
-        law(Run { seed: 5, topology: Topology::Torus, slices, step_every, threads: 1, every: 1, ticks: 44 }, &mut seen);
+        law(Run { seed: 5, topology: Topology::Torus, slices, step_every, threads: 1, every: 1, ticks: 44, field: false }, &mut seen);
     }
     assert!(seen.moved_by_list > 0, "fixture: a list re-laid by a step read from the list");
     assert!(seen.ground_all > 0, "fixture: a pruning step (ground may have moved anywhere)");
@@ -482,7 +490,7 @@ fn the_grid_equals_a_rebuild_tick_after_tick_for_1_2_and_20_slices() {
 fn the_grid_equals_a_rebuild_tick_after_tick_at_8_threads() {
     let mut seen = Seen::default();
     for (slices, step_every) in [(2, 4), (20, 40)] {
-        law(Run { seed: 11, topology: Topology::Ring, slices, step_every, threads: 8, every: 1, ticks: 44 }, &mut seen);
+        law(Run { seed: 11, topology: Topology::Ring, slices, step_every, threads: 8, every: 1, ticks: 44, field: false }, &mut seen);
     }
     assert!(seen.moved_by_list > 0, "fixture: a list re-laid by a step read from the list");
 }
@@ -493,7 +501,7 @@ fn the_grid_equals_a_rebuild_tick_after_tick_at_8_threads() {
 fn the_grid_equals_a_rebuild_when_several_slices_pass_between_reads() {
     let mut seen = Seen::default();
     for (slices, step_every, threads) in [(2, 4, 1), (20, 40, 8)] {
-        law(Run { seed: 23, topology: Topology::Torus, slices, step_every, threads, every: 3, ticks: 45 }, &mut seen);
+        law(Run { seed: 23, topology: Topology::Torus, slices, step_every, threads, every: 3, ticks: 45, field: false }, &mut seen);
     }
     assert!(seen.moved_by_list > 0, "fixture: a list re-laid since the last read, read from the list");
 }
@@ -502,7 +510,7 @@ fn the_grid_equals_a_rebuild_when_several_slices_pass_between_reads() {
 /// names nothing of it, so an entry whose pool differs there must still reach the grid.
 #[test]
 fn a_view_with_another_ground_list_between_steps_is_compared_whole() {
-    let (mut world, mut flora) = scene(3, Topology::Torus, 2, 4);
+    let (mut world, mut flora) = scene(3, Topology::Torus, 2, 4, false);
     let fauna = crate::Fauna::new(crate::FaunaConfig::default());
     for _ in 0..6 {
         world.step();
@@ -523,4 +531,15 @@ fn a_view_with_another_ground_list_between_steps_is_compared_whole() {
     fresh.refresh(&view, &fv, &fauna.view(), 1, (false, false));
     same_grid("a copied ground list between steps", &grid, &fresh);
     assert!(!grid.ground_by_list, "the copied list was not read from the change list");
+}
+
+/// The law with the ground-cover field on: its covers' deaths and drownings put litter and
+/// dead wood on the ground during a spread step.
+#[test]
+fn the_grid_equals_a_rebuild_with_the_ground_cover_field_on() {
+    let mut seen = Seen::default();
+    for (slices, step_every, threads) in [(2, 4, 1), (20, 40, 8)] {
+        law(Run { seed: 31, topology: Topology::Torus, slices, step_every, threads, every: 1, ticks: 44, field: true }, &mut seen);
+    }
+    assert!(seen.by_list > 0, "fixture: the ground read from the list ({} of them at a moved list)", seen.moved_by_list);
 }
