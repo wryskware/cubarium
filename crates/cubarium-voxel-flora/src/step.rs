@@ -1132,14 +1132,17 @@ pub(crate) fn settle_places_in(
     stands: &mut [Stand],
     ledger: &mut FloraLedger,
     act: &Active,
-    edits: &Option<crate::spread::StandEdits>,
+    edits: &mut Option<crate::spread::StandEdits>,
 ) {
     if act.is_all() {
-        return settle_places(config, stands, ledger);
+        settle_places(config, stands, ledger);
+        return;
     }
-    for r in runs(&crate::spread::mine(act, edits, stands)) {
-        settle_places(config, &mut stands[r], ledger);
-    }
+    // A face whose plants changed places is read afresh: the step's reads (light, the
+    // animals' beside them) may come before its end (REVIEW-SIM-FIX).
+    let moved: Vec<std::ops::Range<usize>> =
+        runs(&crate::spread::mine(act, edits, stands)).into_iter().filter(|r| settle_places(config, &mut stands[r.clone()], ledger)).collect();
+    crate::spread::reread(edits, moved);
 }
 
 /// The contiguous runs of an ascending index list.
@@ -1166,8 +1169,8 @@ pub(crate) fn same_face_shades(a: &Stand, b: &Stand) -> bool {
 /// of a face's two plants by crown height holds [`crate::FaceLayer::Plant`] and the other
 /// the place beneath (a tie keeps them as they are); a plant beneath with no plant above it
 /// — the top one died — holds the face. A rise from beneath by height is booked in
-/// [`FloraLedger::escapes`]. `stands` stays sorted by `(site, place)`.
-pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: &mut FloraLedger) {
+/// [`FloraLedger::escapes`]. `stands` stays sorted by `(site, place)`. Whether any moved.
+pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: &mut FloraLedger) -> bool {
     use crate::FaceLayer;
     let n = stands.len();
     let mut moved = false;
@@ -1203,6 +1206,7 @@ pub(crate) fn settle_places(config: &FloraConfig, stands: &mut [Stand], ledger: 
         // Nearly sorted: only the runs that moved are out of order.
         stands.sort_by_key(|s| (s.site, s.place));
     }
+    moved
 }
 
 // -------------------------------------------------------------------- 4. light

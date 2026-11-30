@@ -21,10 +21,27 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+
+PROBE_PATH = Path("crates/cubarium/examples/gpu_water_probe.rs")
+SET_CAPABILITY = 'const BENCH_PROBE_SET_V1: &str = "overrides";'
+
+
+def supports_sets(source):
+    return '"tick_ms"' in source and SET_CAPABILITY in source
+
+
+def arm_command(run_study, binary, save, arm, probe):
+    return [
+        "python3", str(run_study), "--slot", "0", "--", "env", "CUBARIUM_WATER_GPU=off",
+        str(binary), f"save={save}", f"arm={arm['name']}", "backend=cpu", f"rain={arm['rain']}",
+        *(f"{key}={value}" for key, value in probe.items()),
+        *(f"set={assignment}" for assignment in arm.get("sets", [])),
+    ]
 
 
 def sha256(path):
@@ -99,7 +116,7 @@ def main():
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
     env.setdefault("CARGO_BUILD_JOBS", str(plan.get("build_jobs", 12)))
     bins, trees, overlay = {}, {}, {}
-    probe_rel = Path("crates/cubarium/examples/gpu_water_probe.rs")
+    edited_commits = {arm["commit"] for arm in plan["arms"] if arm.get("sets")}
     for sha in plan["commits"]:
         short = sha[:12]
         tree = work / f"src-{short}"
@@ -109,8 +126,11 @@ def main():
         r = subprocess.run(["tar", "-xzmf", str(inputs / "src" / f"src-{short}.tar.gz"), "-C", str(tree)])
         if r.returncode:
             die(f"unpack {short}: rc {r.returncode}")
-        probe = tree / probe_rel
-        own = probe.exists() and '"tick_ms"' in probe.read_text()
+        probe = tree / PROBE_PATH
+        source = probe.read_text() if probe.exists() else ""
+        own = '"tick_ms"' in source
+        if sha in edited_commits and not supports_sets(source):
+            die(f"prepare {short}: the commit's probe does not support set= overrides")
         if not own:
             shutil.copyfile(bench / "gpu_water_probe.rs", probe)
         overlay[sha] = not own
@@ -134,11 +154,9 @@ def main():
     records = []
     for arm in plan["arms"]:
         sha = arm["commit"]
-        argv = [sys.executable, str(run_study), "--slot", "0", "--", "env", "CUBARIUM_WATER_GPU=off",
-                str(bins[sha]), f"save={save}", f"arm={arm['name']}", "backend=cpu", f"rain={arm['rain']}",
-                f"threads={p['threads']}", f"warm_ticks={p['warm_ticks']}", f"ticks={p['ticks']}",
-                f"window={p['window']}", f"max_wall_s={p['max_wall_s']}"]
-        (out / "arms" / f"{arm['name']}.cmd").write_text(" ".join(argv) + "\n")
+        argv = arm_command(run_study, bins[sha], save, arm, p)
+        argv[0] = sys.executable
+        (out / "arms" / f"{arm['name']}.cmd").write_text(shlex.join(argv) + "\n")
         before, t = loadavg(), time.monotonic()
         with open(out / "arms" / f"{arm['name']}.jsonl", "w") as so, open(out / "arms" / f"{arm['name']}.err", "w") as se:
             r = subprocess.run(argv, cwd=trees[sha], stdout=so, stderr=se)

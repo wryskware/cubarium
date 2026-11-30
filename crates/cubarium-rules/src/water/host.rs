@@ -522,6 +522,17 @@ impl<'a> Exec<'a> {
         true
     }
 
+    /// Independent pools can have very different numbers of members. Let workers steal
+    /// individual pools, retaining result order for the subsequent commit.
+    pub(super) fn pools<R: Send>(&self, lists: &[Vec<u32>], f: impl Fn(&[u32]) -> R + Sync) -> Vec<R> {
+        #[cfg(feature = "par")]
+        if let Some(pool) = self.pool {
+            use rayon::prelude::*;
+            return pool.install(|| lists.par_iter().map(|members| f(members)).collect());
+        }
+        lists.iter().map(|members| f(members)).collect()
+    }
+
     /// `f` over every column, in chunks; the chunks' results in column order, so a sum
     /// folded over them has the same order whichever thread finished first.
     pub(crate) fn columns<R: Send>(&self, plane: usize, f: impl Fn(Range<usize>) -> R + Sync) -> Vec<R> {
@@ -831,6 +842,15 @@ pub fn fall_free<G: Fn(usize) -> Ground + Sync>(
     sleep: Option<super::sleep::SleepFall<'_>>,
     marks: super::Marks<'_>,
 ) -> (isize, Vec<u32>, Vec<u32>) {
+    let (delta, woke, drift, _) = fall_free_counted(exec, grid, voxel, free, wet, ground, sleep, marks);
+    (delta, woke, drift)
+}
+
+/// As `fall_free`, also returning the fill reads for its sleeper checks.
+pub fn fall_free_counted<G: Fn(usize) -> Ground + Sync>(
+    exec: Exec<'_>, grid: Grid, voxel: f64, free: &mut [f64], wet: &mut [u128], ground: &G,
+    sleep: Option<super::sleep::SleepFall<'_>>, marks: super::Marks<'_>,
+) -> (isize, Vec<u32>, Vec<u32>, u64) {
     by_layout!(grid, fall_free_in(exec, grid, voxel, free, wet, ground, sleep, marks))
 }
 
@@ -844,15 +864,17 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
     ground: &G,
     sleep: Option<super::sleep::SleepFall<'_>>,
     marks: super::Marks<'_>,
-) -> (isize, Vec<u32>, Vec<u32>) {
+) -> (isize, Vec<u32>, Vec<u32>, u64) {
     let plane = grid.plane();
     let words = layout.words();
     assert!(free.len() == grid.cells() && wet.len() == plane * words);
     let free = F64s::new(free);
     let mut total = 0;
+    let mut reads = 0;
     let (mut woken, mut drifted) = (Vec::new(), Vec::new());
-    for (d, wk, dr) in exec.columns_with_one(plane, words, wet, |cols, wet| {
+    for (d, wk, dr, n) in exec.columns_with_one(plane, words, wet, |cols, wet| {
         let mut delta = 0;
+        let mut reads = 0;
         let (mut woke, mut drift) = (Vec::new(), Vec::new());
         for (k, col) in cols.enumerate() {
             let own = &mut wet[k * words..(k + 1) * words];
@@ -860,20 +882,38 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
             if let Some(s) = sleep
                 && s.asleep[col] != 0
             {
+                if !marks.written(col) && !dry {
+                    continue;
+                }
                 let mut loose = false;
                 if !dry {
                     let mut sig = 0.0;
+                    let mut previous = None;
                     for y in super::mask_rows(own) {
                         let i = y * plane + col;
-                        sig += free.load(i);
+                        reads += 1;
+                        let fill = free.load(i);
+                        sig += fill;
                         if y > 0 && !loose {
                             let below = i - plane;
-                            loose = !ground(below).solid && 1.0 - free.load(below) > super::ROOM_EPS;
+                            if !ground(below).solid {
+                                let under = match previous {
+                                    Some((row, f)) if row + 1 == y => f,
+                                    _ => {
+                                        reads += 1;
+                                        free.load(below)
+                                    }
+                                };
+                                loose = 1.0 - under > super::ROOM_EPS;
+                            }
                         }
+                        previous = Some((y, fill));
                     }
                     if !loose {
                         if (sig - s.anchor[col]).abs() > s.eps {
                             drift.push(col as u32);
+                        } else {
+                            marks.checked_fall(col);
                         }
                         continue;
                     }
@@ -901,13 +941,14 @@ fn fall_free_in<L: Layout, G: Fn(usize) -> Ground + Sync>(
             delta += sets.delta;
             marks.put(col, sets.changed);
         }
-        (delta, woke, drift)
+        (delta, woke, drift, reads)
     }) {
         total += d;
+        reads += n;
         woken.extend(wk);
         drifted.extend(dr);
     }
-    (total, woken, drifted)
+    (total, woken, drifted, reads)
 }
 
 /// The pore store of a host that keeps none per cell: [`fall_free`] never touches it.

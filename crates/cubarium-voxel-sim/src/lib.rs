@@ -1225,12 +1225,12 @@ fn sys_begin(mut w: ResMut<VoxelWorld>) {
     water::begin(&mut w.0);
 }
 
-fn sys_rain(mut w: ResMut<VoxelWorld>) {
-    water::rain(&mut w.0);
+fn sys_rain(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
+    water::rain_with(&mut w.0, water_threads(&config, pool.as_deref()));
 }
 
-fn sys_evaporate(mut w: ResMut<VoxelWorld>) {
-    water::evaporate(&mut w.0);
+fn sys_evaporate(mut w: ResMut<VoxelWorld>, config: Res<SimConfig>, pool: Option<Res<WaterPool>>) {
+    water::evaporate_with(&mut w.0, water_threads(&config, pool.as_deref()));
 }
 
 /// The free-water substep loop: the [`Substep`] schedule, run `water_substeps` times.
@@ -1482,8 +1482,8 @@ pub(crate) fn run_water_leg(w: &mut cubarium_voxel::World, threads: usize, backe
 
 fn finish_water_leg(w: &mut cubarium_voxel::World, threads: usize, ran: GpuRan) {
     if ran == GpuRan::No {
-        water::rain(w);
-        water::evaporate(w);
+        water::rain_with(w, threads);
+        water::evaporate_with(w, threads);
     }
     if ran != GpuRan::Yes {
         run_cpu_substeps(w, threads);

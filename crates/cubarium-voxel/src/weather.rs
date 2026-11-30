@@ -1435,7 +1435,9 @@ fn front_term(c: &Climate, front: Front, tick: u64) -> Option<(f64, bool)> {
 /// One tick of weather: the clock, the temperature, and — under the closed budget — the
 /// rain events, lightning and fog. The start of the tick's rain phase
 /// ([`crate::water::rain`]); the open budget's prescribed rain falls from here too.
-pub(crate) fn step(w: &mut World) {
+/// `threads` splits the rain's credit by column bands (`crate::water::rain_with`); the
+/// result is the same at every thread count.
+pub(crate) fn step(w: &mut World, threads: usize) {
     let tick = w.tick;
     let seed = w.config.seed;
     let clock = w.config.day;
@@ -1500,7 +1502,7 @@ pub(crate) fn step(w: &mut World) {
             afternoon_bump(&sun, c.afternoon_width, w.config.day.temperature_peak_fraction)
         };
         clouds(w, &c);
-        events(w, &c, a, if fresh_front { 1.0 } else { 0.0 });
+        events(w, &c, a, if fresh_front { 1.0 } else { 0.0 }, threads);
         swell(w, &c);
     } else {
         w.weather.mode = if w.config.rain_m_per_s > 0.0 {
@@ -1508,7 +1510,7 @@ pub(crate) fn step(w: &mut World) {
         } else {
             RainMode::Clear
         };
-        crate::water::prescribed_rain(w);
+        crate::water::prescribed_rain(w, threads);
     }
 
     fog(w, &c, off);
@@ -1586,7 +1588,7 @@ fn cloud_rain(w: &World, c: &Climate) -> (f64, RainMode) {
 
 /// The closed budget's rain: end an event past its longest, force a downpour at the hard
 /// limit, draw once a minute, and rain the running event's mode and the cloud's own rain.
-fn events(w: &mut World, c: &Climate, a: f64, f: f64) {
+fn events(w: &mut World, c: &Climate, a: f64, f: f64, threads: usize) {
     let tick = w.tick;
     let seed = w.config.seed;
 
@@ -1670,7 +1672,7 @@ fn events(w: &mut World, c: &Climate, a: f64, f: f64) {
     if event.is_none() && cloud_volume <= 0.0 {
         return;
     }
-    let fell = crate::water::deliver_sky(w, event_rate, cloud_volume);
+    let fell = crate::water::deliver_sky_on(w, event_rate, cloud_volume, threads);
     w.weather.cloud_rain_m_s = fell.cloud_m_per_s;
     let q = ((w.weather.sun.phase * 4.0) as usize).min(3);
     if let Some(e) = event {
