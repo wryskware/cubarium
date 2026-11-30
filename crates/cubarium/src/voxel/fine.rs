@@ -337,7 +337,10 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
         "render.fine.rigs.{name}: walk_rate must be positive and walk_rate_min at most walk_rate_max"
     );
     ensure!(world_voxel_m.is_finite() && world_voxel_m > 0.0, "fine rigs need a positive world voxel size");
+    ensure!(entry.scale.is_finite() && entry.scale > 0.0, "render.fine.rigs.{name}.scale {} must be finite and positive", entry.scale);
     let rig = cubarium_gpu::frig::read(&entry.dir).with_context(|| format!("render.fine.rigs.{name}.dir {}", entry.dir.display()))?;
+    // SHREDDER-SIZE: the chain, the poses and the walk's speed all come from the scaled rig.
+    let rig = if entry.scale == 1.0 { rig } else { rig.scaled(entry.scale as f32) };
     ensure!(rig.bones.len() <= usize::from(cubarium_gpu::fine::MAX_BONES), "render.fine.rigs.{name}: {} bones", rig.bones.len());
     for (key, clip) in [("walk_clip", &entry.walk_clip), ("eat_clip", &entry.eat_clip), ("rest_clip", &entry.rest_clip)] {
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
@@ -491,6 +494,126 @@ mod tests {
         let mut identity = [cubarium_gpu::frig::IDENTITY];
         super::shift_rows(&mut identity, offset);
         assert_eq!(identity[0], cubarium_gpu::frig::IDENTITY, "the rest pose stays the identity");
+    }
+
+    /// The drawn body's x span (model units) of each level of `m`, posed by `rows` (empty: at
+    /// rest), from every face's corners.
+    fn level_spans(m: &cubarium_gpu::fine::Model, rows: &[cubarium_gpu::frig::Rows]) -> Vec<(f32, f32, f32)> {
+        m.levels
+            .iter()
+            .map(|level| {
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                for i in 0..level.faces.len() {
+                    for c in cubarium_gpu::fine_skin::face_corners(level, i, rows).0 {
+                        lo = lo.min(c[0]);
+                        hi = hi.max(c[0]);
+                    }
+                }
+                (lo, hi, level.size)
+            })
+            .collect()
+    }
+
+    /// SHREDDER-SIZE: an entry's `scale` draws its rig that many times its size at every level
+    /// (hand-worked: the 0.5 m test cylinder at 1.5 is 0.75 m, 6 world voxels of 0.125 m; a
+    /// level's span is the body's give or take the bake rule's half voxel each end), moves its
+    /// walk's ground speed and length with it, and a scale that is not positive is refused.
+    #[test]
+    fn an_entrys_scale_sizes_its_chain_at_every_level_and_its_walk_speed_with_it() {
+        use super::super::FineRig;
+        let dir = std::env::temp_dir().join(format!("fine-rig-scale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rig = cubarium_gpu::frig::bending_cylinder(0.06, 0.25, 0.06, 1.0, 12, 0.02);
+        cubarium_gpu::frig::write(&dir, &rig).unwrap();
+        let entry = FineRig { dir: dir.clone(), per_world: 8, levels: 4, scale: 1.5, ..FineRig::default() };
+        let big = super::load_rig("littershredder", &entry, 0.125);
+        let plain = super::load_rig("littershredder", &FineRig { scale: 1.0, ..entry.clone() }, 0.125);
+        let refused: Vec<_> = [0.0, -1.0, f64::NAN].iter().map(|&scale| super::load_rig("littershredder", &FineRig { scale, ..entry.clone() }, 0.125).is_err()).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (big, plain) = (big.unwrap(), plain.unwrap());
+        assert_eq!(refused, [true; 3], "a scale of 0, below 0 or not a number is refused");
+        for (k, (lo, hi, size)) in level_spans(&big.model, &[]).into_iter().enumerate() {
+            let span = hi - lo;
+            assert!(span >= 6.0 - size && span <= 6.0 + 2.0 * size, "level {k} (voxel {size}): spans {span} world voxels, not 6");
+            assert!(lo.abs() <= size, "level {k}: starts at {lo}, not the rig's origin");
+        }
+        for (k, (lo, hi, size)) in level_spans(&plain.model, &[]).into_iter().enumerate() {
+            assert!((hi - lo - 4.0).abs() <= 2.0 * size, "level {k}: the unscaled rig spans {} world voxels, not 4", hi - lo);
+        }
+        assert!((big.rig.length_m - 0.75).abs() < 1e-6);
+        let speed = |r: &cubarium_gpu::frig::Rig| r.clip("walk").unwrap().speed_mps.unwrap();
+        assert!((speed(&big.rig) - 1.5 * speed(&plain.rig)).abs() < 1e-6, "the walk covers 1.5 times the ground a cycle");
+        // The pose driver reads the scaled rig: the same clip rate at 1.5 times the speed.
+        let wrap = [None, None];
+        let d_big = cubarium_gpu::fine_pose::PoseDriver::with_clips(&big.rig, 0.125, wrap, &big.clips);
+        let d_plain = cubarium_gpu::fine_pose::PoseDriver::with_clips(&plain.rig, 0.125, wrap, &plain.clips);
+        assert!((d_big.walk_clip_rate(6.0, false) - d_plain.walk_clip_rate(4.0, false)).abs() < 1e-9);
+    }
+
+    /// SHREDDER-SIZE on the littershredder's own rig (not in git: run with the rig at
+    /// `<root>/art/gen/runs/shredder-rig-2026-11-27/rig`, `<root>` the checkout or
+    /// `CUBARIUM_RIG_ROOT`): its fine body is its coarse model's 4 world voxels long (cells
+    /// x -2.5..1.5 round the anchor) at every level, in the rig's rest pose; and its claws
+    /// meet the ground within a fine voxel, every claw at rest and the lowest claw (the planted
+    /// one) in every frame of the walk.
+    #[test]
+    #[ignore = "needs the littershredder's rig folder (art/gen/runs, not in git)"]
+    fn the_littershredders_fine_body_is_its_coarse_models_length_and_stands_on_its_claws() {
+        use super::super::FineRig;
+        let entry = FineRig::littershredder();
+        let root = std::env::var_os("CUBARIUM_RIG_ROOT").map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
+        let entry = FineRig { dir: root.join(&entry.dir), ..entry };
+        let unit = 0.125f32;
+        let l = super::load_rig("littershredder", &entry, f64::from(unit)).expect("the rig loads");
+        let nb = l.rig.bones.len();
+        let rest_rows = l.rig.clip(&entry.rest_clip).unwrap().rows_at(entry.rest_at_s, nb, unit);
+        let mut rest = rest_rows.clone();
+        super::shift_rows(&mut rest, l.offset);
+        let fine = 1.0 / entry.per_world as f32;
+        // For the record: the rig at its own size (SHREDDER-APP's entry).
+        let own = super::load_rig("littershredder", &FineRig { scale: 1.0, ..entry.clone() }, f64::from(unit)).expect("the rig loads");
+        for (k, (lo, hi, size)) in level_spans(&own.model, &[]).into_iter().enumerate() {
+            eprintln!("level {k} (voxel {size}), at the rig's own size: {:.4} world voxels long", hi - lo);
+        }
+        // The held pose reaches past the body where its plough lunges: printed, not held.
+        for (k, (lo, hi, size)) in level_spans(&l.model, &rest).into_iter().enumerate() {
+            eprintln!("level {k} (voxel {size}), in the pose held at rest: x {lo:.4} .. {hi:.4}, {:.4} world voxels long", hi - lo);
+        }
+        for (k, (lo, hi, size)) in level_spans(&l.model, &[]).into_iter().enumerate() {
+            eprintln!("level {k} (voxel {size}), the rig's rest pose: x {lo:.4} .. {hi:.4}, {:.4} world voxels long", hi - lo);
+            // The coarse model's span, give or take the level's own voxel each end.
+            assert!((lo + 2.5).abs() <= size + fine && (hi - 1.5).abs() <= size + fine, "level {k}: x {lo} .. {hi}, not -2.5 .. 1.5");
+        }
+        // The claws' lowest points, from the mesh posed by the rig's own rows (about its own
+        // origin) and raised by the offset: world voxels above the ground.
+        let mesh = &l.rig.meshes[0];
+        let claws: Vec<u8> = l.rig.bones.iter().enumerate().filter(|(_, b)| b.name.ends_with("claw")).map(|(i, _)| i as u8).collect();
+        assert_eq!(claws.len(), 12, "six pairs of legs");
+        let lows = |rows: &[cubarium_gpu::frig::Rows]| -> Vec<f32> {
+            let mut low = vec![f32::MAX; claws.len()];
+            for v in 0..mesh.positions.len() {
+                let w = mesh.weights[v];
+                let main = (0..4).max_by_key(|&k| w[k]).unwrap();
+                let Some(c) = claws.iter().position(|&b| b == mesh.joints[v][main]) else { continue };
+                let p = mesh.positions[v].map(|x| x / unit);
+                let y: f32 = (0..4).map(|k| f32::from(w[k]) / 255.0 * { let r = &rows[usize::from(mesh.joints[v][k])][1]; r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] }).sum::<f32>() + l.offset[1];
+                low[c] = low[c].min(y);
+            }
+            low
+        };
+        let mm = |v: f32| v * unit * 1000.0;
+        let at_rest = lows(&rest_rows);
+        eprintln!("at rest, the claws' lowest points: {:?} mm", at_rest.iter().map(|&v| mm(v)).collect::<Vec<_>>());
+        assert!(at_rest.iter().all(|y| y.abs() <= fine), "at rest a claw stands more than a fine voxel off the ground");
+        let walk = l.rig.clip(&entry.walk_clip).unwrap();
+        for f in 0..walk.frames {
+            let rows = walk.rows_at(f as f64 / f64::from(walk.fps), nb, unit);
+            let planted = lows(&rows).into_iter().fold(f32::MAX, f32::min);
+            if f == walk.frames / 2 {
+                eprintln!("mid-stride (frame {f}), the planted claw: {:.2} mm", mm(planted));
+            }
+            assert!(planted.abs() <= fine, "walk frame {f}: the planted claw {:.2} mm off the ground", mm(planted));
+        }
     }
 
     /// Each entry loads on its own: a missing folder, an unknown lineage, a clip the rig lacks
