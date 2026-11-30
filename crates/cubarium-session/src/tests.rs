@@ -1065,7 +1065,7 @@ fn session_loads_rebuild_the_crown_reach_index_before_any_step() {
         for z in 0..c.depth {
             for x in 0..i64::from(c.width) {
                 let expected = flora.view().stands_near(x, z, c.width, c.depth).unwrap();
-                assert_eq!(back.view().stands_near(x, z, c.width, c.depth), Some(expected));
+                assert!(back.view().stands_near(x, z, c.width, c.depth).unwrap().eq(expected));
             }
         }
         assert_eq!(cubarium_voxel_flora::snapshot::encode(back), cubarium_voxel_flora::snapshot::encode(&flora));

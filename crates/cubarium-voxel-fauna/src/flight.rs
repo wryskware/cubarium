@@ -328,7 +328,7 @@ pub(crate) fn crown_layers_at(view: &VoxelView<'_>, fv: &FloraView<'_>, cx: i64,
     };
     match fv.stands_near(wx, cz, c.width, c.depth) {
         Some(near) => {
-            for &i in near {
+            for i in near {
                 consider(&fv.stands[i as usize]);
             }
         }
@@ -1220,7 +1220,7 @@ fn bloom_candidates(view: &VoxelView<'_>, fv: &FloraView<'_>, p: (f64, f64, f64)
     for z in z0..=z1 {
         let z = c.wrap().z(z).expect("a row inside the world");
         for x in x0..=x1.min(x0 + i64::from(c.width) - 1) {
-            near.extend_from_slice(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
+            near.extend(fv.stands_near(wrap(x, c.width), z, c.width, c.depth)?);
         }
     }
     near.sort_unstable();

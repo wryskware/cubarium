@@ -134,13 +134,15 @@ struct Side {
     mat: u32,
 }
 
+// SHADER-3070: one return (`surface_of`'s note).
 fn side_of(c: u32) -> Side {
     let b = sky_of(c);
     let st = stk_get(c);
+    var s = Side(b, b, 0u, mat_of(c));
     if (st.x >> 16u) == 1u {
-        return Side(b, st.x & 0xffffu, st.y, mat_of(c));
+        s = Side(b, st.x & 0xffffu, st.y, s.mat);
     }
-    return Side(b, b, 0u, mat_of(c));
+    return s;
 }
 
 // (ra + fa) - (rb + fb), cells, exact before the one rounding to f32.

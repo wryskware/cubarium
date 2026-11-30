@@ -965,13 +965,15 @@ fn figureShades(p: vec3<f32>) -> bool {
         // and a figure across the z seam shades `p` from a lap away: read `p`'s first-lap
         // place and its copies a lap either way.
         let zc = p.z - f32(D) * floor(p.z / f32(D)) - p.y * u.figSun.y - u.figSun.z;
+        // SHADER-3070: no return inside the loop (`rtx3070_rules.rs`).
+        var shaded = false;
         for (var k = -1; k <= 1; k++) {
             let ty = (zc + f32(k * D)) * u.figMap.y;
             if (ty < 0.0 || ty >= u.figMap.w) { continue; }
             let top = textureLoad(figSunTex, vec2<i32>(min(vec2(t.x, ty), u.figMap.zw - 1.0)), 0) * f32(H);
-            if (top > p.y + 0.25) { return true; }
+            if (top > p.y + 0.25) { shaded = true; break; }
         }
-        return false;
+        return shaded;
     }
     if (t.y < 0.0 || t.y >= u.figMap.w) { return false; }
     let top = textureLoad(figSunTex, vec2<i32>(min(t, u.figMap.zw - 1.0)), 0) * f32(H);

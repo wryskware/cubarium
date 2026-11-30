@@ -62,6 +62,12 @@ const GAP_FILL_DEFAULT := 0
 const SCALED_KEEP_PITCH_DEFAULT := 0
 ## The label's own glyphs are hidden by us (solid when scaled).
 const _HIDDEN := &"_neon_solid_hidden"
+## Shaped texts kept (_glyphs): more than the lines on any one screen.
+const SHAPE_CACHE_MAX := 1024
+
+## Texts shaped so far (tests count them); the kept shapings, [font id, size, text] -> glyphs.
+static var shapes := 0
+static var _shape_cache := {}
 
 @export var color := Color(0.97, 0.94, 1.0, 0.5):
 	set(v):
@@ -392,7 +398,24 @@ static func _pen(pen: Vector2, ci: CanvasItem) -> Vector2:
 
 ## Shapes `text` in `font`: one entry per glyph with its glyph index (-1: no dots), first
 ## character, advance and the shaper's offset (FontVariation.baseline_offset lands there).
+## A label redraws far more often than its words change, so each shaping is kept (up to
+## SHAPE_CACHE_MAX, the oldest going first) and handed out as a copy the caller may change.
+## The editor shapes afresh: a font edited there would keep its old shapes.
 static func _glyphs(font: Font, font_size: int, text: String) -> Array:
+	if Engine.is_editor_hint():
+		return _shape(font, font_size, text)
+	var key := [font.get_instance_id(), font_size, text]
+	var got = _shape_cache.get(key)
+	if got == null:
+		got = _shape(font, font_size, text)
+		if _shape_cache.size() >= SHAPE_CACHE_MAX:
+			_shape_cache.erase(_shape_cache.keys()[0])
+		_shape_cache[key] = got
+	return got.duplicate(true)
+
+
+static func _shape(font: Font, font_size: int, text: String) -> Array:
+	shapes += 1
 	var ts := TextServerManager.get_primary_interface()
 	var line := TextLine.new()
 	line.add_string(text, font, font_size)

@@ -426,10 +426,12 @@ func _place_inspect() -> void:
 	notices.offset_bottom = -margin
 	if not framed:
 		return
-	inspect.anchor_left = 0.0
-	inspect.anchor_right = 0.0
-	inspect.anchor_top = 0.0
-	inspect.anchor_bottom = 0.0
+	# Each frame: an anchor set redraws the panel even unchanged (offsets don't), so only on change.
+	if inspect.anchor_left != 0.0 or inspect.anchor_right != 0.0 or inspect.anchor_top != 0.0 or inspect.anchor_bottom != 0.0:
+		inspect.anchor_left = 0.0
+		inspect.anchor_right = 0.0
+		inspect.anchor_top = 0.0
+		inspect.anchor_bottom = 0.0
 	inspect.offset_left = COLONY_INSPECT_LEFT
 	inspect.offset_right = COLONY_INSPECT_LEFT + COLONY_INSPECT_W
 	inspect.offset_top = colony.inspect_top()
@@ -1468,6 +1470,20 @@ func _refresh_autosave_thumbnail() -> void:
 
 
 func request_quit() -> void:
+	if quit_after_save:
+		return
+	# The map editor has no autosave: a map with unsaved changes asks first, as a failed quit
+	# save does, and Cancel stays in the editor to save it there (APP-QUIT).
+	if editor_mode and map_editor.unsaved():
+		dialog.ask("This map has unsaved changes.\n\nQuit without saving?", "Quit without saving", func(_t):
+			_quit_after_save()
+			return "")
+		return
+	_quit_after_save()
+
+
+## Quit once the world (if one runs) has saved.
+func _quit_after_save() -> void:
 	if quit_after_save:
 		return
 	session.cancel()
