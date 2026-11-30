@@ -102,6 +102,8 @@ fn awake(asleep: Option<&[u8]>, col: usize) -> bool {
 struct Scratch {
     previous: ColumnSet,
     pressure: ColumnSet,
+    credits: ColumnSet,
+    commits: ColumnSet,
     full: Vec<u128>,
     /// The confined rows ([`super::confined_words`]): the full rows that carry head through
     /// submerged water.
@@ -144,10 +146,12 @@ impl Scratch {
                     }
                 });
                 self.previous.clone_from(p.set);
+                self.credits.reset(plane);
+                self.commits.reset(plane);
             } else {
                 self.previous.all(plane);
             }
-            p.visits.rule += 4 * if p.dense { plane as u64 } else { p.set.len() };
+            p.visits.rule += if p.dense { 4 * plane as u64 } else { 2 * p.set.len() };
         } else {
             self.previous.all(plane);
         }
@@ -174,7 +178,7 @@ impl Scratch {
 
     /// Bytes of buffer held (capacity).
     fn bytes(&self) -> usize {
-        self.previous.bytes() + self.pressure.bytes()
+        self.previous.bytes() + self.pressure.bytes() + self.credits.bytes() + self.commits.bytes()
             + 16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
             + 8 * (self.head.capacity()
                 + self.drive[0].capacity()
@@ -385,6 +389,11 @@ fn serial_exchange<L: Layout>(
         let before = edges.len();
         column_edges(&field, p, col, |from, to_col, to_row, q| {
             let t = to_row * plane + to_col;
+            if selected.is_some() {
+                sc.credits.insert(to_col);
+                sc.commits.insert(to_col);
+                sc.commits.insert(col);
+            }
             proposed[t] += q;
             touched[layout.index(to_col, to_row)] |= 1u128 << (to_row % MASK_ROWS);
             edges.push(((from * plane + col) as u32, t as u32, q));
@@ -399,7 +408,7 @@ fn serial_exchange<L: Layout>(
         }
     }
     // C: every cell's net change: credits by column, debits by kept proposal.
-    for col in columns(selected, 0..plane) {
+    for col in columns(selected.map(|_| &sc.credits), 0..plane) {
         let t = layout.column(touched, col);
         if t.iter().any(|&m| m != 0) {
             column_credits_words(&field, col, t, proposed, |i, d| delta[i] += d);
@@ -414,7 +423,7 @@ fn serial_exchange<L: Layout>(
     // D: commit, keeping the wet masks. A sleeper that did not run has no debits: only the
     // rows proposed into change.
     let mut count = 0isize;
-    for col in columns(selected, 0..plane) {
+    for col in columns(selected.map(|_| &sc.commits), 0..plane) {
         let mut changed = 0u32;
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
         // Added to, never overwritten: under the virtual pipes this pass runs after them
@@ -454,7 +463,10 @@ fn serial_exchange<L: Layout>(
         }
         marks.put(col, changed);
     }
-    if let Some(p) = plan { p.visits.head += head_visits; }
+    if let Some(p) = plan {
+        p.visits.head += head_visits;
+        if !p.dense { p.visits.rule += sc.credits.len() + sc.commits.len(); }
+    }
     count
 }
 
@@ -1689,8 +1701,13 @@ mod par {
                         }
                     }
                 }
-                for &(_, to, q) in edges.iter().flatten() {
+                for &(from, to, q) in edges.iter().flatten() {
                     let to = to as usize;
+                    if selected.is_some() {
+                        sc.credits.insert(to % plane);
+                        sc.commits.insert(to % plane);
+                        sc.commits.insert(from as usize % plane);
+                    }
                     proposed[to] += q;
                     let y = to / plane;
                     touched[layout.index(to % plane, y)] |= 1u128 << (y % MASK_ROWS);
@@ -1704,7 +1721,7 @@ mod par {
                 let touched: &[u128] = touched;
                 let free: &[f64] = field.free;
                 edges.par_iter().enumerate().for_each(|(c, list)| {
-                    for col in columns(selected, c * grain..((c + 1) * grain).min(plane)) {
+                    for col in columns(selected.map(|_| &sc.credits), c * grain..((c + 1) * grain).min(plane)) {
                         let t = layout.column(touched, col);
                         if t.iter().any(|&m| m != 0) {
                             column_credits_words(&field, col, t, proposed, |i, v| {
@@ -1734,7 +1751,7 @@ mod par {
                     let mut count = 0isize;
                     // Added to, never overwritten (as Serial): the pipes' marks stand.
                     let start = c * grain;
-                    for col in columns(selected, start..start + tch.len() / words) {
+                    for col in columns(selected.map(|_| &sc.commits), start..start + tch.len() / words) {
                         let j = (col - start) * words;
                         let touched = &mut tch[j..j + words];
                         if let Some(tk) = took && touched.iter().any(|&m| m != 0) {
@@ -1778,7 +1795,10 @@ mod par {
                 .collect();
             (counts.into_iter().sum(), head_visits)
         });
-        if let Some(p) = plan { p.visits.head += head_visits; }
+        if let Some(p) = plan {
+            p.visits.head += head_visits;
+            if !p.dense { p.visits.rule += sc.credits.len() + sc.commits.len(); }
+        }
         count
     }
     #[cfg(test)]
