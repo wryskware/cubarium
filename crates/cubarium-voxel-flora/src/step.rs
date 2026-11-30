@@ -372,7 +372,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = act.ground_par(&flora.ground, threads);
+    let mine_ground = act.ground(&flora.ground);
     // Every entry of its own slice may move (decomposition, the film, its stands' growth on
     // their own sites, all of them passes over the slice); the rest are marked as written.
     flora.ground_moves.clear();

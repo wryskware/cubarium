@@ -217,7 +217,7 @@ impl Active {
 
     /// The stands this step covers, ascending indices into `stands` (sorted by site).
     pub(crate) fn stands(&self, stands: &[Stand]) -> Vec<u32> {
-        self.count_scan(stands.len(), false);
+        self.count_stand_scan(stands.len());
         self.sorted(stands.len(), |i| stands[i].site)
     }
 
@@ -227,22 +227,49 @@ impl Active {
     }
 
     /// [`SpreadWork`]: a pass over `n` entries of the stand (or the ground) list, if it scans.
-    fn count_scan(&self, n: usize, ground: bool) {
+    fn count_stand_scan(&self, n: usize) {
         if self.scans() {
-            work(|w| if ground { w.ground_scanned += n as u64 } else { w.membership_scanned += n as u64 });
+            work(|w| w.membership_scanned += n as u64);
         }
     }
 
-    /// The ground entries this step covers, ascending.
+    /// The live ground list is already an index ordered by (x, y, z). Jump to the
+    /// active x tiles, then select their z runs within each occupied (x, y) row.
+    /// Inserts, removes and bulk replacements are visible on the very next read.
     pub(crate) fn ground(&self, ground: &[Ground]) -> Vec<u32> {
-        self.sorted(ground.len(), |i| ground[i].site)
-    }
-
-    /// [`Active::ground`] split over `threads` workers (PLANT-SPREAD D: the pass reads every
-    /// entry's site, a cache line each): the same list.
-    pub(crate) fn ground_par(&self, ground: &[Ground], threads: usize) -> Vec<u32> {
-        self.count_scan(ground.len(), true);
-        self.sorted_par(ground.len(), |i| ground[i].site, threads)
+        let Some(map) = self.map().filter(|m| m.tile != 0) else {
+            return self.sorted(ground.len(), |i| ground[i].site);
+        };
+        let mut probes = 0u64;
+        let mut out = Vec::new();
+        for (tx, runs) in map.z_runs(self.k).into_iter().enumerate() {
+            if runs.is_empty() { continue; }
+            let x0 = tx as u32 * map.tile;
+            let mut row = ground.partition_point(|g| { probes += 1; g.site.x < x0 });
+            while let Some(first) = ground.get(row) {
+                probes += 1;
+                let Site { x, y, .. } = first.site;
+                if x.min(map.width - 1) / map.tile != tx as u32 { break; }
+                let len = ground[row..].partition_point(|g| {
+                    probes += 1;
+                    (g.site.x, g.site.y) == (x, y)
+                });
+                let line = &ground[row..row + len];
+                for &(z0, z1) in &runs {
+                    let lo = line.partition_point(|g| { probes += 1; g.site.z < z0 });
+                    let hi = if z1 == map.depth { len } else {
+                        lo + line[lo..].partition_point(|g| { probes += 1; g.site.z < z1 })
+                    };
+                    out.extend((row + lo) as u32..(row + hi) as u32);
+                }
+                row += len;
+            }
+        }
+        work(|w| {
+            w.ground_scanned += probes;
+            w.ground_selected += out.len() as u64;
+        });
+        out
     }
 
     /// [`Active::sorted`] in contiguous pieces over `threads` workers, joined in order.
@@ -289,7 +316,7 @@ impl Active {
                 got
             }
             _ => {
-                self.count_scan(stands.len(), false);
+                self.count_stand_scan(stands.len());
                 self.sorted_par(stands.len(), |i| stands[i].site, threads)
             }
         }
@@ -409,7 +436,10 @@ impl StandEdits {
 pub struct SpreadWork {
     /// Stand entries a membership pass read to find a slice's own, and ground entries.
     pub membership_scanned: u64,
+    /// Ground sites probed to locate active runs (including repeated binary-search probes).
     pub ground_scanned: u64,
+    /// Ground entries in the selected tile runs.
+    pub ground_selected: u64,
     /// Column index builds from the whole list, and the stands those builds filed.
     pub column_builds: u64,
     pub column_build_stands: u64,
@@ -431,6 +461,7 @@ thread_local! {
     static WORK: std::cell::Cell<SpreadWork> = const { std::cell::Cell::new(SpreadWork {
         membership_scanned: 0,
         ground_scanned: 0,
+        ground_selected: 0,
         column_builds: 0,
         column_build_stands: 0,
         column_slabs_rebuilt: 0,
@@ -715,6 +746,7 @@ mod tests {
     fn the_lists_are_the_slice() {
         let mut sites: Vec<Site> = (0..37u32).flat_map(|x| (0..3u32).flat_map(move |y| (0..23u32).map(move |z| Site { x, y, z }))).collect();
         sites.sort();
+        let ground: Vec<_> = sites.iter().map(|&s| Ground::new(s, 0.0)).collect();
         for tile in [0u32, 4] {
             let m = SliceMap::new(6, tile, wrap(37, 23, true));
             let mut covered = 0;
@@ -723,6 +755,7 @@ mod tests {
                 let got = act.sorted(sites.len(), |i| sites[i]);
                 let want: Vec<u32> = (0..sites.len()).filter(|&i| act.has(sites[i])).map(|i| i as u32).collect();
                 assert_eq!(got, want, "tile {tile} slice {k}");
+                assert_eq!(act.ground(&ground), want, "ground tile {tile} slice {k}");
                 covered += got.len();
             }
             assert_eq!(covered, sites.len(), "every site in exactly one slice");
