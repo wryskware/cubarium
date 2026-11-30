@@ -702,7 +702,26 @@ impl MeshRtx {
 
     fn build(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool, all: bool) -> Result<RtxBuild> {
         if self.budget > 0 && !self.complete() {
-            return self.first_step(gpu, mesh, wait);
+            if !wait {
+                return self.first_step(gpu, mesh, wait);
+            }
+            // A waited build (a measurement) finishes a budgeted first build at once.
+            let layout = TlasLayout::of(mesh);
+            if self.staging != Some(layout) {
+                self.restart(gpu, layout);
+            }
+            self.pending.clear();
+            self.staging = None;
+            mesh.rt_dirty = (0..mesh.slots.len()).collect();
+            let budget = std::mem::replace(&mut self.budget, 0);
+            let out = self.build(gpu, mesh, wait, true);
+            self.budget = budget;
+            let out = out?;
+            self.group = group(gpu, "mesh rtx", &self.pipes.layout, &[(0, self.tlas.as_binding()), (1, self.opts.as_entire_binding())]);
+            if let Some(shade) = mesh.rt_shade.as_mut() {
+                shade.group = self.group.clone();
+            }
+            return Ok(out);
         }
         let started = Instant::now();
         let layout = TlasLayout::of(mesh);
@@ -726,6 +745,18 @@ impl MeshRtx {
         self.build_set(gpu, mesh, layout, previous, dirty, all, wait, true, started)
     }
 
+    /// A first build's structures made anew for `layout`: nothing built yet.
+    fn restart(&mut self, gpu: &Gpu, layout: TlasLayout) {
+        self.tlas = layout.create(gpu);
+        self.chunks = (0..layout.chunks).map(|_| None).collect();
+        self.stops = (0..layout.chunks).map(|_| None).collect();
+        self.width = layout.width;
+        self.depth = layout.depth;
+        self.side_laps = layout.laps;
+        self.side_laps_z = layout.laps_z;
+        self.write_opts(gpu, 0, 8.0, 0, REACH);
+    }
+
     /// One frame's share of a budgeted first build ([`Self::with_pipelines_budgeted`]): the
     /// next chunks' BLASes, and with the last of them the TLAS over every chunk.
     fn first_step(&mut self, gpu: &Gpu, mesh: &mut MeshCore, wait: bool) -> Result<RtxBuild> {
@@ -733,14 +764,7 @@ impl MeshRtx {
         let layout = TlasLayout::of(mesh);
         if self.staging != Some(layout) {
             // The chunks moved under the build (a new stride or world): start it again.
-            self.tlas = layout.create(gpu);
-            self.chunks = (0..layout.chunks).map(|_| None).collect();
-            self.stops = (0..layout.chunks).map(|_| None).collect();
-            self.width = layout.width;
-            self.depth = layout.depth;
-            self.side_laps = layout.laps;
-            self.side_laps_z = layout.laps_z;
-            self.write_opts(gpu, 0, 8.0, 0, REACH);
+            self.restart(gpu, layout);
             self.pending = (0..layout.chunks).collect();
             self.staging = Some(layout);
         }

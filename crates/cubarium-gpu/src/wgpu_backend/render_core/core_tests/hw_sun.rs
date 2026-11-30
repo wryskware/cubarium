@@ -292,6 +292,7 @@ mod traced {
                 break;
             }
         }
+        eprintln!("first build at one quad a frame: {frames} frames, {made} terrain BLASes (all at once: 1 frame, {})", whole.blas);
         assert!(frames >= 2, "the build was not spread ({frames} frame)");
         assert_eq!(made, whole.blas, "the frames' terrain BLASes against the whole build's");
         rig.no_errors();
