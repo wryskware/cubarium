@@ -303,16 +303,30 @@ pub(crate) fn anchor_pose(fv: &FloraView<'_>, host: LarvaHost, voxel_m: f64) -> 
 /// vaulttree (`profile_stage ≥ 1`), however stripped; its vine not cleared.
 fn host_stands(fv: &FloraView<'_>, host: LarvaHost) -> bool {
     match host {
-        LarvaHost::Stand(id) => fv
-            .stands
-            .iter()
-            .any(|s| s.id == id && s.species == crate::larva::STAND_HOST && s.profile_stage >= 1),
+        LarvaHost::Stand(id) => fv.stands.iter().any(|s| s.id == id && is_stand_host(s)),
         LarvaHost::Vine(id) => fv.cover.vine(id).is_some(),
     }
 }
 
+/// Whether stand `s` can be a stand host ([`host_stands`]): a crowned vaulttree.
+fn is_stand_host(s: &cubarium_voxel_flora::Stand) -> bool {
+    s.species == crate::larva::STAND_HOST && s.profile_stage >= 1
+}
+
 /// Every vine's leafy leaf (Σ leafiness × `leaf_mass`), in one pass over the cover.
+///
+/// TICK-TAIL-2: read off [`HostReads`]'s pass on the compute pool (each vine's leaf summed in
+/// storage order, as the scan of every covered face summed it), the same map to the bit; the
+/// colony phase asks it up to three times on its tick (host loss, the samples, the budget).
 fn vine_leaf(fv: &FloraView<'_>) -> BTreeMap<VineId, f64> {
+    let vines = vine_reads(fv, crate::par::pool_threads());
+    let out = vines.iter().filter(|(_, v)| v.leafy).map(|(&id, v)| (id, v.leaf)).collect();
+    debug_assert_eq!(out, vine_leaf_scan(fv), "TICK-TAIL-2: the pooled vine leaf differs from the scan");
+    out
+}
+
+/// [`vine_leaf`] as one scan of every covered face: what the pass is checked against.
+fn vine_leaf_scan(fv: &FloraView<'_>) -> BTreeMap<VineId, f64> {
     let leaf_mass = fv.config.latticevine.leaf_mass;
     let mut out: BTreeMap<VineId, f64> = BTreeMap::new();
     for f in fv.cover.iter() {
@@ -780,13 +794,127 @@ struct HostReads {
     /// Per vine ([`VineRead`]).
     vines: rustc_hash::FxHashMap<VineId, VineRead>,
     /// Per stand id: its first place in `stands` and whether any stand of that id holds reserve.
-    stands: rustc_hash::FxHashMap<u64, (usize, bool)>,
+    /// (TICK-TAIL-2: in shares by `id mod` their count, built side by side.)
+    stands: Vec<rustc_hash::FxHashMap<u64, (usize, bool)>>,
 }
 
 /// Hosts a pool job decides the owners of, at least (a cost shape, not a knob).
 const OWNERS_PER_JOB: usize = 1024;
 /// Covered faces per pool job of [`HostReads::of`], at least (a cost shape, not a knob).
 const FACES_PER_JOB: usize = 16_384;
+
+/// **Every vine's [`VineRead`]**, on `threads` of the pool ([`vine_reads_in`] with the
+/// pass's own split).
+fn vine_reads(fv: &FloraView<'_>, threads: usize) -> rustc_hash::FxHashMap<VineId, VineRead> {
+    vine_reads_in(fv, crate::par::ranges(fv.cover.face_count(), threads, FACES_PER_JOB).len(), threads)
+}
+
+/// Stands per pool job of [`stand_reads`], at least (a cost shape, not a knob).
+const STANDS_PER_JOB: usize = 8_192;
+
+/// **[`HostReads`]'s stands** (TICK-TAIL-2): per stand id, its first place among the stands and
+/// whether any stand of that id holds reserve, in shares by `id mod` their count. As
+/// [`vine_reads_in`]: runs of the stands sorted into one list per share in order, then each
+/// share's map built from its lists run by run, so each id first meets its first place.
+/// It was one map built a stand at a time (World 5: about 2.5 ms of the colony tick).
+fn stand_reads(fv: &FloraView<'_>, threads: usize) -> Vec<rustc_hash::FxHashMap<u64, (usize, bool)>> {
+    let stands = fv.stands;
+    let runs = crate::par::ranges(stands.len(), threads, STANDS_PER_JOB);
+    let parts = runs.len().max(1);
+    let sort: Vec<crate::par::Job<'_, Vec<Vec<(u64, usize, bool)>>>> = runs
+        .into_iter()
+        .map(|run| -> crate::par::Job<'_, Vec<Vec<(u64, usize, bool)>>> {
+            Box::new(move || {
+                let mut shares: Vec<Vec<(u64, usize, bool)>> = (0..parts).map(|_| Vec::with_capacity(run.len() / parts + 1)).collect();
+                for k in run {
+                    let s = &stands[k];
+                    shares[(s.id % parts as u64) as usize].push((s.id, k, s.reserve > 0.0));
+                }
+                shares
+            })
+        })
+        .collect();
+    let mut shares: Vec<Vec<Vec<(u64, usize, bool)>>> = (0..parts).map(|_| Vec::new()).collect();
+    for run in crate::par::run(threads, sort) {
+        for (p, list) in run.into_iter().enumerate() {
+            shares[p].push(list);
+        }
+    }
+    let build: Vec<crate::par::Job<'_, rustc_hash::FxHashMap<u64, (usize, bool)>>> = shares
+        .into_iter()
+        .map(|lists| -> crate::par::Job<'_, rustc_hash::FxHashMap<u64, (usize, bool)>> {
+            Box::new(move || {
+                let mut map: rustc_hash::FxHashMap<u64, (usize, bool)> = rustc_hash::FxHashMap::default();
+                map.reserve(lists.iter().map(Vec::len).sum());
+                for (id, k, reserve) in lists.into_iter().flatten() {
+                    map.entry(id).or_insert((k, false)).1 |= reserve;
+                }
+                map
+            })
+        })
+        .collect();
+    crate::par::run(threads, build)
+}
+
+/// [`vine_reads`] in `parts` shares of the vines (by `id mod parts`, at least one).
+///
+/// TICK-TAIL-2: two passes. Each job of the first takes a run of the covered faces in storage
+/// order and sorts what the sums read of each face (its owner, leafiness and fruit) into one
+/// list per share, in order; each job of the second takes one share's lists run by run, so it
+/// meets each of its vines' faces in storage order and sums them as the one scan did. Every
+/// face is read once (TICK-TAIL's single pass had each of `parts` jobs read every face).
+fn vine_reads_in(fv: &FloraView<'_>, parts: usize, threads: usize) -> rustc_hash::FxHashMap<VineId, VineRead> {
+    type Read = (VineId, f64, bool);
+    let leaf_mass = fv.config.latticevine.leaf_mass;
+    let cover = fv.cover;
+    let parts = parts.max(1);
+    let runs = crate::par::ranges(cover.face_count(), threads, FACES_PER_JOB);
+    let sort: Vec<crate::par::Job<'_, Vec<Vec<Read>>>> = runs
+        .into_iter()
+        .map(|run| -> crate::par::Job<'_, Vec<Vec<Read>>> {
+            Box::new(move || {
+                let mut shares: Vec<Vec<Read>> = vec![Vec::with_capacity(run.len() / parts + 1); parts];
+                for slot in run {
+                    let Some(f) = cover.in_slot(slot) else { continue };
+                    shares[(f.owner % parts as u64) as usize].push((f.owner, f.leafiness, f.fruit > 0.0));
+                }
+                shares
+            })
+        })
+        .collect();
+    let mut by_run = crate::par::run(threads, sort);
+    // Share `p`'s lists, run by run (storage order).
+    let mut shares: Vec<Vec<Vec<Read>>> = (0..parts).map(|_| Vec::with_capacity(by_run.len())).collect();
+    for run in &mut by_run {
+        for (p, list) in run.drain(..).enumerate() {
+            shares[p].push(list);
+        }
+    }
+    let sum: Vec<crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>>> = shares
+        .into_iter()
+        .map(|lists| -> crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>> {
+            Box::new(move || {
+                let mut vines: rustc_hash::FxHashMap<VineId, VineRead> = rustc_hash::FxHashMap::default();
+                for (owner, leafiness, fruit) in lists.into_iter().flatten() {
+                    let e = vines.entry(owner).or_default();
+                    e.faces += 1;
+                    e.leafiness += leafiness.max(0.0);
+                    e.fruit |= fruit;
+                    if leafiness > 0.0 {
+                        e.leafy = true;
+                        e.leaf += leafiness * leaf_mass;
+                    }
+                }
+                vines
+            })
+        })
+        .collect();
+    let mut vines: rustc_hash::FxHashMap<VineId, VineRead> = rustc_hash::FxHashMap::default();
+    for part in crate::par::run(threads, sum) {
+        vines.extend(part);
+    }
+    vines
+}
 
 /// One vine's covered faces as [`HostReads`] reads them, each sum in storage order.
 #[derive(Clone, Copy, Default)]
@@ -816,43 +944,22 @@ impl HostReads {
 
     /// [`HostReads::of`] in `parts` jobs (at least one) on `threads` of the pool.
     fn of_in(fv: &FloraView<'_>, parts: usize, threads: usize) -> HostReads {
-        let leaf_mass = fv.config.latticevine.leaf_mass;
-        let cover = fv.cover;
-        let parts = parts.max(1) as u64;
-        let jobs: Vec<crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>>> = (0..parts)
-            .map(|part| -> crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>> {
-                Box::new(move || {
-                    let mut vines: rustc_hash::FxHashMap<VineId, VineRead> = rustc_hash::FxHashMap::default();
-                    for f in cover.iter().filter(|f| f.owner % parts == part) {
-                        let e = vines.entry(f.owner).or_default();
-                        e.faces += 1;
-                        e.leafiness += f.leafiness.max(0.0);
-                        e.fruit |= f.fruit > 0.0;
-                        if f.leafiness > 0.0 {
-                            e.leafy = true;
-                            e.leaf += f.leafiness * leaf_mass;
-                        }
-                    }
-                    vines
-                })
-            })
-            .collect();
-        let mut vines: rustc_hash::FxHashMap<VineId, VineRead> = rustc_hash::FxHashMap::default();
-        for part in crate::par::run(threads, jobs) {
-            vines.extend(part);
-        }
-        let mut stands: rustc_hash::FxHashMap<u64, (usize, bool)> = rustc_hash::FxHashMap::default();
-        for (k, s) in fv.stands.iter().enumerate() {
-            stands.entry(s.id).or_insert((k, false)).1 |= s.reserve > 0.0;
-        }
+        let vines = vine_reads_in(fv, parts, threads);
+        let stands = stand_reads(fv, threads);
         HostReads { vines, stands }
+    }
+
+    /// Stand id `id`'s first place among the stands and whether any stand of that id holds
+    /// reserve.
+    fn stand(&self, id: u64) -> Option<(usize, bool)> {
+        self.stands.get((id % self.stands.len().max(1) as u64) as usize)?.get(&id).copied()
     }
 
     /// [`foliage_fraction`], read from the pass.
     fn foliage_fraction(&self, fv: &FloraView<'_>, host: LarvaHost) -> Option<f64> {
         match host {
             LarvaHost::Stand(id) => {
-                let s = &fv.stands[self.stands.get(&id)?.0];
+                let s = &fv.stands[self.stand(id)?.0];
                 let cap = fv.config.species(s.species).alpha * s.wood.max(0.0);
                 (cap > 0.0).then(|| (s.foliage.max(0.0) / cap).max(0.0))
             }
@@ -869,7 +976,7 @@ impl HostReads {
     /// with fruit.
     fn topup(&self, host: LarvaHost) -> bool {
         match host {
-            LarvaHost::Stand(id) => self.stands.get(&id).is_some_and(|s| s.1),
+            LarvaHost::Stand(id) => self.stand(id).is_some_and(|s| s.1),
             LarvaHost::Vine(id) => self.vines.get(&id).is_some_and(|v| v.fruit),
         }
     }
@@ -1292,11 +1399,27 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         fauna.animals.iter().filter(|a| is_colony(a)).filter_map(|a| a.anchor.map(|x| x.host)).collect();
 
     // 1. Host loss.
+    // TICK-TAIL-2: the stands a stand host may be, gathered once for the pass (host_stands's
+    // test, one scan of the stands instead of one per colony): the pass writes litter only,
+    // never a stand.
+    let mut standing: Option<rustc_hash::FxHashSet<u64>> = None;
     let mut lost: BTreeSet<u64> = BTreeSet::new();
     for i in 0..fauna.animals.len() {
         let a = fauna.animals[i];
         let Some(Anchor { host }) = a.anchor else { continue };
-        if !is_colony(&a) || host_stands(&flora.view(), host) {
+        if !is_colony(&a) {
+            continue;
+        }
+        let stands = match host {
+            LarvaHost::Stand(id) => {
+                let fv = flora.view();
+                let set = standing.get_or_insert_with(|| fv.stands.iter().filter(|s| is_stand_host(s)).map(|s| s.id).collect());
+                debug_assert_eq!(set.contains(&id), host_stands(&fv, host));
+                set.contains(&id)
+            }
+            LarvaHost::Vine(_) => host_stands(&flora.view(), host),
+        };
+        if stands {
             continue;
         }
         guarded.remove(&host);
@@ -1419,6 +1542,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     let die = -(-t.worker_death_per_s.max(0.0) * dt).exp_m1();
     let swarm = -(-t.swarm_per_h.max(0.0) / 3600.0 * dt).exp_m1();
     let remember = hour_weight(dt);
+    let mut firsts: Option<Vec<rustc_hash::FxHashMap<u64, (usize, bool)>>> = None;
     let vines = if fauna.animals.iter().any(|a| is_colony(a) && matches!(a.anchor, Some(Anchor { host: LarvaHost::Vine(_) }))) {
         vine_leaf(&flora.view())
     } else {
@@ -1459,7 +1583,20 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         // The top-up: sap from its vaulttree's reserve, fruit off its vine's faces.
         let la = {
             let fv = flora.view();
-            host_leaf(&fv, &vines, home, None) * t.leaf_m2_per_foliage.max(0.0)
+            // TICK-TAIL-2: a stand host's stand is the first of its id, read off one pooled
+            // index of the stands (`stand_reads`, built at the first stand home) instead of a
+            // scan of every stand per colony: the loop takes sap, fruit and litter, and never
+            // adds, removes or moves a stand, so the index holds for the whole loop.
+            let leaf = match home {
+                LarvaHost::Stand(id) => {
+                    let firsts = firsts.get_or_insert_with(|| stand_reads(&fv, fauna.pool_threads.max(1)));
+                    let s = firsts.get((id % firsts.len().max(1) as u64) as usize).and_then(|m| m.get(&id)).map(|&(k, _)| &fv.stands[k]);
+                    debug_assert!(match (s, fv.stand_by_id_near(id, None)) { (Some(a), Some(b)) => std::ptr::eq(a, b), (a, b) => a.is_none() && b.is_none() }, "TICK-TAIL-2: stand {id}'s first place");
+                    s.map_or(0.0, |s| fv.edible_foliage(s))
+                }
+                LarvaHost::Vine(_) => host_leaf(&fv, &vines, home, None),
+            };
+            leaf * t.leaf_m2_per_foliage.max(0.0)
         };
         let want = t.sap_workers_per_m2.max(0.0) * la * t.worker_death_per_s.max(0.0) * wo * dt;
         let mut topped = 0.0;
