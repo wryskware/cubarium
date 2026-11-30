@@ -72,6 +72,12 @@ struct Gpu {
     deltas: u64,
     writes: u64,
     bytes: u64,
+    scattered_cells: u64,
+    saved_fills: u64,
+    infiltration_columns: u64,
+    room_entries: u64,
+    discharge_bytes: u64,
+    overlapped_reads: u64,
     resyncs: u64,
     full_refresh: u64,
     short: u64,
@@ -94,6 +100,12 @@ impl Gpu {
         self.deltas += u64::from(t.deltas);
         self.writes += u64::from(t.writes);
         self.bytes += t.bytes;
+        self.scattered_cells += t.scattered_cells as u64;
+        self.saved_fills += t.saved_fills as u64;
+        self.room_entries += t.room_entries as u64;
+        self.infiltration_columns += t.infiltration_columns as u64;
+        self.discharge_bytes += t.discharge_readback_bytes;
+        self.overlapped_reads += u64::from(t.overlapped_read);
         self.resyncs += u64::from(t.resyncs);
         self.full_refresh += u64::from(t.full_refresh);
         self.short += t.short;
@@ -112,7 +124,9 @@ impl Gpu {
         json!({"gpu_ticks": self.ticks, "cpu_ticks": self.not_gpu, "leg_wall_ms": self.wall_ms / n,
             "readback_wait_ms": self.wait_ms / n, "gpu_ms": self.gpu_ms / n, "upload_ms": self.upload_ms / n,
             "scatter_ms": self.scatter_ms / n, "deltas": self.deltas as f64 / n, "writes": self.writes as f64 / n,
-            "readback_bytes": self.bytes as f64 / n, "resyncs": self.resyncs, "full_refresh": self.full_refresh,
+            "scattered_cells": self.scattered_cells as f64 / n, "saved_fills": self.saved_fills as f64 / n,
+            "infiltration_columns": self.infiltration_columns as f64 / n, "room_entries": self.room_entries as f64 / n, "discharge_readback_bytes": self.discharge_bytes as f64 / n,
+            "overlapped_reads": self.overlapped_reads, "readback_bytes": self.bytes as f64 / n, "resyncs": self.resyncs, "full_refresh": self.full_refresh,
             "short_units": self.short, "kernel_ms": kernels})
     }
 }
