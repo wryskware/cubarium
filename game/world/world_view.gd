@@ -308,6 +308,8 @@ var _texture: Texture2D
 var _rd: RenderingDevice
 var _display := RID()
 var _display_size := Vector2i.ZERO
+## Frames read back for `capture_async` without waiting (APP-SAVE-STALL), for the tests.
+var capture_reads := 0
 var _rd_texture: Texture2DRD
 ## FRAME-HANDOFF: the shared slots' textures by generation, a 4-byte buffer whose read-backs
 ## say when a Godot frame finished on its GPU, the 1x1 target of the slots' arming copies, the
@@ -976,22 +978,88 @@ func _apply_free() -> void:
 
 
 ## The latest frame as framed now (its turn round the ring included), fitted into `size`
-## with black bars, without anything drawn over the view.
+## with black bars, without anything drawn over the view. It waits on the GPU for the frame's
+## bytes where only Godot's GPU has them (`frame_image`): the app's saves use `capture_async`.
 func capture(target_size: Vector2i) -> Image:
-	var out := Image.create_empty(maxi(target_size.x, 1), maxi(target_size.y, 1), false, Image.FORMAT_RGBA8)
-	out.fill(Color.BLACK)
-	var image := frame_image()
-	if image == null or size.x <= 0.0 or size.y <= 0.0:
-		return out
+	return _capture_from(_capture_plan(target_size), frame_image())
+
+
+## `capture` without waiting on the GPU (APP-SAVE-STALL): the framing is taken now, and `done`
+## is called with the Image once the frame's bytes are on the CPU: at once where they already
+## are (the CPU path, or a frame read back already), else when Godot's GPU has finished the
+## frame and handed its texture back (`texture_get_data_async`, a frame or two later). Where
+## Godot refuses that, the frame is read back the waiting way.
+func capture_async(target_size: Vector2i, done: Callable) -> void:
+	var plan := _capture_plan(target_size)
+	if _image != null or _texture == null or _texture != _rd_texture or _rd == null \
+			or not _rd_texture.texture_rd_rid.is_valid():
+		done.call(_capture_from(plan, frame_image()))
+		return
+	var rid := _rd_texture.texture_rd_rid
+	var w := _display_size.x
+	var h := _display_size.y
+	var arrived := func(data: PackedByteArray) -> void:
+		var image: Image = null
+		if data.size() == w * h * 4:
+			image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
+		done.call(_capture_from(plan, image))
+	capture_reads += 1
+	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
+		capture_reads -= 1
+		done.call(_capture_from(plan, frame_image()))
+
+
+## Where a capture of `target_size` takes its pixels from: the picture's size `fit` and
+## `origin` in the black-barred Image, and the frame column of each of its columns (`cols`) and
+## the frame row of each of its rows (`rows`), -1 where it shows nothing. `_screen_to_frame` is
+## separable (`_frame_axes`), so these two lists say where every pixel comes from.
+func _capture_plan(target_size: Vector2i) -> Dictionary:
+	var plan := {"size": Vector2i(maxi(target_size.x, 1), maxi(target_size.y, 1)),
+		"origin": Vector2i.ZERO, "cols": PackedInt32Array(), "rows": PackedInt32Array()}
+	if size.x <= 0.0 or size.y <= 0.0:
+		return plan
 	var scale := minf(float(target_size.x) / size.x, float(target_size.y) / size.y)
 	var fit := Vector2i(maxi(1, int(size.x * scale)), maxi(1, int(size.y * scale)))
-	var origin := (target_size - fit) / 2
+	plan["origin"] = (target_size - fit) / 2
+	var cols := PackedInt32Array()
+	cols.resize(fit.x)
+	for x in fit.x:
+		var at: Array = _frame_axes(Vector2((x + 0.5) * size.x / fit.x, 0.0))
+		cols[x] = int(at[0].x) if at[1] else -1
+	var rows := PackedInt32Array()
+	rows.resize(fit.y)
 	for y in fit.y:
-		for x in fit.x:
-			var p := Vector2((x + 0.5) * size.x / fit.x, (y + 0.5) * size.y / fit.y)
-			var source := _screen_to_frame(p)
-			if source.x >= 0.0:
-				out.set_pixel(origin.x + x, origin.y + y, image.get_pixel(int(source.x), int(source.y)))
+		var at: Array = _frame_axes(Vector2(0.0, (y + 0.5) * size.y / fit.y))
+		rows[y] = int(at[0].y) if at[2] else -1
+	plan["cols"] = cols
+	plan["rows"] = rows
+	return plan
+
+
+## The plan's picture taken from `image` (a frame) in bulk: its rows copied whole into a
+## strip, then each of its columns from the strip, one blit per row and column (no per-pixel
+## script work). Black where the picture shows nothing, and all black with no frame.
+func _capture_from(plan: Dictionary, image: Image) -> Image:
+	var out_size: Vector2i = plan["size"]
+	var out := Image.create_empty(out_size.x, out_size.y, false, Image.FORMAT_RGBA8)
+	out.fill(Color.BLACK)
+	var cols: PackedInt32Array = plan["cols"]
+	var rows: PackedInt32Array = plan["rows"]
+	if image == null or image.is_empty() or cols.is_empty():
+		return out
+	if image.get_format() != Image.FORMAT_RGBA8:
+		image = image.duplicate()
+		image.convert(Image.FORMAT_RGBA8)
+	var width := image.get_width()
+	var strip := Image.create_empty(width, rows.size(), false, Image.FORMAT_RGBA8)
+	strip.fill(Color.BLACK)
+	for y in rows.size():
+		if rows[y] >= 0 and rows[y] < image.get_height():
+			strip.blit_rect(image, Rect2i(0, rows[y], width, 1), Vector2i(0, y))
+	var origin: Vector2i = plan["origin"]
+	for x in cols.size():
+		if cols[x] >= 0 and cols[x] < width:
+			out.blit_rect(strip, Rect2i(cols[x], 0, 1, rows.size()), origin + Vector2i(x, 0))
 	return out
 
 
@@ -1423,6 +1491,30 @@ func _baseline_at(p: Vector2) -> Vector2:
 		return Vector2(-1, -1)
 	world.x = fposmod(world.x, float(baseline_size.x))
 	return world
+
+
+## `_screen_to_frame` one axis at a time: `[source, x_ok, y_ok]`, the source point as it
+## computes it and whether each coordinate is on the frame. Every test it makes on x depends on
+## `p.x` alone and every test on y on `p.y` alone, so `_screen_to_frame(p)` is `source` when
+## both hold and (-1, -1) otherwise (captures rely on this: `_capture_plan`).
+func _frame_axes(p: Vector2) -> Array:
+	if frame_free:
+		if size.x <= 0.0 or size.y <= 0.0 or raster_size.x <= 0:
+			return [Vector2(-1, -1), false, false]
+		var q := Vector2(floorf(p.x * raster_size.x / size.x), floorf(p.y * raster_size.y / size.y))
+		return [q, p.x >= 0.0 and p.x < size.x, p.y >= 0.0 and p.y < size.y]
+	if baseline_size.x <= 0:
+		return [Vector2(-1, -1), false, false]
+	var delta := (p - size * 0.5) * _step()
+	var world := _center + delta
+	var source := _source_center() + (p - size * 0.5) * _step() * frame_factor
+	if _wrap_frame():
+		source.x = fposmod(source.x, float(maxi(baseline_size.x, 1)) * frame_factor)
+	var x_ok := p.x >= 0.0 and p.x < size.x and absf(delta.x) < baseline_size.x * 0.5 \
+		and source.x >= 0.0 and source.x < raster_size.x
+	var y_ok := p.y >= 0.0 and p.y < size.y and world.y >= 0.0 and world.y < baseline_size.y \
+		and source.y >= 0.0 and source.y < raster_size.y
+	return [source, x_ok, y_ok]
 
 
 ## Shared source transform for snapshots and the presentation shader.

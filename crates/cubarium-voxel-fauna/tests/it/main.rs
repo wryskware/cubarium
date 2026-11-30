@@ -30,6 +30,7 @@ mod no_wild_carrion_indep;
 mod organism_budget;
 mod plant_layers;
 mod registry;
+mod registry_split_agree;
 mod reproduction;
 mod shared_face;
 mod shipped_mass;

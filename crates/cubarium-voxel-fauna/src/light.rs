@@ -740,7 +740,7 @@ impl Beacons {
             // PLANT-SPREAD C oracle `beacons_splice`: after splices, a fresh build's list and
             // shares against the patched ones.
             if listed.splices.is_some() {
-                let ok = self.patch_listed(view, fv, nectar_full, &listed);
+                let ok = cubarium_voxel::voxel_spot!("beacons.listed_spliced", { self.patch_listed(view, fv, nectar_full, &listed) });
                 if ok && crate::maps::clock_oracle_on() {
                     let (list, scent, _, _) = Beacons::build_sourced(view, fv, nectar_full);
                     let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
@@ -767,7 +767,7 @@ impl Beacons {
                 let ok = copy.live_update(fv, nectar_full);
                 (ok, copy)
             });
-            let ok = self.patch_listed(view, fv, nectar_full, &listed);
+            let ok = cubarium_voxel::voxel_spot!("beacons.listed", { self.patch_listed(view, fv, nectar_full, &listed) });
             if let Some((was_ok, copy)) = whole {
                 let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                 let same = ok == was_ok
@@ -785,12 +785,12 @@ impl Beacons {
                 return;
             }
             }
-        } else if self.key == Some(key) && self.live_update(fv, nectar_full) {
+        } else if self.key == Some(key) && cubarium_voxel::voxel_spot!("beacons.live_update", { self.live_update(fv, nectar_full) }) {
             self.whole += 1;
             self.touch = touch;
             if self.grid.is_some() {
                 // The shares read whole: the cells read whole too.
-                self.reindex();
+                cubarium_voxel::voxel_spot!("beacons.live_reindex", { self.reindex() });
             }
             return;
         }
@@ -802,9 +802,11 @@ impl Beacons {
             t
         });
         self.key = Some(key);
-        let (list, scent, sources, members) = Beacons::build_sourced(view, fv, nectar_full);
-        self.members = members;
-        self.set_built(list, scent, sources);
+        cubarium_voxel::voxel_spot!("beacons.full_build", {
+            let (list, scent, sources, members) = Beacons::build_sourced(view, fv, nectar_full);
+            self.members = members;
+            self.set_built(list, scent, sources);
+        });
     }
 
     /// Take a full build: every entry live, `list` the build itself.
@@ -868,6 +870,7 @@ impl Beacons {
         if let Some(splices) = &listed.splices
             && !self.patch_spliced(view, fv, nectar_full, splices)
         {
+            cubarium_voxel::voxel_spot!("beacons.fail.patch_spliced", {});
             return false;
         }
         let at_of = |s: &Source| match *s {
@@ -892,7 +895,7 @@ impl Beacons {
                     }
                 }));
         if blooms_afresh {
-            self.rebuild_blooms(view, fv, nectar_full);
+            cubarium_voxel::voxel_spot!("beacons.blooms_afresh", { self.rebuild_blooms(view, fv, nectar_full) });
         }
         self.reshapes = Some(fv.cover.reshapes());
         let stands = &self.sources[..self.stand_sources];
@@ -908,6 +911,10 @@ impl Beacons {
         }
         if entries.is_empty() {
             return true;
+        }
+        #[cfg(feature = "profile")]
+        for _ in 0..entries.len() {
+            cubarium_voxel::voxel_spot!("beacons.listed_entries", {});
         }
         entries.sort_unstable();
         entries.dedup();
@@ -1060,25 +1067,27 @@ impl Beacons {
         let was_live = self.live[i] != u32::MAX;
         // `None`: dropped out; `Some(share)`: live at that share.
         let now = match self.sources[i] {
-            Source::Fixed => return None,
+            Source::Fixed => { cubarium_voxel::voxel_spot!("beacons.fail.fixed", {}); return None }
             Source::Stand { at, site, species, wood_bits } => {
-                let st = fv.stands.get(at as usize)?;
+                let Some(st) = fv.stands.get(at as usize) else { cubarium_voxel::voxel_spot!("beacons.fail.stand_gone", {}); return None };
                 if st.site != site || st.species != species {
+                    cubarium_voxel::voxel_spot!("beacons.fail.stand_moved", {});
                     return None;
                 }
                 let glowcap = species == Species::Glowcap && st.foliage > 0.0;
                 let q = match self.built[i].kind {
                     BeaconKind::Flower if st.nectar > 0.0 => Some(share(st.nectar)),
                     // Emptied, a glowcap with caps would turn into a glowcap beacon.
-                    BeaconKind::Flower if glowcap => return None,
+                    BeaconKind::Flower if glowcap => { cubarium_voxel::voxel_spot!("beacons.fail.flower_to_glowcap", {}); return None }
                     BeaconKind::Flower => None,
                     // A glowcap with nectar would be a flower.
-                    _ if st.nectar > 0.0 => return None,
+                    _ if st.nectar > 0.0 => { cubarium_voxel::voxel_spot!("beacons.fail.glowcap_got_nectar", {}); return None }
                     _ if glowcap => Some(0.0),
                     _ => None,
                 };
                 // A live stand whose wood moved: its flower head may have moved.
                 if q.is_some() && st.wood.to_bits() != wood_bits {
+                    cubarium_voxel::voxel_spot!("beacons.fail.wood_moved", {});
                     return None;
                 }
                 q
@@ -1086,9 +1095,10 @@ impl Beacons {
             Source::Bloom { first, len } => {
                 let mut held = 0.0;
                 for &(slot, face) in &self.members[first as usize..(first + len) as usize] {
-                    let cf = fv.cover.in_slot(slot as usize)?;
+                    let Some(cf) = fv.cover.in_slot(slot as usize) else { cubarium_voxel::voxel_spot!("beacons.fail.bloom_slot_gone", {}); return None };
                     // A face that moved, or left flower (only a plant step does that).
                     if cf.face != face || cf.spur != cubarium_voxel_flora::SpurPhase::Flower {
+                        cubarium_voxel::voxel_spot!("beacons.fail.bloom_face_moved", {});
                         return None;
                     }
                     if cf.in_flower() {
@@ -1102,6 +1112,7 @@ impl Beacons {
             Some(q) => {
                 // Back from empty, or fuller than it was: not a withdrawal.
                 if !was_live || q > self.built_scent[i] {
+                    if was_live { cubarium_voxel::voxel_spot!("beacons.fail.rose", {}); } else { cubarium_voxel::voxel_spot!("beacons.fail.back_from_empty", {}); }
                     return None;
                 }
                 if q != self.built_scent[i] {

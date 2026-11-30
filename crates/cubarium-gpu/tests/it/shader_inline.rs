@@ -1,30 +1,14 @@
-//! Independent CPU contract tests. Compile the production crate root here so the tests
-//! can call the real pub(crate) disk_key without changing production visibility or the
-//! implementer's test files. Run the it target with the shader_inline:: filter.
+//! Independent CPU contract tests of the shader inliner and the disk cache key it partitions,
+//! through the crate's public API. Run the it target with the shader_inline:: filter.
 #![deny(unsafe_code)]
-// The crate root compiled as a module here cannot reach `crate::rtx_token` (the one approved
-// `unsafe`, compiled only with `rtx`): these CPU tests build without that feature.
-#![cfg(not(feature = "rtx"))]
-#[path = "../../src/lib.rs"]
-mod subject;
-pub use subject::*;
 
 #[path = "../shader_inline/oracle.rs"]
 mod oracle;
 
+use cubarium_gpu::{pipeline_cache, wgpu_backend};
 use naga::{Block, Function, Handle, Module, Statement};
 use std::collections::BTreeSet;
 use wgpu_backend::{inline::inline_calls, shader};
-
-// Compile the real suffix producer with a hypothetical next inliner version. This
-// checks version sensitivity without patching production files during the final run.
-mod inline {
-    pub use crate::wgpu_backend::inline::inline_calls;
-    pub const VERSION: u32 = crate::wgpu_backend::inline::VERSION + 1;
-}
-#[allow(dead_code)]
-#[path = "../../src/wgpu_backend/shader.rs"]
-mod next_version_shader;
 
 fn parse(source: &str) -> Module {
     let module = naga::front::wgsl::parse_str(source)
@@ -566,7 +550,11 @@ fn shader_inline_cache_probe_child() {
         shader::Shader::Voxel.inlined_key(),
         format!("{}{suffix}", shader::Shader::Voxel.name())
     );
-    let next_key = format!("{base}{}", next_version_shader::inline_cache_suffix());
+    // The real suffix producer as a hypothetical next inliner version would run it.
+    let next_key = format!(
+        "{base}{}",
+        shader::inline_cache_suffix_for(wgpu_backend::inline::VERSION + 1)
+    );
     if keep.is_some() {
         assert_ne!(actual, next_key, "VERSION must partition enabled caches");
     } else {

@@ -328,14 +328,14 @@ fn a_save_mid_flow_round_trips_and_the_schema_before_pipes_is_refused() {
     assert!(back == w, "the world read back differs from the one saved");
     assert_eq!(back.save(), bytes, "saved again, it wrote other bytes");
 
-    let mut old = bytes.clone();
-    assert!(SCHEMA < 128, "the tag is one varint byte");
-    old[0] = (SCHEMA - 1) as u8;
+    // A positional save (the form schema 26 was written in) under the tag before PIPES.
+    let mut old = cubarium_voxel::snapshot::v29::encode_for_tests(&w);
+    old[0] = 26;
     let err = World::load(&old).expect_err("a schema-26 save must be refused");
     let m = err
         .downcast_ref::<SchemaMismatch>()
         .unwrap_or_else(|| panic!("refused for another reason: {err:#}"));
-    assert_eq!((m.found, m.expected), (SCHEMA - 1, SCHEMA));
+    assert_eq!((m.found, m.expected), (26, SCHEMA));
 }
 
 // ------------------------------------------------------------ pooled = serial

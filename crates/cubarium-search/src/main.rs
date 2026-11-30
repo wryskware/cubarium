@@ -3013,7 +3013,7 @@ fn replay(record: &PathBuf, index: usize) -> Result<(), Box<dyn std::error::Erro
     let seed = row["seed"].as_u64().ok_or("row has no seed")?;
     let protocol: Protocol = serde_json::from_value(row["protocol"].clone())?;
     let recorded_build = row["build_id"].as_str().unwrap_or("unknown");
-    if recorded_build != BUILD_ID {
+    if recorded_build != &*BUILD_ID {
         println!("warning: row was produced by build {recorded_build}, this is {BUILD_ID}");
     }
 

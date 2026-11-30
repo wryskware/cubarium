@@ -19,7 +19,7 @@ use std::{
     process::Command,
 };
 const TICKS: u64 = 12000;
-const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CUBARIUM_GIT_HASH"));
+static BUILD: std::sync::LazyLock<String> = std::sync::LazyLock::new(cubarium::state::build_id);
 #[derive(Parser)]
 struct Args {
     cohort: PathBuf,
@@ -55,7 +55,7 @@ fn save(path: &Path, v: &Value) -> Result<()> {
 }
 fn snapshot(path: &Path, s: &WorldState) -> Result<()> {
     let mut f = file(path)?;
-    f.write_all(&encode_snapshot(s, BUILD))?;
+    f.write_all(&encode_snapshot(s, &BUILD))?;
     f.flush()?;
     f.get_ref().sync_all()?;
     Ok(())
@@ -71,7 +71,7 @@ fn run_ticks(initial: &WorldState, feed: bool, dir: &Path, ticks: u64) -> Result
     let mut events = file(&dir.join("events.jsonl"))?;
     save(
         &dir.join("opening.json"),
-        &json!({"build":BUILD,"config":initial.config,
+        &json!({"build":*BUILD,"config":initial.config,
         "state_hash":cubarium_core::snapshot::state_hash(initial).to_string(),"feed":feed}),
     )?;
     line(&mut samples, &observer.sample(initial)?)?;
@@ -173,7 +173,7 @@ fn run_ticks(initial: &WorldState, feed: bool, dir: &Path, ticks: u64) -> Result
     samples.get_ref().sync_all()?;
     events.get_ref().sync_all()?;
     snapshot(&dir.join("closing.cubw"), &world.state)?;
-    let result = json!({"technical_complete":audit_passed,"audit_passed":audit_passed,"build":BUILD,
+    let result = json!({"technical_complete":audit_passed,"audit_passed":audit_passed,"build":*BUILD,
         "peak_residuals_material_corrected_energy_water_independent_energy":peak,"limits":limits,
         "immediate_care_boundary_peaks":boundary_peak,"actual_feed_imports":imported,
         "closing_hash":cubarium_core::snapshot::state_hash(&world.state).to_string(),
@@ -216,7 +216,7 @@ fn main() -> Result<()> {
     fs::create_dir(&args.out)?;
     save(
         &args.out.join("manifest.json"),
-        &json!({"kind":"astra-ordinary-quiet-diagnosis-v1","build":BUILD,
+        &json!({"kind":"astra-ordinary-quiet-diagnosis-v1","build":*BUILD,
         "binary_sha256":sha(&std::env::current_exe()?)?,"cohort_manifest_sha256":sha(&manifest_path)?,
         "cohort":m,"ticks":TICKS,"sample_every":200,"feed_at":600,"feed_target":{"face":0,"u":32,"v":48},
         "arms":["baseline","feed"],"note":"fixed10min all12; read-only copied worlds; no ambient or phenotype changes"}),

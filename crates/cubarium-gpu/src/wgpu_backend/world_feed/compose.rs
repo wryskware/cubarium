@@ -86,6 +86,37 @@ pub(super) struct Composer {
     unused_bins: wgpu::Buffer,
     /// The next brick the scrub takes.
     cursor: u32,
+    /// The bind groups of the last compose and scrub, kept while every resource they bind is
+    /// the same one (a quiet frame makes none; see [`ComposeGroups`]).
+    groups: ComposeGroups,
+}
+
+/// PRESENTER-QUIET: the compose's and the scrub's bind groups, each with the resources it binds
+/// that the [`Composer`] does not own for life. The composer's own `params`, `materials`,
+/// `work`, `no_canopy` and `unused_bins` are made once in [`Composer::new`] and never replaced,
+/// so they need no key. A group is rebuilt when any keyed resource is another one (a replaced
+/// lane, new bins, another canopy plane, a regrown volume), never left pointing at a replaced
+/// one; the key holds its resources alive no longer than the group does.
+#[derive(Default)]
+struct ComposeGroups {
+    /// "feed compose" (group 0 of both passes).
+    lanes: Option<(LanesKey, wgpu::BindGroup)>,
+    /// "feed compose volume": the volume the compose writes.
+    out: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    /// "feed scrub volume": the volume the scrub reads.
+    scrub_in: Option<(wgpu::Texture, wgpu::BindGroup)>,
+}
+
+/// What "feed compose" binds besides the composer's own: the terrain and mark lanes, the dirty
+/// sets, the bins (`None`: the composer's unused ones) and the canopy plane (`None`: the
+/// composer's one texel).
+#[derive(PartialEq)]
+struct LanesKey {
+    terrain: wgpu::Buffer,
+    marks: wgpu::Buffer,
+    dirty: wgpu::Buffer,
+    bins: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    canopy: Option<wgpu::Texture>,
 }
 
 /// The material table as the shader reads it: `r | a << 8 | porous << 16` per code.
@@ -230,6 +261,7 @@ impl Composer {
             no_canopy,
             unused_bins: super::super::upload::buffer(gpu, "unused compose bins", 16, wgpu::BufferUsages::STORAGE),
             cursor: 0,
+            groups: ComposeGroups::default(),
         })
     }
 }
@@ -284,12 +316,26 @@ impl WorldFeed {
         p
     }
 
-    fn compose_group(&self, gpu: &Gpu, bins: Option<&LifeBins>, canopy: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+    /// "feed compose", made only when a resource it binds is not the one it bound last.
+    fn compose_group(&mut self, gpu: &Gpu, bins: Option<&LifeBins>, canopy: Option<&wgpu::Texture>) -> wgpu::BindGroup {
+        let key = LanesKey {
+            terrain: self.terrain.clone(),
+            marks: self.marks.clone(),
+            dirty: self.dirty.clone(),
+            bins: bins.map(|b| (b.offsets.clone(), b.cells.clone())),
+            canopy: canopy.cloned(),
+        };
+        if let Some((k, group)) = &self.composer.groups.lanes
+            && *k == key
+        {
+            return group.clone();
+        }
         let c = &self.composer;
         fn e(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }
         }
-        gpu.bind_group(&wgpu::BindGroupDescriptor {
+        let canopy_view = canopy.map(|t| t.create_view(&Default::default()));
+        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
             label: Some("feed compose"),
             layout: &c.layout,
             entries: &[
@@ -303,10 +349,39 @@ impl WorldFeed {
                 e(7, &c.work),
                 wgpu::BindGroupEntry {
                     binding: 8,
-                    resource: wgpu::BindingResource::TextureView(canopy.unwrap_or(&c.no_canopy)),
+                    resource: wgpu::BindingResource::TextureView(canopy_view.as_ref().unwrap_or(&c.no_canopy)),
                 },
             ],
-        })
+        });
+        self.composer.groups.lanes = Some((key, group.clone()));
+        group
+    }
+
+    /// A one-entry group of `volume`'s whole view at `binding` in `layout`, kept in `slot`
+    /// while `volume` is the same texture.
+    fn volume_group(
+        gpu: &Gpu,
+        slot: &mut Option<(wgpu::Texture, wgpu::BindGroup)>,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        binding: u32,
+        volume: &wgpu::Texture,
+    ) -> wgpu::BindGroup {
+        if let Some((t, group)) = slot.as_ref()
+            && t == volume
+        {
+            return group.clone();
+        }
+        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(&volume.create_view(&Default::default())),
+            }],
+        });
+        *slot = Some((volume.clone(), group.clone()));
+        group
     }
 
     /// **The compose** (§4.2, §4.5): at most `budget` dirty bricks (lane-record bricks first)
@@ -329,22 +404,15 @@ impl WorldFeed {
         self.check_inputs(volume, bins, canopy)?;
         let budget = budget.min(self.bricks()).min(self.max_groups);
         let stats = ComposeStats { budget };
-        let c = &self.composer;
-        encoder.clear_buffer(&c.work, 0, Some(12));
+        encoder.clear_buffer(&self.composer.work, 0, Some(12));
         if budget == 0 {
             return Ok(stats);
         }
-        upload.bytes(encoder, &c.params, 0, bytemuck::cast_slice(&self.compose_params(budget, canopy.is_some(), bins.is_none(), (0, 0))))?;
-        let canopy_view = canopy.map(|t| t.create_view(&Default::default()));
-        let group = self.compose_group(gpu, bins, canopy_view.as_ref());
-        let out = gpu.bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("feed compose volume"),
-            layout: &c.layout_out,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&volume.create_view(&Default::default())),
-            }],
-        });
+        upload.bytes(encoder, &self.composer.params, 0, bytemuck::cast_slice(&self.compose_params(budget, canopy.is_some(), bins.is_none(), (0, 0))))?;
+        let group = self.compose_group(gpu, bins, canopy);
+        let c = &mut self.composer;
+        let out = Self::volume_group(gpu, &mut c.groups.out, "feed compose volume", &c.layout_out, 0, volume);
+        let c = &self.composer;
         let (x, y) = self.grid(self.dirty_words());
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("feed compose"),
@@ -389,18 +457,11 @@ impl WorldFeed {
         }
         let first = self.composer.cursor;
         self.composer.cursor = ((u64::from(first) + u64::from(n)) % u64::from(total)) as u32;
+        upload.bytes(encoder, &self.composer.params, 0, bytemuck::cast_slice(&self.compose_params(0, canopy.is_some(), bins.is_none(), (first, n))))?;
+        let group = self.compose_group(gpu, bins, canopy);
+        let c = &mut self.composer;
+        let vol = Self::volume_group(gpu, &mut c.groups.scrub_in, "feed scrub volume", &c.layout_in, 1, volume);
         let c = &self.composer;
-        upload.bytes(encoder, &c.params, 0, bytemuck::cast_slice(&self.compose_params(0, canopy.is_some(), bins.is_none(), (first, n))))?;
-        let canopy_view = canopy.map(|t| t.create_view(&Default::default()));
-        let group = self.compose_group(gpu, bins, canopy_view.as_ref());
-        let vol = gpu.bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("feed scrub volume"),
-            layout: &c.layout_in,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&volume.create_view(&Default::default())),
-            }],
-        });
         let x = n.min(self.max_groups);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("feed scrub"),

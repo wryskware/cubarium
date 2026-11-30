@@ -1709,6 +1709,8 @@ fn exchange_run(
             for &c in &spring_cols {
                 w.water_sleep.state.took(c);
             }
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Count::SleepMarkedByPipes, w.water_sleep.state.marked());
         }
     }
     let wet = w.wet.columns_mut().expect("water sets use column masks");
@@ -1740,6 +1742,8 @@ fn exchange_run(
     #[cfg(feature = "profile")]
     drop(rule_timer);
     if sleeping {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Count::SleepMarkedAll, w.water_sleep.state.marked());
         #[cfg(feature = "profile")]
         let sleep_timer = crate::profile::start(crate::profile::Phase::ExchangeSleep);
         let masks = w.wet.columns().expect("water sets use column masks");
@@ -1934,6 +1938,8 @@ fn pipes_phase(
     });
     w.wet.adjust(rep.wet);
     w.pipe_flow.speed = rep.speed;
+    #[cfg(feature = "profile")]
+    crate::profile::add(crate::profile::Count::PipeSteps, u64::from(rep.steps));
     // A column full to the ceiling: what it could not take goes to the nearest room, as a
     // terrain edit's displaced water does. Debited once, upstream, so placed once here.
     let height = w.config.height as usize;

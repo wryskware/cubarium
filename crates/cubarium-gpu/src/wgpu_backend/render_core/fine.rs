@@ -356,6 +356,11 @@ pub(super) struct FinePass {
     bones: wgpu::Buffer,
     still_tips: wgpu::Buffer,
     skin: wgpu::Buffer,
+    /// PRESENTER-QUIET: "core fine data" with the seven buffers it binds, kept while they are
+    /// the same ones. `faces`, `palette` and `skin` are replaced by [`Self::set_models`]; the
+    /// tips are the caller's (RF-LIFE's slots, the plant pass's, or `still_tips`); `entries`,
+    /// `bones`, `still_tips` and `sun_uniform` are made once, keyed all the same.
+    data_group: Option<([wgpu::Buffer; 7], wgpu::BindGroup)>,
     quads: wgpu::Buffer,
     indexed: bool,
     models: Vec<ModelGpu>,
@@ -597,6 +602,7 @@ impl FinePass {
             bones,
             still_tips,
             skin: skin_buf,
+            data_group: None,
             quads,
             indexed: true,
             models,
@@ -1190,15 +1196,16 @@ impl FinePass {
         let tips = life_tips
             .or_else(|| plant_pass.and_then(|p| p.core_buffers()).map(|(_, tips)| tips))
             .unwrap_or(&self.still_tips);
-        let group = life::group(gpu, "core fine data", &self.data_layout, &[
-            (0, self.faces.as_entire_binding()),
-            (1, self.entries.as_entire_binding()),
-            (2, self.palette.as_entire_binding()),
-            (3, self.bones.as_entire_binding()),
-            (4, tips.as_entire_binding()),
-            (5, self.skin.as_entire_binding()),
-            (6, self.sun_uniform.as_entire_binding()),
-        ]);
+        let bound = [&self.faces, &self.entries, &self.palette, &self.bones, tips, &self.skin, &self.sun_uniform];
+        let group = match &self.data_group {
+            Some((k, group)) if k.each_ref() == bound => group.clone(),
+            _ => {
+                let resources: Vec<_> = bound.iter().enumerate().map(|(i, b)| (i as u32, b.as_entire_binding())).collect();
+                let group = life::group(gpu, "core fine data", &self.data_layout, &resources);
+                self.data_group = Some((bound.map(Clone::clone), group.clone()));
+                group
+            }
+        };
         stats.entries = entries.len() as u32;
         stats.bones = bones.len() as u32 + live_rows_only;
         stats.draws = draws.len() as u32;

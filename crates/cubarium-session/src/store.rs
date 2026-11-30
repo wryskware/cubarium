@@ -7,7 +7,8 @@
 //! - [`load_save`]: a session's load, which refuses a save from another version with a
 //!   plain error and never discards anything.
 //!
-//! Always fresh, never migrate: a save of another schema is never read into this build.
+//! A save of a schema this build has no reader for is never read into it. The world layer
+//! reads its older schema 29 through a converter ([`cubarium_voxel::snapshot::READS`]).
 
 use std::path::{Path, PathBuf};
 
@@ -215,10 +216,11 @@ impl SaveMeta {
         }
     }
 
-    /// Whether this build can load the save it describes: this build's schemas.
+    /// Whether this build can load the save it describes: this build's schemas, or for the
+    /// world one its converters read ([`cubarium_voxel::snapshot::READS`]).
     pub fn loadable(&self) -> bool {
         let now = Schemas::current();
-        self.schema.world == now.world
+        cubarium_voxel::snapshot::reads(self.schema.world)
             && self.schema.flora == now.flora
             && self.schema.fauna == now.fauna
     }
@@ -369,7 +371,8 @@ pub fn load_save_metered(dir: &Path, meter: &LoadMeter) -> std::result::Result<L
             ("flora", meta.schema.flora, now.flora),
             ("fauna", meta.schema.fauna, now.fauna),
         ] {
-            if found != expected {
+            let read = if layer == "world" { cubarium_voxel::snapshot::reads(found) } else { found == expected };
+            if !read {
                 return Err(LoadError::OtherVersion { layer, found, expected });
             }
         }

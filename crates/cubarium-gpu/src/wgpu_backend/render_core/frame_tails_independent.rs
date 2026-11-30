@@ -1023,3 +1023,6 @@ fn queued_expiries_equal_separate_ones_when_merged_backwards_or_around_a_put() {
     let diff = differences(&s, &t);
     assert!(diff.is_empty(), "the queued expiries against the twin that took them one by one:\n  {}", diff.join("\n  "));
 }
+
+#[path = "presenter_cpu_independent.rs"]
+mod presenter_cpu;
