@@ -15,3 +15,6 @@ mod core_3070_independent;
 mod rb_untangle_mesh_core;
 
 mod rb3_mesh_cpu;
+
+mod rtx3070_eval;
+mod rtx3070_indep;

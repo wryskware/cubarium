@@ -153,6 +153,12 @@ var pending_load := ""
 var pending_autosave := ""
 var queued_load := ""
 var pending_thumbnail := {}
+## A thumbnail for `pending_thumbnail` is being read back from the GPU (APP-SAVE-STALL).
+var _thumbnail_reading := false
+## The thumbnail write for the autosave in flight on the save files' thread (its job id; 0 none).
+var _thumbnail_job := 0
+## Numbers the manual saves, so a thumbnail arriving late finds its own (APP-SAVE-STALL).
+var _save_serial := 0
 var thumbnail_handoff := {}
 var quit_after_save := false
 var quit_save_done := false
@@ -426,10 +432,12 @@ func _place_inspect() -> void:
 	notices.offset_bottom = -margin
 	if not framed:
 		return
-	inspect.anchor_left = 0.0
-	inspect.anchor_right = 0.0
-	inspect.anchor_top = 0.0
-	inspect.anchor_bottom = 0.0
+	# Each frame: an anchor set redraws the panel even unchanged (offsets don't), so only on change.
+	if inspect.anchor_left != 0.0 or inspect.anchor_right != 0.0 or inspect.anchor_top != 0.0 or inspect.anchor_bottom != 0.0:
+		inspect.anchor_left = 0.0
+		inspect.anchor_right = 0.0
+		inspect.anchor_top = 0.0
+		inspect.anchor_bottom = 0.0
 	inspect.offset_left = COLONY_INSPECT_LEFT
 	inspect.offset_right = COLONY_INSPECT_LEFT + COLONY_INSPECT_W
 	inspect.offset_top = colony.inspect_top()
@@ -759,6 +767,9 @@ func _process(delta: float) -> void:
 		_on_notice(n)
 	for n in session.take_save_notices():
 		_on_autosave_notice(n)
+	for r in saves.files.take():
+		_on_file_done(r)
+	_save_thumbnail_overdue()
 	_refresh_autosave_thumbnail()
 	if quit_after_save and busy() == "":
 		if quit_save_done or not has_world():
@@ -1113,12 +1124,17 @@ func save_slot(name: String) -> String:
 		return problem
 	if saves.is_autosave(name):
 		return "This name belongs to a world autosave. Choose a snapshot name."
-	# `--headless` renders nothing: no thumbnail rather than a blank one.
-	var thumb: Image = null
-	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
-		thumb = _current_thumbnail()
 	var dir: String = saves.begin(name)
-	pending_save = {"name": name, "dir": dir, "thumb": thumb, "home": String(session.home()).get_file()}
+	_save_serial += 1
+	var serial := _save_serial
+	pending_save = {"name": name, "dir": dir, "thumb": null, "home": String(session.home()).get_file(),
+		"serial": serial, "thumb_wait": false, "saved_frame": -1, "job": 0}
+	# `--headless` renders nothing: no thumbnail rather than a blank one. The thumbnail comes
+	# back from the GPU a frame or two later; the save waits for it before it is committed.
+	if world_view.has_method("capture") and DisplayServer.get_name() != "headless":
+		pending_save["thumb_wait"] = true
+		if not _capture_thumbnail(func(image: Image): _on_save_thumbnail(serial, image)):
+			pending_save["thumb_wait"] = false
 	session.save(dir)
 	slots.say("Saving \"%s\"…" % name)
 	return ""
@@ -1427,18 +1443,97 @@ func quit_unsaved() -> void:
 	quit_hook.call()
 
 
-## Never capture the previous world's frame while its replacement is still rendering.
-func _current_thumbnail() -> Image:
+## Whether the view shows a frame a thumbnail can be taken from: never the previous world's
+## frame while its replacement is still rendering.
+func _thumbnail_ready() -> bool:
 	var generation = world_view.get("frame_generation")
 	if generation == null or int(generation) < 0 or not world_view.get("lighting_ready"):
-		return null
+		return false
 	# Hosted has its own generation counter; compare it to the frame before the handoff,
 	# while the session counter tells us whether that handoff has installed a world yet.
 	if not thumbnail_handoff.is_empty() and session.status()["generation"] > thumbnail_handoff["session"]:
 		if generation == thumbnail_handoff["frame"]:
-			return null
+			return false
 		thumbnail_handoff = {}
-	return world_view.capture(THUMB)
+	return true
+
+
+## The thumbnail of the world as shown now, waiting on the GPU for it; null when there is none
+## to take (`_thumbnail_ready`). The saves take theirs with `_capture_thumbnail`.
+func _current_thumbnail() -> Image:
+	return world_view.capture(THUMB) if _thumbnail_ready() else null
+
+
+## Ask for the thumbnail of the world as shown now without waiting on the GPU: `done` gets it
+## once it is read back (at once on the CPU path, or from a view with no asynchronous capture).
+## False, and `done` never called, when there is none to take (`_thumbnail_ready`).
+func _capture_thumbnail(done: Callable) -> bool:
+	if not _thumbnail_ready():
+		return false
+	if world_view.has_method("capture_async"):
+		world_view.capture_async(THUMB, done)
+	else:
+		done.call(world_view.capture(THUMB))
+	return true
+
+
+## A manual save's thumbnail has come back: kept for its commit, which goes ahead now if the
+## session has already saved the world.
+func _on_save_thumbnail(serial: int, image: Image) -> void:
+	if pending_save.get("serial", -1) != serial or not pending_save.get("thumb_wait", false):
+		return
+	pending_save["thumb"] = image
+	pending_save["thumb_wait"] = false
+	if pending_save["saved_frame"] >= 0:
+		_commit_save()
+
+
+## How many frames a saved world waits for its thumbnail to come back from the GPU before it
+## is committed without one (a bound only: it comes back within a few frames).
+const THUMB_WAIT_FRAMES := 120
+
+
+func _save_thumbnail_overdue() -> void:
+	if pending_save.is_empty() or not pending_save.get("thumb_wait", false) or pending_save["saved_frame"] < 0:
+		return
+	if Engine.get_process_frames() - int(pending_save["saved_frame"]) > THUMB_WAIT_FRAMES:
+		push_warning("The thumbnail for \"%s\" did not come back from the GPU; saving it without one." % pending_save["name"])
+		pending_save["thumb_wait"] = false
+		_commit_save()
+
+
+## Put the saved world in its slot, off the app's thread (save_files.gd); the outcome comes to
+## `_on_file_done`.
+func _commit_save() -> void:
+	pending_save["job"] = saves.files.submit(saves.commit_job(pending_save["name"], pending_save["thumb"], pending_save["home"]))
+
+
+## A save's file work has finished on the save files' thread.
+func _on_file_done(r: Dictionary) -> void:
+	match r.get("kind", ""):
+		"commit":
+			if pending_save.is_empty() or r["id"] != pending_save.get("job", 0):
+				return
+			var name: String = pending_save["name"]
+			var problem: String = r["problem"]
+			pending_save = {}
+			if problem == "":
+				notices.add("Saved \"%s\"." % name)
+				slots.say("Saved \"%s\"." % name)
+			else:
+				notices.add("Save failed: " + problem, true)
+				slots.say("Save failed: " + problem)
+			if slots.visible:
+				slots.refresh()
+		"thumb":
+			if r["id"] != _thumbnail_job:
+				return
+			_thumbnail_job = 0
+			var err: int = r["error"]
+			if err != OK:
+				notices.add("Thumbnail could not be saved: " + error_string(err), true)
+			elif slots.visible:
+				slots.refresh()
 
 
 ## A thumbnail follows a completed save once its current world is visible; saving and
@@ -1450,24 +1545,42 @@ func _refresh_autosave_thumbnail() -> void:
 	if String(session.home()) != path or session.status().get("generation", -1) != pending_thumbnail["generation"] or not DirAccess.dir_exists_absolute(path):
 		pending_thumbnail = {}
 		return
-	if busy() != "":
+	if busy() != "" or _thumbnail_reading:
 		return
-	var thumb := _current_thumbnail()
-	if thumb == null:
+	var asked := pending_thumbnail
+	_thumbnail_reading = true
+	if not _capture_thumbnail(func(image: Image): _on_autosave_thumbnail(asked, image)):
+		_thumbnail_reading = false
+
+
+## The thumbnail asked for `asked` has come back: written into the autosave off the app's
+## thread, if that autosave is still the one wanted and still the running world's.
+func _on_autosave_thumbnail(asked: Dictionary, image: Image) -> void:
+	_thumbnail_reading = false
+	if pending_thumbnail != asked:
 		return
 	pending_thumbnail = {}
-	var temporary := path.path_join(Saves.THUMB + ".next")
-	var err := thumb.save_png(temporary)
-	if err == OK:
-		err = DirAccess.rename_absolute(temporary, path.path_join(Saves.THUMB))
-	if err != OK:
-		DirAccess.remove_absolute(temporary)
-		notices.add("Thumbnail could not be saved: " + error_string(err), true)
-	elif slots.visible:
-		slots.refresh()
+	var path: String = asked["path"]
+	if String(session.home()) != path or session.status().get("generation", -1) != asked["generation"]:
+		return
+	_thumbnail_job = saves.files.submit({"kind": "thumb", "dir": path, "image": image})
 
 
 func request_quit() -> void:
+	if quit_after_save:
+		return
+	# The map editor has no autosave: a map with unsaved changes asks first, as a failed quit
+	# save does, and Cancel stays in the editor to save it there (APP-QUIT).
+	if editor_mode and map_editor.unsaved():
+		dialog.ask("This map has unsaved changes.\n\nQuit without saving?", "Quit without saving", func(_t):
+			_quit_after_save()
+			return "")
+		return
+	_quit_after_save()
+
+
+## Quit once the world (if one runs) has saved.
+func _quit_after_save() -> void:
 	if quit_after_save:
 		return
 	session.cancel()
@@ -1492,23 +1605,15 @@ func _on_notice(n: Dictionary) -> void:
 		"saved":
 			if pending_save.is_empty() or n.get("path", "") != pending_save["dir"]:
 				return
-			var name: String = pending_save["name"]
-			var problem: String = saves.commit(name, pending_save["thumb"], pending_save["home"])
-			pending_save = {}
-			if problem == "":
-				notices.add("Saved \"%s\"." % name)
-				slots.say("Saved \"%s\"." % name)
-			else:
-				notices.add("Save failed: " + problem, true)
-				slots.say("Save failed: " + problem)
-			if slots.visible:
-				slots.refresh()
+			pending_save["saved_frame"] = Engine.get_process_frames()
+			if not pending_save["thumb_wait"]:
+				_commit_save()
 		"save_failed":
 			if pending_save.is_empty() or n.get("path", "") != pending_save["dir"]:
 				return
 			var name: String = pending_save.get("name", "")
 			if not pending_save.is_empty():
-				Saves.remove_tree(pending_save["dir"])
+				saves.discard(pending_save["dir"])
 			pending_save = {}
 			notices.add("Save failed: %s" % n.get("text", ""), true)
 			slots.say("Save of \"%s\" failed: %s" % [name, n.get("text", "")])

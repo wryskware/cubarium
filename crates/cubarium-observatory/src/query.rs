@@ -689,10 +689,16 @@ pub struct AnimalDetail {
 /// [`AnimalDetail`] of the living body `id`, or `None` when no body of that id lives.
 pub fn animal(fauna: &Fauna, id: u64) -> Option<AnimalDetail> {
     let view = fauna.view();
-    let a = view.animal(id)?;
-    let tick = view.tick;
+    Some(animal_detail(fauna, view.animal(id)?))
+}
+
+/// [`animal`] for a body already in hand (one of `fauna`'s): a publication walks every body
+/// and need not look each one up again by id.
+pub fn animal_detail(fauna: &Fauna, a: &Animal) -> AnimalDetail {
+    let id = a.id;
+    let tick = fauna.view().tick;
     let den = a.pack.and_then(|m| fauna.packs().iter().find(|p| p.id == m.pack)).map(|p| [p.den.x, p.den.y, p.den.z]);
-    Some(AnimalDetail {
+    AnimalDetail {
         row: animal_row(fauna, a),
         reserve: a.reserve,
         mineral: a.mineral,
@@ -713,5 +719,5 @@ pub fn animal(fauna: &Fauna, id: u64) -> Option<AnimalDetail> {
         native: a.reproduction.native,
         den,
         pup: a.pack.is_some_and(|p| p.pup),
-    })
+    }
 }

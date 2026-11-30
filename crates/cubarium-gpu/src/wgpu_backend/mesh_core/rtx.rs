@@ -232,6 +232,9 @@ pub struct RtxPipelines {
     /// FAR-512: the plant shade pass with its sun in hardware (`None` where it failed to
     /// compile: the plants then march, as before).
     plants: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
+    /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] (timing only),
+    /// compiled with that sun's mesh passes.
+    plants_terrain: Option<crate::wgpu_backend::render_core::life::PlantHwShade>,
     /// WARM-KEY-FIX: which contents these are, renewed whenever a pass is added (a copy keeps
     /// it): what draws with a set ([`ShadeOverride::set`]) knows when to take it again.
     serial: u64,
@@ -293,7 +296,17 @@ impl RtxPipelines {
     pub fn build_for(gpu: &Gpu, mesh: &MeshPipelines, modes: &[RtxMode]) -> Result<Self> {
         ensure!(gpu.ray_queries(), "the hardware sun needs a device with ray queries");
         let layout = rt_layout(gpu);
-        let mut out = Self { device: gpu.id(), mesh: mesh.clone(), layout, modules: [None, None], shades: HashMap::new(), water: [None, None], plants: None, serial: next_set() };
+        let mut out = Self {
+            device: gpu.id(),
+            mesh: mesh.clone(),
+            layout,
+            modules: [None, None],
+            shades: HashMap::new(),
+            water: [None, None],
+            plants: None,
+            plants_terrain: None,
+            serial: next_set(),
+        };
         out.add(gpu, modes, true)?;
         Ok(out)
     }
@@ -331,6 +344,10 @@ impl RtxPipelines {
         }
         if self.plants.is_none() && other.plants.is_some() {
             self.plants = other.plants.clone();
+            took = true;
+        }
+        if self.plants_terrain.is_none() && other.plants_terrain.is_some() {
+            self.plants_terrain = other.plants_terrain.clone();
             took = true;
         }
         if took {
@@ -378,14 +395,17 @@ impl RtxPipelines {
             }
         }
         let plants = plants && self.plants.is_none();
+        // STEP4-MEASURE: the timing-only terrain sun's plant shade, with its first mode.
+        let terrain = todo.iter().any(|m| m.sun == MeshSun::HardwareTerrain) && self.plants_terrain.is_none();
         let (modules, mesh, layout) = (&self.modules, &self.mesh, &self.layout);
-        let (sun, water, plants) = std::thread::scope(|s| {
+        let plant_shade = |terrain_only: bool| {
+            let spec = crate::wgpu_backend::shader::Specialization(mesh.spec);
+            crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, spec, mesh.wrap_z, terrain_only)
+        };
+        let (sun, water, plants, terrain) = std::thread::scope(|s| {
             let water: Vec<_> = water_todo.iter().map(|&ms| (ms, s.spawn(move || mesh.compile_water_rtx(gpu, layout, ms)))).collect();
-            let plants = plants.then(|| {
-                s.spawn(|| {
-                    crate::wgpu_backend::render_core::life::build_plant_hw_shade(gpu, &mesh.world_layout, crate::wgpu_backend::shader::Specialization(mesh.spec), mesh.wrap_z)
-                })
-            });
+            let plants = plants.then(|| s.spawn(|| plant_shade(false)));
+            let terrain = terrain.then(|| s.spawn(|| plant_shade(true)));
             // RF-SWITCH 4a: the app's terrain-then-plant-march sun, beside any other asked for.
             let sun = compile_shades(gpu, modules, mesh, layout, &todo);
             let water: Vec<(bool, Result<super::water::WaterRtx>)> = water
@@ -393,11 +413,15 @@ impl RtxPipelines {
                 .map(|(ms, j)| (ms, j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the water's hardware compile panicked")))))
                 .collect();
             let plants = plants.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the plants' hardware compile panicked"))));
-            (sun, water, plants)
+            let terrain = terrain.map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the terrain sun's plant compile panicked"))));
+            (sun, water, plants, terrain)
         });
         // Renewed before any pass goes in: a set left half-filled by a failure is new too.
-        if !sun.is_empty() || !water.is_empty() || matches!(plants, Some(Ok(_))) {
+        if !sun.is_empty() || !water.is_empty() || matches!(plants, Some(Ok(_))) || terrain.is_some() {
             self.serial = next_set();
+        }
+        if let Some(t) = terrain {
+            self.plants_terrain = Some(t?);
         }
         for (m, p) in sun {
             let [a, b, c, d] = p;
@@ -429,6 +453,11 @@ impl RtxPipelines {
     /// FAR-512: the plant shade pass with its sun in hardware, where it compiled.
     pub(crate) fn plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
         self.plants.as_ref()
+    }
+
+    /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`], once compiled.
+    pub(crate) fn terrain_plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
+        self.plants_terrain.as_ref()
     }
 
     /// Whether these draw meshes of `mesh`'s pipelines on `gpu`: the same device, world layout
@@ -1018,6 +1047,12 @@ impl MeshRtx {
     /// ray-query pipeline takes the driver a minute or more): the wall time, s.
     pub fn prepare(&mut self, gpu: &Gpu, suns: &[MeshSun]) -> Result<f64> {
         self.pipes.compile(gpu, suns)
+    }
+
+    /// STEP4-MEASURE: the plant shade for [`MeshSun::HardwareTerrain`] these structures were
+    /// prepared with ([`Self::prepare`]), if any.
+    pub(crate) fn terrain_plant_shade(&self) -> Option<&crate::wgpu_backend::render_core::life::PlantHwShade> {
+        self.pipes.terrain_plant_shade()
     }
 
     /// The shade passes `sun` draws with, compiled ([`Self::prepare`]); `None` for the march.

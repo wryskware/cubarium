@@ -36,6 +36,7 @@ mod organism_budget;
 mod plant_clock;
 mod plant_spread;
 mod plant_spread_indep;
+mod plant_slices_work;
 mod plant_clock_rates;
 mod plant_water;
 mod registry;

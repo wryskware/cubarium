@@ -6,8 +6,8 @@
 //!    `(colonist, sequence)` order — in one animal-layer lane (`colony_lane`), so a feed reaches
 //!    a stomach. Wildlife has eaten, drunk and been spawned or despawned already: the colony
 //!    takes what is left (§2.3.4).
-//! 2. **The terrain flush**: when terrain ops wait and the world's tick is divisible by
-//!    the edit period, the queue is walked in op-id order and each op checked; at most
+//! 2. **The terrain flush**: when terrain ops wait and the world's tick is the edit period's
+//!    phase tick (TICK-TAILS, `cubarium_voxel::cadence::COLONY_FLUSH`), the queue is walked in op-id order and each op checked; at most
 //!    `flush_max_cells` cells in at most `flush_max_chunks` edit chunks go into **one**
 //!    `World::apply_batch`; the rest wait. The next flush is a period later, on the tick clock.
 //!
@@ -215,12 +215,15 @@ pub fn commit(ecs: &mut EcsWorld, world: &mut World, flora: &mut Flora) {
     let requests = ecs.get_resource_mut::<ColonyRequests>().map(|mut r| std::mem::take(&mut r.0)).unwrap_or_default();
     let tick = world.tick();
     let period = ecs.resource::<FaunaCore>().config().settlement.edit_period_ticks(TICK_HZ);
-    let flush_due = !state.pending.queue.is_empty() && tick % period == 0;
+    // TICK-TAILS: the flush and the wear each on their own phase (`cubarium_voxel::cadence`), off
+    // the other periodic pieces' ticks.
+    use cubarium_voxel::cadence::{COLONY_FLUSH, WEAR, next_on_phase, on_phase};
+    let flush_due = !state.pending.queue.is_empty() && on_phase(tick, period, COLONY_FLUSH);
     // WALL-MATERIALS: the wear pass over the built walls, on its own clock.
-    let wear_due = tick % crate::wear::period_ticks(&ecs.resource::<FaunaCore>().config().settlement) == 0
+    let wear_due = on_phase(tick, crate::wear::period_ticks(&ecs.resource::<FaunaCore>().config().settlement), WEAR)
         && state.buildings.0.iter().any(|b| b.cells.iter().any(|c| c.built && c.material.is_wall()));
     if !state.is_empty() {
-        state.pending.next_flush_tick = tick + (period - tick % period);
+        state.pending.next_flush_tick = next_on_phase(tick, period, COLONY_FLUSH);
     }
     let mut pass = CommitPass { runs: ecs.get_resource::<CommitPass>().map_or(0, |p| p.runs) + 1, ..CommitPass::default() };
     if requests.is_empty() && !flush_due && !wear_due {
@@ -623,7 +626,8 @@ fn flush(cx: &mut CommitCx<'_>, pass: &mut CommitPass) {
         pass.rejected += 1;
         settle(cx, op, Outcome::Rejected(why));
     }
-    cx.state.pending.next_flush_tick = cx.tick + knobs.edit_period_ticks(TICK_HZ);
+    cx.state.pending.next_flush_tick =
+        cubarium_voxel::cadence::next_on_phase(cx.tick, knobs.edit_period_ticks(TICK_HZ), cubarium_voxel::cadence::COLONY_FLUSH);
     pass.flushed = true;
     if accepted.is_empty() {
         return;

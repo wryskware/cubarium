@@ -1793,10 +1793,63 @@ fn exchange_run(
 /// Saved with the world (schema 27): the water's momentum is state, so a loaded world
 /// carries on exactly where it stopped. Empty until the first exchange sizes it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct PipeFlow {
+pub(crate) struct PipeValues {
     pub(crate) x: Vec<f64>,
     pub(crate) z: Vec<f64>,
     pub(crate) speed: f64,
+}
+
+/// The GPU can leave the completed discharge field in a mapped checkpoint. Its
+/// reader owns that mapping. CPU water, a save, or a diagnostic materializes it once.
+pub(crate) enum PipeFlow {
+    Cpu(PipeValues),
+    Device(std::sync::LazyLock<PipeValues, Box<dyn FnOnce() -> PipeValues + Send + Sync>>),
+}
+
+impl Default for PipeFlow {
+    fn default() -> Self { Self::Cpu(PipeValues::default()) }
+}
+
+impl std::ops::Deref for PipeFlow {
+    type Target = PipeValues;
+    fn deref(&self) -> &PipeValues {
+        match self {
+            Self::Cpu(v) => v,
+            Self::Device(v) => v,
+        }
+    }
+}
+
+impl std::ops::DerefMut for PipeFlow {
+    fn deref_mut(&mut self) -> &mut PipeValues {
+        match self {
+            Self::Cpu(v) => v,
+            Self::Device(v) => std::sync::LazyLock::force_mut(v),
+        }
+    }
+}
+
+impl Clone for PipeFlow {
+    fn clone(&self) -> Self { Self::Cpu((**self).clone()) }
+}
+impl PartialEq for PipeFlow {
+    fn eq(&self, other: &Self) -> bool { **self == **other }
+}
+impl std::fmt::Debug for PipeFlow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cpu(v) => v.fmt(f),
+            Self::Device(_) => f.write_str("PipeFlow(device checkpoint)"),
+        }
+    }
+}
+impl serde::Serialize for PipeFlow {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { (**self).serialize(s) }
+}
+impl<'de> serde::Deserialize<'de> for PipeFlow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        PipeValues::deserialize(d).map(Self::Cpu)
+    }
 }
 
 impl PipeFlow {
@@ -1864,6 +1917,7 @@ fn pipes_phase(
         ..
     } = w;
     let (free, marks) = free.split_mut();
+    let pipe_flow = &mut **pipe_flow;
     let surface = cubarium_rules::water::pipes::Surface {
         grid,
         free,
@@ -6450,8 +6504,15 @@ mod lake_sleep_testpass_tests;
 impl crate::memory::HeapBytes for PipeFlow {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
         use crate::memory::child;
-        r.vec(&child(p, "x"), &self.x);
-        r.vec(&child(p, "z"), &self.z);
+        let v = match self {
+            Self::Cpu(v) => v,
+            Self::Device(lazy) => {
+                let Some(v) = std::sync::LazyLock::get(lazy) else { return };
+                v
+            }
+        };
+        r.vec(&child(p, "x"), &v.x);
+        r.vec(&child(p, "z"), &v.z);
     }
 }
 

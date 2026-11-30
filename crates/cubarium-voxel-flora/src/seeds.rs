@@ -723,7 +723,7 @@ fn germinate(
             && !recruit
         {
             let cover = stands.remove(si);
-            crate::spread::removed(edits, &[si]);
+            crate::spread::removed(edits, stands, &[si]);
             touched.push(cover.site);
             die(config, view, &cover, ground, ledger, DeathCause::Overtopped, death_log);
             ledger.overtopped[cover.species.index()] += 1;
@@ -1497,7 +1497,7 @@ pub(crate) fn propagate_with(
                 || find_stand(config, stands, d.site, FaceLayer::Under).is_err())
         {
             let cover = stands.remove(si);
-            crate::spread::removed(spread_edits, &[si]);
+            crate::spread::removed(spread_edits, stands, &[si]);
             die(
                 config,
                 &view,

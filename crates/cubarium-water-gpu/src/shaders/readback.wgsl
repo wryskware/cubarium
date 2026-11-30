@@ -140,3 +140,19 @@ fn audit_pipes() {
 fn audit_local() {
     audit_book(7u);
 }
+
+// A different group-1 buffer from the pipe plan's indirect arguments. Only this
+// entry point binds the checkpoint. Each changed face reaches both rotating buffers.
+@group(1) @binding(0) var<storage, read_write> checkpoint_q: array<vec2<f32>>;
+
+@compute @workgroup_size(64)
+fn publish_q(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let c = gid.x;
+    if c < P.plane {
+        let dirty = io[P.io_q_dirty + c];
+        if dirty > 0u {
+            checkpoint_q[c] = q[c];
+            io[P.io_q_dirty + c] = dirty - 1u;
+        }
+    }
+}

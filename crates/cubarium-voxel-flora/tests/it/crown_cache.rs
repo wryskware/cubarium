@@ -149,7 +149,7 @@ fn check_index(view: &FloraView<'_>, world: &World, what: &str) {
         for x in 0..w {
             let got = view
                 .stands_near(x, z, c.width, c.depth)
-                .unwrap_or_else(|| panic!("{what}: no current reach index"));
+                .unwrap_or_else(|| panic!("{what}: no current reach index")).collect::<Vec<_>>();
             let want: Vec<u32> = view
                 .stands
                 .iter()
@@ -166,9 +166,9 @@ fn check_index(view: &FloraView<'_>, world: &World, what: &str) {
             assert_eq!(got, &want[..], "{what}: column ({x}, {z})");
         }
     }
-    assert_eq!(view.stands_near(-1, 0, c.width, c.depth), Some(&[][..]), "{what}");
-    assert_eq!(view.stands_near(0, c.depth, c.width, c.depth), Some(&[][..]), "{what}");
-    assert_eq!(view.stands_near(0, 0, c.width + 1, c.depth), None, "{what}: another world");
+    assert_eq!(view.stands_near(-1, 0, c.width, c.depth).unwrap().len(), 0, "{what}");
+    assert_eq!(view.stands_near(0, c.depth, c.width, c.depth).unwrap().len(), 0, "{what}");
+    assert!(view.stands_near(0, 0, c.width + 1, c.depth).is_none(), "{what}: another world");
     let _ = d;
 }
 
@@ -316,7 +316,7 @@ fn a_loaded_or_cloned_flora_reads_the_same_crowns() {
     // A decode has no world in hand: no index until the next tick or command, and a
     // reader is told so rather than handed a stale one.
     let c = world.config();
-    assert_eq!(loaded.view().stands_near(0, 0, c.width, c.depth), None);
+    assert!(loaded.view().stands_near(0, 0, c.width, c.depth).is_none());
     let mut indexed = cubarium_voxel_flora::snapshot::decode_in_world(
         &cubarium_voxel_flora::snapshot::encode(&flora), &world,
     ).expect("world-aware round trip");
@@ -349,7 +349,7 @@ fn a_worldless_decode_waits_for_the_scheduled_plant_step() {
     for _ in 1..loaded.config().step_every {
         world.step_with(1);
         loaded.step_clocked(&mut world, 1);
-        assert_eq!(loaded.view().stands_near(0, 0, width, depth), None);
+        assert!(loaded.view().stands_near(0, 0, width, depth).is_none());
     }
     world.step_with(1);
     loaded.step_clocked(&mut world, 1);

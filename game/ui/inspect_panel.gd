@@ -23,6 +23,8 @@ var shell  # main.gd
 var animal_id := -1
 var dead := false
 var last := {}  # the newest answer
+## The life record the lines show (a copy; "none" for no record), null before any.
+var _life_shown = null
 var _since := 0.0
 var _event_line: Control
 var _note_line: Label
@@ -171,10 +173,16 @@ func _clear_life() -> void:
 	for c in _life.get_children():
 		_life.remove_child(c)
 		c.queue_free()
+	_life_shown = null
 
 
+## The life lines follow the record alone: an unchanged one (most reads) keeps its lines.
 func _fill_life(life) -> void:
+	var record = life.duplicate(true) if life is Dictionary else "none"
+	if _life_shown != null and typeof(_life_shown) == typeof(record) and _life_shown == record:
+		return
 	_clear_life()
+	_life_shown = record
 	if not (life is Dictionary):
 		_note("No events recorded yet.")
 		return
