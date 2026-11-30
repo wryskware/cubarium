@@ -1,8 +1,8 @@
 //! **Calls and hearing** (CONTRACTS, behaviour-AI §2.1 and §11.2): the call substrate.
 //!
 //! - **Emission** ([`emit`]): a body of a lineage with call kinds ([`kinds_of`]) emits one, at
-//!   most once per `cooldown_s` per kind, into a short buffer of events (session state, not
-//!   saved). Heuristic rules emit through [`emit`] or [`emit_own`].
+//!   most once per `cooldown_s` per kind, into a short buffer of events saved in emission
+//!   order. Heuristic rules emit through [`emit`] or [`emit_own`].
 //! - **Hearing** ([`hear`], once a tick after the remote senses): each event is heard by the bodies
 //!   of the caller's lineage within `range_m × loudness` of it — collected by its own range,
 //!   not through the nearest-animal candidate cap (`perception.rs`'s `max_candidates`) — through
@@ -206,8 +206,8 @@ pub fn calls_of(founder: Founder) -> CallTable {
     }
 }
 
-/// One call in the buffer (session state).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One emitted call awaiting the next hearing pass.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallEvent {
     pub caller: u64,
     pub lineage: Founder,

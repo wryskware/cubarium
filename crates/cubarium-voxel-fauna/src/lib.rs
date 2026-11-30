@@ -5609,8 +5609,8 @@ pub struct FaunaCore {
     /// Session state, off in every ordinary world; not saved and not copied.
     #[serde(skip)]
     pub(crate) dry: dry::DryTeachers,
-    /// CONTRACTS: the calls emitted since the last hearing ([`calls`]). Session state.
-    #[serde(skip)]
+    /// Pending calls in emission order, the order the next hearing pass consumes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) calls: Vec<calls::CallEvent>,
     /// CONTRACTS: each caller's last call of each kind, for its cooldown. LOAD-EQUAL: saved
     /// (a cooldown under way is history: a loaded caller that forgot it called again at
