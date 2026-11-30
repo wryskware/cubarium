@@ -368,6 +368,15 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
+    decode_over(bytes, &FaunaConfig::default(), crate::registry::registry())
+}
+
+/// Load fauna and its colony config against a given set of current and retired defaults.
+pub(crate) fn decode_over(
+    bytes: &[u8],
+    defaults: &FaunaConfig,
+    registry: &cubarium_voxel::registry::Registry,
+) -> anyhow::Result<Fauna> {
     use cubarium_voxel::statecodec::{Head, head};
     let decoded = cubarium_voxel::savefile::decompress(bytes)?;
     let bytes = decoded.as_ref();
@@ -381,13 +390,13 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                 )
             })?;
             let (config, ignored) =
-                cubarium_voxel::savedoc::from_doc_renamed(&env.config, &FaunaConfig::default(), RENAMED_KNOBS)
+                cubarium_voxel::savedoc::from_doc_renamed(&env.config, defaults, RENAMED_KNOBS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
             // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
             // as a live change (`Fauna::replace_config`) once the layer stands as saved.
             let (current, moved) =
-                cubarium_voxel::savedoc::take_new_defaults(config.clone(), &FaunaConfig::default(), crate::registry::registry())
+                cubarium_voxel::savedoc::take_new_defaults(config.clone(), defaults, registry)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_moved("voxel fauna", &moved);
             if !moved.is_empty() {
