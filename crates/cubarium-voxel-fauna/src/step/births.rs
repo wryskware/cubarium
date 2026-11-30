@@ -831,7 +831,7 @@ pub(super) fn lay_held(fauna: &mut crate::live::Cx<'_>, i: usize, sc: &SpeciesCo
 }
 
 /// FAUNA-PAR: what [`lay`] asks of the plants and the layer about where a clutch goes, before
-/// it writes anything: a larva lineage's goal ([`larva_goal`]), a vine nester's egg site
+/// it writes anything: a larva lineage's goal ([`larva_goal_aimed`]), a vine nester's egg site
 /// ([`vine_egg_site`]). Neither reads anything another parent's laying writes (a larva
 /// clutch goes into the larva field, not the clutches a crowd counts).
 #[derive(Clone, Copy, Debug)]
@@ -860,7 +860,9 @@ pub(super) fn lay_query(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, me
     let mut o = crate::own::Own::frozen(*fauna, i);
     *o.me = *me;
     let got = if phys.larva.is_some() {
-        LaySite::Larva(larva_goal(&mut o, i, view, flora))
+        // ECO-BW-2: the hosts her flights gave up, as her nest reflex reads them.
+        let shunned = shunned_now(crate::own::side_get!(o, walk_shun), o.tick);
+        LaySite::Larva(larva_goal_aimed(&mut o, i, view, flora, &shunned).map(|(g, _)| g))
     } else if phys.egg_site == crate::EggSite::Vine {
         LaySite::Vine(vine_egg_site(&mut o, i, view, flora, sc.body_min))
     } else {
@@ -990,9 +992,12 @@ pub(super) fn lay(
     // LARVA: a larva lineage's clutch goes into the larva field, on the host it is at (the
     // vine face it touches or the vaulttree crown it is in); with none here it keeps it.
     let larva_at = if fauna.config.founder(lineage).larva.is_some() && !rule.dormant {
+        // ECO-BW-2: the hosts her flights gave up, as her nest reflex reads them, so the crown
+        // a shun sent her to is laid on when she is at it.
+        let shunned = shunned_now(fauna.side.walk_shun.get(&fauna.animals[i].id), fauna.tick);
         let goal = match pre {
             Some(LaySite::Larva(g)) => g,
-            _ => larva_goal(fauna, i, view, flora),
+            _ => larva_goal_aimed(fauna, i, view, flora, &shunned).map(|(g, _)| g),
         };
         match goal {
             Some(LarvaGoal::Here(at)) => Some(at),
@@ -1248,7 +1253,7 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     // (the walk's shun list, `teachers.press_shun_s`'s for a pressed walk).
     let shunned: Vec<u64> = {
         let now = fauna.tick;
-        crate::own::side!(fauna, walk_shun).get().map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
+        shunned_now(crate::own::side!(fauna, walk_shun).get(), now)
     };
     // LARVA: to the host its clutch's draw names (else the other kind), and hold there.
     let (t, goal_key) = if phys.larva.is_some() {
@@ -1360,6 +1365,14 @@ pub(crate) fn nest_face_key(view: &VoxelView<'_>, face: cubarium_voxel_flora::Fa
     (1 << 63) | (1 << 62) | (1 << 61) | ((view.config.index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir
 }
 
+/// **The nest goals a body still shuns at `now`** (STILL-REST-4): the keys of its walk shun
+/// list (`side.walk_shun`, its own entry) not yet expired. The nest reflex, the parents' site
+/// query and the laying read it alike (ECO-BW-2), so the host a shun sends a layer to is the
+/// host she lays on when she reaches it.
+pub(crate) fn shunned_now(list: Option<&Vec<(u64, u64)>>, now: u64) -> Vec<u64> {
+    list.map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
+}
+
 /// **The shun key of a larva flight's crown host** (STILL-REST-4): stand `id` in a range of
 /// its own.
 pub(crate) fn nest_stand_key(id: u64) -> u64 {
@@ -1435,6 +1448,7 @@ pub(crate) enum LarvaGoal {
 /// now"): with none in range the clutch is held. At it (a leafy vine face within its
 /// mouth's reach, or within `lay_reach_m` of a crown's disc and band) it lays there.
 /// `None`: no host in range.
+#[cfg(test)]
 pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
     larva_goal_aimed(fauna, i, view, flora, &[]).map(|(g, _)| g)
 }
@@ -1514,21 +1528,30 @@ pub(super) fn larva_stand_goal(
         let scan = pick(fv.stands.iter(), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::LarvaStand, key(scan) == key(best));
     }
-    let Picked { d, stand: s, low, high, radius, .. } = best?;
+    let best = best?;
     let r = t.lay_reach_m.max(0.0);
     let y = a.pose.y_m;
-    if d <= radius + r && y + h >= low - r && y <= high + r {
-        return Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }), None));
+    // At a crown: within `lay_reach_m` of its disc and its band.
+    let here = |p: &Picked<'_>| p.d <= p.radius + r && y + h >= p.low - r && y <= p.high + r;
+    let lay_here = |s: &cubarium_voxel_flora::Stand| Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }), None));
+    if here(&best) {
+        return lay_here(best.stand);
     }
     // STILL-REST-4: a crown whose flight it gave up is passed over while shunned, for the
     // next best other (it lays on one it is at all the same).
     let shun = |id: u64| shunned.contains(&nest_stand_key(id));
-    let (s, low) = if shun(s.id) {
-        let p = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &shun)?;
-        (p.stand, p.low)
+    let goal = if shun(best.stand.id) {
+        pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &shun)?
     } else {
-        (s, low)
+        best
     };
+    // ECO-BW-2: at the crown the shun sends her to, she lays there. Judged only against the
+    // best crown before the shun, a layer in her next best (a loaded crown, an unused one
+    // shunned) hovered at its trunk and laid nothing until she gave the flight up.
+    if here(&goal) {
+        return lay_here(goal.stand);
+    }
+    let (s, low) = (goal.stand, goal.low);
     let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
     let ground = crate::surface_m(s.site.y, v);
     let ty = low.min(ground + flight.band_max_m - h).max(ground);
