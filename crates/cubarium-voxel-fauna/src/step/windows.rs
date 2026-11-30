@@ -122,8 +122,11 @@ pub(crate) fn controllers(
     let wants_tail: Vec<bool> = {
         let tap = fauna.tap.is_some();
         let mut w = vec![false; animals.len()];
-        for &i in &due {
-            w[i] = tap || fauna.controllers.reads_tail(animals[i].id);
+        // SIM-SMALL: with no tail reader in the table (brains parked) no body is looked up.
+        if tap || fauna.controllers.any_reads_tail() {
+            for &i in &due {
+                w[i] = tap || fauna.controllers.reads_tail(animals[i].id);
+            }
         }
         w
     };
