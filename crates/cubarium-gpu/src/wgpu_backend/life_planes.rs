@@ -259,6 +259,7 @@ pub(super) struct FadeIndex {
     columns: super::emit_index::Counts,
     /// A bit per column held by a counted slot.
     held: Vec<u64>,
+    held_columns: usize,
     /// Slots not counted since they changed.
     dirty: std::collections::BTreeSet<u32>,
     /// Everything is counted again (made, or a new fade length).
@@ -270,6 +271,49 @@ pub(super) struct FadeIndex {
     /// held when the revision froze, and those of stands whose shorter fade began and ended
     /// while it staged. Their shade in the back's plane is the fork's until then.
     owed: Option<Vec<u64>>,
+}
+
+/// Emit maximal contiguous runs in the flat crown-count plane. Columns are sorted
+/// brick IDs. A partial brick at the right or bottom stops at the plane boundary.
+fn crown_clear_ranges(width: u32, depth: u32, columns: &[u32], mut clear: impl FnMut(u64, u64)) {
+    let bw = width.div_ceil(8);
+    if columns.len() as u64 == u64::from(bw) * u64::from(depth.div_ceil(8)) {
+        clear(0, u64::from(width) * u64::from(depth));
+        return;
+    }
+    let mut pending = 0..0;
+    for band in columns.chunk_by(|a, b| a / bw == b / bw) {
+        let z = band[0] / bw * 8;
+        for row in z..(z + 8).min(depth) {
+            let base = u64::from(row) * u64::from(width);
+            for run in band.chunk_by(|a, b| *b == *a + 1) {
+                let start = base + u64::from(run[0] % bw * 8);
+                let end = base + u64::from(((run[run.len() - 1] % bw + 1) * 8).min(width));
+                if pending.end != start {
+                    if !pending.is_empty() { clear(pending.start, pending.end - pending.start); }
+                    pending.start = start;
+                }
+                pending.end = end;
+            }
+        }
+    }
+    if !pending.is_empty() { clear(pending.start, pending.end - pending.start); }
+}
+
+#[cfg(test)]
+mod crown_clear_tests {
+    use super::crown_clear_ranges;
+
+    #[test]
+    fn clear_runs_preserve_clean_counts_and_join_across_rows() {
+        // Two full brick rows, then just the partial right edge of the bottom row.
+        let mut runs = Vec::new();
+        crown_clear_ranges(19, 18, &[0,1,2,3,4,5,8], |at,n| runs.push((at,n)));
+        assert_eq!(runs, [(0, 19 * 16), (19 * 16 + 16, 3), (19 * 17 + 16, 3)]);
+        runs.clear();
+        crown_clear_ranges(19, 18, &[0,1,2,3,4,5,6,7,8], |at,n| runs.push((at,n)));
+        assert_eq!(runs, [(0, 19 * 18)]);
+    }
 }
 
 /// A frame clock as a key that sorts as the clock does (`f32::total_cmp`).
@@ -285,6 +329,7 @@ impl FadeIndex {
 
     fn hold(&mut self, col: u32) {
         if self.columns.add(col) {
+            self.held_columns += 1;
             let w = col as usize / 64;
             if self.held.len() <= w { self.held.resize(w + 1, 0); }
             self.held[w] |= 1 << (col % 64);
@@ -293,6 +338,7 @@ impl FadeIndex {
 
     fn release(&mut self, col: u32) {
         if self.columns.remove(col) {
+            self.held_columns -= 1;
             self.held[col as usize / 64] &= !(1 << (col % 64));
         }
     }
@@ -743,7 +789,7 @@ impl LifeFeed {
         let fading = clock != built && !deferred && {
             #[cfg(debug_assertions)]
             self.fade_check_whole(built, fade);
-            self.planes.fade.held.iter().any(|&w| w != 0)
+            self.planes.fade.held_columns != 0
         };
         let owed = if deferred { None } else { self.planes.fade.owed.take() };
         let pl = &mut self.planes;
@@ -923,18 +969,9 @@ impl LifeFeed {
         let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
         // Each affected column may receive crowns from every vertical page.
         // Clear only its eight-cell row segments, including partial edge bricks.
-        if columns.len() == (bw * self.brick_grid.2) as usize {
-            encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
-        } else {
-            for &col in &columns {
-                let x = (col % bw) * 8;
-                let z = (col / bw) * 8;
-                for dz in z..(z + 8).min(self.dims.2) {
-                    let at = 8 * cols + u64::from(x + self.dims.0 * dz);
-                    encoder.clear_buffer(&pl.canopy, 4 * at, Some(u64::from((self.dims.0 - x).min(8)) * 4));
-                }
-            }
-        }
+        crown_clear_ranges(self.dims.0, self.dims.2, &columns, |start, count| {
+            encoder.clear_buffer(&pl.canopy, (8 * cols + start) * 4, Some(count * 4));
+        });
         if jobs.is_empty() {
             if let Some(m) = meter { m.finish(gpu, encoder, 0); }
             return Ok(());

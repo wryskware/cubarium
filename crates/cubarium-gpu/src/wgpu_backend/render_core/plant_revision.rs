@@ -304,18 +304,22 @@ impl LifeFeed {
         let start = stage.next;
         let end = start.saturating_add(n).min(olds.len());
         let back = &mut stage.back;
-        for &(slot, old) in &olds[start..end] {
+        for &(slot, _) in &olds[start..end] {
             // WAITING-STANDS: every slot the revision wrote is planned by its batch, as the
             // direct path plans every slot in `before` (a waiting stand whose shape arrived
             // has the same record; its `force_geometry` mark is used up when the plan visits it).
-            back.before.insert(slot, old);
             let mut r = back.record(slot);
             r.slot = slot;
             back.pending.push(r);
         }
         {
             let _p = plant_meter::part("stage_batch");
-            back.expand_batch(gpu, enc, None)?;
+            if back.needs_batch(None) {
+                back.expand_batch(gpu, enc, None, &olds[start..end])?;
+            } else {
+                back.update = PlantUpdate::default();
+                back.dirty_bricks.clear();
+            }
         }
         let clock = self.planes.clock();
         let _q = plant_meter::part("stage_canopy_bytes");
@@ -397,7 +401,20 @@ impl LifeFeed {
 
     pub fn record_expand(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder,
         dirty: Option<&wgpu::Buffer>) -> Result<LifeOut> {
+        self.advance_expansion(gpu, enc, dirty)?;
+        Ok(self.out())
+    }
+
+    /// Advance this frame without constructing another set of draw handles. A quiet frame
+    /// only retires the previous update, so lighting never republishes stale dirty columns.
+    pub fn advance_expansion(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder,
+        dirty: Option<&wgpu::Buffer>) -> Result<()> {
         plant_meter::frame(&mut self.last_frame);
+        if !self.revisions_owed() && !self.needs_batch(dirty) {
+            self.update = PlantUpdate::default();
+            self.dirty_bricks.clear();
+            return Ok(());
+        }
         let began = std::time::Instant::now();
         let ms = || began.elapsed().as_secs_f64() * 1e3;
         let mut steps = 0;
@@ -411,7 +428,14 @@ impl LifeFeed {
                     self.replay(gpu)?;
                 }
                 let _p = plant_meter::part("expand_direct");
-                return self.expand_batch(gpu, enc, dirty);
+                if !self.needs_batch(dirty) {
+                    self.update = PlantUpdate::default();
+                    self.dirty_bricks.clear();
+                    return Ok(());
+                }
+                let mut before: Vec<_> = self.before.drain().collect();
+                before.sort_unstable_by_key(|b| b.0);
+                return self.expand_batch(gpu, enc, dirty, &before);
             }
             let _p = plant_meter::part("freeze");
             self.stage = Some(Box::new(self.fork(gpu, enc)));
@@ -470,7 +494,7 @@ impl LifeFeed {
             steps += 1;
         }
         plant_meter::count("#replayed", replayed);
-        Ok(self.out())
+        Ok(())
     }
 }
 

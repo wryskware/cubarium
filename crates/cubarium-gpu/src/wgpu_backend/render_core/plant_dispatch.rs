@@ -32,21 +32,31 @@ impl LifeFeed {
         &self.update
     }
 
-    pub(super) fn plan_update(&mut self, before: HashMap<u32,GpuInstance>,
+    pub(super) fn plan_update(&mut self, before: &[(u32, GpuInstance)],
         captures: &[([u32;4],GpuInstance)]) -> Work {
         let mut work = Work::default();
         let mut pages = BTreeSet::new();
         let mut edges = BTreeSet::new();
         let fresh: BTreeSet<_> = captures.iter().map(|c| c.0[0]).collect();
         let from_changed: BTreeSet<_> = self.from_dirty.iter().map(|&(s,_)| s).collect();
-        let mut slots: BTreeSet<_> = before.keys().copied().collect();
-        if self.stale { slots.extend(0..self.slots); }
-        for slot in slots {
+        // Batches already arrive in slot order. A whole rebuild also visits unchanged
+        // live slots, merging them with the explicit writes (including removals).
+        let rebuilt;
+        let slots = if self.stale {
+            let mut changed = before.iter().copied().peekable();
+            rebuilt = (0..self.slots).filter_map(|slot| {
+                if let Some(write) = changed.next_if(|r| r.0 == slot) { return Some(write); }
+                let r = self.record(slot);
+                r.alive().then_some((slot, r))
+            }).collect::<Vec<_>>();
+            &rebuilt[..]
+        } else {
+            before
+        };
+        for &(slot, old) in slots {
             let mut r = self.record(slot);
             r.slot = slot;
-            if !r.alive() && !before.contains_key(&slot) { continue; }
             self.picks.set(slot,r.alive().then(|| r.stand_id()));
-            let old = before.get(&slot).copied().unwrap_or(r);
             self.planes.record_moved(&old, &r, self.wrap_z);
             let captured = self.captures.contains_key(&slot);
             let forced = self.force_geometry.remove(&slot);

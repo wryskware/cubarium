@@ -1539,6 +1539,11 @@ impl LifeFeed {
         }
     }
 
+    fn needs_batch(&self, dirty: Option<&wgpu::Buffer>) -> bool {
+        self.stale || self.colours.row_of_dirty.is_some() || self.colours.rows_dirty.is_some()
+            || !self.pending.is_empty() || (dirty.is_some() && !self.dirty_bricks.is_empty())
+    }
+
     /// **The expansion**, into `encoder`: this frame's changed records into their slots, the
     /// bricks of every changed instance's old and new footprint and halo into `dirty` (RF-WORLD's dirty
     /// bits, one per brick in u32 words; `None`: not marked), and, when anything changed,
@@ -1548,24 +1553,15 @@ impl LifeFeed {
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         dirty: Option<&wgpu::Buffer>,
-    ) -> Result<LifeOut> {
+        before: &[(u32, GpuInstance)],
+    ) -> Result<()> {
         self.update = PlantUpdate::default();
-        let colours = self.colours.row_of_dirty.is_some() || self.colours.rows_dirty.is_some();
-        if !self.stale
-            && !colours
-            && self.pending.is_empty()
-            && (self.dirty_bricks.is_empty() || dirty.is_none())
-        {
-            self.dirty_bricks.clear();
-            return Ok(self.out());
-        }
         let meter = plant_meter::Sample::begin(gpu,encoder,"expand");
         let _p = plant_meter::part("batch_captures");
-        let old = self.before.clone();
-        let captures = self.plan_captures();
+        let captures = self.plan_captures(before);
         drop(_p);
         let _p = plant_meter::part("batch_plan");
-        let work = self.plan_update(old, &captures);
+        let work = self.plan_update(before, &captures);
         drop(_p);
         let _p = plant_meter::part("batch_record");
         anyhow::ensure!(u64::from(self.ranges.cells.top) <= MAX_DRAWN_CELLS, "plant ranges exceed the visibility index");
@@ -1680,7 +1676,7 @@ impl LifeFeed {
         self.stale = false;
         self.revision += 1;
         self.published_slots = self.slots;
-        Ok(self.out())
+        Ok(())
     }
 
     /// **Fade captures** ("Nothing pops", §2.5): each slot written since the last expansion
@@ -1693,13 +1689,11 @@ impl LifeFeed {
     /// settles, goes or starts afresh drops its region; one resent within the same change
     /// keeps it. Returns the capture jobs: (slot, the old region's first row plus one or 0,
     /// the new region's first row, the new `t0` as bits), each with its new record.
-    fn plan_captures(&mut self) -> Vec<([u32; 4], GpuInstance)> {
-        let mut befores: Vec<(u32, GpuInstance)> = self.before.drain().collect();
-        befores.sort_unstable_by_key(|b| b.0);
+    fn plan_captures(&mut self, before: &[(u32, GpuInstance)]) -> Vec<([u32; 4], GpuInstance)> {
         let fade = self.timing.window();
         let mut jobs = Vec::new();
         let mut frees = Vec::new();
-        for (slot, old) in befores {
+        for &(slot, old) in before {
             let new = self.record(slot);
             let had = self.captures.get(&slot).copied();
             let live = new.alive() && !settled(&new);

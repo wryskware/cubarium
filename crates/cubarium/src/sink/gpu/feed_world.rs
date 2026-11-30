@@ -703,7 +703,7 @@ impl FeedWorld {
             }
             let expand_at = std::time::Instant::now();
             self.life.set_revision_frame_budget(Some(plant_budget(self.other_ms)));
-            self.life.record_expand(gpu, &mut encoder, None)?;
+            self.life.advance_expansion(gpu, &mut encoder, None)?;
             expand_ms = expand_at.elapsed().as_secs_f64() * 1e3;
             if !self.life.staging_revision() && self.fine_building.is_some() {
                 self.fine_plants = self.fine_building.take();
