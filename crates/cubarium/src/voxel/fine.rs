@@ -345,7 +345,7 @@ pub fn load_rig(name: &str, entry: &super::FineRig, world_voxel_m: f64) -> Resul
     for (key, clip) in [("walk_clip", &entry.walk_clip), ("eat_clip", &entry.eat_clip), ("rest_clip", &entry.rest_clip)] {
         ensure!(clip.is_empty() || rig.clip(clip).is_some(), "render.fine.rigs.{name}.{key} {clip:?}: the rig has no such clip");
     }
-    let mut model = cubarium_gpu::fine_skin::model(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize)?;
+    let mut model = cubarium_gpu::fine_skin::model_sized(&format!("{name} (skinned)"), &rig, world_voxel_m as f32, per, entry.levels as usize, entry.true_size)?;
     shift(&mut model, entry.offset);
     let clips = cubarium_gpu::fine_pose::PoseClips {
         walk: entry.walk_clip.clone(),
@@ -582,10 +582,8 @@ mod tests {
     fn assert_true_size(name: &str, entry: super::super::FineRig, sim: [f32; 3]) {
         let l = super::load_rig(name, &entry, 0.125).expect("the rig loads");
         let fine = 1.0 / entry.per_world as f32;
-        // For the record, before SIZE-TRUE: the ball rule alone (a box far past the body, on
-        // the lattice at 0), each level's span.
-        let vox = cubarium_gpu::fine_skin::voxelise(&l.rig.meshes[0], 0.125, fine).unwrap();
-        let before = cubarium_gpu::fine_skin::model_from_voxels_in(name, &vox, fine, entry.levels as usize, ([-1e6; 3], [1e6; 3])).unwrap();
+        // For the record, before SIZE-TRUE: the ball rule alone (`true_size` false).
+        let before = super::load_rig(name, &super::super::FineRig { true_size: false, ..entry.clone() }, 0.125).expect("the rig loads").model;
         for (k, (lo, hi, size)) in level_boxes(&before).iter().enumerate() {
             let dims = [0, 1, 2].map(|a| hi[a] - lo[a]);
             eprintln!("{name} before, level {k} (voxel {size}): {:.4} x {:.4} x {:.4} world voxels (long, tall, wide)", dims[0], dims[1], dims[2]);

@@ -363,11 +363,17 @@ fn records(grid: &Grid, inf: &[Influences], drawn: &[bool]) -> Vec<SkinRecord> {
 /// `2^(levels - 1) / per_world`), each drawn by the ball rule within the mesh's own box
 /// ([`model_from_voxels_in`]).
 pub fn model(name: &str, rig: &Rig, unit_m: f32, per_world: u32, levels: usize) -> Result<Model> {
+    model_sized(name, rig, unit_m, per_world, levels, true)
+}
+
+/// [`model`], or with `true_size` false the ball rule alone (each level rounds the body's
+/// extent up, the lattice at the model frame's 0: the chain before SIZE-TRUE).
+pub fn model_sized(name: &str, rig: &Rig, unit_m: f32, per_world: u32, levels: usize, true_size: bool) -> Result<Model> {
     let mesh = rig.meshes.first().ok_or_else(|| anyhow::anyhow!("{name}: no mesh"))?;
     let finest = 1.0 / per_world as f32;
     let voxels = voxelise(mesh, unit_m, finest)?;
     ensure!(!voxels.is_empty(), "{name}: no voxels");
-    model_from_voxels_in(name, &voxels, finest, levels, mesh_box(mesh, unit_m, finest))
+    model_from_voxels_in(name, &voxels, finest, levels, true_size.then(|| mesh_box(mesh, unit_m, finest)))
 }
 
 /// SIZE-TRUE: the rest mesh's box in finest voxels of `finest` model units (the mesh's metres
@@ -424,10 +430,11 @@ pub fn model_from_voxels(name: &str, voxels: &[MeshVoxel], finest: f32, levels: 
             hi[a] = hi[a].max(f64::from(v.p[a]) + 1.0);
         }
     }
-    model_from_voxels_in(name, voxels, finest, levels, (lo, hi))
+    model_from_voxels_in(name, voxels, finest, levels, Some((lo, hi)))
 }
 
-/// [`model`] from voxels already made, the body's box `body` (finest voxels, [`mesh_box`]).
+/// [`model`] from voxels already made, the body's box `body` (finest voxels, [`mesh_box`]);
+/// none: the ball rule alone, the lattice at 0 ([`model_sized`]'s `true_size` false).
 ///
 /// **SIZE-TRUE** (Wrysk 2026-11-30: "lets keep the display representative of the actual
 /// simulation"): the ball rule alone draws a voxel whose middle is within half its edge of
@@ -436,8 +443,14 @@ pub fn model_from_voxels(name: &str, voxels: &[MeshVoxel], finest: f32, levels: 
 /// voxels whose middle lies within the body's box, which rounds each extent to the nearest
 /// whole voxels; and the lattice starts at [`true_phase`] along x and z (y keeps the rig's
 /// ground, its frame's 0), so the coarsest level's whole voxels sit centred on the body.
-pub fn model_from_voxels_in(name: &str, voxels: &[MeshVoxel], finest: f32, levels: usize, body: ([f64; 3], [f64; 3])) -> Result<Model> {
-    let (phase, lo, hi) = lattice(body.0, body.1, levels);
+pub fn model_from_voxels_in(name: &str, voxels: &[MeshVoxel], finest: f32, levels: usize, body: Option<([f64; 3], [f64; 3])>) -> Result<Model> {
+    let (phase, bounds) = match body {
+        Some((lo, hi)) => {
+            let (phase, lo, hi) = lattice(lo, hi, levels);
+            (phase, Some((lo, hi)))
+        }
+        None => ([0; 3], None),
+    };
     let at = |p: [i32; 3]| -> [i32; 3] { std::array::from_fn(|a| p[a] - phase[a]) };
     let (pal, ids) = palette(voxels);
     let grid0 = Grid::from_cells(voxels.iter().zip(&ids).map(|(v, &c)| (at(v.p), c, 0u8)));
@@ -455,8 +468,12 @@ pub fn model_from_voxels_in(name: &str, voxels: &[MeshVoxel], finest: f32, level
             inf = downsample_weights(&grid, &inf, &coarse);
             grid = coarse;
         }
-        let within = grid.within(k as u32, lo, hi);
-        let drawn: Vec<bool> = grid.ball(&grid0, k as u32).iter().zip(&within).map(|(&b, &w)| b && w).collect();
+        let mut drawn = grid.ball(&grid0, k as u32);
+        if let Some((lo, hi)) = bounds {
+            for (d, w) in drawn.iter_mut().zip(grid.within(k as u32, lo, hi)) {
+                *d &= w;
+            }
+        }
         m.levels[k].voxels = drawn.iter().filter(|&&d| d).count();
         let recs = records(&grid, &inf, &drawn);
         let depth = depths(&grid, &drawn);
@@ -894,6 +911,18 @@ mod tests {
             assert_eq!((lo, hi), ([-1.5, 0.0, -0.5], [1.5, 1.0, 0.5]), "level {k} (voxel {})", level.size);
         }
         assert_eq!(m.levels.iter().map(|l| l.voxels).collect::<Vec<_>>(), [192, 24, 3], "every voxel of the bar, at every level");
+        // `true_size` false (no box): the ball rule alone, the world-voxel level 4 long (the
+        // middles at x -1.5 and 1.5 lie on the bar's ends).
+        let old = model_from_voxels_in("bar", &vox, 0.25, 3, None).unwrap();
+        let last = old.levels.last().unwrap();
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for i in 0..last.faces.len() {
+            for c in face_corners(last, i, &[]).0 {
+                lo = lo.min(c[0]);
+                hi = hi.max(c[0]);
+            }
+        }
+        assert_eq!((lo, hi), (-2.0, 2.0), "the ball rule alone rounds the bar up");
     }
 
     /// SIZE-TRUE, hand-worked: a bar 6 world voxels long and 1 square (24 x 4 x 4 finest

@@ -1135,6 +1135,12 @@ pub struct FineRig {
     /// Bounds on that rate while walking, in clip-seconds a second (1: the clip as authored).
     pub walk_rate_min: f64,
     pub walk_rate_max: f64,
+    /// SIZE-TRUE (Wrysk 2026-11-30: "lets keep the display representative of the actual
+    /// simulation"): each level of the chain draws the body's extent rounded to the nearest
+    /// whole voxels of that level, so the world-voxel level is the sim's size. False: the ball
+    /// rule alone, which rounds each extent up by up to a voxel each end (the look before,
+    /// kept for comparisons and a later readjustment).
+    pub true_size: bool,
 }
 
 impl Default for FineRig {
@@ -1152,6 +1158,7 @@ impl Default for FineRig {
             walk_rate: 1.0,
             walk_rate_min: 0.0,
             walk_rate_max: 1.0e3,
+            true_size: true,
         }
     }
 }
@@ -1193,6 +1200,7 @@ impl FineRig {
             walk_rate: 0.28,
             walk_rate_min: 0.75,
             walk_rate_max: 2.0,
+            true_size: true,
         }
     }
 }
@@ -1248,6 +1256,7 @@ pub fn fine_render() -> &'static Registry {
         Row::new("render.fine.rigs.*.rest_at_s", "s", Range::nonneg(), "a species' rig: the time into rest_clip held at rest"),
         Row::new("render.fine.rigs.*.walk_rate", "x speed ratio", Range::positive(), "a species' rig: walk clip rate = this x drawn ground speed / the clip's own speed"),
         Row::new("render.fine.rigs.*.walk_rate_min", "x clip rate", Range::nonneg(), "a species' rig: the walk clip's rate while walking is at least this many times its own"),
+        Row::new("render.fine.rigs.*.true_size", "bool", Range::fraction(), "a species' rig: each level of its chain draws the body rounded to the nearest whole voxels (false: rounded up, the look before SIZE-TRUE)"),
         Row::new("render.fine.rigs.*.walk_rate_max", "x clip rate", Range::positive(), "a species' rig: the walk clip's rate while walking is at most this many times its own"),
         Row::new("render.fine.animal_draw", "mode (skin, live)", Range::any(), "how a rigged fine animal is drawn: bending voxels (skin) or the mesh re-voxelised each frame (live)"),
         Row::new("render.fine.clip_fade_s", "s", Range::positive(), "a rigged animal's clip change (rest, walk, graze) cross-fades over this, on the frame clock"),

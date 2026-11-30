@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke|size OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S]
+//! shredder_app_capture speeds|film|close|cost|smoke|size OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -21,13 +21,14 @@
 //! - `cost OUT`: 3840 x 2160 one-pass GPU ms (median of 9 after 60) and device MiB for fine
 //!   off, frondgrazers' rig alone, and both rigs, at two framings of the herd (`cost.txt`).
 //! - `smoke OUT`: `film` and `cost` at 160 x 90, a few frames.
-//! - `size OUT --species littershredder|frondgrazer --count N --name NAME` (SHREDDER-SIZE-PICS,
-//!   2026-11-30): `N` bodies of the species alone on the patch; after `--warm` (20) s, the
-//!   `--pool` (90) s of the sim searched for the 14 s with the most bodies walking and
-//!   cropping; one dolly out from about 1.5 body lengths to 640 world voxels across over
-//!   12 s, from the body nearest the group's middle to the group's middle, held 2 s, drawn with the species' rig at its
-//!   own size (left) and at 4/3 (right) (`NAME.mp4`), and `NAME-sheet.png`: four moments of
-//!   it, today above 4/3. The 4/3 frondgrazer is the capture's alone (its shipped entry stays).
+//! - `size OUT --species littershredder|frondgrazer --count N --name NAME --before-models DIR
+//!   [--fine-off]` (SHREDDER-SIZE-PICS, SIZE-TRUE 2026-11-30): `N` bodies of the species alone
+//!   on the patch; after `--warm` (20) s, the `--pool` (90) s of the sim searched for the 14 s
+//!   with the most bodies walking and cropping; one dolly out from about 1.5 body lengths to
+//!   640 world voxels across over 12 s, from the body nearest the group's middle to the
+//!   group's middle, held 2 s, drawn as before SIZE-TRUE (left: the coarse models in DIR, the
+//!   rigs' chains rounded up) and now (right) (`NAME.mp4`), and `NAME-sheet.png`: four moments
+//!   of it, before above now (`--fine-off`: the coarse figures alone, near and far).
 //!
 //! Films: x264 yuv444p crf 12, 60 fps, a header band over each side with its label.
 #![forbid(unsafe_code)]
@@ -589,13 +590,6 @@ const SIZE_HOLD_S: f64 = 2.0;
 /// (Past about 520 across the haze of a 320-wide world hides the patch's middle.)
 const SIZE_FAR: f32 = 640.0;
 
-/// A length in metres, trailing zeros dropped (0.375, 0.75, 1.0).
-fn metres(m: f32) -> String {
-    let t = format!("{m:.3}");
-    let t = t.trim_end_matches('0');
-    if t.ends_with('.') { format!("{t}0") } else { t.to_string() }
-}
-
 /// The rig's feet (bones named `*claw` or `*foot`) against the ground, world voxels (the
 /// entry's offset included): each foot's lowest point in the pose held at rest, and the lowest
 /// foot (the planted one) in each frame of the walk; and the middle of all of them.
@@ -634,52 +628,48 @@ fn mm_range(v: &[f32], unit: f32) -> String {
     format!("{:.2} .. {:.2} mm", lo * unit * 1000.0, hi * unit * 1000.0)
 }
 
-/// `size OUT --species littershredder|frondgrazer --count N --name NAME`: the same world, the
-/// same animals and the same dolly (close on the body nearest the group's middle, out to
-/// `SIZE_FAR` across through the step to the chain's world-voxel level, then held), the
-/// species' rig at its own size (left) beside 4/3 its size (right); `NAME.mp4` and
-/// `NAME-sheet.png` (four moments, today above 4/3).
+/// `size OUT --species littershredder|frondgrazer --count N --name NAME --before-models DIR
+/// [--fine-off]` (SIZE-TRUE): the same world, the same animals and the same dolly (close on the
+/// body nearest the group's middle, out to `SIZE_FAR` across through the step to the chain's
+/// world-voxel level, then held), drawn as before SIZE-TRUE (left: the coarse models in
+/// `--before-models`, the bake before it; each rig's chain by the ball rule alone,
+/// `true_size` false; the littershredder's entry as it shipped before SHREDDER-SIZE) beside now
+/// (right: this tree's models and the shipped entries); `NAME.mp4` and `NAME-sheet.png` (four
+/// moments, before above now). `--fine-off`: the coarse figures alone, the sheet near and far.
 #[allow(clippy::too_many_arguments)]
-fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &str, warm_s: f64, pool_s: f64, litter: f64) -> Result<()> {
+fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &str, warm_s: f64, pool_s: f64, litter: f64, before_models: &Path, fine_off: bool) -> Result<()> {
     let species = if grazer { "frondgrazer" } else { "littershredder" };
     let unit = cfg.sim.world.voxel_m as f32;
     let shipped = cfg.render.fine.rig_entries();
-    let (mut today, mut big) = (shipped.clone(), shipped.clone());
-    let s = 4.0 / 3.0;
-    if grazer {
-        // The capture's 4/3 entry, by the littershredder's method (SHREDDER-SIZE, 351f79609):
-        // scale 4/3, the walk rate times 4/3 (the same cadence at every speed), and raised so
-        // the middle of the feet's depths (at rest and the walk's planted foot) is the ground.
-        let e = big.get_mut(species).context("no frondgrazer entry")?;
-        e.scale = s;
-        e.walk_rate *= s;
-        // At 4/3 the rig is 1.0 m, 8 world voxels: 256 + 1 voxels at 32 a world voxel, past a
-        // level's 256-voxel box. Its chain then starts one level coarser (16 a world voxel);
-        // the levels from there to the world voxel are the same.
-        e.per_world /= 2;
-        e.levels -= 1;
-        let (_, _, mid) = feet(e, species, unit)?;
-        e.offset[1] -= mid;
-    } else {
-        // Today's entry as it shipped before SHREDDER-SIZE (9af48acad).
-        let e = today.get_mut(species).context("no littershredder entry")?;
+    let mut before = shipped.clone();
+    for e in before.values_mut() {
+        e.true_size = false;
+    }
+    {
+        // The littershredder's entry as it shipped before SHREDDER-SIZE (9af48acad): its rig
+        // half a voxel back, on the 4-voxel coarse model's middle.
+        let e = before.get_mut("littershredder").context("no littershredder entry")?;
         e.scale = 1.0;
         e.offset = [-0.5, 0.016, 0.0];
         e.walk_rate = 0.28;
     }
-    let (te, be) = (today[species].clone(), big[species].clone());
-    for (arm, e) in [("today", &te), ("4/3", &be)] {
+    let (be, ne) = (before[species].clone(), shipped[species].clone());
+    for (arm, e) in [("before", &be), ("now", &ne)] {
         let (rest, planted, mid) = feet(e, species, unit)?;
         run.note(format!(
-            "{arm}: scale {:.4}, offset {:?}, walk_rate {:.4}; feet at rest {}, the walk's planted foot {}, middle {:.2} mm",
-            e.scale, e.offset, e.walk_rate, mm_range(&rest, unit), mm_range(&planted, unit), mid * unit * 1000.0
+            "{arm}: scale {:.4}, offset {:?}, walk_rate {:.4}, true_size {}; feet at rest {}, the walk's planted foot {}, middle {:.2} mm",
+            e.scale, e.offset, e.walk_rate, e.true_size, mm_range(&rest, unit), mm_range(&planted, unit), mid * unit * 1000.0
         ));
     }
-    let rig_len = cubarium_gpu::frig::read(&te.dir)?.length_m;
-    let labels = [
-        format!("TODAY: fine body {} m (scale 1)", metres(rig_len)),
-        format!("4/3: fine body {} m, the coarse model's length", metres(rig_len * s as f32)),
-    ];
+    let mut cfg_before = cfg.clone();
+    cfg_before.models_dir = before_models.to_path_buf();
+    // The labels name the far body: the world-voxel level's length (the coarse model's).
+    let (far_before, far_now) = if grazer { ("1.0", "0.75") } else { ("0.5", "0.375") };
+    let labels = if fine_off {
+        [format!("BEFORE: coarse figure {far_before} m (fine off)"), format!("NOW: coarse figure {far_now} m (fine off)")]
+    } else {
+        [format!("BEFORE: far body {far_before} m"), format!("NOW: {far_now} m at every distance")]
+    };
     let mut f = if grazer { fixture_of(cfg, 0, n, PATCH as f64 - 1.0, litter, run)? } else { fixture_of(cfg, n, 0, 0.0, litter, run)? };
     let t = Instant::now();
     record(&mut f, (warm_s * HZ) as usize);
@@ -711,9 +701,6 @@ fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &st
         "recorded {warm_s} s + {pool_s} s in {:.1} s; window from {:.0} s into the pool: {} of {} bodies walk in it, {} crop or eat; states at its start {}, at its end {}",
         t.elapsed().as_secs_f64(), best.1 as f64 / HZ, best.2, f.subjects.len(), best.3, states(&f, &ticks[0]), states(&f, ticks.last().unwrap())
     ));
-    let mut sink = new_sink(cfg, &f)?;
-    stage(&mut sink, &f, &ticks[0], 1000)?;
-    warm(&mut sink, &f, &ticks, run)?;
     let size = (1920u32, 1080u32);
     let frames = (film_s * f64::from(FPS)).round() as u32;
     let m = median_of(&f, &ticks[0]);
@@ -721,17 +708,23 @@ fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &st
         let d = |id| body_at(&f, &ticks[0], id).map_or(f32::MAX, |p| (p[0] - m[0]).hypot(p[2] - m[2]));
         d(*a).total_cmp(&d(*b))
     }).context("no body")?;
-    // Start with about 1.5 body lengths across (the coarse model: 4 or 8 world voxels).
+    // Start with about 1.5 to 2 body lengths across (the coarse model: 3 or 6 world voxels now).
     let near: f32 = if grazer { 12.0 } else { 6.0 };
     let across = |t: f64| near * (SIZE_FAR / near).powf((t.min(SIZE_DOLLY_S) / SIZE_DOLLY_S) as f32);
     // The step to the chain's last level (the world voxel) at the hero: ideal level
     // log2(target_px / (px a world voxel / per_world)) past last - 0.5 + hysteresis 0.25.
-    let last = te.levels.saturating_sub(1) as f32;
-    let across_h = 2f32.powf(last - 0.25) * size.0 as f32 / (cfg.render.fine.target_px(size.1) * te.per_world as f32);
+    let last = ne.levels.saturating_sub(1) as f32;
+    let across_h = 2f32.powf(last - 0.25) * size.0 as f32 / (cfg.render.fine.target_px(size.1) * ne.per_world as f32);
     let t_h = SIZE_DOLLY_S * f64::from((across_h / near).ln() / (SIZE_FAR / near).ln());
     let at = |id| body_at(&f, &ticks[0], id).map(|p| format!("({:.1}, {:.1}, {:.1})", p[0], p[1], p[2])).unwrap_or_default();
     run.note(format!("group middle at the start {m:?}; bodies {}", f.subjects.iter().map(|&id| format!("{id} {}", at(id))).collect::<Vec<_>>().join(", ")));
     run.note(format!("hero {hero}; dolly {near} to {SIZE_FAR} across over {SIZE_DOLLY_S} s; the step to level {last} at about {across_h:.0} across, {t_h:.2} s"));
+    run.note(format!(
+        "at the far hold a world voxel at the focus is {:.2} px wide (1920 px over {SIZE_FAR}): a body {far_before} m long spans about {:.1} px, {far_now} m about {:.1} px, before the view's foreshortening (the sheet's far tiles are at 2x)",
+        size.0 as f32 / SIZE_FAR,
+        far_before.parse::<f32>()? / unit * size.0 as f32 / SIZE_FAR,
+        far_now.parse::<f32>()? / unit * size.0 as f32 / SIZE_FAR
+    ));
     // The turn whose sightline to the group clears the terrain through the dolly.
     let widths: Vec<f32> = (0..=24).map(|i| across(SIZE_DOLLY_S * f64::from(i) / 24.0)).collect();
     let (yaw, hidden) = clear_yaw(f.sim.world(), m, &widths, size);
@@ -739,9 +732,15 @@ fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &st
     let parts = run.out.join(format!("parts-{name}"));
     std::fs::create_dir_all(&parts)?;
     let mut sides = Vec::new();
-    for (arm, rigs, label) in [("today", today, &labels[0]), ("4over3", big, &labels[1])] {
-        sink.set_fine_rigs(rigs)?;
-        fresh(&mut sink, &f, &ticks, true)?;
+    for (arm, arm_cfg, rigs, label) in [("before", &cfg_before, before, &labels[0]), ("now", cfg, shipped, &labels[1])] {
+        // A sink an arm: each draws its own coarse models.
+        let mut arm_cfg = arm_cfg.clone();
+        arm_cfg.render.fine.enabled = !fine_off;
+        arm_cfg.render.fine.rigs = rigs;
+        let mut sink = new_sink(&arm_cfg, &f)?;
+        stage(&mut sink, &f, &ticks[0], 1000)?;
+        warm(&mut sink, &f, &ticks, run)?;
+        fresh(&mut sink, &f, &ticks, !fine_off)?;
         let path = parts.join(format!("{arm}.mkv"));
         let mut pipe = Pipe::new(&path, size)?;
         let film0 = Instant::now();
@@ -775,13 +774,17 @@ fn size_film(cfg: &VoxelConfig, run: &mut Run, grazer: bool, n: usize, name: &st
     compose(&out, &sides, &parts)?;
     run.note(format!("wrote {}", out.display()));
     // The close moment's middle 1280 x 720 as drawn; the others' middle 640 x 360 at twice
-    // its size (nearest pixel), the bodies being 20 px long there.
-    let moments = [
-        (1.0, "close".to_string(), 1),
-        (t_h - 0.3, "just before the step to the world-voxel level (2x)".to_string(), 2),
-        (t_h + 0.6, "just after it (2x)".to_string(), 2),
-        (film_s - 0.5, "far (2x)".to_string(), 2),
-    ];
+    // its size (nearest pixel).
+    let moments: Vec<(f64, String, u32)> = if fine_off {
+        vec![(1.0, "near".to_string(), 1), (film_s - 0.5, "far (2x)".to_string(), 2)]
+    } else {
+        vec![
+            (1.0, "close".to_string(), 1),
+            (t_h - 0.3, "just before the step to the world-voxel level (2x)".to_string(), 2),
+            (t_h + 0.6, "just after it (2x)".to_string(), 2),
+            (film_s - 0.5, "far (2x)".to_string(), 2),
+        ]
+    };
     sheet(&run.out.join(format!("{name}-sheet.png")), &sides, &moments, &parts)?;
     run.note(format!("wrote {name}-sheet.png at {:?}", moments.iter().map(|m| format!("{:.2} s", m.0)).collect::<Vec<_>>()));
     Ok(())
@@ -892,7 +895,7 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -942,7 +945,9 @@ fn main() -> Result<()> {
             let name = flag("--name").context("--name NAME")?;
             let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
             let pool_s = flag("--pool").map_or(Ok(90.0), |s| s.parse())?;
-            size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?)?
+            let before = rooted(Path::new(&flag("--before-models").context("--before-models DIR (the coarse models before SIZE-TRUE)")?));
+            let fine_off = argv.iter().any(|a| a == "--fine-off");
+            size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?, &before, fine_off)?
         }
         "smoke" => {
             films(&cfg, &mut run, n, false, true)?;
