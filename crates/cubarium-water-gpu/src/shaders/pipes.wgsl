@@ -134,13 +134,15 @@ struct Side {
     mat: u32,
 }
 
+// SHADER-3070: one return (`surface_of`'s note).
 fn side_of(c: u32) -> Side {
     let b = sky_of(c);
     let st = stk_get(c);
+    var s = Side(b, b, 0u, mat_of(c));
     if (st.x >> 16u) == 1u {
-        return Side(b, st.x & 0xffffu, st.y, mat_of(c));
+        s = Side(b, st.x & 0xffffu, st.y, s.mat);
     }
-    return Side(b, b, 0u, mat_of(c));
+    return s;
 }
 
 // (ra + fa) - (rb + fb), cells, exact before the one rounding to f32.
@@ -501,7 +503,8 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var inflow = Inflow(ZERO64, 0u, array<u32, 4>(0u, 0u, 0u, 0u), array<W64, 4>(ZERO64, ZERO64, ZERO64, ZERO64));
     var out = ZERO64;
-    var qnew = q[c];
+    let previous_q = q[c];
+    var qnew = previous_q;
     // The +x face, owned.
     var lim = 0.0;
     if nc.x > 0.0 {
@@ -539,6 +542,9 @@ fn apply(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else if ns < 0.0 {
             out = add64(out, outv_get(c, 3u));
         }
+    }
+    if P.io_q_dirty != 0u && any(bitcast<vec2<u32>>(qnew) != bitcast<vec2<u32>>(previous_q)) {
+        io[P.io_q_dirty + c] = 2u;
     }
     q[c] = qnew;
     if is_zero64(out) && is_zero64(inflow.surf) && inflow.n == 0u {

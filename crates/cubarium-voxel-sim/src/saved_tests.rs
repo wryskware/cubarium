@@ -221,7 +221,7 @@ fn a_loaded_flora_has_its_reach_index_before_the_first_step() {
     for z in 0..c.depth {
         for x in 0..i64::from(c.width) {
             let expected = flora.view().stands_near(x, z, c.width, c.depth).unwrap();
-            assert_eq!(loaded.view().stands_near(x, z, c.width, c.depth), Some(expected));
+            assert!(loaded.view().stands_near(x, z, c.width, c.depth).unwrap().eq(expected));
         }
     }
 }

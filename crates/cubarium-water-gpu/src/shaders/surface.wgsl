@@ -204,25 +204,30 @@ struct Stack {
     eta: W64,
 }
 
+// SHADER-3070: one return (the RTX 3070's rule for struct-returning functions,
+// `cubarium-gpu/src/wgpu_backend/rtx3070_rules.rs`).
 fn surface_of(c: u32) -> Stack {
     let b = sky_of(c);
-    if b >= P.height {
-        return Stack(NONE, ZERO64);
-    }
-    if !has_wet(c, b) {
-        return Stack(b, rows64(b));
-    }
-    var y = b;
-    loop {
-        if y >= P.height || free[y * P.plane + c] < ONE {
-            break;
+    var s = Stack(NONE, ZERO64);
+    if b < P.height {
+        if !has_wet(c, b) {
+            s = Stack(b, rows64(b));
+        } else {
+            var y = b;
+            loop {
+                if y >= P.height || free[y * P.plane + c] < ONE {
+                    break;
+                }
+                y = y + 1u;
+            }
+            if y >= P.height {
+                s = Stack(P.height, rows64(P.height));
+            } else {
+                s = Stack(y, add64_u32(rows64(y), free[y * P.plane + c]));
+            }
         }
-        y = y + 1u;
     }
-    if y >= P.height {
-        return Stack(P.height, rows64(P.height));
-    }
-    return Stack(y, add64_u32(rows64(y), free[y * P.plane + c]));
+    return s;
 }
 
 // Water pushed out at (c, row) and in the cells over it, to a solid roof (`water::emerge`).

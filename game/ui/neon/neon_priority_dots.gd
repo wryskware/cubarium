@@ -12,13 +12,20 @@ signal changed(index: int)
 
 @export_range(1, 16, 1) var levels := 5:
 	set(v):
-		levels = maxi(v, 1)
+		v = maxi(v, 1)
+		# The same value again (a card set every frame it shows) changes nothing.
+		if v == levels:
+			return
+		levels = v
 		update_minimum_size()
 		queue_redraw()
 ## The lit dots minus one (0: one dot lit).
 @export var index := 2:
 	set(v):
-		index = clampi(v, 0, levels - 1)
+		v = clampi(v, 0, levels - 1)
+		if v == index:
+			return
+		index = v
 		queue_redraw()
 
 @export_group("Dots")

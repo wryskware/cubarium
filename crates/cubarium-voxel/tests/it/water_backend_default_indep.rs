@@ -18,20 +18,31 @@ fn cpu_world() -> World {
 }
 
 /// `save` with the backend key taken out of the config document: what a pre-flip build wrote
-/// for this world. The save is the postcard envelope (schema tag, config CBOR bytes, world).
+/// for this world.
 fn without_backend_key(save: &[u8]) -> Vec<u8> {
-    let ((schema, config), world): ((u32, Vec<u8>), &[u8]) =
-        postcard::take_from_bytes(save).expect("a world save starts with its schema and config");
-    let mut doc: ciborium::Value = ciborium::from_reader(&config[..]).expect("the config is CBOR");
-    let ciborium::Value::Map(fields) = &mut doc else { panic!("a config document is a map") };
-    let before = fields.len();
-    fields.retain(|(k, _)| k.as_text() != Some("water_backend"));
-    assert_eq!(fields.len() + 1, before, "this build's save names the backend once at the top level");
-    let mut stripped = Vec::new();
-    ciborium::into_writer(&doc, &mut stripped).unwrap();
-    let mut out = postcard::to_stdvec(&(schema, stripped)).unwrap();
-    out.extend_from_slice(world);
-    out
+    edit_config_doc(save, |fields| {
+        let before = fields.len();
+        fields.retain(|(k, _)| k.as_text() != Some("water_backend"));
+        assert_eq!(fields.len() + 1, before, "this build's save names the backend once at the top level");
+    })
+}
+
+/// `save` (the named world envelope: `{schema, config, world}`, the config a CBOR document in a
+/// binary entry) with its config document's top-level fields edited by `f`.
+fn edit_config_doc(save: &[u8], f: impl FnOnce(&mut Vec<(ciborium::Value, ciborium::Value)>)) -> Vec<u8> {
+    use ciborium::Value;
+    let mut env: Value = rmp_serde::from_slice(save).expect("a world save is a named envelope");
+    let Value::Map(top) = &mut env else { panic!("the envelope is a map") };
+    let (_, Value::Bytes(doc)) = top.iter_mut().find(|(k, _)| k.as_text() == Some("config")).expect("a config entry")
+    else {
+        panic!("the config is a binary entry")
+    };
+    let mut cfg: Value = ciborium::from_reader(&doc[..]).expect("the config is CBOR");
+    let Value::Map(fields) = &mut cfg else { panic!("a config document is a map") };
+    f(fields);
+    doc.clear();
+    ciborium::into_writer(&cfg, &mut *doc).unwrap();
+    cubarium_voxel::statecodec::encode(&env)
 }
 
 #[test]
