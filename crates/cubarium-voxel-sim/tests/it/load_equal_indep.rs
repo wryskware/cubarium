@@ -122,6 +122,11 @@ fn a_colony_with_a_job_in_flight_saved_and_loaded_works_on_as_never_saved() {
 /// A flood and fresh litter within the first water-map period. Replay the
 /// same external inputs in both histories when the checkpoint precedes them.
 fn change_sources(sim: &mut Sim) {
+    if sim.world().tick() == 16 {
+        // The three fields now have different ages. Lose a support face
+        // before the next phase, including checkpoints while graphs are stale.
+        sim.world_mut().apply(WorldCommand::SetMaterial { x: 4, y: TOP, z: 0, material: Material::Air });
+    }
     if sim.world().tick() == 12 {
         let volume_m3 = sim.world().config().voxel_volume();
         sim.world_mut().apply(WorldCommand::AddWater { x: 32, y: TOP + 1, z: 5, volume_m3 });

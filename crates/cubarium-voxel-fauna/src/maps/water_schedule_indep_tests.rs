@@ -326,3 +326,35 @@ fn the_water_map_holds_facts_within_a_period_and_a_search_of_them_at_every_warm(
         assert!(film_with_runs >= 1, "non-vacuous: the film's timer fell on a warm that owed several runs");
     }
 }
+
+/// Keep the old water and film facts across a load. A material swap leaves
+/// the passage graph intact, a dig invalidates it even before the next warm.
+#[test]
+fn load_equal_held_water_facts_across_edits() {
+    for edit in [None, Some(Material::Rock), Some(Material::Air)] {
+        let mut w = crate::reflex_test_support::flat(Topology::Torus);
+        let mut flora = crate::reflex_test_support::plants();
+        crate::reflex_test_support::seed_land_film(&mut w, &mut flora);
+        let mut a = crate::reflex_test_support::snail(&w, 10, 12);
+        warm(&mut a, &w.view(), &flora.view());
+        let site = Site { x: 14, y: 2, z: 12 };
+        assert!(flora.take_film(site, 1.0).is_some());
+        w.apply(Edit::AddWater { x: 14, y: 3, z: 12, volume_m3: w.config().voxel_volume() });
+        if let Some(material) = edit {
+            w.apply(Edit::SetMaterial { x: 1, y: 2, z: 0, material });
+        }
+        let (w2, f2) = crate::reflex_test_support::reload(&w, &flora);
+        let mut b = crate::Fauna::load_in_world(&a.save(), &w2).unwrap();
+        assert!(a.save() == b.save(), "checkpoint before a warm, {edit:?}");
+        for tick in [1, 3, 4, 12, 25] {
+            a.tick = tick;
+            b.tick = tick;
+            warm(&mut a, &w.view(), &flora.view());
+            warm(&mut b, &w2.view(), &f2.view());
+            let left = a.maps.water.0.as_ref().unwrap();
+            let right = b.maps.water.0.as_ref().unwrap();
+            assert_eq!((left.read_through, left.film_at), (right.read_through, right.film_at));
+            assert!(left.nodes == right.nodes, "held facts and both searches at {tick}, {edit:?}");
+        }
+    }
+}
