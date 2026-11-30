@@ -2527,16 +2527,19 @@ fn reachable(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, founder: cra
 /// it sees: for a Veilhound on its own tactic, only prey the choice's own bound
 /// ([`reachable`]: a face it would strike it from, within the chase) passes, so the patrol
 /// does not stand under a bellwing in a crown above its jaw band that the tactic refused; any
-/// other body's patrol engages as before.
-pub(crate) fn patrol_engages(fauna: &mut crate::live::Cx<'_>, i: usize, view: &VoxelView<'_>, t: &Track) -> bool {
-    let a = fauna.animals[i];
+/// other body's patrol engages as before. PATROL-FROZEN: on either base
+/// ([`crate::own::Rules`]): the lineage graph as [`reachable`] reads it (on a frozen base the
+/// graph warmed for the stage; cold, the decision bails).
+pub(crate) fn patrol_engages<L: crate::own::Rules + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, t: &Track) -> bool {
+    let a = fauna.animal(i);
     let Some(founder) = a.founder else { return true };
-    let phys = *fauna.config.founder(founder);
+    let phys = *fauna.layer().core().config.founder(founder);
     let (Some(pk), Some(h)) = (phys.pack.filter(|p| p.tactics.enabled), phys.active_hunter()) else { return true };
     if a.pack.is_none() {
         return true;
     }
-    reachable(fauna, view, founder, &pk, &phys.body_at(a.body), &h, &a, t)
+    let routes = fauna.routes(view, founder);
+    reachable_on(&fauna.layer(), &routes, view.config.voxel_m, founder, &pk, &phys.body_at(a.body), &h, &a, t)
 }
 
 /// [`reachable`] on `routes`, read only.
