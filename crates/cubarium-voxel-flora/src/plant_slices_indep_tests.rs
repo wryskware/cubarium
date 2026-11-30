@@ -437,7 +437,7 @@ fn edit_and_check(case: &str, width: u32, depth: u32, wrap_z: bool, sites: &[(u3
     cols.repair_ranges(&list, &mut edits.dirty);
     index_matches(&cols, &list, width, depth).unwrap_or_else(|e| panic!("{case}: the repaired index: {e}"));
     for k in 0..S {
-        assert_eq!(cols.members(TILE, &map.z_runs(k)), members_by_pass(&list, &map, k), "{case}: slice {k}'s stands");
+        assert_eq!(cols.members(&map, k), members_by_pass(&list, &map, k), "{case}: slice {k}'s stands");
     }
 }
 
