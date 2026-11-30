@@ -374,3 +374,30 @@ fn load_equal_save_copy_survives_later_edits_to_the_live_world() {
     assert!(loaded_copy.save() == bytes);
     assert!(loaded.clone_for_save().save() == loaded.save(), "already invalid at capture");
 }
+
+#[test]
+fn load_equal_a_clone_rebinds_its_checkpoint_to_its_own_world() {
+    let mut world = crate::reflex_test_support::flat(Topology::Torus);
+    let flora = crate::reflex_test_support::plants();
+    let mut fauna = crate::reflex_test_support::snail(&world, 10, 12);
+    warm(&mut fauna, &world.view(), &flora.view());
+    let bytes = fauna.save();
+    let mut fork = world.clone();
+    let mut copy = fauna.clone();
+    copy.prepare_routes(&fork.view(), 1);
+    assert!(copy.save() == bytes);
+
+    let dig = Edit::SetMaterial { x: 1, y: 2, z: 0, material: Material::Air };
+    fork.apply(dig.clone());
+    assert!(copy.save() != bytes, "the bound copy follows its own world's edits");
+    assert!(fauna.save() == bytes);
+
+    // Even an edit reverted before binding invalidates a captured checkpoint.
+    let mut late = fauna.clone();
+    let material = world.view().material_at(1, 2, 0);
+    world.apply(dig);
+    world.apply(Edit::SetMaterial { x: 1, y: 2, z: 0, material });
+    late.prepare_routes(&world.view(), 1);
+    assert!(late.save() == fauna.save());
+    assert!(late.save() != bytes, "the captured map cannot bind to an edited world");
+}
