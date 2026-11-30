@@ -78,6 +78,8 @@ fn spread_scene(seed: u64, step_every: u32) -> (World, Flora, Vec<Face>, Vec<Sit
         }
     }
     let mut fc = FloraConfig { step_every, plant_slices: 7, plant_slice_tile: 4, ..FloraConfig::default() };
+    // Bloomcrowns drown in a film of water (the flood event).
+    fc.species_mut(Species::Bloomcrown).drown_depth_m = 1e-4;
     // Flowers that fill and empty within the run (the stands' own clock opens and closes them).
     for sp in [Species::Bloomcrown, Species::Lanternberry] {
         fc.species_mut(sp).nectar_per_s = 1e-3;
@@ -226,16 +228,21 @@ enum Event {
     Load,
     /// The world, the plants and the beacons cloned, the run carried on in the clone.
     Clone,
+    /// Water poured over the bloomcrowns (which drown in a film of it): stands die in the
+    /// plants' own steps, beacons among them.
+    Flood,
 }
 
 /// The run: `ticks` ticks of withdrawals and plant steps, `events` at their ticks; after each
-/// tick the patched beacons against a fresh full build. Returns the patched beacons.
-fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> Beacons {
+/// tick the patched beacons against a fresh full build. Returns the patched beacons and the
+/// stand count at the start and the end.
+fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> (Beacons, (usize, usize)) {
     let (mut world, mut flora, faces, flowering, glowcaps) = spread_scene(seed, step_every);
     let nf = crate::FaunaConfig::default().scent.nectar_full;
     let mut rng = Rng(seed ^ 0x5eed);
     let mut cached = Beacons::default();
     cached.refresh_clocked(&world.view(), &flora.view(), nf, true);
+    let start = flora.view().stands.len();
     for tick in 0..ticks {
         for &(_, e) in events.iter().filter(|(t, _)| *t == tick) {
             match e {
@@ -253,6 +260,12 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> Beaco
                 Event::Load => {
                     let bytes = cubarium_voxel_flora::snapshot::encode(&flora);
                     flora = cubarium_voxel_flora::snapshot::decode_in_world(&bytes, &world).expect("the plants load");
+                }
+                Event::Flood => {
+                    let sites: Vec<Site> = flora.view().stands.iter().filter(|s| s.species == Species::Bloomcrown).map(|s| s.site).collect();
+                    for s in sites {
+                        world.apply(WorldCommand::AddWater { x: i64::from(s.x), y: s.y + 1, z: s.z, volume_m3: 0.5 * V * V * V });
+                    }
                 }
                 Event::Clone => {
                     let (w, f, b) = (world.clone(), flora.clone(), cached.clone());
@@ -276,7 +289,7 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> Beaco
         "seed {seed}: {} listed, {} whole, {} full, {} stands afresh, {} blooms afresh; stands {}, faces {}",
         cached.listed, cached.whole, cached.full, cached.afresh, cached.blooms, flora.view().stands.len(), flora.view().cover.face_count()
     );
-    cached
+    (cached, (start, flora.view().stands.len()))
 }
 
 /// **Plain growth and withdrawals: the patched list is the full build's at every tick, and a
@@ -287,22 +300,24 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> Beaco
 fn the_patched_beacons_are_a_full_build_through_plant_growth_and_withdrawals() {
     for (seed, step_every) in [(3u64, 14u32), (41, 7)] {
         let ticks = 260;
-        let b = run(seed, step_every, ticks, &[]);
+        let (b, _) = run(seed, step_every, ticks, &[]);
         assert!(b.listed > u64::from(ticks) / 2, "seed {seed}: the change list answered ({} listed, {} whole, {} full)", b.listed, b.whole, b.full);
         assert!(b.afresh > 0, "fixture {seed}: a stand's wood moved under a live entry");
         assert_eq!(b.full, 1, "seed {seed}: only the first read builds whole ({} listed, {} whole, {} afresh)", b.listed, b.whole, b.afresh);
     }
 }
 
-/// **Terrain edits, a load and a clone: still the full build's at every tick.** A rock over a
-/// flower (part of the sky memo), the plant layer saved and loaded (the blooms cut anew at its
-/// first step), the world cloned and carried on, a roof over everything (the whole memo).
-/// Each of these may build whole at most once.
+/// **Deaths, terrain edits, a load and a clone: still the full build's at every tick.** A
+/// flood that drowns bloomcrowns (stands removed by the plants' own steps: the stand list
+/// spliced), a rock over a flower (part of the sky memo), the plant layer saved and loaded
+/// (the blooms cut anew at its first step), the world cloned and carried on, a roof over
+/// everything (the whole memo). Each of these may build whole at most once.
 #[test]
 fn the_patched_beacons_are_a_full_build_through_terrain_edits_a_load_and_a_clone() {
-    let events = [(40, Event::Rock), (80, Event::Load), (120, Event::Clone), (170, Event::Roof)];
+    let events = [(30, Event::Flood), (31, Event::Flood), (32, Event::Flood), (60, Event::Rock), (90, Event::Load), (120, Event::Clone), (170, Event::Roof)];
     for (seed, step_every) in [(5u64, 14u32), (77, 9)] {
-        let b = run(seed, step_every, 220, &events);
+        let (b, stands) = run(seed, step_every, 220, &events);
+        assert!(stands.1 < stands.0, "fixture {seed}: stands died in the flood ({stands:?})");
         assert!(b.full <= 1 + events.len() as u64, "seed {seed}: {} full builds for {} events", b.full, events.len());
         assert!(b.full >= 2, "seed {seed}: the terrain edits build whole ({} full)", b.full);
     }

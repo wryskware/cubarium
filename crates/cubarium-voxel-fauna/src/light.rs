@@ -793,12 +793,15 @@ impl Beacons {
                 let ok = copy.live_update(view, fv, nectar_full);
                 (ok, copy)
             });
+            let blooms_before = self.blooms;
             let ok = cubarium_voxel::voxel_spot!("beacons.listed", { self.patch_listed(view, fv, nectar_full, &listed) });
             if let Some((was_ok, copy)) = whole {
                 // BEACON-PATCH: a listed read that holds is a full build's list and shares; the
-                // whole read, where it holds too, leaves every entry as the listed one. (The
-                // whole read re-reads no bloom afresh, so it may give up where the listed one
-                // holds.)
+                // whole read, where it holds too and the listed read cut no bloom afresh, leaves
+                // every entry as the listed one. (The whole read re-reads no bloom afresh: it may
+                // give up where the listed one holds, and where the cover reshaped it would keep
+                // blooms the listed read cut afresh, which is why it is not taken then.)
+                let was_ok = was_ok && self.blooms == blooms_before;
                 let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                 let (list, scent, _, _) = if ok { Beacons::build_sourced(view, fv, nectar_full) } else { Default::default() };
                 let grid_same = match (&self.grid, self.grid_dims) {
@@ -828,8 +831,10 @@ impl Beacons {
         } else if self.key == Some(key)
             // BEACON-PATCH: the whole read re-reads the built entries only, so it holds only
             // while no spread plant step re-read, grew, bore or removed a stand since (a
-            // stand come into flower would have no entry).
+            // stand come into flower would have no entry), and while the cover cut its blooms
+            // as they were read (a face covered or cleared since may regroup them).
             && self.epoch == epoch
+            && self.reshapes == Some(fv.cover.reshapes())
             && cubarium_voxel::voxel_spot!("beacons.live_update", { self.live_update(view, fv, nectar_full) }) {
             self.whole += 1;
             self.touch = touch;
