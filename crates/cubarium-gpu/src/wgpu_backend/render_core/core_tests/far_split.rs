@@ -667,3 +667,7 @@ mod traced {
         rig.no_errors();
     }
 }
+
+// TERRAIN-GROUPS-TESTS: saved sample groups against the regrouping reference.
+#[path = "terrain_groups.rs"]
+mod terrain_groups;
