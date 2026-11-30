@@ -41,7 +41,7 @@ pub mod particles;
 pub mod plant_cull;
 pub mod plan;
 pub mod plan_marks;
-mod plan_pass;
+pub(crate) mod plan_pass;
 pub mod screen_water;
 pub mod sky;
 pub mod skycut;

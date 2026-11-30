@@ -3,7 +3,7 @@ use super::{CS, Gpu, Image, Targets, compute, entry, float2d, group, image, layo
 use super::plan::{PlanLook, PlanTreatment};
 use wgpu::{BindingResource as R, TextureFormat as F, TextureUsages as U, TextureViewDimension as V};
 
-pub(super) const SOURCE: &str = include_str!("../../../shaders/rcore_plan.wgsl");
+pub(crate) const SOURCE: &str = include_str!("../../../shaders/rcore_plan.wgsl");
 
 pub(super) struct PlanPass {
     style: wgpu::Buffer,

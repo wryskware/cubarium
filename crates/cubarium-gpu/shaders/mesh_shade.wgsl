@@ -345,14 +345,17 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // The neighbour (in `extra`'s order) whose main texel is `want`, or (-1, -1).
 fn msNeighbour(p: vec2<i32>, size: vec2<i32>, want: vec2<u32>) -> vec2<i32> {
+    // SHADER-3070: no return inside the loops (`rtx3070_rules.rs`): the first match ends both.
+    var found = vec2(-1);
     for (var j = -1; j <= 1; j++) {
         for (var k = -1; k <= 1; k++) {
             let q = clamp(p + vec2(k, j), vec2(0), size - 1);
             let m = msKeys[q.y * size.x + q.x];
-            if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) { return q; }
+            if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) { found = q; break; }
         }
+        if (found.x >= 0) { break; }
     }
-    return vec2(-1);
+    return found;
 }
 
 // RC-LOD: the far-zoom cap on the extra pass (`mesh_core::ShadeCap`). `x`: the most distinct
