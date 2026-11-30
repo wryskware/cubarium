@@ -452,11 +452,13 @@ fn calls_in_the_air_at_a_save_are_heard_after_the_load() {
 #[test]
 fn a_cooldown_ending_on_the_load_tick_ends_there_in_both_runs() {
     let (mut w, mut f, mut a) = populated(5, Topology::Ring);
+    // Past the longest cooldown (so `at` can be set back that far), with a caller on record
+    // and no calls in the air (a separate test's case).
     let mut n = 0;
-    while a.last_call.is_empty() {
+    while n < 150 || a.last_call.is_empty() || !a.calls.is_empty() {
         tick(&mut w, &mut f, &mut a, 1);
         n += 1;
-        assert!(n < 400, "fixture: a call in 400 ticks");
+        assert!(n < 600, "fixture: a quiet tick with a caller on record in 600 ticks");
     }
     let next = a.tick + 1;
     let founder: BTreeMap<u64, Founder> = a.animals().iter().filter_map(|x| x.founder.map(|f| (x.id, f))).collect();
@@ -482,25 +484,32 @@ fn a_cooldown_ending_on_the_load_tick_ends_there_in_both_runs() {
     }
 }
 
-/// **The scent a body smells right after a load is what it smelled before the save**, also
-/// when the terrain moved since the field's last update (seed 5, a rock set at tick 60, saved
-/// at once): each body's reading on the loaded layer, before any tick, is its reading on the
-/// world never saved.
+/// **The scent a body smells after a load is what it smells in the world never saved**, also
+/// when the terrain moved since the field's last update (seed 5, a rock set at tick 60 with
+/// scent laid and no calls in the air, saved at once): each body's reading after each of the
+/// next 12 ticks (past the field's next update) on the loaded layer and on the world never
+/// saved. A save without the edit is the control.
 #[test]
-fn the_scent_read_right_after_a_load_is_the_scent_before_the_save_after_a_terrain_edit() {
-    let (mut w, mut f, mut a) = populated(5, Topology::Ring);
-    for _ in 0..60 {
-        tick(&mut w, &mut f, &mut a, 1);
-    }
+fn the_scent_after_a_load_is_the_scent_of_the_world_never_saved_after_a_terrain_edit() {
     let read = |w: &World, x: &Fauna| -> Vec<String> {
         let view = w.view();
         x.animals().iter().map(|b| format!("{} {:?}", b.id, x.scent.read(&view, b).map(|r| r.level.to_bits()))).collect()
     };
-    let (lw, _, la) = load(&save(&w, &f, &a), 1);
-    assert_eq!(read(&lw, &la), read(&w, &a), "without an edit, the readings come back");
-    w.apply(WorldCommand::SetMaterial { x: 1, y: 4, z: 1, material: Material::Rock });
-    let smelled = read(&w, &a);
-    assert!(under_way(&w, &a).iter().any(|k| k == "scent laid"), "fixture: scent laid");
-    let (lw, _, la) = load(&save(&w, &f, &a), 1);
-    assert_eq!(read(&lw, &la), smelled, "after a terrain edit, the readings come back");
+    for edit in [false, true] {
+        let (mut w, mut f, mut a) = populated(5, Topology::Ring);
+        for _ in 0..60 {
+            tick(&mut w, &mut f, &mut a, 1);
+        }
+        assert!(under_way(&w, &a).iter().any(|k| k == "scent laid"), "fixture: scent laid");
+        assert!(a.calls.is_empty(), "fixture: no calls in the air at the save");
+        if edit {
+            w.apply(WorldCommand::SetMaterial { x: 1, y: 4, z: 1, material: Material::Rock });
+        }
+        let (mut lw, mut lf, mut la) = load(&save(&w, &f, &a), 1);
+        for t in 1..=12 {
+            tick(&mut w, &mut f, &mut a, 1);
+            tick(&mut lw, &mut lf, &mut la, 1);
+            assert_eq!(read(&lw, &la), read(&w, &a), "edit {edit}: {t} ticks after the load the bodies smell otherwise than in the world never saved");
+        }
+    }
 }
