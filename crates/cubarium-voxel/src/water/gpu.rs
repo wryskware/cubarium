@@ -276,6 +276,7 @@ pub fn rooms_on(w: &World, t: &Infiltration, out: &mut Vec<u32>, threads: usize)
 pub struct RoomCache {
     values: Vec<u32>,
     previous: Option<RoomVersion>,
+    dense_receipts: bool,
 }
 
 struct RoomVersion {
@@ -288,8 +289,21 @@ struct RoomVersion {
 impl RoomCache {
     pub fn values(&self) -> &[u32] { &self.values }
 
+    /// A downpour already tells us when a linear refresh will be cheaper than
+    /// sealing the journal and projecting its bricks back onto infiltration runs.
+    pub fn note_receipts(&mut self, got: &[u32]) {
+        self.dense_receipts = !got.is_empty() && got.iter().filter(|&&v| v != 0).count() > got.len() / 2;
+    }
+
     /// Number of infiltration entries whose capacity was calculated.
     pub fn refresh(&mut self, w: &World, table: &Infiltration, threads: usize) -> usize {
+        if std::mem::take(&mut self.dense_receipts) {
+            // No key was taken. The first sparse tick rebuilds once to establish
+            // a key, including any intervening plant withdrawals or terrain edit.
+            self.previous = None;
+            rooms_on(w, table, &mut self.values, threads);
+            return self.values.len();
+        }
         if table.is_empty() {
             self.values.clear();
             self.previous = None;
@@ -1079,6 +1093,13 @@ mod tests {
         let mut dense = Vec::new();
         rooms_on(&w, &table, &mut dense, 1);
         assert_eq!(cache.values(), dense);
+        cache.note_receipts(&[1, 1]);
+        assert_eq!(cache.refresh(&w, &table, 2), 2);
+        assert!(w.soil.take(&m, soil, 0, room / 4.0) > 0.0);
+        assert_eq!(cache.refresh(&w, &table, 2), 2);
+        rooms_on(&w, &table, &mut dense, 1);
+        assert_eq!(cache.values(), dense);
+        assert_eq!(cache.refresh(&w, &table, 1), 0);
     }
 
     #[test]

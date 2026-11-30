@@ -255,6 +255,10 @@ impl GpuLeg {
                 if let Some(a) = tick.audit.as_mut() {
                     a.world = world;
                 }
+                // On a sparse tick the list already rules out a dense wet plane.
+                if columns.is_none() {
+                    cubarium_voxel::voxel_spot!("gpu.receipts", { self.rooms.note_receipts(&tick.got) });
+                }
                 let out = bridge::Outcome {
                     rain_units: tick.rain_units,
                     evap_units: tick.evap_units,

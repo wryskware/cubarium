@@ -192,7 +192,7 @@ def main():
                 # Weather contains Rain/Begin/SkyTops. Follow contains write_journal.
                 # Scatter and leg_wall span multiple rows and are excluded from this sum.
                 leaves = ("gpu.follow", "gpu.rooms", "gpu.weather", "gpu.submit_map", "gpu.frozen_swap",
-                          "gpu.unpack", "gpu.infil_columns", "gpu.mirror", "gpu.seal", "gpu.settle",
+                          "gpu.unpack", "gpu.infil_columns", "gpu.mirror", "gpu.seal", "gpu.receipts", "gpu.settle",
                           "Drain", "WaterTable", "Spring", "Outlet")
                 accounted = sum(a.get(k, 0.0) for k in leaves) + gm["upload_ms"] + gm["readback_wait_ms"]
                 print(f"{'WaterLeg residual (call boundaries and cleanup)':52s} {a['WaterLeg'] - accounted:8.3f}")
