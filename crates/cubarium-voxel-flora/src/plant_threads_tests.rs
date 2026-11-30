@@ -308,7 +308,12 @@ fn tick(flora: &mut Flora, world: &mut World, planned: bool, threads: usize) {
 
 /// The busy world run `ticks` ticks: the layer's and the world's saved bytes after each.
 fn busy_run(slices: u32, tile: u32, planned: bool, threads: usize, serial: bool, ticks: u32) -> (Flora, Vec<(Vec<u8>, Vec<u8>)>) {
-    let (mut world, mut flora) = busy(slices, tile);
+    run(busy(slices, tile), planned, threads, serial, ticks)
+}
+
+/// A world run `ticks` ticks on `threads`, or on the serial loops: the layer's and the
+/// world's saved bytes after each tick.
+fn run((mut world, mut flora): (World, Flora), planned: bool, threads: usize, serial: bool, ticks: u32) -> (Flora, Vec<(Vec<u8>, Vec<u8>)>) {
     let mut after = Vec::new();
     with_test_pieces(serial, 1, || {
         for _ in 0..ticks {
@@ -344,6 +349,66 @@ fn the_threaded_plant_step_is_the_serial_loops_step_on_a_busy_world() {
                 for (t, (a, b)) in want.iter().zip(&got).enumerate() {
                     assert!(a.0 == b.0, "{label}, {threads} threads: the plants differ from the serial loops' after tick {}", t + 1);
                     assert!(a.1 == b.1, "{label}, {threads} threads: the world differs from the serial loops' after tick {}", t + 1);
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------- the vines' faces: the order
+
+/// **Four vines whose faces lie alternately in the cover's slots**, each face with its own
+/// leafiness, the vines' leaf six and more orders of magnitude apart, none able to pay its
+/// upkeep: every face burns leaf for it, a large amount beside a tiny one, slot after slot.
+/// The ledger's respired sum then depends on the order the burns are booked in: slot order
+/// (the one loop's) is not the order the vines' runs finish in.
+fn alternating_vines(slices: u32) -> (World, Flora) {
+    let (w, d) = (40u32, 12u32);
+    let mut world = strip(w, d, |_| 0.6);
+    for x in 10..30i64 {
+        for y in 3..=5 {
+            world.apply(WorldCommand::SetMaterial { x, y, z: 6, material: Material::Rock });
+        }
+    }
+    let mut c = FloraConfig { step_every: E, plant_slices: slices, plant_slice_tile: 0, ..FloraConfig::default() };
+    c.latticevine.leaf_upkeep = 3e-3;
+    c.latticevine.spread_check_s = 1e9;
+    c.latticevine.contest_check_s = 1e9;
+    let mut flora = Flora::new(c);
+    let leaf = [1.0, 1e-6, 0.37, 3e-11];
+    let roots = [10u32, 15, 20, 25];
+    let ids: Vec<_> = roots
+        .iter()
+        .map(|&x| {
+            let seed = VineSeed { root: Site { x, y: 2, z: 7 }, first: Face::new(x, 3, 6, FaceDir::PosZ), reserve: 0.0, lineage: None };
+            flora.seed_vine(&world, seed).expect("a vine roots at the wall's foot")
+        })
+        .collect();
+    // Each vine's five columns, row by row from its root's face; the vines take turns, so
+    // the slots run vine 0, 1, 2, 3, 0, 1, …
+    let mut covered = 0;
+    for j in 1..15u32 {
+        for (k, &id) in ids.iter().enumerate() {
+            let face = Face::new(roots[k] + j % 5, 3 + j / 5, 6, FaceDir::PosZ);
+            covered += u32::from(flora.cover_face(&world, id, face, leaf[k] * (1.0 + 0.013 * f64::from(j))));
+        }
+    }
+    assert!(covered >= 40, "fixture: {covered} faces covered in turn");
+    (world, flora)
+}
+
+/// **The faces' burns are booked in slot order whatever run stepped them**: the alternating
+/// vines, stepped whole and in two slices, equal to the serial loop's at 1, 2 and 8 threads.
+#[test]
+fn faces_of_vines_stepped_apart_book_their_burns_in_slot_order() {
+    for slices in [1, 2] {
+        for planned in [false, true] {
+            let (reference, want) = run(alternating_vines(slices), planned, 1, true, 2 * E);
+            assert!(reference.ledger.respired_out > 0.0, "{slices} slices: fixture: no leaf was burned");
+            for threads in THREADS {
+                let (_, got) = run(alternating_vines(slices), planned, threads, false, 2 * E);
+                for (t, (a, b)) in want.iter().zip(&got).enumerate() {
+                    assert!(a.0 == b.0, "{slices} slices, {threads} threads: the plants differ from the serial loop's after tick {}", t + 1);
                 }
             }
         }
