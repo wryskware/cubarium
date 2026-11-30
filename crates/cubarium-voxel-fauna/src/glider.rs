@@ -3375,3 +3375,7 @@ mod pool_map_tests {
 #[cfg(test)]
 #[path = "tick_tail_2_nest_indep_tests.rs"]
 mod tick_tail_2_nest_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_2_fruit_indep_tests.rs"]
+mod tick_tail_2_fruit_indep_tests;
