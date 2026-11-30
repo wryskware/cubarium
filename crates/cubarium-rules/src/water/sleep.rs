@@ -484,6 +484,7 @@ impl Sleep {
 
     /// Every column awake, every quiet window restarted.
     pub fn reset(&mut self) {
+        self.active.all(self.plane);
         self.asleep.fill(0);
         self.quiet.fill(0);
         self.pending.clear();
@@ -719,6 +720,7 @@ impl Sleep {
         for col in looked { self.active.include(grid, col); }
         for (k, bits) in flows { self.active.words[k] |= bits; }
         self.previous.departed(&self.active, |col| {
+            self.work.visits.clears += 3;
             self.woke[col] = 0;
             self.gave[col] = 0;
             self.took[col] = 0;

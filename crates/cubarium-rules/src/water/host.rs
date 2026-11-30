@@ -129,6 +129,7 @@ impl Scratch {
         self.ensure(grid);
         let plane = grid.plane();
         let words = grid.mask_words();
+        if self.fresh { self.previous.reset(plane); }
         if let Some(p) = pass {
             if self.fresh { p.set.all(plane); }
             if !p.dense {
