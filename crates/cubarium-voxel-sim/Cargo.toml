@@ -35,6 +35,7 @@ gpu-water = ["dep:cubarium-water-gpu"]
 # Forwarded to the three layers so a profiling build of the schedule times the same
 # phases the three-call sequence does. Measurement only.
 profile = [
+    "cubarium-water-gpu?/profile",
     "cubarium-voxel/profile",
     "cubarium-voxel-flora/profile",
     "cubarium-voxel-fauna/profile",

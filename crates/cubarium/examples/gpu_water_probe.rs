@@ -66,6 +66,8 @@ fn phase_ms(ticks: u64) -> BTreeMap<String, f64> {
         .into_iter()
         .filter(|&p| profile::nanos(p) > 0)
         .map(|p| (format!("{p:?}"), profile::nanos(p) as f64 / 1e6 / ticks as f64))
+        .chain(profile::spot::read().into_iter().filter(|(name, _, _)| name.starts_with("gpu."))
+            .map(|(name, ns, _)| (name.to_owned(), ns as f64 / 1e6 / ticks as f64)))
         .collect()
 }
 
