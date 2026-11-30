@@ -364,6 +364,10 @@ fn a_young_body_dispersing_in_a_closed_world_has_a_dispersed_life_record() {
     };
     p.herding.comfort_m = 0.75;
     p.core.growth_max_per_s = p.core.birth_body / DT;
+    // The young grows to adulthood in this one tick: no growth buffer held back (the
+    // fauna crate's dispersal fixtures state the same; YOUNG-GROWTH's default floor of 0.5
+    // would stop a body founded at half a reserve from growing at all).
+    p.core.growth_reserve_floor = 0.0;
     let young_size = 0.9 * p.core.birth_body / p.core.body_max;
     let mut fauna = Fauna::new(config);
     let mut flora = Flora::new(FloraConfig::default());

@@ -8,6 +8,7 @@
 //! ```text
 //! gpu_water_probe save=DIR arm=NAME backend=cpu|gpu [threads=10] [rain=dry|steady|none]
 //!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
+//!     [save_out=DIR]
 //! ```
 //!
 //! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`. SIM-BENCH: each
@@ -15,7 +16,9 @@
 //! nearest rank over the measured ticks) and the summary `ticks_per_s` and `phase_order` (every
 //! phase in tick order, with whether it is a total that contains others), and `warmed` the first
 //! three ticks after the load (`first_ticks_ms`) and the warm ticks' `warm_tick_ms`; the bench
-//! (`scripts/sim-bench/`) reads these.
+//! (`scripts/sim-bench/`) reads these. FIRST-TICK: `warmed` also carries the first tick's own
+//! phases (`first_tick_phases_ms`) and its write-side rules (`first_tick_rules`: ms, bodies
+//! run for, taken over), and `save_out` writes the stepped world whole at the end.
 
 #![recursion_limit = "256"]
 
@@ -201,10 +204,23 @@ fn main() -> Result<()> {
     };
     let t_warm = Instant::now();
     let mut warm_tick_ms = Vec::with_capacity(warm as usize);
-    for _ in 0..warm {
+    // The first tick's own phases, apart from the warm ticks after it.
+    let mut first_phases = BTreeMap::new();
+    let mut first_rules: BTreeMap<String, Value> = BTreeMap::new();
+    profile::reset();
+    for i in 0..warm {
         let t_tick = Instant::now();
         step(&mut sim);
         warm_tick_ms.push(t_tick.elapsed().as_secs_f64() * 1e3);
+        if i == 0 {
+            first_phases = phase_ms(1);
+            first_rules = profile::rules::Rule::ALL
+                .iter()
+                .map(|&r| (r.name(), profile::rules::read(r)))
+                .filter(|(_, v)| v[0] > 0)
+                .map(|(n, v)| (n.to_string(), json!({"ms": v[0] as f64 / 1e6, "ran": v[1], "took": v[2]})))
+                .collect();
+        }
     }
     let warm_s = t_warm.elapsed().as_secs_f64();
     // The first ticks after a load build what the save does not hold; they are not the steady tick.
@@ -212,7 +228,7 @@ fn main() -> Result<()> {
     println!(
         "{}",
         json!({"kind": "warmed", "arm": arm, "warm_s": warm_s, "warm_ms_per_tick": warm_s * 1e3 / warm.max(1) as f64,
-            "first_ticks_ms": first, "warm_tick_ms": tick_stats(&warm_tick_ms),
+            "first_ticks_ms": first, "first_tick_phases_ms": first_phases, "first_tick_rules": first_rules, "warm_tick_ms": tick_stats(&warm_tick_ms),
             "device": sim.water_backend().device(), "gpu_off": sim.water_backend().is_off()})
     );
     let mut total_ns: BTreeMap<String, f64> = BTreeMap::new();
@@ -264,5 +280,9 @@ fn main() -> Result<()> {
             "phases_ms_per_tick": per, "gpu": all.json(), "gpu_off": sim.water_backend().is_off(),
             "device": sim.water_backend().device()})
     );
+    // FIRST-TICK: the stepped world written whole, to compare the saved state of two builds.
+    if let Some(out) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(std::path::Path::new(&out), sim.world(), sim.flora(), sim.fauna())?;
+    }
     Ok(())
 }
