@@ -160,7 +160,10 @@ impl Observer {
         self.forced = true;
     }
 
-    /// Whether a publication is due at world tick `tick`.
+    /// Whether a publication is due at world tick `tick`. While running, one is due once a
+    /// period of `sim_s` has turned over since the last on the publication's own phase
+    /// (TICK-TAILS, [`cubarium_voxel::cadence::PUBLISH`]): at one tick a period, on the ticks of
+    /// that phase whenever the world was installed, off the other periodic pieces' ticks.
     pub fn due(&self, tick: u64, now: Instant, paused: bool) -> bool {
         let wall = now.duration_since(self.last_wall).as_secs_f64();
         if self.forced {
@@ -169,8 +172,10 @@ impl Observer {
         if paused {
             return wall >= self.cadence.paused_wall_s;
         }
-        let sim = self.last_tick.map_or(f64::INFINITY, |t| tick.saturating_sub(t) as f64 * DT);
-        (sim >= self.cadence.sim_s && wall >= self.cadence.min_wall_s) || tick < self.last_tick.unwrap_or(0)
+        let every = cubarium_voxel::ticks_at_least_one(self.cadence.sim_s);
+        let period = |t: u64| cubarium_voxel::cadence::period_of(t, every, cubarium_voxel::cadence::PUBLISH);
+        let turned = self.last_tick.is_none_or(|t| period(tick) > period(t));
+        (turned && wall >= self.cadence.min_wall_s) || tick < self.last_tick.unwrap_or(0)
     }
 
     /// Build the publication: the queries over the three layers and the events since the
@@ -186,7 +191,7 @@ impl Observer {
         let populations = query::populations(flora, fauna);
         let environment = query::environment_with(world, &mut self.wet);
         let view = fauna.view();
-        let animals = view.animals.iter().filter_map(|a| query::animal(fauna, a.id)).collect();
+        let animals = view.animals.iter().map(|a| query::animal_detail(fauna, a)).collect();
         let ms_per_tick = if self.ticks > 0 { self.tick_ns as f64 / self.ticks as f64 / 1e6 } else { 0.0 };
         let observe_us = if self.ticks > 0 { self.observe_ns as f64 / self.ticks as f64 / 1e3 } else { 0.0 };
         let mut snapshot = Snapshot {

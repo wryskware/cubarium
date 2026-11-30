@@ -2,6 +2,8 @@
 //! No session parameter registry exists; all watch policy lives in `WatchConfig`.
 //! Boxes use metres, include their lower bounds and exclude their upper bounds.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cubarium_observatory::Snapshot;
 use cubarium_voxel::WrapM;
@@ -138,7 +140,7 @@ pub(crate) fn plant_sites(flora: &Flora, voxel_m: f64) -> Vec<PlantSite> {
         ]
     };
     let pools = |organic, wood, foliage, fruit, nectar| [organic, wood, foliage, fruit, nectar];
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(v.stands.len());
     for s in v.stands {
         out.push(PlantSite {
             at: at(s.site.x, s.site.y, s.site.z),
@@ -397,20 +399,55 @@ pub(crate) struct WatchBook {
     config: WatchConfig,
     watches: VecDeque<Watch>,
     plants: Vec<PlantSite>,
+    /// Whether `plants` came with the latest publication (TICK-TAILS: a publication carries
+    /// plant sites only while something watches, so the book may hold none, or old ones).
+    fresh: bool,
+    /// Whether any watch is registered, for the loop ([`WatchBook::wanted`]): it walks the
+    /// plants for a publication only then.
+    wanted: Arc<AtomicBool>,
 }
 impl WatchBook {
+    /// The flag the loop reads before it walks the plants for a publication: set exactly while
+    /// the book holds a watch.
+    pub fn wanted(&self) -> Arc<AtomicBool> {
+        self.wanted.clone()
+    }
+    fn sync_wanted(&self) {
+        self.wanted.store(!self.watches.is_empty(), Ordering::SeqCst);
+    }
+    /// Whether the book's plant sites came with the latest publication, so a new watch can be
+    /// sampled against them ([`WatchBook::patch`]); otherwise its caller fetches them
+    /// ([`WatchBook::patch_with`]).
+    pub fn plants_fresh(&self) -> bool {
+        self.fresh
+    }
     pub fn configure(&mut self, config: WatchConfig) -> Result<(), String> {
         config.validate()?;
         self.config = config;
         self.watches.clear();
+        self.sync_wanted();
         Ok(())
     }
     pub fn clear(&mut self) {
         self.watches.clear();
         self.plants.clear();
+        self.fresh = false;
+        self.sync_wanted();
     }
+    #[cfg(test)]
     pub fn publish(&mut self, snapshot: &Snapshot, plants: Vec<PlantSite>) -> Vec<String> {
+        self.publish_sites(snapshot, Some(plants))
+    }
+    /// A publication, with the plant sites when the loop walked them (`None` when nothing was
+    /// watching as it published): the watches are sampled only with them.
+    pub fn publish_sites(&mut self, snapshot: &Snapshot, plants: Option<Vec<PlantSite>>) -> Vec<String> {
+        let Some(plants) = plants else {
+            self.plants.clear();
+            self.fresh = false;
+            return Vec::new();
+        };
         self.plants = plants;
+        self.fresh = true;
         let mut out = Vec::new();
         for w in &mut self.watches {
             if w.rows.back().is_some_and(|r| {
@@ -434,6 +471,32 @@ impl WatchBook {
         label: String,
         persistent: bool,
         s: &Snapshot,
+    ) -> Result<(), String> {
+        self.register_with(key, bounds, label, persistent, s, None)
+    }
+    /// [`WatchBook::register`], the first row sampled against `plants` when given (sites the
+    /// caller fetched with `s`), else against the book's own.
+    pub fn register_with(
+        &mut self,
+        key: String,
+        bounds: PatchBox,
+        label: String,
+        persistent: bool,
+        s: &Snapshot,
+        plants: Option<&[PlantSite]>,
+    ) -> Result<(), String> {
+        let out = self.register_inner(key, bounds, label, persistent, s, plants);
+        self.sync_wanted();
+        out
+    }
+    fn register_inner(
+        &mut self,
+        key: String,
+        bounds: PatchBox,
+        label: String,
+        persistent: bool,
+        s: &Snapshot,
+        plants: Option<&[PlantSite]>,
     ) -> Result<(), String> {
         bounds.validate()?;
         if let Some(i) = self.watches.iter().position(|w| w.key == key) {
@@ -459,17 +522,36 @@ impl WatchBook {
             sightings: BTreeMap::new(),
             low: BTreeSet::new(),
         };
-        w.offer(WatchRow::sample(s, &self.plants, bounds), &self.config);
+        w.offer(WatchRow::sample(s, plants.unwrap_or(&self.plants), bounds), &self.config);
         self.watches.push_back(w);
         Ok(())
     }
     pub fn remove(&mut self, key: &str) {
         self.watches.retain(|w| w.key != key);
+        self.sync_wanted();
     }
     pub fn patch(
         &mut self,
         args: &serde_json::Value,
         s: &Snapshot,
+    ) -> Result<serde_json::Value, String> {
+        self.patch_inner(args, s, None)
+    }
+    /// [`WatchBook::patch`] with plant sites the caller fetched with `s` (the book's own are
+    /// not fresh: [`WatchBook::plants_fresh`]).
+    pub fn patch_with(
+        &mut self,
+        args: &serde_json::Value,
+        s: &Snapshot,
+        plants: &[PlantSite],
+    ) -> Result<serde_json::Value, String> {
+        self.patch_inner(args, s, Some(plants))
+    }
+    fn patch_inner(
+        &mut self,
+        args: &serde_json::Value,
+        s: &Snapshot,
+        plants: Option<&[PlantSite]>,
     ) -> Result<serde_json::Value, String> {
         let bounds: PatchBox = serde_json::from_value(
             args.get("box")
@@ -486,7 +568,7 @@ impl WatchBook {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("selected patch")
             .to_owned();
-        self.register(key.clone(), bounds, label, false, s)?;
+        self.register_with(key.clone(), bounds, label, false, s, plants)?;
         Ok(self
             .watches
             .iter()

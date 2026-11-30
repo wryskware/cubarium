@@ -1035,7 +1035,7 @@ fn sample_due(fauna: &(impl crate::live::AsSee + ?Sized), stride: u64) -> bool {
     let fauna = &fauna.see();
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.manifest(Founder::Colony).controller_period_s.max(DT));
     let every = period.div_ceil(stride).max(1) * stride;
-    fauna.tick % every == 0
+    cubarium_voxel::cadence::on_phase(fauna.tick, every, cubarium_voxel::cadence::LARVA)
 }
 
 /// **The colony phase** (colony plan §3-§6), called by `step::reproduce` right after the
@@ -1062,7 +1062,9 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         return;
     }
     let s = stride_ticks(&fauna.config);
-    if fauna.tick % s != 0 {
+    // TICK-TAILS: the larva clock's phase, so the colony phase still follows the larva field's
+    // step on the same tick, off the other periodic pieces' ticks.
+    if !cubarium_voxel::cadence::on_phase(fauna.tick, s, cubarium_voxel::cadence::LARVA) {
         return;
     }
     let dt = s as f64 * DT;
