@@ -517,10 +517,22 @@ impl<'a> VoxelView<'a> {
         }
     }
     /// Highest solid voxel in column `(x, z)`, or `None` if the column is all air.
+    ///
+    /// TICK-TAIL-2: read off the column's solid bits where the world keeps them (the highest
+    /// set bit below `height`, what [`VoxelView::is_solid`] answers row by row), instead of a
+    /// `material_at` per row from the top down; the same row (debug builds check it). The
+    /// colonists' pile search asks it for thousands of columns on one tick.
     pub fn surface_y(&self, x: i64, z: u32) -> Option<u32> {
-        (0..self.config.height)
-            .rev()
-            .find(|&y| self.blocks(self.material_at(x, y, z)))
+        let c = self.config;
+        let direct = || (0..c.height).rev().find(|&y| self.blocks(self.material_at(x, y, z)));
+        let mask = if z < c.depth && c.height > 0 { self.solid_column(x, z) } else { None };
+        let Some(m) = mask else { return direct() };
+        let found = (0..=(c.height - 1) / 128).rev().find_map(|j| {
+            let s = m[j as usize] & row_range(0, (c.height - 1 - j * 128).min(127));
+            (s != 0).then(|| j * 128 + 127 - s.leading_zeros())
+        });
+        debug_assert_eq!(found, direct(), "TICK-TAIL-2: column ({x}, {z})'s solid bits disagree with its materials");
+        found
     }
     /// Whether `(x, y, z)` is a **support face**: a solid voxel whose top face is
     /// exposed to void inside the world. Plants stand on these, never on a column's
