@@ -401,42 +401,69 @@ fn territories(
     voxel_m: f64,
     ring: impl Into<cubarium_voxel::WrapM> + Copy,
 ) -> BTreeMap<LarvaHost, u64> {
-    let ring = ring.into();
+    let find = Territories::new(nests, t, voxel_m, ring);
+    let mut near = Vec::new();
     let mut out = BTreeMap::new();
-    // SIM-SMALL: each host's home colonies looked up, and its nearest nest read from the nests
-    // binned by `forage_m`, instead of every nest for every host. The nearest is the least by
-    // (distance, id), a total order, so reading a superset of the nests in reach in another
-    // order gives the scan's answer.
-    let mut homes: rustc_hash::FxHashMap<LarvaHost, u64> = rustc_hash::FxHashMap::default();
-    for &(id, home, _) in nests {
-        homes.entry(home).and_modify(|m| *m = (*m).min(id)).or_insert(id);
-    }
-    let bins = (ring.x_m.is_finite() && ring.depth_m.is_finite() && t.forage_m.is_finite() && t.forage_m > 0.0).then(|| {
-        let at = |s: Site| (f64::from(s.x) * voxel_m, f64::from(s.z) * voxel_m);
-        crate::body_bins::BodyBins::build(ring, t.forage_m, nests.iter().enumerate().map(|(k, n)| (k as u32, at(n.2).0, at(n.2).1)))
-    });
-    let mut near: Vec<u32> = Vec::new();
     for (k, s) in hosts {
-        let owner = homes.get(&k).copied().or_else(|| {
-            let best = |it: &mut dyn Iterator<Item = &(u64, LarvaHost, Site)>| {
-                it.map(|&(id, _, at)| (site_distance(at, s, voxel_m, ring), id))
-                    .filter(|(d, _)| *d <= t.forage_m)
-                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                    .map(|(_, id)| id)
-            };
-            match &bins {
-                Some(b) => {
-                    b.around(f64::from(s.x) * voxel_m, f64::from(s.z) * voxel_m, t.forage_m, &mut near);
-                    best(&mut near.iter().map(|&n| &nests[n as usize]))
-                }
-                None => best(&mut nests.iter()),
-            }
-        });
-        if let Some(id) = owner {
+        if let Some(id) = find.owner(k, s, &mut near) {
             out.insert(k, id);
         }
     }
     out
+}
+
+/// [`territories`]' rule for one host at a time: the nests, their homes and their bins, read
+/// once (TICK-TAIL: so the samples' scene can ask host by host, on the pool, without first
+/// gathering every host into one ordered map). A host's owner depends on that host alone.
+struct Territories<'n> {
+    nests: &'n [(u64, LarvaHost, Site)],
+    homes: rustc_hash::FxHashMap<LarvaHost, u64>,
+    bins: Option<crate::body_bins::BodyBins>,
+    forage_m: f64,
+    voxel_m: f64,
+    ring: cubarium_voxel::WrapM,
+}
+
+impl<'n> Territories<'n> {
+    fn new(nests: &'n [(u64, LarvaHost, Site)], t: &ColonyTable, voxel_m: f64, ring: impl Into<cubarium_voxel::WrapM> + Copy) -> Self {
+        let ring = ring.into();
+        // SIM-SMALL: each host's home colonies looked up, and its nearest nest read from the
+        // nests binned by `forage_m`, instead of every nest for every host. The nearest is the
+        // least by (distance, id), a total order, so reading a superset of the nests in reach in
+        // another order gives the scan's answer.
+        let mut homes: rustc_hash::FxHashMap<LarvaHost, u64> = rustc_hash::FxHashMap::default();
+        for &(id, home, _) in nests {
+            homes.entry(home).and_modify(|m| *m = (*m).min(id)).or_insert(id);
+        }
+        let bins = (ring.x_m.is_finite() && ring.depth_m.is_finite() && t.forage_m.is_finite() && t.forage_m > 0.0).then(|| {
+            let at = |s: Site| (f64::from(s.x) * voxel_m, f64::from(s.z) * voxel_m);
+            crate::body_bins::BodyBins::build(ring, t.forage_m, nests.iter().enumerate().map(|(k, n)| (k as u32, at(n.2).0, at(n.2).1)))
+        });
+        Territories { nests, homes, bins, forage_m: t.forage_m, voxel_m, ring }
+    }
+
+    /// The colony that hunts host `k` at `s`: its home's (the lowest id), else the nearest nest
+    /// within `forage_m` (ties to the lower id), else none. `near` is scratch.
+    fn owner(&self, k: LarvaHost, s: Site, near: &mut Vec<u32>) -> Option<u64> {
+        if let Some(&id) = self.homes.get(&k) {
+            return Some(id);
+        }
+        let (voxel_m, ring, forage_m) = (self.voxel_m, self.ring, self.forage_m);
+        let best = |it: &mut dyn Iterator<Item = &(u64, LarvaHost, Site)>| {
+            it.map(|&(id, _, at)| (site_distance(at, s, voxel_m, ring), id))
+                .filter(|(d, _)| *d <= forage_m)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                .map(|(_, id)| id)
+        };
+        match &self.bins {
+            Some(b) => {
+                b.around(f64::from(s.x) * voxel_m, f64::from(s.z) * voxel_m, forage_m, near);
+                let nests = self.nests;
+                best(&mut near.iter().map(|&n| &nests[n as usize]))
+            }
+            None => best(&mut self.nests.iter()),
+        }
+    }
 }
 
 /// SIM-SMALL: which of `hosts` (in their order) each colony holds by `owner`, so a colony's
@@ -698,15 +725,138 @@ struct Scene {
     /// every host a Host slot may hold: every crowned vaulttree however stripped, every vine,
     /// and every host holding larvae, so slots keep their host while leaf and larvae change.
     held: rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>>,
+    /// What the observations read of each host's plant ([`HostReads`]), gathered once.
+    reads: HostReads,
+}
+
+/// **What the samples read of each host's plant, gathered in one pass** (TICK-TAIL): a vine's
+/// covered faces and their summed leafiness, whether any of them holds fruit, its leaf as
+/// [`vine_leaf`] sums it, and a stand's place among the stands and whether any stand of its id
+/// holds reserve. The samples read the
+/// plants and never write them, so for the whole of step 2 these are exactly what
+/// [`foliage_fraction`] and the top-up channel's scans over every covered face and every stand
+/// would find; the leafiness is summed per vine in storage order, as the scan sums it, so the
+/// fraction is the same number to the bit. Before, each observation scanned the cover once per
+/// vine among its home, Host slots and bud target (up to eight times) and the stands as often.
+struct HostReads {
+    /// Per vine ([`VineRead`]).
+    vines: rustc_hash::FxHashMap<VineId, VineRead>,
+    /// Per stand id: its first place in `stands` and whether any stand of that id holds reserve.
+    stands: rustc_hash::FxHashMap<u64, (usize, bool)>,
+}
+
+/// Hosts a pool job decides the owners of, at least (a cost shape, not a knob).
+const OWNERS_PER_JOB: usize = 1024;
+/// Covered faces per pool job of [`HostReads::of`], at least (a cost shape, not a knob).
+const FACES_PER_JOB: usize = 16_384;
+
+/// One vine's covered faces as [`HostReads`] reads them, each sum in storage order.
+#[derive(Clone, Copy, Default)]
+struct VineRead {
+    /// Its covered faces.
+    faces: usize,
+    /// Their leafiness, each at least 0, summed: [`foliage_fraction`]'s numerator.
+    leafiness: f64,
+    /// Whether one holds fruit: the top-up channel.
+    fruit: bool,
+    /// Whether one is leafy (leafiness above 0): it is in [`vine_leaf`]'s map.
+    leafy: bool,
+    /// The leafy faces' leafiness × `leaf_mass`, summed: its value in [`vine_leaf`]'s map.
+    leaf: f64,
+}
+
+impl HostReads {
+    /// The pass, on `threads` of the pool: each job reads every covered face in storage order
+    /// and keeps the vines of its own share of ids (`id mod jobs`), so each vine's sums are
+    /// taken in storage order by one job, whatever the count.
+    fn of(fv: &FloraView<'_>, threads: usize) -> HostReads {
+        let leaf_mass = fv.config.latticevine.leaf_mass;
+        let cover = fv.cover;
+        let parts = crate::par::ranges(cover.face_count(), threads, FACES_PER_JOB).len().max(1) as u64;
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("colony.faces", cover.face_count() as u64);
+        let jobs: Vec<crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>>> = (0..parts)
+            .map(|part| -> crate::par::Job<'_, rustc_hash::FxHashMap<VineId, VineRead>> {
+                Box::new(move || {
+                    let mut vines: rustc_hash::FxHashMap<VineId, VineRead> = rustc_hash::FxHashMap::default();
+                    for f in cover.iter().filter(|f| f.owner % parts == part) {
+                        let e = vines.entry(f.owner).or_default();
+                        e.faces += 1;
+                        e.leafiness += f.leafiness.max(0.0);
+                        e.fruit |= f.fruit > 0.0;
+                        if f.leafiness > 0.0 {
+                            e.leafy = true;
+                            e.leaf += f.leafiness * leaf_mass;
+                        }
+                    }
+                    vines
+                })
+            })
+            .collect();
+        let mut vines: rustc_hash::FxHashMap<VineId, VineRead> = rustc_hash::FxHashMap::default();
+        for part in crate::par::run(threads, jobs) {
+            vines.extend(part);
+        }
+        let mut stands: rustc_hash::FxHashMap<u64, (usize, bool)> = rustc_hash::FxHashMap::default();
+        for (k, s) in fv.stands.iter().enumerate() {
+            stands.entry(s.id).or_insert((k, false)).1 |= s.reserve > 0.0;
+        }
+        HostReads { vines, stands }
+    }
+
+    /// [`foliage_fraction`], read from the pass.
+    fn foliage_fraction(&self, fv: &FloraView<'_>, host: LarvaHost) -> Option<f64> {
+        match host {
+            LarvaHost::Stand(id) => {
+                let s = &fv.stands[self.stands.get(&id)?.0];
+                let cap = fv.config.species(s.species).alpha * s.wood.max(0.0);
+                (cap > 0.0).then(|| (s.foliage.max(0.0) / cap).max(0.0))
+            }
+            LarvaHost::Vine(id) => self.vines.get(&id).and_then(|v| (v.faces > 0).then(|| v.leafiness / v.faces as f64)),
+        }
+    }
+
+    /// [`vine_leaf`], read from the pass: every vine with a leafy face and their leaf.
+    fn vine_leaf(&self) -> BTreeMap<VineId, f64> {
+        self.vines.iter().filter(|(_, v)| v.leafy).map(|(&id, v)| (id, v.leaf)).collect()
+    }
+
+    /// Whether `host` has a top-up to give: a stand of its id with reserve, a face of its vine
+    /// with fruit.
+    fn topup(&self, host: LarvaHost) -> bool {
+        match host {
+            LarvaHost::Stand(id) => self.stands.get(&id).is_some_and(|s| s.1),
+            LarvaHost::Vine(id) => self.vines.get(&id).is_some_and(|v| v.fruit),
+        }
+    }
 }
 
 impl Scene {
-    fn of(fauna: &(impl crate::live::AsSee + ?Sized), fv: &FloraView<'_>, view: &VoxelView<'_>, t: &ColonyTable, guarded: &BTreeSet<LarvaHost>, lost: &BTreeSet<u64>) -> Scene {
+    /// `threads`: the compute pool's share for the cover pass and the territories, which give
+    /// the same scene at any count.
+    #[allow(clippy::too_many_arguments)]
+    fn of(
+        fauna: &(impl crate::live::AsSee + ?Sized),
+        fv: &FloraView<'_>,
+        view: &VoxelView<'_>,
+        t: &ColonyTable,
+        guarded: &BTreeSet<LarvaHost>,
+        lost: &BTreeSet<u64>,
+        threads: usize,
+    ) -> Scene {
         let fauna = &fauna.see();
         let v = view.config.voxel_m;
         let ring = view.config.wrap_m();
-        let vines = vine_leaf(fv);
-        let mut hosts: BTreeMap<LarvaHost, Site> = BTreeMap::new();
+        // TICK-TAIL: one pass over the covered faces for the vines' leaf and the observations'
+        // reads alike (it was two, the first into an ordered map a face at a time).
+        let reads = cubarium_voxel::voxel_spot!("colony.scene.reads", { HostReads::of(fv, threads) });
+        let vines = reads.vine_leaf();
+        cubarium_voxel::voxel_seq!(spots, "colony.scene.territories");
+        // Every host a Host slot may hold, each at its site: a crowned vaulttree's, overwritten
+        // by a later stand of its id; a vine's root; a larva host's own where neither set one.
+        // TICK-TAIL: gathered into a hash map rather than an ordered one; each colony's list is
+        // put in host order below, so `held` is what the ordered map's walk gave.
+        let mut hosts: rustc_hash::FxHashMap<LarvaHost, Site> = rustc_hash::FxHashMap::default();
         for s in fv.stands.iter().filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1) {
             hosts.insert(LarvaHost::Stand(s.id), s.site);
         }
@@ -722,16 +872,47 @@ impl Scene {
             .filter(|a| is_colony(a) && !lost.contains(&a.id))
             .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
             .collect();
-        let owner = territories(&homes, hosts.iter().map(|(k, s)| (*k, *s)), t, v, ring);
-        let held = held_by(&owner, hosts.iter().map(|(k, s)| (*k, (*k, *s))));
+        // [`territories`] then [`held_by`], host by host: a host's owner depends on that host
+        // alone, so the hosts are split over the pool and their owners joined in list order.
+        cubarium_voxel::voxel_seq_next!(spots, "colony.scene.owners");
+        let list: Vec<(LarvaHost, Site)> = hosts.into_iter().collect();
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::spot::count("colony.hosts", list.len() as u64);
+        let find = Territories::new(&homes, t, v, ring);
+        let owners: Vec<Option<u64>> = {
+            let (find, list) = (&find, &list);
+            let jobs: Vec<crate::par::Job<'_, Vec<Option<u64>>>> = crate::par::ranges(list.len(), threads, OWNERS_PER_JOB)
+                .into_iter()
+                .map(|r| -> crate::par::Job<'_, Vec<Option<u64>>> {
+                    Box::new(move || {
+                        let mut near = Vec::new();
+                        list[r].iter().map(|&(k, s)| find.owner(k, s, &mut near)).collect()
+                    })
+                })
+                .collect();
+            crate::par::run(threads, jobs).into_iter().flatten().collect()
+        };
+        let mut held: rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>> = rustc_hash::FxHashMap::default();
+        for (&(k, s), owner) in list.iter().zip(&owners) {
+            if let Some(id) = *owner {
+                held.entry(id).or_default().push((k, s));
+            }
+        }
+        for list in held.values_mut() {
+            list.sort_unstable_by_key(|x| x.0);
+        }
+        cubarium_voxel::voxel_seq_next!(spots, "colony.scene.guardable");
+        let targets = guardable(fv, t, &vines);
+        cubarium_voxel::voxel_seq_next!(spots, "colony.scene.rest");
         Scene {
             ring,
             v,
             span: (0.5 * ring.x_m).hypot(f64::from(view.config.depth) * v),
-            targets: guardable(fv, t, &vines),
+            targets,
             guarded: guarded.clone(),
             nests: fauna.animals.iter().filter(|a| is_colony(a)).map(|a| (a.id, a.site)).collect(),
             held,
+            reads,
         }
     }
 
@@ -808,7 +989,7 @@ fn observe(
         })
     };
     let hatched = larvae_of(home, true);
-    let ff = foliage_fraction(fv, home).unwrap_or(0.0);
+    let ff = scene.reads.foliage_fraction(fv, home).unwrap_or(0.0);
     o.push(level(hatched, 1.0));
     let before = a.colony.last_larvae.max(0.0);
     o.push(if hatched + before > 0.0 { ((hatched - before) / (hatched + before + 1.0)).clamp(-1.0, 1.0) } else { 0.0 });
@@ -825,10 +1006,7 @@ fn observe(
         })
         .count();
     o.push(level(porters as f64, 1.0));
-    let topup = match home {
-        LarvaHost::Stand(id) => fv.stands.iter().any(|s| s.id == id && s.reserve > 0.0),
-        LarvaHost::Vine(id) => fv.cover.iter().any(|f| f.owner == id && f.fruit > 0.0),
-    };
+    let topup = scene.reads.topup(home);
     o.push(f64::from(topup));
     // Host slots.
     for k in 0..n_slots {
@@ -841,7 +1019,7 @@ fn observe(
                     cos,
                     proximity(d, t.forage_m),
                     level(larvae_of(h, false), 1.0),
-                    c01(foliage_fraction(fv, h).unwrap_or(0.0)),
+                    c01(scene.reads.foliage_fraction(fv, h).unwrap_or(0.0)),
                     // Always 0 under territories (another colony's home is never in this
                     // one's slots); kept for the manifest's layout.
                     f64::from(h != home && scene.guarded.contains(&h)),
@@ -874,7 +1052,7 @@ fn observe(
             let (sin, cos, _) = at(s);
             let d = site_distance(a.site, s, scene.v, scene.ring);
             let range = if t.bud_range_m > 0.0 { t.bud_range_m } else { scene.span };
-            o.extend([1.0, sin, cos, proximity(d, range), c01(foliage_fraction(fv, h).unwrap_or(0.0))]);
+            o.extend([1.0, sin, cos, proximity(d, range), c01(scene.reads.foliage_fraction(fv, h).unwrap_or(0.0))]);
         }
         None => o.extend([0.0; 5]),
     }
@@ -900,10 +1078,12 @@ fn sample(fauna: &mut crate::live::Cx<'_>, flora: &Flora, i: usize, scene: &Scen
     let n_body = (manifest.kin_slots + manifest.threat_slots + manifest.prey_slots) as usize;
     let n_slots = manifest.place_slots as usize;
     let slots = scene.slots(a.id, home, a.site, n_slots);
-    let bud = nearest_unguarded(&scene.targets, &scene.guarded, a.site, &t, scene.v, scene.ring)
-        .and_then(|h| scene.targets.iter().find(|x| x.0 == h).map(|x| (h, x.1)));
+    let bud = cubarium_voxel::voxel_spot!("colony.bud_target", {
+        nearest_unguarded(&scene.targets, &scene.guarded, a.site, &t, scene.v, scene.ring)
+            .and_then(|h| scene.targets.iter().find(|x| x.0 == h).map(|x| (h, x.1)))
+    });
     let bud_valid = pool_full(&t, swarm_pool(&a)) && bud.is_some();
-    let (obs, hatched) = observe(fauna, &fv, &a, home, &slots, n_slots, bud, scene);
+    let (obs, hatched) = cubarium_voxel::voxel_spot!("colony.observe", { observe(fauna, &fv, &a, home, &slots, n_slots, bud, scene) });
     debug_assert_eq!(obs.len(), manifest.inputs(), "the colony's observation is its manifest's");
 
     // The candidate rows: the Host slots as place rows, nearest first.
@@ -1067,6 +1247,9 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     if !cubarium_voxel::cadence::on_phase(fauna.tick, s, cubarium_voxel::cadence::LARVA) {
         return;
     }
+    cubarium_voxel::voxel_seq!(spots, "colony.loss");
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::spot::count("colony.bodies", fauna.animals.iter().filter(|a| is_colony(a)).count() as u64);
     let dt = s as f64 * DT;
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
@@ -1127,9 +1310,11 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     }
 
     // 2. The samples, on the colony's controller period.
+    cubarium_voxel::voxel_seq_next!(spots, "colony.samples");
     let mut released: BTreeSet<u64> = BTreeSet::new();
     if sample_due(fauna, s) {
-        let scene = Scene::of(fauna, &flora.view(), view, &t, &guarded, &lost);
+        let threads = fauna.pool_threads.max(1);
+        let scene = cubarium_voxel::voxel_spot!("colony.scene", { Scene::of(fauna, &flora.view(), view, &t, &guarded, &lost, threads) });
         for i in 0..fauna.animals.len() {
             let a = &fauna.animals[i];
             if !is_colony(a) || lost.contains(&a.id) {
@@ -1142,6 +1327,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     }
 
     // 3. Defence's cost: `defend_cost` workers per deterred bite, pro rata to the litter.
+    cubarium_voxel::voxel_seq_next!(spots, "colony.defend");
     for i in 0..fauna.animals.len() {
         let a = fauna.animals[i];
         if !is_colony(&a) || a.colony.deterred == 0 {
@@ -1166,6 +1352,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     }
 
     // 4. Kills, order-free: every hazard read before any take.
+    cubarium_voxel::voxel_seq_next!(spots, "colony.kills");
     let mut kills: BTreeMap<usize, Books> = BTreeMap::new();
     {
         let fv = flora.view();
@@ -1207,6 +1394,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
     }
 
     // 5. Each colony's budget, in id order.
+    cubarium_voxel::voxel_seq_next!(spots, "colony.budget");
     let mature = if t.brood_s > 0.0 { -(-3.0 * dt / t.brood_s).exp_m1() } else { 1.0 };
     let die = -(-t.worker_death_per_s.max(0.0) * dt).exp_m1();
     let swarm = -(-t.swarm_per_h.max(0.0) / 3600.0 * dt).exp_m1();
@@ -1255,6 +1443,8 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         };
         let want = t.sap_workers_per_m2.max(0.0) * la * t.worker_death_per_s.max(0.0) * wo * dt;
         let mut topped = 0.0;
+        #[cfg(feature = "profile")]
+        let _topup = cubarium_voxel::profile::spot::start("colony.topup");
         if want > 0.0 {
             let got = match home {
                 LarvaHost::Stand(_) => flora.take_sap(site, want).map(|g| (g, true)),
@@ -1277,6 +1467,8 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
                 topped = into_brood(&mut c, &mut excess, books_of(g), 1.0);
             }
         }
+        #[cfg(feature = "profile")]
+        drop(_topup);
         to_litter(fauna, flora, site, excess, Out::Excess);
         // The turnover: workers die to the litter, their mineral and energy pro rata.
         let dead = scaled(body, die);

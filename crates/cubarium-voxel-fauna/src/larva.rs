@@ -813,8 +813,12 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
         return;
     }
     let keys: Vec<LarvaHost> = fauna.larvae.hosts.keys().copied().collect();
-    // Each vine host's leafy faces, in one pass over the cover (only when one is due).
-    let mut vine_faces: BTreeMap<VineId, Vec<(VineFace, f64)>> = BTreeMap::new();
+    // Each vine host's leafy faces, in one pass over the cover (only when one is due). TICK-TAIL:
+    // a hash map, as the pass looks a vine up for every leafy face and the hosts read their
+    // own list by id (each list is put in face order below; nothing walks the map in order).
+    #[cfg(feature = "profile")]
+    let _spot = cubarium_voxel::profile::spot::start("larva.vine_faces");
+    let mut vine_faces: rustc_hash::FxHashMap<VineId, Vec<(VineFace, f64)>> = rustc_hash::FxHashMap::default();
     let due = |fauna: &FaunaCore, lineage: Founder| {
         fauna.config.founder(lineage).larva.is_some_and(|t| {
             // TICK-TAILS: on the larva clock's own phase (`cubarium_voxel::cadence::LARVA`).
@@ -843,6 +847,8 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
             list.sort_by(|a, b| a.0.cmp(&b.0));
         }
     }
+    #[cfg(feature = "profile")]
+    drop(_spot);
     // BW-CYCLE crowding: each lineage's larvae per m² of floor, counted once before any host
     // steps, so the order hosts step in does not matter.
     let floor_m2 = f64::from(view.config.width) * f64::from(view.config.depth) * view.config.voxel_m * view.config.voxel_m;
@@ -852,6 +858,7 @@ pub(crate) fn step_field(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, 
             density[h.lineage.index()] += h.count() / floor_m2;
         }
     }
+    cubarium_voxel::voxel_seq!(spots, "larva.hosts");
     for key in keys {
         let Some(lineage) = fauna.larvae.hosts.get(&key).map(|h| h.lineage) else { continue };
         if !due(fauna, lineage) {
@@ -873,7 +880,7 @@ fn step_host(
     view: &VoxelView<'_>,
     flora: &mut Flora,
     key: LarvaHost,
-    vine_faces: &BTreeMap<VineId, Vec<(VineFace, f64)>>,
+    vine_faces: &rustc_hash::FxHashMap<VineId, Vec<(VineFace, f64)>>,
     density: f64,
     newborns: &mut Vec<Animal>,
 ) {
