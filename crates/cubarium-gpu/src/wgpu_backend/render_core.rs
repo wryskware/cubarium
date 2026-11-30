@@ -498,6 +498,12 @@ pub struct WorkCounts {
     /// Of the full shades, those the split extra pass's job pass made.
     pub jobs: u32,
     pub extra_suns: u32,
+    /// Terrain visibility reads to group samples by key, then to recover first samples
+    /// from saved groups in the extra passes. The job pass separately reads one per job.
+    pub group_reads: u32,
+    pub representative_reads: u32,
+    /// Distinct non-sky texels in the pixels sent to the terrain extra passes.
+    pub listed_texels: u32,
     /// Plants: the visibility pass's fragments run and written; the shade pass's pixels with a
     /// layer sample, the samples, those behind the core's surface, the distinct texels shaded,
     /// their sun queries, and the pixels a plant covers.
@@ -2095,6 +2101,9 @@ impl RenderCore {
             other_stamped: m[13],
             probes_reused: m[14],
             jobs: m[15],
+            group_reads: m[16],
+            representative_reads: m[17],
+            listed_texels: m[18],
             plant_frags: p[0],
             plant_written: p[1],
             plant_pixels: p[2],
