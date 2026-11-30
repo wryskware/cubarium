@@ -37,14 +37,22 @@ fn bytes_too_short_or_shapeless_for_an_old_world_are_damage() {
 /// What the old builds wrote still reads as another version: the schema-1 layout (tag, then
 /// the world's config: width, height, depth, voxel_m, seed, rain, evaporation, substeps,
 /// then the world's arrays), the schema-23 layout (tag, the config document as bytes, then
-/// the same), and the schema-29 file in testdata with its tag set to each of 23..=28.
+/// the world's state from `material` on: the config is `#[serde(skip)]` in the state from
+/// schema 23, `f4f2c2fb9` world.rs; REVIEW-SIM-FIX4 replaced a fixture that put the config's
+/// fields after the document, a layout no build wrote), and the schema-29 file in testdata
+/// with its tag set to each of 23..=28.
 #[test]
 fn every_old_layout_still_reads_as_another_version() {
-    for t in 1u32..=28 {
+    // REVIEW-SIM-FIX4: each layout under the tags that wrote it (1..=22 inline, 23..=28 behind
+    // the document); this test had asserted either layout under any tag.
+    for t in 1u32..=22 {
         let one = postcard::to_stdvec(&(t, (4u32, 3u32, 2u32, 0.25f64, 1u64, 0.0f64, 0.0f64, 4u32), vec![0u8; 24])).unwrap();
         assert_eq!(mismatch(&one), Some(t), "schema-1 layout under tag {t}");
-        let doc = vec![0x85u8; 40];
-        let blob = postcard::to_stdvec(&(t, doc, (64u32, 48u32, 16u32, 0.125f64, 7u64), vec![0u8; 24])).unwrap();
+    }
+    for t in 23u32..=28 {
+        let config = crate::Config { width: 4, height: 3, depth: 2, ..crate::Config::default() };
+        let doc = crate::savedoc::to_doc(&config);
+        let blob = postcard::to_stdvec(&(t, doc, vec![crate::Material::Air; 24], vec![0.0f64; 24])).unwrap();
         assert_eq!(mismatch(&blob), Some(t), "schema-23 layout under tag {t}");
     }
     let real = crate::savefile::decompress(include_bytes!("testdata/world-schema29.voxel")).unwrap().into_owned();
