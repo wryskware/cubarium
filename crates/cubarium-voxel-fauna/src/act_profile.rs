@@ -17,7 +17,11 @@
 //! `route_*` includes graph acquisition, candidate checks and route search, only when
 //! called inside an act. `strike` advances a strike; `colony_strike` resolves an intent.
 //! `drive_*` times the actual controller drive/decide by species and controller layer
-//! in senses, outside act. Scope calls include early returns; they are not successes.
+//! in senses, outside act.
+//! ACT-TAILS: `eat_plan` and `sip_plan` are the feeding tails' searches made in the motion
+//! pass; `tail_planned` is a planned withdrawal taken in the serial lane, `tail_stale` a plan
+//! the serial lane found stale (its body then searches again, serially, under `eat` or `sip`).
+//! So `eat` and `sip` count the searches still made in the serial lane. Scope calls include early returns; they are not successes.
 //! Roster lanes count actual act participants, averaged over every tick in a window:
 //! riders and grooming-held bodies have their own lanes, asleep bodies keep their
 //! movement lane. Anchored bodies excluded from act are absent from this roster.
@@ -49,6 +53,7 @@ stages! {
     RouteWalk => "route_walk", RouteRoost => "route_roost", RouteExit => "route_exit",
     Flush => "flush_wall", ColonyStrike => "colony_strike", Carry => "carry_wall",
     DriveHeuristic => "drive_heuristic", DriveBrain => "drive_brain",
+    EatPlan => "eat_plan", SipPlan => "sip_plan", Planned => "tail_planned", Stale => "tail_stale",
 }
 
 pub const LANES: &[&str] = &[

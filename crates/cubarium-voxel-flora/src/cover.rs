@@ -716,6 +716,14 @@ impl Cover {
         self.rt.reshapes
     }
 
+    /// Whether the face index and the blooms are built, cut to `config`'s bloom shape: a take
+    /// or a visit then builds nothing, so [`Cover::bloom_of`] and [`Cover::bloom_slots`]
+    /// answer the same before and after it (ACT-TAILS: a search made before the act's takes
+    /// reads the blooms they will). Never saved.
+    pub fn indexed_for(&self, config: &FloraConfig) -> bool {
+        self.rt.built && self.rt.blooms.shape() == config.vine_bloom_shape()
+    }
+
     /// How many faces are covered.
     pub fn face_count(&self) -> usize {
         self.faces.len()

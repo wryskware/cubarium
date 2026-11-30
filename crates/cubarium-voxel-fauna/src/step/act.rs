@@ -22,6 +22,10 @@ use super::*;
 use crate::act_profile::{self as ap, Stage};
 use crate::own::{Own, Claim, claim};
 
+#[cfg(test)]
+#[path = "act_tails_tests.rs"]
+mod tails_tests;
+
 /// What one body's act leaves for the serial pass, after its parallel motion.
 pub(super) struct Acted {
     /// Its staged side state ([`Own::take_side`]) and the kinds it wrote.
@@ -33,6 +37,8 @@ pub(super) struct Acted {
     /// Its pose as the act began (the pollen brush and the speed record).
     before: crate::Pose,
     tail: Tail,
+    /// ACT-TAILS: its tail's search, made in the parallel pass ([`plan_tail`]).
+    plan: Option<Plan>,
 }
 
 /// The serial part of one body's act (module note, pass 2).
@@ -80,6 +86,17 @@ pub(super) fn act(
             o.attached.is_none() && o.founder.is_some_and(|f| fauna.config.founder(f).active_hunter().is_some())
         })
         .collect();
+    // ACT-TAILS: the feeding tails' searches are made in the parallel pass, on the plants as
+    // the act began, when the plants' change list can say what the serial pass moved since
+    // ([`Fresh`]); a vine sip's only when the blooms are already cut (a take builds nothing).
+    let start = flora.view().touch_cursor();
+    let planning = flora.view().touched_since(start).is_some_and(|t| t.is_empty());
+    #[cfg(test)]
+    let planning = planning && !tails_tests::PLAN_OFF.with(|c| c.get());
+    let sips = planning && {
+        let fv = flora.view();
+        fv.cover.face_count() == 0 || fv.cover.indexed_for(fv.config)
+    };
     #[cfg(feature = "profile")]
     drop(prepare_timer);
     #[cfg(feature = "profile")]
@@ -95,14 +112,17 @@ pub(super) fn act(
             #[cfg(feature = "profile")]
             let _context = ap::Context::enter(o.me.founder);
             #[cfg(feature = "profile")]
-            let _motion = ap::start(Stage::Motion, o.me.founder);
+            let motion = ap::start(Stage::Motion, o.me.founder);
             let before = o.me.pose;
             let mut flush = None;
             let tail = act_motion(&mut o, view, plants, sky, hunters, &mut flush);
             #[cfg(feature = "profile")]
             ap::body(&o.me, &o.config, matches!(tail, Tail::Still));
+            #[cfg(feature = "profile")]
+            drop(motion);
+            let plan = if planning { plan_tail(&o, view, plants, &tail, sips) } else { None };
             *a = *o.me;
-            out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), flush, before, tail });
+            out.push(Acted { side: o.take_side(), claims: std::mem::take(&mut o.claims), flush, before, tail, plan });
         })
     };
     // ASTRA-FIX-1 D2: every mover's flush entry, in id order, before any tail. A strike's
@@ -136,11 +156,12 @@ pub(super) fn act(
         }
         #[cfg(feature = "profile")]
         drop(flush_timer);
+        let mut fresh = Fresh::new(flora, view, start, planning);
         for (id, acted) in acted {
             let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id) else {
                 continue;
             };
-            act_serial(fauna, view, flora, seed, tick, sky, hits, i, acted);
+            act_serial(fauna, view, flora, seed, tick, sky, hits, i, acted, &mut fresh);
             if let Some(&prey) = intents.get(&id)
                 && let Ok(i) = fauna.animals.binary_search_by_key(&id, |a| a.id)
             {
@@ -225,6 +246,7 @@ pub(super) fn act_serial(
     hits: &mut Vec<Hit>,
     i: usize,
     acted: Acted,
+    fresh: &mut Fresh,
 ) {
     #[cfg(feature = "profile")]
     let _context = ap::Context::enter(fauna.animals[i].founder);
@@ -232,7 +254,7 @@ pub(super) fn act_serial(
     let _body = ap::nested(Stage::SerialBody);
     #[cfg(feature = "profile")]
     let claims_timer = ap::nested(Stage::Claims);
-    let Acted { side, claims, flush: _, before, tail } = acted;
+    let Acted { side, claims, flush: _, before, tail, plan } = acted;
     if let (Some(s), kinds) = side {
         let id = fauna.animals[i].id;
         s.apply(&mut fauna.side, id, kinds);
@@ -252,17 +274,104 @@ pub(super) fn act_serial(
         Tail::Feed { .. } => ap::nested(Stage::FeedTail),
         _ => None,
     };
-    match tail {
-        Tail::Still => return,
-        Tail::Done => {}
-        Tail::Glider(g) => glider::glider_act(fauna, view, flora, seed, tick, sky, hits, g, i),
-        Tail::Sip { manifest, shape, feed, otherwise } => {
+    match (tail, plan) {
+        (Tail::Still, _) => return,
+        (Tail::Done, _) => {}
+        (Tail::Glider(g), _) => {
+            // A glider on its feet bites as a walker does, the field's sward too.
+            fresh.field_bitten = true;
+            glider::glider_act(fauna, view, flora, seed, tick, sky, hits, g, i)
+        }
+        (Tail::Sip { manifest, shape, feed, otherwise }, plan) => {
             let founder = fauna.animals[i].founder.expect("a founder body");
             let phys = *fauna.config.founder(founder);
-            let fed = flyer_sip(fauna, i, view, flora, &manifest, &phys, shape, feed);
+            let fed = match plan {
+                Some(Plan::Sip(p)) if fresh.holds(flora, &p.region) && fauna.animals[i] == p.me => {
+                    #[cfg(feature = "profile")]
+                    let _planned = ap::nested(Stage::Planned);
+                    #[cfg(test)]
+                    tails_tests::count(true);
+                    #[cfg(debug_assertions)]
+                    debug_assert_eq!(
+                        p.found,
+                        sip_search(&flora.view(), view, &fauna.animals[i], &manifest, &phys, shape, feed),
+                        "ACT-TAILS: a fresh sip plan is the serial search"
+                    );
+                    sip_take(fauna, i, view, flora, &manifest, &phys, shape, feed, p.found)
+                }
+                plan => {
+                    #[cfg(feature = "profile")]
+                    if plan.is_some() {
+                        drop(ap::nested(Stage::Stale));
+                    }
+                    #[cfg(test)]
+                    if plan.is_some() {
+                        tails_tests::count(false);
+                    }
+                    let _ = plan;
+                    flyer_sip(fauna, i, view, flora, &manifest, &phys, shape, feed)
+                }
+            };
             fauna.animals[i].state = if fed { State::Cropping } else { otherwise };
         }
-        t => founder_tail(fauna, i, view, flora, seed, tick, hits, t),
+        (Tail::Feed { manifest, geometry, feed, walked }, Some(Plan::Feed(p))) => {
+            let founder = fauna.animals[i].founder.expect("a founder body");
+            let phys = *fauna.config.founder(founder);
+            // The plan's colony guard, asked again of the live colonies (a claim may have
+            // moved one): cheap, and the only part of the search the plants' list cannot vouch for.
+            let guard_holds = |fauna: &crate::live::Cx<'_>, flora: &Flora| match &p.found {
+                Found::Bite(s) => crate::colony::guard_of(fauna, &flora.view(), s.meal, founder) == s.guard,
+                _ => true,
+            };
+            let fed = if fresh.holds(flora, &p.region) && fauna.animals[i] == p.me && guard_holds(fauna, flora) {
+                #[cfg(feature = "profile")]
+                let _planned = ap::nested(Stage::Planned);
+                #[cfg(test)]
+                tails_tests::count(true);
+                let FeedPlan { found, site_y, .. } = *p;
+                #[cfg(debug_assertions)]
+                {
+                    let live = feed_gate(&fauna.animals[i], view, &manifest, feed).map(|(pose, site_y)| {
+                        let cols = body::mouth_columns(view, &pose, &geometry);
+                        bite_search(&*fauna, &flora.view(), view, &fauna.animals[i], &cols, site_y, &geometry, &manifest, &phys, feed)
+                    });
+                    let planned = match &found {
+                        Found::Refused => None,
+                        Found::Nothing => Some(None),
+                        Found::Bite(s) => Some(Some(s.clone())),
+                    };
+                    debug_assert_eq!(planned, live, "ACT-TAILS: a fresh bite plan is the serial search");
+                }
+                match found {
+                    Found::Refused | Found::Nothing => false,
+                    Found::Bite(s) => {
+                        fresh.field_bitten |= matches!(s.meal, body::Meal::Field { .. });
+                        bite_take(fauna, i, view, flora, &manifest, &phys, site_y, Some(s))
+                    }
+                }
+            } else {
+                #[cfg(feature = "profile")]
+                drop(ap::nested(Stage::Stale));
+                #[cfg(test)]
+                tails_tests::count(false);
+                fresh.field_bitten = true;
+                founder_feed(fauna, i, view, flora, &manifest, &geometry, &phys, feed)
+            };
+            // As [`founder_tail`] leaves a body that is no hunter.
+            fauna.animals[i].state = if fed {
+                State::Cropping
+            } else if walked {
+                State::Walking
+            } else {
+                State::Resting
+            };
+        }
+        (t, _) => {
+            if matches!(t, Tail::Feed { .. }) {
+                fresh.field_bitten = true;
+            }
+            founder_tail(fauna, i, view, flora, seed, tick, hits, t)
+        }
     }
     #[cfg(feature = "profile")]
     drop(tail_timer);
@@ -292,6 +401,262 @@ pub(super) fn act_serial(
         a.still_ticks = 0;
     } else {
         a.still_ticks = a.still_ticks.saturating_add(1);
+    }
+}
+
+/// **ACT-TAILS: a feeding tail's search, made in the parallel pass.** A walker's bite and a
+/// flyer's sip read the plants, their own body and (a bite) the colonies, then write. The
+/// reads are the costly part, so the motion pass makes them for every body on the layer as
+/// the act began ([`plan_tail`]); the serial pass, in id order, takes the plan's withdrawal
+/// and books ([`bite_take`], [`sip_take`]) when nothing the search read has moved since
+/// ([`Fresh::holds`], the body itself unchanged, a bite's colony guard the same), and
+/// otherwise searches again, serially, as before. Either way the take is the serial one's,
+/// on the same inputs, so the world is the same.
+pub(super) enum Plan {
+    Feed(Box<FeedPlan>),
+    Sip(Box<SipPlan>),
+}
+
+/// A walker's planned bite.
+pub(super) struct FeedPlan {
+    /// The body as the search read it.
+    me: Animal,
+    site_y: u32,
+    found: Found,
+    region: Region,
+}
+
+/// What a planned bite found.
+pub(super) enum Found {
+    /// [`feed_gate`] refused it: nothing is read or written.
+    Refused,
+    /// The mouth holds nothing of its diet.
+    Nothing,
+    Bite(BiteSearch),
+}
+
+/// A flyer's planned sip.
+pub(super) struct SipPlan {
+    me: Animal,
+    found: SipFound,
+    region: Region,
+}
+
+/// **Everything of the plants a search may have read**, for [`Fresh::clean`]: the columns it
+/// read by site (a mouth's columns, or every column of a sip's reach, any height), the stands
+/// the reach index offered it (`None`: the index was missing and it read them all), the
+/// vine blooms whose faces it summed, and whether it read the ground-cover field.
+#[derive(Default)]
+pub(super) struct Region {
+    cols: Vec<(u32, u32)>,
+    stands: Option<Vec<u32>>,
+    blooms: Vec<cubarium_voxel_flora::Face>,
+    field: bool,
+}
+
+impl Region {
+    /// Add the column `(x, z)` and the stands the reach index lists at it.
+    fn column(&mut self, fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, x: u32, z: u32) {
+        let c = view.config;
+        self.cols.push((x, z));
+        match (&mut self.stands, fv.stands_near(i64::from(x), z, c.width, c.depth)) {
+            (Some(near), Some(at)) => near.extend(at),
+            _ => self.stands = None,
+        }
+    }
+
+    fn sorted(mut self) -> Region {
+        if let Some(near) = &mut self.stands {
+            near.sort_unstable();
+            near.dedup();
+        }
+        self.cols.sort_unstable();
+        self.cols.dedup();
+        self
+    }
+
+    /// A bite's: the mouth's columns ([`bite_search`] reads the ground and the fungi on them,
+    /// and the stands and field cells whose discs reach them), and the field when a cover
+    /// the diet eats could be there.
+    fn mouth(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, cols: &[(i64, u32)], diet: crate::Diet) -> Region {
+        let mut r = Region { stands: Some(Vec::new()), ..Region::default() };
+        let width = i64::from(view.config.width);
+        for &(x, z) in cols {
+            r.column(fv, view, x.rem_euclid(width) as u32, z);
+        }
+        r.field = !fv.field.is_empty()
+            && cubarium_voxel_flora::Species::ALL
+                .iter()
+                .any(|&sp| fv.config.species(sp).ground_cover && diet.accepts(fv.config.species(sp).trophic));
+        r.sorted()
+    }
+
+    /// A sip's: every column within `reach` of the mouth's point `p` and one more on each side
+    /// ([`crate::flight::sip_in_reach`] reads the stands the index lists there and the vine
+    /// faces of their solid cells), and the blooms of the vine faces in reach (their flowers'
+    /// nectar is the patch's stock).
+    fn reach(fv: &cubarium_voxel_flora::FloraView<'_>, view: &VoxelView<'_>, p: (f64, f64, f64), reach: f64) -> Region {
+        let mut r = Region { stands: Some(Vec::new()), ..Region::default() };
+        let c = view.config;
+        let v = c.voxel_m;
+        if !(reach >= 0.0 && reach.is_finite()) {
+            r.stands = None;
+            return r;
+        }
+        let (x0, x1) = (((p.0 - reach) / v).floor() as i64 - 2, ((p.0 + reach) / v).floor() as i64 + 1);
+        let (z0, z1) = (((p.2 - reach) / v).floor() as i64 - 2, ((p.2 + reach) / v).floor() as i64 + 1);
+        let width = i64::from(c.width);
+        for z in z0..=z1.min(z0 + i64::from(c.depth) - 1) {
+            let Some(z) = c.wrap().z(z) else { continue };
+            for x in x0..=x1.min(x0 + width - 1) {
+                r.column(fv, view, x.rem_euclid(width) as u32, z as u32);
+            }
+        }
+        if fv.cover.face_count() > 0 {
+            for f in crate::flight::vine_patch(view, fv, p, reach, cubarium_voxel_flora::SpurPhase::Flower) {
+                r.blooms.push(fv.cover.bloom_of(f.face));
+            }
+            r.blooms.sort_unstable();
+            r.blooms.dedup();
+        }
+        r.sorted()
+    }
+}
+
+/// **The feeding tail's search for one body, in the parallel pass** ([`Plan`]): a walker that
+/// is no hunter and no hand picker (a hunter's tail reads the other bodies, which the serial
+/// pass moves), and a flyer's sip when `sips` (the blooms are cut, [`act`]). On the body as its
+/// motion left it and the plants as the act began.
+fn plan_tail(o: &Own<'_>, view: &VoxelView<'_>, plants: &Flora, tail: &Tail, sips: bool) -> Option<Plan> {
+    let fv = plants.view();
+    let me: Animal = *o.me;
+    let phys = o.config.founder(me.founder?);
+    match tail {
+        Tail::Feed { manifest, geometry, feed, .. } => {
+            if phys.active_hunter().is_some() || glider::hand_picker(phys) {
+                return None;
+            }
+            #[cfg(feature = "profile")]
+            let _plan = ap::nested(Stage::EatPlan);
+            let Some((pose, site_y)) = feed_gate(&me, view, manifest, *feed) else {
+                return Some(Plan::Feed(Box::new(FeedPlan { me, site_y: 0, found: Found::Refused, region: Region::default() })));
+            };
+            let cols = body::mouth_columns(view, &pose, geometry);
+            let found = match bite_search(o, &fv, view, &me, &cols, site_y, geometry, manifest, phys, *feed) {
+                Some(s) => Found::Bite(s),
+                None => Found::Nothing,
+            };
+            let region = Region::mouth(&fv, view, &cols, phys.eating_diet());
+            Some(Plan::Feed(Box::new(FeedPlan { me, site_y, found, region })))
+        }
+        Tail::Sip { manifest, shape, feed, .. } if sips => {
+            #[cfg(feature = "profile")]
+            let _plan = ap::nested(Stage::SipPlan);
+            let found = sip_search(&fv, view, &me, manifest, phys, *shape, *feed);
+            let region = match found {
+                SipFound::NotEating => Region::default(),
+                _ => Region::reach(&fv, view, crate::flight::mouth_point(&me, *shape), shape.r + phys.body_at(me.body).mouth_reach_m),
+            };
+            Some(Plan::Sip(Box::new(SipPlan { me, found, region })))
+        }
+        _ => None,
+    }
+}
+
+/// **What the act's serial pass has moved of the plants so far** (ACT-TAILS), read off the
+/// plants' change list ([`cubarium_voxel_flora::Touched`]) from the act's start: the columns of
+/// every stand, ground entry and vine face listed, the stands by index, the blooms of the
+/// faces, and whether the ground-cover field may have been bitten (no list names it: any
+/// serial bite that could have is counted). Lives for one act; nothing of it is saved.
+pub(super) struct Fresh {
+    /// The list still reaches back to the act's start and the stand list kept its order.
+    on: bool,
+    seen: cubarium_voxel_flora::TouchCursor,
+    width: usize,
+    cols: Vec<u64>,
+    stands: Vec<u64>,
+    stand_count: usize,
+    any_stand: bool,
+    blooms: rustc_hash::FxHashSet<cubarium_voxel_flora::Face>,
+    field_bitten: bool,
+}
+
+impl Fresh {
+    fn new(flora: &Flora, view: &VoxelView<'_>, start: cubarium_voxel_flora::TouchCursor, on: bool) -> Fresh {
+        let width = view.config.width as usize;
+        let n = flora.view().stands.len();
+        let (cols, stands) = if on { (vec![0; (width * view.config.depth as usize).div_ceil(64)], vec![0; n.div_ceil(64)]) } else { (Vec::new(), Vec::new()) };
+        Fresh { on, seen: start, width, cols, stands, stand_count: n, any_stand: false, blooms: Default::default(), field_bitten: false }
+    }
+
+    fn mark_col(&mut self, x: u32, z: u32) {
+        let k = x as usize + z as usize * self.width;
+        match self.cols.get_mut(k / 64) {
+            Some(w) => *w |= 1 << (k % 64),
+            None => self.on = false,
+        }
+    }
+
+    fn col(&self, (x, z): (u32, u32)) -> bool {
+        let k = x as usize + z as usize * self.width;
+        self.cols.get(k / 64).is_none_or(|w| w & (1 << (k % 64)) != 0)
+    }
+
+    fn stand(&self, i: u32) -> bool {
+        self.stands.get(i as usize / 64).is_none_or(|w| w & (1 << (i % 64)) != 0)
+    }
+
+    /// Read what the list has added since the last call.
+    fn catch_up(&mut self, flora: &Flora) {
+        if !self.on {
+            return;
+        }
+        let fv = flora.view();
+        let Some(t) = fv.touched_since(self.seen).filter(|t| t.splices.is_none() && !t.ground_all) else {
+            self.on = false;
+            return;
+        };
+        if fv.stands.len() != self.stand_count {
+            self.on = false;
+            return;
+        }
+        for &si in t.stands.iter() {
+            let Some(stand) = fv.stands.get(si as usize) else {
+                self.on = false;
+                return;
+            };
+            self.stands[si as usize / 64] |= 1 << (si % 64);
+            self.any_stand = true;
+            self.mark_col(stand.site.x, stand.site.z);
+        }
+        for g in t.ground {
+            self.mark_col(g.x, g.z);
+        }
+        for &slot in t.faces {
+            let Some(cf) = fv.cover.in_slot(slot as usize) else {
+                self.on = false;
+                return;
+            };
+            self.blooms.insert(fv.cover.bloom_of(cf.face));
+            self.mark_col(cf.face.x, cf.face.z);
+        }
+        self.seen = fv.touch_cursor();
+    }
+
+    /// Whether nothing in `region` has moved since the act began.
+    fn holds(&mut self, flora: &Flora, region: &Region) -> bool {
+        self.catch_up(flora);
+        self.on && self.clean(region)
+    }
+
+    fn clean(&self, region: &Region) -> bool {
+        !(region.field && self.field_bitten)
+            && !region.cols.iter().any(|&c| self.col(c))
+            && match &region.stands {
+                Some(near) => !near.iter().any(|&i| self.stand(i)),
+                None => !self.any_stand,
+            }
+            && !region.blooms.iter().any(|b| self.blooms.contains(b))
     }
 }
 
