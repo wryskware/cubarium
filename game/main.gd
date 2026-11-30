@@ -1472,6 +1472,20 @@ func _refresh_autosave_thumbnail() -> void:
 func request_quit() -> void:
 	if quit_after_save:
 		return
+	# The map editor has no autosave: a map with unsaved changes asks first, as a failed quit
+	# save does, and Cancel stays in the editor to save it there (APP-QUIT).
+	if editor_mode and map_editor.unsaved():
+		dialog.ask("This map has unsaved changes.\n\nQuit without saving?", "Quit without saving", func(_t):
+			_quit_after_save()
+			return "")
+		return
+	_quit_after_save()
+
+
+## Quit once the world (if one runs) has saved.
+func _quit_after_save() -> void:
+	if quit_after_save:
+		return
 	session.cancel()
 	session.pause()
 	quit_after_save = true

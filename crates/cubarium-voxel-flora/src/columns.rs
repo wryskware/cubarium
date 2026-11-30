@@ -11,6 +11,12 @@
 //! slab after births and overtoppings. Each slab (one `x`) keeps stand offsets
 //! from its start, filed by `z`, so an insertion shifts only that slab's offsets.
 //! Lookups return the same stands in the same order as the searches and scans.
+//!
+//! PLANT-SPREAD G: a spread step keeps one index from slice to slice. It is repaired at the
+//! step's start from the slabs the last step's later edits touched ([`ColumnSync::Carried`]), finds
+//! the slice's stands ([`StandColumns::members`]), and is repaired again before the seed bank
+//! from the slabs this step's own edits touched (`spread::StandEdits::dirty`); a whole build
+//! only when nothing vouches for it (the first step, a command, a load, a whole step).
 use std::ops::Range;
 
 use crate::{ColumnIndex, FaceLayer, FloraConfig, Site, Stand};
@@ -66,28 +72,52 @@ pub(crate) struct StandColumns {
     /// In `settle` mode: the step's first full `settle_places` pass has run.
     pub(crate) settled: bool,
     pub(crate) settle_touched: bool,
+    /// PLANT-SPREAD G: what vouches for this index between spread steps.
+    pub(crate) sync: ColumnSync,
+}
+
+/// **Whether a kept index describes the stand list** (PLANT-SPREAD G).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ColumnSync {
+    /// Nothing: rebuilt before it is read.
+    Stale,
+    /// Inside a spread step: the list as it was when the index was last repaired, edited
+    /// since only by the step's tracked edits (`spread::StandEdits::dirty`).
+    Live,
+    /// Between spread steps: current but for the slabs `dirty` (inclusive ranges of `x`), as
+    /// long as the crowns are still the refresh the step ended on (`token`: their generation,
+    /// spread epoch and the list's length) — nothing but a plant step edits the list without
+    /// refreshing the crowns.
+    Carried { token: (u64, u64, usize), dirty: Vec<(u32, u32)> },
 }
 
 impl StandColumns {
-    /// The step's index when the mode asks for one.
-    pub(crate) fn for_step(mode: ColumnIndex, stands: &[Stand], width: u32, depth: u32) -> Option<StandColumns> {
-        if mode == ColumnIndex::Off {
-            return None;
-        }
-        let mut c = StandColumns::build(stands, width, depth)?;
-        c.settle_touched = mode == ColumnIndex::Settle;
-        Some(c)
+    /// The world's columns this index files.
+    pub(crate) fn dims(&self) -> (u32, u32) {
+        (self.width, self.depth)
     }
 
-    /// [`StandColumns::for_step`] reusing `scratch`'s lists when it is an index of this world
-    /// (PLANT-SPREAD D: a spread step builds one every tick).
+    /// The step's index when the mode asks for one, reusing `scratch`'s lists when it is an
+    /// index of this world (PLANT-SPREAD D).
     pub(crate) fn for_step_reusing(mode: ColumnIndex, stands: &[Stand], width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
         if mode == ColumnIndex::Off {
             return None;
         }
+        let mut c = StandColumns::rebuild_from(stands, width, depth, scratch)?;
+        c.settle_touched = mode == ColumnIndex::Settle;
+        Some(c)
+    }
+
+    /// The index of `stands` built whole, into `scratch`'s lists when it is an index of this
+    /// world (PLANT-SPREAD D).
+    pub(crate) fn rebuild_from(stands: &[Stand], width: u32, depth: u32, scratch: Option<StandColumns>) -> Option<StandColumns> {
         let Some(mut c) = scratch.filter(|c| (c.width, c.depth) == (width, depth) && c.slabs.len() == width as usize) else {
-            return StandColumns::for_step(mode, stands, width, depth);
+            return StandColumns::build(stands, width, depth);
         };
+        crate::spread::work(|w| {
+            w.column_builds += 1;
+            w.column_build_stands += stands.len() as u64;
+        });
         let w = width as usize;
         c.start.clear();
         c.start.resize(w + 1, 0);
@@ -106,7 +136,8 @@ impl StandColumns {
             c.slabs[x].rebuild(&stands[r], depth as usize, &mut fill);
         }
         c.settled = false;
-        c.settle_touched = mode == ColumnIndex::Settle;
+        c.settle_touched = false;
+        c.sync = ColumnSync::Stale;
         Some(c)
     }
 
@@ -117,6 +148,10 @@ impl StandColumns {
             return None;
         }
         let (w, d) = (width as usize, depth as usize);
+        crate::spread::work(|w| {
+            w.column_builds += 1;
+            w.column_build_stands += stands.len() as u64;
+        });
         let mut start = vec![0u32; w + 1];
         for s in stands {
             if s.site.x >= width || s.site.z >= depth {
@@ -137,6 +172,7 @@ impl StandColumns {
             slabs,
             settled: false,
             settle_touched: false,
+            sync: ColumnSync::Stale,
         })
     }
 
@@ -210,20 +246,60 @@ impl StandColumns {
         }
         debug_assert_eq!(self.start[w] as usize, stands.len(), "a stand outside the index");
         let d = self.depth as usize;
+        let mut fill = Vec::new();
         for &x in xs.iter() {
             if x >= self.width {
                 continue;
             }
             let r = self.slab(x);
-            let mut fill = Vec::new();
+            crate::spread::work(|w| {
+                w.column_slabs_rebuilt += 1;
+                w.column_repair_stands += r.len() as u64;
+            });
             self.slabs[x as usize].rebuild(&stands[r], d, &mut fill);
         }
     }
 
-    /// Whether this index is the one `stands` builds (tests).
-    #[cfg(test)]
+    /// [`StandColumns::repair`] for the slabs in `ranges` (inclusive ranges of `x`, clamped to
+    /// the world; `spread::StandEdits::dirty`), which it empties.
+    pub(crate) fn repair_ranges(&mut self, stands: &[Stand], ranges: &mut Vec<(u32, u32)>) {
+        let last = self.width.saturating_sub(1);
+        let mut xs: Vec<u32> = Vec::new();
+        for (lo, hi) in ranges.drain(..) {
+            xs.extend(lo.min(last)..=hi.min(last));
+        }
+        self.repair(stands, &mut xs);
+    }
+
+    /// **The stands in the rows `runs[x / tile]` of every slab `x`**, ascending (PLANT-SPREAD
+    /// G: a slice of tiles, `spread::SliceMap::z_runs`): what a pass keeping the stands whose
+    /// column lies in those rows finds, read off the index.
+    pub(crate) fn members(&self, tile: u32, runs: &[Vec<(u32, u32)>]) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut row = Vec::new();
+        for x in 0..self.width {
+            let Some(r) = runs.get((x / tile.max(1)) as usize).filter(|r| !r.is_empty()) else { continue };
+            let s = &self.slabs[x as usize];
+            row.clear();
+            for &(z0, z1) in r {
+                let (z0, z1) = (z0.min(self.depth) as usize, z1.min(self.depth) as usize);
+                row.extend_from_slice(&s.ent[s.col[z0] as usize..s.col[z1] as usize]);
+            }
+            row.sort_unstable();
+            let base = self.start[x as usize];
+            out.extend(row.iter().map(|&k| base + k));
+        }
+        out
+    }
+
+    /// Whether this index is the one `stands` builds (tests and debug builds' checks; not
+    /// counted in [`crate::spread::SpreadWork`]).
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn is_fresh(&self, stands: &[Stand]) -> bool {
-        StandColumns::build(stands, self.width, self.depth).is_some_and(|f| f.start == self.start && f.slabs == self.slabs)
+        let before = crate::spread::take_spread_work();
+        let fresh = StandColumns::build(stands, self.width, self.depth).is_some_and(|f| f.start == self.start && f.slabs == self.slabs);
+        crate::spread::work(|w| *w = before);
+        fresh
     }
 }
 
@@ -403,6 +479,58 @@ mod tests {
                 cols.repair(&list, &mut xs);
                 assert!(cols.is_fresh(&list));
                 assert_finds(&config, &cols, &list, &mut rng);
+            }
+        }
+    }
+
+    /// PLANT-SPREAD G: an index repaired only from the slabs a spread step's tracked edits name
+    /// (`StandEdits::dirty`: removals by their neighbours in the list after, births by their own
+    /// slab) is a fresh build's, round after round, whatever was removed or born (a world's
+    /// first and last stands among them); and the slice's stands read off it are the ones the
+    /// pass over the whole list finds, for tiles that do and don't divide the world.
+    #[test]
+    fn an_index_repaired_from_the_tracked_edits_is_a_fresh_build_and_finds_each_slice() {
+        let config = FloraConfig::for_voxel_size(0.125);
+        let plants = photo(&config);
+        let wrap = cubarium_voxel::Wrap { width: W, depth: D, wrap_z: true };
+        for (seed, tile, slices) in [(3u64, 5u32, 6u32), (5, 16, 20), (9, 8, 3)] {
+            let mut rng = Lcg(seed);
+            let mut list = stands(&config, &mut rng);
+            let mut cols = StandColumns::build(&list, W, D).expect("in range");
+            let map = crate::spread::SliceMap::new(slices, tile, wrap);
+            for round in 0..12 {
+                let act = crate::spread::Active::slice(map.clone(), round % slices);
+                let mut edits = crate::spread::StandEdits::with_mine(&act, &list, act.stands(&list));
+                // A few edits in a round, each recorded as the step records it.
+                for _ in 0..3 {
+                    let n = list.len();
+                    let mut gone: Vec<usize> = (0..n).filter(|_| rng.below(40) == 0).collect();
+                    if round % 4 == 0 {
+                        gone.insert(0, 0);
+                        gone.push(n - 1);
+                        gone.dedup();
+                    }
+                    crate::step::remove_at(&mut list, &gone);
+                    edits.removed(&list, &gone);
+                    let mut born = Vec::new();
+                    for _ in 0..8 {
+                        let site = Site { x: rng.below(W as u64) as u32, y: 7 + rng.below(2) as u32, z: rng.below(D as u64) as u32 };
+                        if crate::find_stand(&config, &list, site, FaceLayer::Plant).is_err() && !born.iter().any(|b: &Stand| b.site == site) {
+                            born.push(stand(&config, &mut rng, site, plants[0], FaceLayer::Plant));
+                        }
+                    }
+                    let at = crate::step::insert_sorted_at(&config, &mut list, born);
+                    edits.inserted(&list, &at);
+                }
+                cols.repair_ranges(&list, &mut edits.dirty);
+                assert!(edits.dirty.is_empty(), "the repair takes the ranges");
+                assert!(cols.is_fresh(&list), "seed {seed} round {round}: the repaired index is a fresh build's");
+                for k in 0..slices {
+                    let act = crate::spread::Active::slice(map.clone(), k);
+                    let want: Vec<u32> = (0..list.len()).filter(|&i| act.has(list[i].site)).map(|i| i as u32).collect();
+                    assert_eq!(cols.members(tile, &map.z_runs(k)), want, "seed {seed} round {round} slice {k}");
+                    assert_eq!(act.stands_indexed(&list, Some(&cols), 2), want);
+                }
             }
         }
     }
