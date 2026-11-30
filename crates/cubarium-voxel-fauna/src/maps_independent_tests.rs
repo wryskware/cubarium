@@ -299,14 +299,30 @@ fn maps_real_ticks_remain_exact_while_food_regrows_seeds_land_and_support_dies()
     assert!(flora.view().stand_at(victim).is_none(), "support edit must remove the plant");
 }
 
+/// LOAD-MAPS-TESTS (independent pass) brought this to the new law. It required that warming
+/// the maps leave the save bytes unchanged, which held while every map was derived, unsaved
+/// state. LOAD-MAPS saves the water map's held facts and read clocks (a load must step as the
+/// unbroken layer, and a re-read can see water the held map has not), so a warm now changes the
+/// save. What must still hold: a warm changes nothing in the layer but the water map's own
+/// saved fields (the forage index stays a derived cache, not restored); a save, a load and a
+/// save are byte-equal; and the loaded layer's readers give the same answers.
 #[test]
-fn maps_save_omits_the_warm_cache_and_load_rebuilds_the_same_answers() {
+fn maps_a_warm_saves_only_the_water_map_and_load_rebuilds_the_same_answers() {
     let (world, flora, mut fauna) = scene(Topology::Torus);
-    let cold = fauna.save();
+    let doc = |f: &Fauna| serde_json::to_value(f).expect("the layer's document");
+    let mut cold = doc(&fauna);
+    assert!(cold.get("maps").is_none(), "an unwarmed layer saves no map");
     warm(&mut fauna, &world, &flora);
-    assert!(fauna.save() == cold, "warming derived state must not alter save bytes");
+    let mut warmed = doc(&fauna);
+    let maps = warmed.as_object_mut().unwrap().remove("maps").expect("a warmed layer saves its water map");
+    let keys: Vec<&String> = maps.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["water"], "only the water map is saved");
+    cold.as_object_mut().unwrap().remove("maps");
+    assert!(warmed == cold, "a warm changes nothing in the layer but the water map's own fields");
     let expected = readers_equal(&world, &flora, &mut fauna);
-    let mut loaded = Fauna::load(&fauna.save()).unwrap();
+    let bytes = fauna.save();
+    let mut loaded = Fauna::load_in_world(&bytes, &world).unwrap();
+    assert!(loaded.save() == bytes, "a save, a load, a save: byte-equal");
     let loaded_flora = cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&flora), &world).unwrap();
     assert_eq!(loaded.see().core().maps.forage.plant_builds, 0, "cache not restored");
     assert!(!loaded.see().core().maps.forage.plants(&world.view(), &loaded_flora.view(), 0.0));

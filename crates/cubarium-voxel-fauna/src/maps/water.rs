@@ -1118,12 +1118,19 @@ mod tests {
         assert!(changed > 0 && through == 80);
     }
 
-    /// **A load in the middle of the period skips no face and reads none twice over.** The
-    /// map is not saved: the loaded layer's first warm reads every face whole on the tick
-    /// it loads at, and from the next tick the runs follow the saved fauna tick, as an
-    /// unbroken layer's do.
+    /// **A load in the middle of the period skips no face and reads none twice over.**
+    ///
+    /// LOAD-MAPS-TESTS (independent pass) brought this to the new law. It was written when the
+    /// map was derived, unsaved state, and required the loaded layer's first warm to read every
+    /// face. LOAD-MAPS saves the held facts and their read clock, because the law (a world saved
+    /// and loaded steps as the world never saved) cannot hold otherwise: a full re-read sees a
+    /// flood the unbroken map has not read yet. What it protected stays: no face skipped, none
+    /// read twice over, the runs following the saved tick. So now: a save **holding** the map's
+    /// facts loads them and reads only the runs owed (none, on its own tick), its map the
+    /// unbroken layer's on every tick after; a save **without** them (an old save: no `maps`)
+    /// reads every face on its first warm, as before, and then follows the tick.
     #[test]
-    fn water_fields_a_load_mid_period_reads_whole_then_follows_the_tick() {
+    fn water_fields_a_load_mid_period_reads_only_the_runs_owed_and_an_old_save_reads_whole() {
         let mut w = crate::reflex_test_support::flat(Topology::Torus);
         let flora = crate::reflex_test_support::plants();
         let mut f = crate::reflex_test_support::snail(&w, 10, 12);
@@ -1134,21 +1141,45 @@ mod tests {
             warm(&mut f, &w.view(), &flora.view());
         }
         w.apply(Edit::AddWater { x: 14, y: 3, z: 12, volume_m3: w.config().voxel_volume() });
+        let whole = fresh(&f, &w, &flora);
+        let held = f.maps.water.0.clone().unwrap();
+        assert!(held.nodes != whole.nodes, "fixture: the flood is a fact the held map has not read");
+
+        // The save holding the facts.
         let mut g = crate::snapshot::decode(&crate::snapshot::encode(&f)).unwrap();
         assert_eq!(g.tick, f.tick, "the phase's clock is saved");
-        assert!(g.maps.water.0.is_none(), "the map is derived, not saved");
+        assert!(g.maps.water.0.is_none() && g.maps.water.1.is_some(), "the save holds the facts, restored at the first warm");
         warm(&mut g, &w.view(), &flora.view());
         let loaded = g.maps.water.0.clone().unwrap();
-        assert_eq!(loaded.read_through, g.tick);
-        assert_eq!(loaded.nodes, fresh(&f, &w, &flora).nodes, "the load's first warm reads every face");
+        assert_eq!((loaded.read_through, loaded.film_at), (held.read_through, held.film_at), "the read clocks are the saved ones");
+        assert!(loaded.nodes == held.nodes, "on the save's own tick no run is owed: the load reads none");
+
+        // A save without them: the map an old save leaves (no `maps` key reads as the default;
+        // main's own encoder before LOAD-EQUAL, `testdata/load-equal-old-animals.bin`, says so).
+        let unz = |b: &[u8]| cubarium_voxel::savefile::decompress(b).expect("decompresses").into_owned();
+        let main_old = crate::Fauna::load(&unz(include_bytes!("../testdata/load-equal-old-animals.bin"))).unwrap();
+        assert!(main_old.maps.water.0.is_none() && main_old.maps.water.1.is_none(), "an old save holds no water facts");
+        let mut old = crate::snapshot::decode(&crate::snapshot::encode(&f)).unwrap();
+        old.maps.water = WaterFields::default();
+        warm(&mut old, &w.view(), &flora.view());
+        let first = old.maps.water.0.clone().unwrap();
+        assert_eq!(first.read_through, old.tick);
+        assert_eq!(first.nodes, whole.nodes, "an old save's first warm reads every face");
+
         for tick in period + 8..=3 * period {
             f.tick = tick;
             g.tick = tick;
+            old.tick = tick;
             warm(&mut f, &w.view(), &flora.view());
             warm(&mut g, &w.view(), &flora.view());
-            assert_eq!(g.maps.water.0.as_ref().unwrap().read_through, tick);
+            warm(&mut old, &w.view(), &flora.view());
+            let (a, b) = (f.maps.water.0.as_ref().unwrap(), g.maps.water.0.as_ref().unwrap());
+            assert_eq!(b.read_through, tick);
+            assert!(a.nodes == b.nodes, "tick {tick}: the loaded map is the unbroken one");
+            assert_eq!(old.maps.water.0.as_ref().unwrap().read_through, tick);
         }
-        // A period after the load both have read every face since the flood.
-        assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, g.maps.water.0.as_ref().unwrap().nodes);
+        // A period after the load every map has read every face since the flood.
+        assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, old.maps.water.0.as_ref().unwrap().nodes);
+        assert_eq!(f.maps.water.0.as_ref().unwrap().nodes, fresh(&f, &w, &flora).nodes);
     }
 }
