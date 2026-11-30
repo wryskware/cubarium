@@ -2350,6 +2350,13 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
     let cos_half = table.sight_half_angle_deg.to_radians().cos() - 1e-12;
     let (fx, fz) = a.pose.forward();
     let mut seen: Vec<Offer> = Vec::new();
+    // TICK-TAIL: a vine face's patch of beads (`patches`) is summed only for an offer whose line
+    // is clear, after the clear test below, instead of for every face in sight: the patch
+    // depends on the face alone and the sort and the line test read nothing of the offer's
+    // fare, so the offers that come out are the same. Until then such an offer's fare is held
+    // here (by its place in `seen`): where the patch is read, the face's own beads, and the
+    // larvae added to it since, which are added after the beads, as they were.
+    let mut held: rustc_hash::FxHashMap<usize, PatchHeld> = rustc_hash::FxHashMap::default();
     if range > 0.0 {
         // REFLEX-FIX: only the stands in the columns within `range` (every stand farther
         // across is beyond it); the offers are sorted by distance and unique key below, so
@@ -2404,13 +2411,12 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
             let (low, high) = body_rows(crate::surface_m(foot.y, v), shape(&phys, a.body), v);
             if !(low..=high).any(|row| row >= 0 && fv.cover.face(VineFace::new(face.x, row as u32, face.z, face.dir)).is_some()) { continue; }
             let mut fare = Fare::default();
-            let stock = if patches {
+            if patches {
                 let reach = shape(&phys, a.body).r + phys.body_at(a.body).mouth_reach_m;
-                flight::vine_patch(view, fv, (sx, my, sz), reach, cubarium_voxel_flora::SpurPhase::Fruit).iter().map(|r| r.stock).sum::<f64>().max(fruit.fruit)
+                held.insert(seen.len(), PatchHeld { reach, own: fruit.fruit, larvae: Vec::new() });
             } else {
-                fruit.fruit
-            };
-            fare.vine_fruit(fv, &phys, stock);
+                fare.vine_fruit(fv, &phys, fruit.fruit);
+            }
             seen.push((d3, vine_fruit_key(view, face), foot, (sx, my, sz), fare));
         }
     }
@@ -2444,8 +2450,11 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
                         continue;
                     }
                     // Seen with its fruit: the larvae join that source's offer.
-                    if let Some(s) = seen.iter_mut().find(|s| s.1 == id) {
-                        s.4.larvae(fauna, &phys, h.lineage, tissue);
+                    if let Some(k) = seen.iter().position(|s| s.1 == id) {
+                        match held.get_mut(&k) {
+                            Some(p) => p.larvae.push((h.lineage, tissue)),
+                            None => seen[k].4.larvae(fauna, &phys, h.lineage, tissue),
+                        }
                         continue;
                     }
                     let mut fare = Fare::default();
@@ -2455,8 +2464,11 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
                 crate::larva::LarvaHost::Vine(owner) => {
                     let Some(&(d3, face, foot, (sx, my, sz))) = vine_faces.get(&owner) else { continue };
                     let key = vine_fruit_key(view, face);
-                    if let Some(s) = seen.iter_mut().find(|s| s.1 == key) {
-                        s.4.larvae(fauna, &phys, h.lineage, tissue);
+                    if let Some(k) = seen.iter().position(|s| s.1 == key) {
+                        match held.get_mut(&k) {
+                            Some(p) => p.larvae.push((h.lineage, tissue)),
+                            None => seen[k].4.larvae(fauna, &phys, h.lineage, tissue),
+                        }
                         continue;
                     }
                     let mut fare = Fare::default();
@@ -2466,10 +2478,30 @@ fn fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_
             }
         }
     }
-    seen.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    // Each offer with its place in `seen` as gathered, for its held patch.
+    let mut seen: Vec<(usize, Offer)> = seen.into_iter().enumerate().collect();
+    seen.sort_by(|(_, p), (_, q)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // EDGE: of those it sees, the nearest it can walk to on its route graph.
-    let clear: Vec<Offer> = seen.into_iter().filter(|s| crate::perception::line_clear(view, a.id, origin, s.3)).collect();
-    Some(clear)
+    let mut clear: Vec<(usize, Offer)> = seen.into_iter().filter(|(_, s)| crate::perception::line_clear(view, a.id, origin, s.3)).collect();
+    // The held patches of the offers left: the beads, then the larvae, as gathered.
+    for (k, o) in &mut clear {
+        let Some(p) = held.get(k) else { continue };
+        let stock = flight::vine_patch(view, fv, o.3, p.reach, cubarium_voxel_flora::SpurPhase::Fruit).iter().map(|r| r.stock).sum::<f64>().max(p.own);
+        o.4.vine_fruit(fv, &phys, stock);
+        for &(lineage, tissue) in &p.larvae {
+            o.4.larvae(fauna, &phys, lineage, tissue);
+        }
+    }
+    Some(clear.into_iter().map(|(_, o)| o).collect())
+}
+
+/// A vine fruit offer's fare held back until its line is found clear ([`fruit_offers_from`]):
+/// the reach its patch of beads is read within, its own face's beads, and the larvae added to
+/// it since (lineage, tissue), in order.
+struct PatchHeld {
+    reach: f64,
+    own: f64,
+    larvae: Vec<(crate::Founder, f64)>,
 }
 
 /// **The covered wall faces (not undersides) a leafy-face search reads** within `reach_m` of
