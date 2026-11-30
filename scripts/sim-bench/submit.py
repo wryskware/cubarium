@@ -2,6 +2,7 @@
 """SIM-BENCH: submit one World 5 tick-timing job for a base and one or more tips (README.md here).
 
     scripts/sim-bench/submit.py --base REF --tip REF [--tip REF ...] [--no-submit]
+        [--base-set KNOB=VALUE ...] [--set KNOB=VALUE ...]
         [--save DIR] [--threads 8] [--warm 400] [--ticks 1200] [--window 200] [--rain dry,steady]
 
 Prepares, under <main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/prep/: a `git archive` of
@@ -14,10 +15,13 @@ The job runs on eidolon (named: labd has no CPU "quiet host" need; see README), 
 import argparse
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+
+from run import PROBE_PATH, arm_command, supports_sets
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -29,11 +33,22 @@ def git(*args, cwd=TREE):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def assignment(text):
+    knob, sep, value = text.partition("=")
+    if not sep or not knob.strip() or not value.strip():
+        raise argparse.ArgumentTypeError(f"{text!r}: expected KNOB=VALUE")
+    return text
+
+
 def main():
     main_tree = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", required=True)
     ap.add_argument("--tip", action="append", required=True)
+    ap.add_argument("--base-set", action="append", default=[], type=assignment, metavar="KNOB=VALUE",
+                    help="override a loaded-world knob in both base arms (repeatable)")
+    ap.add_argument("--set", action="append", default=[], type=assignment, metavar="KNOB=VALUE",
+                    help="override a loaded-world knob in every tip arm (repeatable)")
     ap.add_argument("--save", default=str(main_tree / "runs/sim-bench/fixtures/world5-162129"),
                     help="a saved world dir with SHA256SUMS (default: World 5 at tick 162129, schema 29)")
     ap.add_argument("--threads", type=int, default=8, help="sim threads (the app's on a 12-thread L3 group)")
@@ -49,6 +64,13 @@ def main():
     base = git("rev-parse", "--verify", f"{a.base}^{{commit}}")
     tips = [git("rev-parse", "--verify", f"{t}^{{commit}}") for t in a.tip]
     commits = list(dict.fromkeys([base, *tips]))
+    for role, refs, sets in (("base", [base], a.base_set), ("tip", tips, a.set)):
+        if sets:
+            for sha in dict.fromkeys(refs):
+                result = subprocess.run(["git", "show", f"{sha}:{PROBE_PATH}"], cwd=TREE,
+                                        capture_output=True, text=True)
+                if result.returncode or not supports_sets(result.stdout):
+                    ap.error(f"{role} {sha[:12]}: its probe does not support set= overrides")
     save = Path(a.save).resolve()
     if not (save / "SHA256SUMS").exists() or not (save / "meta.json").exists():
         sys.exit(f"{save}: needs meta.json and SHA256SUMS")
@@ -71,10 +93,11 @@ def main():
 
     arms = []
     for rain in a.rain.split(","):
-        arms.append(dict(name=f"{rain}_base1", commit=base, rain=rain, role="base"))
+        arms.append(dict(name=f"{rain}_base1", commit=base, rain=rain, role="base", sets=a.base_set))
         for i, tip in enumerate(tips, 1):
-            arms.append(dict(name=f"{rain}_tip" + (str(i) if len(tips) > 1 else ""), commit=tip, rain=rain, role="tip"))
-        arms.append(dict(name=f"{rain}_base2", commit=base, rain=rain, role="base"))
+            arms.append(dict(name=f"{rain}_tip" + (str(i) if len(tips) > 1 else ""), commit=tip,
+                             rain=rain, role="tip", sets=a.set))
+        arms.append(dict(name=f"{rain}_base2", commit=base, rain=rain, role="base", sets=a.base_set))
     plan = dict(label=label, commits=commits, base=base, tips=tips, arms=arms, save_label=save.name,
                 bench_tree_head=git("rev-parse", "HEAD"), build_jobs=12,
                 probe=dict(threads=a.threads, warm_ticks=a.warm, ticks=a.ticks, window=a.window, max_wall_s=3600))
@@ -100,12 +123,17 @@ def main():
         "files": {str(prep / "bench"): "{job}/inputs/bench", str(prep / "src"): "{job}/inputs/src",
                   str(save): "{job}/inputs/save"},
         "argv": ["python3", "{job}/inputs/bench/run.py", "{job}/inputs", "{out}"],
+        "arms": arms,
         "done_marker": "SIM_BENCH_DONE",
         "fail_marker": "SIM_BENCH_FAILED",
     }
     (out / "spec.json").write_text(json.dumps(spec, indent=1) + "\n")
     print(f"prepared {out}  (est {est_h} h; arms: {', '.join(x['name'] for x in arms)})")
     if a.no_submit:
+        for arm in arms:
+            binary = "{job}/work/bin/" + arm["commit"][:12] + "/gpu_water_probe"
+            print(shlex.join(arm_command("{job}/inputs/bench/run-study.py", binary,
+                                         "{job}/inputs/save", arm, plan["probe"])))
         return
     lab = main_tree / "scripts/lab/lab"
     r = subprocess.run([str(lab), "submit", str(out / "spec.json")], cwd=main_tree, capture_output=True, text=True)

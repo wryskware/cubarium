@@ -13,7 +13,7 @@ pub fn apply(prepared: &mut Prepared, args: &[String]) -> Result<Vec<Value>> {
             .map_err(|e| anyhow::anyhow!("set={assignment}: {e}"))?;
         eprintln!("set {knob}: {old} -> {new}");
         fauna_changed |= knob.starts_with("fauna.");
-        changes.push(json!({"knob": knob, "old": old, "new": new}));
+        changes.push(json!({"assignment": assignment, "knob": knob, "old": old, "new": new}));
     }
     if fauna_changed {
         // prepare_loaded installs heuristic controllers from the saved config.
