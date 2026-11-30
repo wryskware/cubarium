@@ -988,12 +988,13 @@ func capture(target_size: Vector2i) -> Image:
 ## is called with the Image once the frame's bytes are on the CPU: at once where they already
 ## are (the CPU path, or a frame read back already), else when Godot's GPU has finished the
 ## frame and handed its texture back (`texture_get_data_async`, a frame or two later). Where
-## Godot refuses that, the frame is read back the waiting way.
+## Godot refuses that, the frame is read back the waiting way. `done` gets null when there is
+## no frame to read.
 func capture_async(target_size: Vector2i, done: Callable) -> void:
 	var plan := _capture_plan(target_size)
 	if _image != null or _texture == null or _texture != _rd_texture or _rd == null \
 			or not _rd_texture.texture_rd_rid.is_valid():
-		done.call(_capture_from(plan, frame_image()))
+		done.call(_capture_or_null(plan, frame_image()))
 		return
 	var rid := _rd_texture.texture_rd_rid
 	# Static, so it is safe to call after this view is freed (a quit), with `done` checked.
@@ -1001,7 +1002,15 @@ func capture_async(target_size: Vector2i, done: Callable) -> void:
 	capture_reads += 1
 	if _rd.texture_get_data_async(rid, 0, arrived) != OK:
 		capture_reads -= 1
-		done.call(_capture_from(plan, frame_image()))
+		done.call(_capture_or_null(plan, frame_image()))
+
+
+## The plan's picture from `image`, or null with no frame to take it from: a capture that
+## failed hands on nothing, so a save keeps the thumbnail it has rather than a black one.
+static func _capture_or_null(plan: Dictionary, image: Image) -> Image:
+	if image == null or image.is_empty():
+		return null
+	return _capture_from(plan, image)
 
 
 ## A `capture_async` readback has come back: `done` gets the plan's picture, or null when the

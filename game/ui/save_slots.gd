@@ -35,6 +35,8 @@ var _thumb_rects: Array = []
 @onready var _new_row: Control = _stack.get_node("NewMargin")
 @onready var _name_box: Control = _stack.get_node("NewMargin/NewRow/NameBox")
 @onready var _name: LineEdit = _stack.get_node("NewMargin/NewRow/NameBox/Name")
+## Whether the player typed in the name box since the page opened or last saved (`_offer_name`).
+var _name_typed := false
 @onready var _save_new: BaseButton = _stack.get_node("NewMargin/NewRow/SaveNew")
 @onready var _fade: Control = _stack.get_node("ListFade")
 @onready var _scroll: ScrollContainer = _stack.get_node("ListFade/ListScroll")
@@ -46,6 +48,8 @@ var _thumb_rects: Array = []
 
 func _ready() -> void:
 	_name.text_submitted.connect(func(_t): _on_save_new())
+	# `text_changed` comes only from the player's typing, never from the page setting the text.
+	_name.text_changed.connect(func(_t): _name_typed = true)
 	# The name field draws no focus of its own: its box glows, as the guide's search box does.
 	_name.focus_entered.connect(_name_box.queue_redraw)
 	_name.focus_exited.connect(_name_box.queue_redraw)
@@ -96,6 +100,7 @@ func _on_focus_changed(c: Control) -> void:
 
 ## Show the slots: `mode` "save" (from the menu's Save) or "load".
 func open(mode: String) -> void:
+	_name_typed = false
 	_mode = mode
 	_title.title = "Save" if mode == "save" else "Load"
 	_status.text = ""
@@ -123,13 +128,15 @@ func refresh() -> void:
 
 
 ## The name box's offer, when it is empty or names a save already there: the first
-## "Snapshot N" the listing does not hold. Taken from the listing, not asked of the disk on the
+## "Snapshot N" the listing does not hold. A name the player typed since the page opened or
+## last saved is never replaced, a saved name included (they may mean to overwrite it): the
+## listing can arrive after they typed. Taken from the listing, not asked of the disk on the
 ## app's thread (REVIEW-APP-FIX).
 func _offer_name(slots: Array) -> void:
 	var listed := {}
 	for s in slots:
 		listed[s.get("name", "")] = true
-	if _name.text != "" and not listed.has(_name.text):
+	if _name.text != "" and (_name_typed or not listed.has(_name.text)):
 		return
 	var n := 1
 	while listed.has("Snapshot %d" % n):
@@ -311,6 +318,7 @@ func _utc_offset_s() -> int:
 
 
 func _on_save_new() -> void:
+	_name_typed = false
 	var name := _name.text.strip_edges()
 	if shell.saves.exists(name):
 		_overwrite(name)

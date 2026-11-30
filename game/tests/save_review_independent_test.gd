@@ -679,7 +679,9 @@ func offered(page, shell: PageShell, names: Array, typed := "") -> String:
 	page._name.text = ""
 	page.open("save")
 	if typed != "":
+		# Typing: the text changes and the box says so (a set from code does not emit it).
 		page._name.text = typed
+		page._name.text_changed.emit(typed)
 	var rows := []
 	for n in names:
 		rows.append(row(n))
