@@ -235,13 +235,19 @@ impl GpuLeg {
                 tick.saved_fills = saved_fills.unwrap_or(0);
                 let start = std::time::Instant::now();
                 let plane = w.config().water_grid().plane();
+                // At one delta per column or more, visiting the ordered plane costs
+                // fewer visits than sorting all deltas just to select candidate columns.
                 let columns = if tick.infil_units == 0 {
-                    Vec::new()
+                    Some(Vec::new())
+                } else if tick.scattered_cells >= plane {
+                    None
                 } else {
-                    cubarium_voxel::voxel_spot!("gpu.infil_columns", { fills.infiltration_columns(plane, &self.infil, &tick.got) })
+                    Some(cubarium_voxel::voxel_spot!("gpu.infil_columns", {
+                        fills.infiltration_columns(plane, &self.infil, &tick.got)
+                    }))
                 };
                 cubarium_voxel::voxel_spot!("gpu.mirror", { fills.scatter(w, threads) });
-                tick.infiltration_columns = columns.len();
+                tick.infiltration_columns = columns.as_ref().map_or(plane, Vec::len);
                 let elapsed = start.elapsed().as_secs_f64() * 1e3;
                 tick.scatter_ms += elapsed;
                 tick.wall_ms += elapsed;
@@ -260,7 +266,7 @@ impl GpuLeg {
                     q: std::mem::take(&mut tick.q),
                     speed: tick.speed,
                 };
-                cubarium_voxel::voxel_spot!("gpu.settle", { bridge::finish_columns(w, pending, &self.infil, out, Some(&columns)) });
+                cubarium_voxel::voxel_spot!("gpu.settle", { bridge::finish_columns(w, pending, &self.infil, out, columns.as_deref()) });
                 if let Some(view) = checkpoint {
                     bridge::defer_pipe_state(w, tick.speed, move || {
                         bytemuck::cast_slice::<u8, [f32; 2]>(&view).iter()
