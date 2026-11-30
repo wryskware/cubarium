@@ -13,6 +13,7 @@
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `save_out=DIR` writes the whole world, plants and animals there
 //! after the counted window (before `bio` and `serial`), for comparing saved state.
+//! `force_plane=1` walks the whole plane in the CPU water passes.
 //! `force_written=1` checks every sleeping column against its stored fills.
 
 #![recursion_limit = "256"]
@@ -262,6 +263,7 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
     profile::reset();
     let mut act = cubarium_voxel_fauna::act_profile::Window::default();
     let s0 = sim.world().water_sleep_stats();
+    let before = sim.world().water_sleep_work().visits;
     let mut max_reads = [0; 4];
     let mut due_sum: BTreeMap<String, u64> = BTreeMap::new();
     let (mut wall, mut cpu) = ([0.0f64; 2], [0.0f64; 2]);
@@ -435,6 +437,10 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
         d(s0.skipped_cells, s1.skipped_cells) / subs
     );
     let work = sim.world().water_sleep_work();
+    let v = work.visits;
+    println!("water column visits/tick: pipes {:.0} rule {:.0} confined-head {:.0} sleep-update {:.0} clears {:.0}",
+        d(before.pipes, v.pipes) / t, d(before.rule, v.rule) / t, d(before.head, v.head) / t,
+        d(before.update, v.update) / t, d(before.clears, v.clears) / t);
     println!("sleep checks in the last four substeps: fill reads {:?}, pools shared {:?}",
         work.fill_reads, work.pools_shared);
     println!("sleep checks: maximum fill reads by substep over the window {max_reads:?}");
@@ -474,6 +480,7 @@ fn main() -> Result<()> {
         }
         sim.world_mut().set_water_sleep(s);
     }
+    sim.world_mut().force_water_plane(get("force_plane", 0) != 0);
     sim.world_mut().force_water_written(get("force_written", 0) != 0);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
     let c = sim.world().config().clone();
@@ -493,10 +500,6 @@ fn main() -> Result<()> {
     window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" });
     // `save_out=DIR`: the whole world after the warm-up and the counted window, for comparing
     // two builds' results bit for bit (hash the world, flora and fauna files).
-    if let Some(dir) = arg(&args, "save_out") {
-        let (w, f, a) = sim.layers();
-        cubarium_session::store::save_whole(&PathBuf::from(dir), w, f, a)?;
-    }
     water_counts(&sim);
     awake_classes(&sim);
     if let Some(dir) = arg(&args, "save_out") {
