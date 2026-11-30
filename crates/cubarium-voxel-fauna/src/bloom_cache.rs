@@ -249,3 +249,7 @@ fn patch_on() -> bool {
 #[cfg(test)]
 #[path = "bloom_cache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bloom_cache_indep_tests.rs"]
+mod indep_tests;
