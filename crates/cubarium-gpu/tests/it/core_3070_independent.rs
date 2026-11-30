@@ -103,7 +103,7 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("smDepth", shader!("rcore"), None),
     ("smValid", shader!("rcore"), None),
     // SUN-MAP-EDGES and SUN-MAP-SHARE: the map's reader checks a shadow by a cell read from
-    // the world (smWitness, rcOpacity), reads a texel's code (two bits) and picks
+    // the world (smWitness, rcOpacity, smOwnShade), reads a texel's code (two bits) and picks
     // an axis of a vector (smOf, smOfF); rcSun counts why the map was unsure (smWhy).
     ("smCodeFirst", shader!("rcore"), None),
     ("smCodeSecond", shader!("rcore"), None),
@@ -111,6 +111,7 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("smOf", shader!("rcore"), None),
     ("smOfF", shader!("rcore"), None),
     ("smWitness", shader!("rcore"), None),
+    ("smOwnShade", shader!("rcore"), None),
     ("smWhy", shader!("rcore"), None),
     ("rcOpacity", shader!("rcore"), None),
 ];

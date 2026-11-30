@@ -244,7 +244,7 @@ pub struct Rules {
 impl Rules {
     /// The reader and builder of 5fad0fe43 (SUN-MAP-EDGES).
     pub const FIRST: Rules = Rules { square: false, corners: false, own: false };
-    pub const NOW: Rules = Rules { square: true, corners: true, own: false };
+    pub const NOW: Rules = Rules { square: true, corners: true, own: true };
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

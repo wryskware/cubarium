@@ -324,6 +324,25 @@ fn smWitness(p: vec3<f32>, sun: vec3<f32>, dp: f32, depth: f32, unit: f32) -> ve
     return vec4(c, select(select(0, -1, depth >= 0.0 && tau >= reach), 1, ok));
 }
 
+// Whether the cell a ray leaves from stops it whole, as both suns read it first: a log, an
+// interim animal, a whole trunk or crown cell. (Terrain is left to the ray: the hardware's
+// does not read the cell it starts in.)
+fn smOwnShade(cell: vec3<i32>) -> bool {
+    var res = false;
+    if (cell.y >= 0 && cell.y < TOP && !offZ(cell.z)) {
+        let v = at(cell.x, cell.y, cell.z);
+        let part = partOf(v);
+        if (!solidV(v)) {
+            if (rcOpaqueMark(v, part)) {
+                res = true;
+            } else if (rcCastingPlant(v, part, cell)) {
+                res = rcPlantSize(cell) >= 1.0;
+            }
+        }
+    }
+    return res;
+}
+
 // What the map says of the sun at world point `p` in (or on a face of) open cell `cell`, the
 // cell `rcSun`'s ray leaves from: 1 lit, 0 shadowed, -1 unsure. A sure answer is the ray's:
 // - Lit, from the texel nearest `p` alone, by its code. Code 0: its line, and every line
@@ -338,9 +357,10 @@ fn smWitness(p: vec3<f32>, sun: vec3<f32>, dp: f32, depth: f32, unit: f32) -> ve
 //   level with or sunward of that cell along that axis walks clear of them all: a ray only
 //   goes sunward on every axis. That cell's place on the axis is read off the landing point,
 //   so this needs the depth to lie on one lattice plane alone.
-// - Shadowed: a cell on `p`'s own ray, at a depth the map gives, is read and is a whole
-//   caster (`smWitness`): the map says where to look, the world says what is there, so a
-//   texel's code is not asked. The depths tried: the four texels round `p` blended (one face seen by all four), the nearest
+// - Shadowed: the cell the ray leaves from stops it whole (`smOwnShade`), or a cell on `p`'s
+//   own ray, at a depth the map gives, is read and is a whole caster (`smWitness`): the map
+//   says where to look, the world says what is there, so a texel's code is not asked. The
+//   depths tried: the four texels round `p` blended (one face seen by all four), the nearest
 //   alone, then each of the four half a texel deeper (four that see different casters).
 // Four texels that agree are not enough (the answer this replaced): the lit points round a
 // point are not convex, so four shadowed texels that see two casters can stand round a strip
@@ -423,6 +443,7 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
                 }
             }
         }
+        if (res < 0 && smOwnShade(cell)) { res = 0; }
         if (res < 0) {
             var sure = true;
             var hits = true;
