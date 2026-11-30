@@ -118,6 +118,7 @@ fn a_slice_step_finds_its_stands_and_keeps_its_column_index_without_a_whole_pass
         sum.reach_patches += work.reach_patches;
         sum.reach_patch_entries += work.reach_patch_entries;
         sum.reach_patch_map += work.reach_patch_map;
+        sum.reach_slot_offsets += work.reach_slot_offsets;
         sum.crowns_moved += work.crowns_moved;
     }
     assert!(ticks >= 2 * 20, "two clocks of slice steps after the first: {ticks}");
@@ -129,7 +130,7 @@ fn a_slice_step_finds_its_stands_and_keeps_its_column_index_without_a_whole_pass
          membership scan 0 stands (before: {n}); column index whole builds 0 (before: 1, {n} stands filed)\n  \
          column repair: {:.1} slabs of {w}, {:.1} stands refiled (worst {worst_repair})\n  \
          ground membership {:.0} probes, {:.0} selected; reach index {:.2} patches, {:.0} entries written, \
-         dense map {:.0}; crowns moved {:.0}",
+         dense map {:.0}; root slab offsets {:.0}; crowns moved {:.0}",
         per(sum.column_slabs_rebuilt),
         per(sum.column_repair_stands),
         per(sum.ground_scanned),
@@ -137,6 +138,7 @@ fn a_slice_step_finds_its_stands_and_keeps_its_column_index_without_a_whole_pass
         per(sum.reach_patches),
         per(sum.reach_patch_entries),
         per(sum.reach_patch_map),
+        per(sum.reach_slot_offsets),
         per(sum.crowns_moved),
     );
     // The same plants, births, deaths and growth as the run that finds everything by passes.

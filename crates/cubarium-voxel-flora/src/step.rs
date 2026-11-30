@@ -6353,6 +6353,7 @@ mod tests {
         let read: Vec<Stand> = flora.stands.clone();
         let mut edits = crate::spread::StandEdits::new(&Active::all(), &flora.stands);
         let mut epochs = 0;
+        let mut birth_id = flora.ledger.births;
         for round in 0..24 {
             let n = flora.stands.len();
             let gone: Vec<usize> = (0..n).filter(|_| rng.unit() < 0.04).collect();
@@ -6365,6 +6366,10 @@ mod tests {
             }
             edits.reread(grown);
             let back: Vec<Stand> = removed.into_iter().filter(|_| rng.unit() < 0.6).map(|mut s| {
+                birth_id += 1;
+                s.id = birth_id;
+                // Some recruits change the occupied face in the same column.
+                if birth_id % 2 == 0 { s.site.y ^= 1; }
                 s.wood *= 0.8;
                 s
             }).collect();

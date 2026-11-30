@@ -5,9 +5,40 @@
 use crate::{Crown, FaceLayer, FloraConfig, Site, Stand, crown_columns};
 use cubarium_voxel::Wrap;
 
+// Growing the arena must not copy a world's worth of crown geometry. The slot
+// addresses a page and an offset, and released slots are reused before growing.
+const PAGE: usize = 128;
+
+#[derive(Clone, Debug, Default)]
+struct CrownPages(Vec<Vec<Crown>>);
+
+impl CrownPages {
+    fn put(&mut self, slot: u32, crown: Crown) {
+        let i = slot as usize;
+        if i / PAGE == self.0.len() {
+            self.0.push(Vec::with_capacity(PAGE));
+        }
+        let page = &mut self.0[i / PAGE];
+        if i % PAGE == page.len() {
+            page.push(crown);
+        } else {
+            page[i % PAGE] = crown;
+        }
+    }
+}
+
+impl std::ops::Index<u32> for CrownPages {
+    type Output = Crown;
+
+    fn index(&self, slot: u32) -> &Crown {
+        let i = slot as usize;
+        &self.0[i / PAGE][i % PAGE]
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Reach {
-    crowns: Vec<Crown>,
+    crowns: CrownPages,
     positions: Vec<(u32, u32)>,
     free: Vec<u32>,
     slabs: Vec<Vec<u32>>,
@@ -17,7 +48,7 @@ pub(super) struct Reach {
 
 impl Reach {
     pub fn len(&self) -> usize {
-        self.crowns.len() - self.free.len()
+        self.positions.len() - self.free.len()
     }
 
     // A worldless cache has a single slab. Clamping also keeps out-of-world fixtures
@@ -68,9 +99,7 @@ impl Reach {
         }
         let x = self.slab(x);
         let offset = dense.checked_sub(self.base(x) as usize)?;
-        self.slabs[x]
-            .get(offset)
-            .map(|&slot| &self.crowns[slot as usize])
+        self.slabs[x].get(offset).map(|&slot| &self.crowns[slot])
     }
 
     pub fn column(&self, col: Option<usize>) -> impl ExactSizeIterator<Item = u32> + '_ {
@@ -88,7 +117,7 @@ impl Reach {
     }
 
     fn key(&self, slot: u32) -> (Site, FaceLayer) {
-        let crown = &self.crowns[slot as usize];
+        let crown = &self.crowns[slot];
         (crown.site, crown.place)
     }
 
@@ -114,7 +143,7 @@ impl Reach {
                     entries += 1;
                 });
             }
-            r.crowns.push(crown);
+            r.crowns.put(slot, crown);
         }
         crate::spread::work(|w| {
             w.reach_builds += u64::from(wrap.is_some());
@@ -126,13 +155,13 @@ impl Reach {
     fn footprint(&mut self, slot: u32, wrap: Option<Wrap>, insert: bool) -> u64 {
         let Some(wrap) = wrap else { return 0 };
         let crowns = &self.crowns;
-        let crown = &crowns[slot as usize];
+        let crown = &crowns[slot];
         let key = (crown.site, crown.place);
         let mut writes = 0;
         crown_columns(crown, wrap, &mut |c| {
             let list = &mut self.columns[c];
             let pos = list.binary_search_by_key(&key, |&s| {
-                let other = &crowns[s as usize];
+                let other = &crowns[s];
                 (other.site, other.place)
             });
             if insert {
@@ -150,7 +179,9 @@ impl Reach {
 
     /// Only handles after an insertion or deletion in its own slab have moved.
     fn offsets(&mut self, x: usize, from: usize) {
-        for (i, &slot) in self.slabs[x][from..].iter().enumerate() {
+        let shifted = &self.slabs[x][from..];
+        crate::spread::work(|w| w.reach_slot_offsets += shifted.len() as u64);
+        for (i, &slot) in shifted.iter().enumerate() {
             self.positions[slot as usize] = (x as u32, (from + i) as u32);
         }
     }
@@ -187,14 +218,14 @@ impl Reach {
             let stand = new.next().unwrap();
             if left == right {
                 let slot = slot.unwrap();
-                let c = &self.crowns[slot as usize];
+                let c = &self.crowns[slot];
                 if !c.matches(stand) || c.voxel_bits != config.voxel_m.to_bits() {
                     let next = Crown::of(config, stand, config.voxel_m);
                     let changed = next.max_disc_span != c.max_disc_span;
                     if changed {
                         writes += self.footprint(slot, wrap, false);
                     }
-                    self.crowns[slot as usize] = next;
+                    self.crowns.put(slot, next);
                     if changed {
                         writes += self.footprint(slot, wrap, true);
                     }
@@ -205,14 +236,12 @@ impl Reach {
                 let x = self.slab(stand.site.x);
                 let offset = (rank - self.base(x)) as usize;
                 let c = Crown::of(config, stand, config.voxel_m);
-                let slot = if let Some(slot) = self.free.pop() {
-                    self.crowns[slot as usize] = c;
-                    slot
-                } else {
+                let slot = self.free.pop().unwrap_or_else(|| {
+                    let slot = self.positions.len() as u32;
                     self.positions.push((0, 0));
-                    self.crowns.push(c);
-                    (self.crowns.len() - 1) as u32
-                };
+                    slot
+                });
+                self.crowns.put(slot, c);
                 self.slabs[x].insert(offset, slot);
                 self.offsets(x, offset);
                 self.resize_slab(x, true);
@@ -232,7 +261,7 @@ impl Reach {
     pub fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], wrap: Option<Wrap>) {
         let slots = self.slabs.iter().flatten();
         let same = |(&slot, s): (&u32, &Stand)| {
-            let c = &self.crowns[slot as usize];
+            let c = &self.crowns[slot];
             c.place == s.place && c.matches(s) && c.voxel_bits == config.voxel_m.to_bits()
         };
         let prefix = slots.clone().zip(stands).take_while(|p| same(*p)).count();
@@ -256,11 +285,74 @@ impl Reach {
 impl cubarium_voxel::memory::HeapBytes for Reach {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
         use cubarium_voxel::memory::child;
-        r.vec(&child(p, "crowns"), &self.crowns);
+        let name = child(p, "crowns");
+        r.vec(&name, &self.crowns.0);
+        for page in &self.crowns.0 {
+            r.vec(&name, page);
+        }
         r.vec(&child(p, "positions"), &self.positions);
         self.free.heap_bytes(r, &child(p, "free"));
         self.counts.heap_bytes(r, &child(p, "counts"));
         self.slabs.heap_bytes(r, &child(p, "slabs"));
         self.columns.heap_bytes(r, &child(p, "columns"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Flora, Species, take_spread_work};
+
+    #[test]
+    fn inserting_before_a_shared_faces_two_stands_only_writes_that_column() {
+        let mut flora = Flora::new(FloraConfig::default());
+        let species = Species::Glowcap;
+        for stage in &mut flora.config.species_mut(species).profile {
+            for layer in &mut stage.layers {
+                layer.radius = 0.0;
+            }
+        }
+        let shared = Site { x: 0, y: 1, z: 0 };
+        let stand = |site, place| flora.founder_stand(site, species, 1.0, place);
+        let wrap = Wrap {
+            width: 191,
+            depth: 1,
+            wrap_z: false,
+        };
+        let mut stands = vec![
+            stand(shared, FaceLayer::Fungus),
+            stand(shared, FaceLayer::Under),
+        ];
+        for x in 1..wrap.width {
+            stands.push(stand(Site { x, ..shared }, FaceLayer::Plant));
+        }
+        let mut reach = Reach::build(&flora.config, &stands, Some(wrap));
+        let front = stand(shared, FaceLayer::Plant);
+        take_spread_work();
+        reach.replace(&flora.config, 0, 0, &[front], Some(wrap));
+        let work = take_spread_work();
+        assert_eq!(work.reach_patch_entries, 3); // Insert and shift the two old entries.
+        assert_eq!(work.crowns_moved, 1);
+        assert!(reach.column(Some(0)).eq([0, 1, 2]));
+        for x in 1..wrap.width {
+            assert!(reach.column(Some(x as usize)).eq([x + 2]));
+        }
+
+        // Recycle the middle slot at the other end, behind every surviving stand.
+        reach.replace(&flora.config, 1, 1, &[], Some(wrap));
+        let last = stand(
+            Site {
+                x: wrap.width - 1,
+                ..shared
+            },
+            FaceLayer::Under,
+        );
+        reach.replace(&flora.config, stands.len() as u32, 0, &[last], Some(wrap));
+        assert!(reach.column(Some(0)).eq([0, 1]));
+        assert!(
+            reach
+                .column(Some(wrap.width as usize - 1))
+                .eq([wrap.width, wrap.width + 1])
+        );
     }
 }
