@@ -1329,8 +1329,20 @@ impl Beacons {
         let mut out = Vec::new();
         let mut scent = Vec::new();
         let mut sources = Vec::new();
-        for at in 0..fv.stands.len() {
-            if let Some((b, q, src)) = Beacons::stand_beacon(view, fv, nectar_full, at) {
+        // FIRST-TICK: the stands read side by side in ranges, folded back in stand order. A
+        // beacon's sky is the world's memo of a fan of rays, empty after a load or a whole
+        // clear: read one by one, the first build after a load marched every beacon's fan in
+        // turn. Each stand's beacon reads only the frozen layers, so the fold is the list one
+        // pass in stand order builds, whatever the thread count.
+        let ranges = crate::par::ranges(fv.stands.len(), crate::par::pool_threads(), BEACON_RANGE_MIN);
+        let jobs: Vec<crate::par::Job<'_, Vec<(Beacon, f64, Source)>>> = ranges
+            .into_iter()
+            .map(|r| -> crate::par::Job<'_, _> {
+                Box::new(move || r.filter_map(|at| Beacons::stand_beacon(view, fv, nectar_full, at)).collect())
+            })
+            .collect();
+        for part in crate::par::run(crate::par::pool_threads(), jobs) {
+            for (b, q, src) in part {
                 out.push(b);
                 scent.push(q);
                 sources.push(src);
@@ -1375,7 +1387,8 @@ impl Beacons {
             blooms[k].1.push((slot as u32, f.face, if f.in_flower() { f.nectar } else { 0.0 }));
         }
         let width = f64::from(c.width) * v;
-        for (_, faces) in &blooms {
+        // One bloom's beacon and the nectar it holds; `None` when it is no beacon.
+        let beacon_of = |faces: &[(u32, cubarium_voxel_flora::Face, f64)]| -> Option<(Beacon, f64)> {
             // The faces' points, `x` taken around the ring to the first face's copy.
             let point = |face: cubarium_voxel_flora::Face| -> Option<(f64, f64, f64, (u32, u32, u32))> {
                 let (x, y, z) = face.front(view)?;
@@ -1391,7 +1404,7 @@ impl Beacons {
                 ))
             };
             let points: Vec<_> = faces.iter().filter_map(|&(_, face, _)| point(face)).collect();
-            let Some(first) = points.first().copied() else { continue };
+            let first = points.first().copied()?;
             let unwrap = |px: f64| px + ((first.0 - px) / width).round() * width;
             let n = points.len() as f64;
             let mid = (
@@ -1411,22 +1424,39 @@ impl Beacons {
             }
             let held: f64 = faces.iter().map(|f| f.2).sum();
             if !(held > 0.0) {
-                continue;
+                return None;
             }
             let (x, y, z) = best.3;
+            Some((
+                Beacon {
+                    kind: BeaconKind::Flower,
+                    x: best.0,
+                    z: best.2,
+                    y_m: best.1,
+                    sky: view.sky_visibility(i64::from(x), y, z),
+                    power: share(held).min(1.0),
+                    moving: false,
+                    body: 0,
+                },
+                held,
+            ))
+        };
+        // FIRST-TICK: the blooms read side by side in ranges (each its own sky fan, see
+        // `build_sourced_with_flowers`), folded back in bloom order.
+        let threads = crate::par::pool_threads();
+        let blooms = &blooms;
+        let beacon_of = &beacon_of;
+        let jobs: Vec<crate::par::Job<'_, Vec<Option<(Beacon, f64)>>>> = crate::par::ranges(blooms.len(), threads, BEACON_RANGE_MIN)
+            .into_iter()
+            .map(|r| -> crate::par::Job<'_, _> { Box::new(move || blooms[r].iter().map(|(_, faces)| beacon_of(faces)).collect()) })
+            .collect();
+        let built = crate::par::run(threads, jobs).into_iter().flatten();
+        for ((_, faces), got) in blooms.iter().zip(built) {
+            let Some((beacon, held)) = got else { continue };
             scent.push(share(held));
             sources.push(Source::Bloom { first: members.len() as u32, len: faces.len() as u32 });
             members.extend(faces.iter().map(|&(slot, face, _)| (slot, face)));
-            out.push(Beacon {
-                kind: BeaconKind::Flower,
-                x: best.0,
-                z: best.2,
-                y_m: best.1,
-                sky: view.sky_visibility(i64::from(x), y, z),
-                power: share(held).min(1.0),
-                moving: false,
-                body: 0,
-            });
+            out.push(beacon);
         }
     }
 
@@ -1567,6 +1597,10 @@ pub(crate) fn eye_of(config: &FaunaConfig, a: &Animal, v: f64) -> Option<(f64, f
     let g = crate::body_of(config, a)?;
     Some((a.pose.x, crate::perception::base_m(a, v) + g.eye_m, a.pose.z))
 }
+
+/// FIRST-TICK: the fewest stands or blooms one job of a full beacon build reads (a cost
+/// shape, not ecology): below it the split does not pay.
+const BEACON_RANGE_MIN: usize = 2048;
 
 /// At most this many beacons are tested for a clear line per reading, brightest first (a
 /// cost bound, not ecology).
