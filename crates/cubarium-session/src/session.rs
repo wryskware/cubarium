@@ -393,6 +393,10 @@ struct Shared {
     /// Publications that walked the plants (tests: the walk is skipped while nothing watches).
     #[cfg(test)]
     plant_walks: AtomicU64,
+    /// Tests: held by a test, a store watch's caller waits here between its fetch's answer and
+    /// its registration, still counted in flight, so the test needs no race to catch it there.
+    #[cfg(test)]
+    before_register: Mutex<()>,
     /// The run's label and last error: their own lock, so [`Session::status`] never waits
     /// on a reader holding the hub.
     text: Mutex<(String, Option<String>)>,
@@ -638,6 +642,8 @@ impl Session {
             plants_fetching: AtomicUsize::new(0),
             #[cfg(test)]
             plant_walks: AtomicU64::new(0),
+            #[cfg(test)]
+            before_register: Mutex::new(()),
             hub: Mutex::new(hub),
             text: Mutex::new((String::new(), None)),
             running: AtomicBool::new(false),
@@ -1409,6 +1415,8 @@ impl Session {
         }
         let _fetch = self.shared.fetching_plants();
         let fresh = self.fresh_plants()?;
+        #[cfg(test)]
+        drop(self.shared.before_register.lock());
         let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
         if h.generation != fresh.generation {
             return Err("the world changed; ask again".into());
@@ -4148,3 +4156,7 @@ mod tick_tails_indep_tests;
 #[cfg(test)]
 #[path = "review_sim_fix_tests.rs"]
 mod review_sim_fix_tests;
+
+#[cfg(test)]
+#[path = "review_sim_fix_indep_tests.rs"]
+mod review_sim_fix_indep_tests;

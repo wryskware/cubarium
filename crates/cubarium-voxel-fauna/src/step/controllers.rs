@@ -343,10 +343,11 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }
     cubarium_voxel::voxel_seq_next!(spots, "warm.carcass");
     // FAUNA-MAPS stage 1: the carcass faces a catching body's meal step reads (`hunt::catch_step`),
-    // the list its first live reader would have made this tick.
+    // the list its first live reader would have made this tick. PATROL-FROZEN: and a patrolling
+    // hunter's (`hunt::steer`, the lanternjaw's): any hunter that eats carrion.
     if Founder::ALL.iter().any(|&f| {
         let p = fauna.config.founder(f);
-        seen[f.index()] && p.catch_bellwings && fauna.config.hunt.meal_first && p.diet.foods().any(|d| d == crate::Food::Carrion)
+        seen[f.index()] && (p.catch_bellwings || p.active_hunter().is_some()) && fauna.config.hunt.meal_first && p.diet.foods().any(|d| d == crate::Food::Carrion)
     }) {
         let _ = fauna.carcass_sites(fv);
     }
@@ -695,10 +696,12 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
         }
     }
     // The detritus web D2: the lanternjaw's patrol (its heuristic only, while the
-    // world's `hunt.patrol` is on). The carcass yield below still wins.
+    // world's `hunt.patrol` is on). The carcass yield below still wins. PATROL-FROZEN: decided
+    // on the frozen view (its writes its own and claims), not through the live layer, which
+    // bailed every lanternjaw to the serial lane.
     if driven && patrol && !fauna.controllers.at_carcass(id) {
         if let Some((go, lit)) =
-            timed!(Patrol, fauna.with_live(|f| crate::hunt::steer(f, i, view, &fv, predation_occupancy)).flatten())
+            timed!(Patrol, patrol_steer(fauna, i, view, &fv, predation_occupancy))
         {
             actions = go;
             src = crate::Steer::Patrol;
@@ -711,7 +714,7 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
                     Some((cx, cz)) => {
                         let wx = cx.rem_euclid(i64::from(view.config.width));
                         let y = a.sense_layer(v);
-                        fauna.with_live(|f| f.face_sky(view, wx, y, cz)).unwrap_or(1.0)
+                        face_sky_own(fauna, view, wx, y, cz)
                     }
                     None => 1.0,
                 };
@@ -1012,6 +1015,72 @@ pub(super) fn decide(fauna: &mut crate::own::Own<'_>, stage: &Stage<'_, '_>, got
     }
     #[cfg(feature = "profile")]
     cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::Hold, hold_at, false);
+}
+
+/// PATROL-FROZEN: the patrol of a due lanternjaw ([`crate::hunt::steer`] on its decision).
+/// Under test, [`patrol_switch::LIVE`] takes the old path instead (through the live layer:
+/// a frozen decision bails and the serial lane decides it), the reference the independent
+/// tests compare against.
+fn patrol_steer(
+    fauna: &mut crate::own::Own<'_>,
+    i: usize,
+    view: &VoxelView<'_>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    occupancy: Option<crate::senses::Occ<'_>>,
+) -> Option<(Actions, f64)> {
+    #[cfg(test)]
+    if patrol_switch::LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+        return fauna.with_live(|f| crate::hunt::steer(f, i, view, fv, occupancy)).flatten();
+    }
+    #[cfg(test)]
+    let before = fauna.bailed();
+    let got = crate::hunt::steer(fauna, i, view, fv, occupancy);
+    #[cfg(test)]
+    if fauna.is_frozen() {
+        if !fauna.bailed() {
+            patrol_switch::FROZEN_KEPT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else if !before {
+            patrol_switch::BAILED_IN_PATROL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    got
+}
+
+/// PATROL-FROZEN-TESTS: the test switch to the old patrol path and the count of patrols
+/// decided on the frozen view and not bailed (process-global: one test per process, as
+/// nextest runs them).
+#[cfg(test)]
+pub(crate) mod patrol_switch {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    pub(crate) static LIVE: AtomicBool = AtomicBool::new(false);
+    pub(crate) static FROZEN_KEPT: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static BAILED_IN_PATROL: AtomicU64 = AtomicU64::new(0);
+}
+
+/// PATROL-FROZEN: [`FaunaCore::face_sky`] for a decision. On a live base the layer's own call;
+/// on a frozen one the cached sky under this terrain version, or on a miss a fresh read
+/// (the value the cache would hold), cached by a claim as the circadian stage does.
+fn face_sky_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<'_>, x: i64, y: u32, z: u32) -> f64 {
+    if let Some(f) = fauna.live_mut() {
+        return f.face_sky(view, x, y, z);
+    }
+    let version = view.terrain_version;
+    let key = (x, y, z);
+    if fauna.face_sky.0 == Some(version) {
+        if let Some(&sky) = fauna.face_sky.1.get(&key) {
+            return sky;
+        }
+    }
+    let sky = view.sky_visibility(x, y, z);
+    fauna.claim(move |f| {
+        if f.face_sky.0 != Some(version) {
+            cubarium_voxel::voxel_reader!(FaceSky, whole);
+            f.face_sky.0 = Some(version);
+            f.face_sky.1.clear();
+        }
+        f.face_sky.1.entry(key).or_insert(sky);
+    });
+    sky
 }
 
 /// **The stop-and-go pace** ([`crate::Cadence`]) over a heuristic body's held `actions`,
@@ -2042,3 +2111,11 @@ mod water_fields_indep_tests;
 #[cfg(test)]
 #[path = "snail_wander_indep_tests.rs"]
 mod snail_wander_indep_tests;
+
+#[cfg(test)]
+#[path = "patrol_frozen_tests.rs"]
+mod patrol_frozen_tests;
+
+#[cfg(test)]
+#[path = "patrol_frozen_indep_tests.rs"]
+mod patrol_frozen_indep_tests;
