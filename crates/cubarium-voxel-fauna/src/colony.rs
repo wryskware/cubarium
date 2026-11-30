@@ -403,17 +403,49 @@ fn territories(
 ) -> BTreeMap<LarvaHost, u64> {
     let ring = ring.into();
     let mut out = BTreeMap::new();
+    // SIM-SMALL: each host's home colonies looked up, and its nearest nest read from the nests
+    // binned by `forage_m`, instead of every nest for every host. The nearest is the least by
+    // (distance, id), a total order, so reading a superset of the nests in reach in another
+    // order gives the scan's answer.
+    let mut homes: rustc_hash::FxHashMap<LarvaHost, u64> = rustc_hash::FxHashMap::default();
+    for &(id, home, _) in nests {
+        homes.entry(home).and_modify(|m| *m = (*m).min(id)).or_insert(id);
+    }
+    let bins = (ring.x_m.is_finite() && ring.depth_m.is_finite() && t.forage_m.is_finite() && t.forage_m > 0.0).then(|| {
+        let at = |s: Site| (f64::from(s.x) * voxel_m, f64::from(s.z) * voxel_m);
+        crate::body_bins::BodyBins::build(ring, t.forage_m, nests.iter().enumerate().map(|(k, n)| (k as u32, at(n.2).0, at(n.2).1)))
+    });
+    let mut near: Vec<u32> = Vec::new();
     for (k, s) in hosts {
-        let owner = nests.iter().filter(|n| n.1 == k).map(|n| n.0).min().or_else(|| {
-            nests
-                .iter()
-                .map(|&(id, _, at)| (site_distance(at, s, voxel_m, ring), id))
-                .filter(|(d, _)| *d <= t.forage_m)
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                .map(|(_, id)| id)
+        let owner = homes.get(&k).copied().or_else(|| {
+            let best = |it: &mut dyn Iterator<Item = &(u64, LarvaHost, Site)>| {
+                it.map(|&(id, _, at)| (site_distance(at, s, voxel_m, ring), id))
+                    .filter(|(d, _)| *d <= t.forage_m)
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                    .map(|(_, id)| id)
+            };
+            match &bins {
+                Some(b) => {
+                    b.around(f64::from(s.x) * voxel_m, f64::from(s.z) * voxel_m, t.forage_m, &mut near);
+                    best(&mut near.iter().map(|&n| &nests[n as usize]))
+                }
+                None => best(&mut nests.iter()),
+            }
         });
         if let Some(id) = owner {
             out.insert(k, id);
+        }
+    }
+    out
+}
+
+/// SIM-SMALL: which of `hosts` (in their order) each colony holds by `owner`, so a colony's
+/// territory is read from its own list instead of every host looked up for every colony.
+fn held_by<T: Copy>(owner: &BTreeMap<LarvaHost, u64>, hosts: impl Iterator<Item = (LarvaHost, T)>) -> rustc_hash::FxHashMap<u64, Vec<T>> {
+    let mut out: rustc_hash::FxHashMap<u64, Vec<T>> = rustc_hash::FxHashMap::default();
+    for (k, x) in hosts {
+        if let Some(&id) = owner.get(&k) {
+            out.entry(id).or_default().push(x);
         }
     }
     out
@@ -493,6 +525,7 @@ fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
         .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
         .collect();
     let owner = territories(&nests, hosts.iter().map(|&(k, s, _)| (k, s)), &t, v, ring);
+    let held = held_by(&owner, hosts.iter().map(|h| (h.0, *h)));
     let mut out = Vec::new();
     for (i, a) in animals().enumerate() {
         let Some(Anchor { host: home }) = a.anchor else { continue };
@@ -501,9 +534,10 @@ fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
         }
         let w = workers(config, a);
         let mut hunt = Hunt { index: i, id: a.id, home, nest: a.site, workers: w, reach: Vec::new() };
-        let reach: Vec<(LarvaHost, Site, f64, f64)> = hosts
+        let reach: Vec<(LarvaHost, Site, f64, f64)> = held
+            .get(&a.id)
+            .map_or(&[][..], Vec::as_slice)
             .iter()
-            .filter(|(k, _, _)| owner.get(k) == Some(&a.id))
             .map(|&(k, s, n)| (k, s, if k == home { 1.0 } else { t.vine_efficiency.max(0.0) }, n))
             .collect();
         if reach.is_empty() {
@@ -653,18 +687,17 @@ struct Scene {
     /// The longest horizontal distance in the world (a bud target's proximity reference with
     /// `bud_range_m` 0).
     span: f64,
-    /// Every host a Host slot may hold, with its site: every crowned vaulttree however
-    /// stripped, every vine, and every host holding larvae. Slots then keep their host while
-    /// leaf and larvae change.
-    hosts: BTreeMap<LarvaHost, Site>,
     /// Where a bud may go ([`guardable`]).
     targets: Vec<(LarvaHost, Site, f64)>,
     guarded: BTreeSet<LarvaHost>,
     /// Every colony's id and nest site.
     nests: Vec<(u64, Site)>,
     /// Which colony holds each host ([`territories`] over the colonies not lost this step,
-    /// as [`hunts`] reads them).
-    owner: BTreeMap<LarvaHost, u64>,
+    /// as [`hunts`] reads them), by colony: each colony's hosts with their sites, in host
+    /// order (SIM-SMALL: a colony's slots read its own list, not every host). The hosts are
+    /// every host a Host slot may hold: every crowned vaulttree however stripped, every vine,
+    /// and every host holding larvae, so slots keep their host while leaf and larvae change.
+    held: rustc_hash::FxHashMap<u64, Vec<(LarvaHost, Site)>>,
 }
 
 impl Scene {
@@ -690,15 +723,15 @@ impl Scene {
             .filter_map(|a| a.anchor.map(|n| (a.id, n.host, a.site)))
             .collect();
         let owner = territories(&homes, hosts.iter().map(|(k, s)| (*k, *s)), t, v, ring);
+        let held = held_by(&owner, hosts.iter().map(|(k, s)| (*k, (*k, *s))));
         Scene {
             ring,
             v,
             span: (0.5 * ring.x_m).hypot(f64::from(view.config.depth) * v),
-            hosts,
             targets: guardable(fv, t, &vines),
             guarded: guarded.clone(),
             nests: fauna.animals.iter().filter(|a| is_colony(a)).map(|a| (a.id, a.site)).collect(),
-            owner,
+            held,
         }
     }
 
@@ -709,9 +742,11 @@ impl Scene {
     fn slots(&self, id: u64, home: LarvaHost, site: Site, n: usize) -> Vec<(LarvaHost, Site, f64)> {
         let mut out = vec![(home, site, 0.0)];
         let mut rest: Vec<(LarvaHost, Site, f64)> = self
-            .hosts
+            .held
+            .get(&id)
+            .map_or(&[][..], Vec::as_slice)
             .iter()
-            .filter(|(h, _)| **h != home && self.owner.get(*h) == Some(&id))
+            .filter(|(h, _)| *h != home)
             .map(|(h, s)| (*h, *s, site_distance(site, *s, self.v, self.ring)))
             .collect();
         rest.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
@@ -1000,7 +1035,7 @@ fn sample_due(fauna: &(impl crate::live::AsSee + ?Sized), stride: u64) -> bool {
     let fauna = &fauna.see();
     let period = cubarium_voxel::ticks_at_least_one(fauna.config.manifest(Founder::Colony).controller_period_s.max(DT));
     let every = period.div_ceil(stride).max(1) * stride;
-    fauna.tick % every == 0
+    cubarium_voxel::cadence::on_phase(fauna.tick, every, cubarium_voxel::cadence::LARVA)
 }
 
 /// **The colony phase** (colony plan §3-§6), called by `step::reproduce` right after the
@@ -1027,7 +1062,9 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         return;
     }
     let s = stride_ticks(&fauna.config);
-    if fauna.tick % s != 0 {
+    // TICK-TAILS: the larva clock's phase, so the colony phase still follows the larva field's
+    // step on the same tick, off the other periodic pieces' ticks.
+    if !cubarium_voxel::cadence::on_phase(fauna.tick, s, cubarium_voxel::cadence::LARVA) {
         return;
     }
     let dt = s as f64 * DT;
@@ -1614,3 +1651,7 @@ pub fn reach_census(
     }
     r
 }
+
+#[cfg(test)]
+#[path = "sim_small_colony_indep_tests.rs"]
+mod sim_small_colony_indep_tests;

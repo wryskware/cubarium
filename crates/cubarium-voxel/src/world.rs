@@ -2388,10 +2388,12 @@ impl World {
 
     /// Whether this tick runs the slow water phases — drainage and the water table
     /// ([`Config::slow_water_every`]): a water step ([`World::water_due`]) that is
-    /// one in `slow_water_every` of them. Every water step when the knob is 1.
+    /// one in `slow_water_every` of them, on its own phase ([`crate::cadence::SLOW_WATER`]).
+    /// Every water step when the knob is 1.
     pub fn slow_water_due(&self) -> bool {
-        let every = self.config.slow_water_every.max(1);
-        self.water_due() && (every == 1 || (self.tick / u64::from(self.water_every.max(1))).is_multiple_of(u64::from(every)))
+        let every = u64::from(self.config.slow_water_every.max(1));
+        let step = self.tick / u64::from(self.water_every.max(1));
+        self.water_due() && crate::cadence::on_phase(step, every, crate::cadence::SLOW_WATER)
     }
 
     /// How many water steps one run of the slow water phases covers

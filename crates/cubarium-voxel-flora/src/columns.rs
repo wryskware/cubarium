@@ -292,8 +292,8 @@ impl StandColumns {
     }
 
     /// Whether this index is the one `stands` builds (tests and debug builds' checks; not
-    /// counted in [`crate::spread::SpreadWork`]).
-    #[cfg(any(test, debug_assertions))]
+    /// counted in [`crate::spread::SpreadWork`]). Compiled in every profile: a release build
+    /// still type-checks the `debug_assert!`s in `step.rs` that call it, and does not run them.
     pub(crate) fn is_fresh(&self, stands: &[Stand]) -> bool {
         let before = crate::spread::take_spread_work();
         let fresh = StandColumns::build(stands, self.width, self.depth).is_some_and(|f| f.start == self.start && f.slabs == self.slabs);

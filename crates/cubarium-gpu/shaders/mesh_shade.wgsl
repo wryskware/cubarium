@@ -196,10 +196,10 @@ const MS_N_BORROWED = 7u;       // extra: past the cap, taken from a texel of it
 const MS_N_FALLBACK = 8u;       // extra: past the cap, no texel of its class: shaded
 const MS_N_SHADED = 9u;         // extra: shaded in full (within the cap, or a fallback)
 const MS_N_PROBES = 10u;        // extra: the cap's own sun queries (`msSun`)
-const MS_N_PROBES_LOST = 11u;   // extra: a probed texel shaded in full after all
+const MS_N_PROBES_LOST = 11u;   // extra: a probe's ray its texel's full shade did not take
 const MS_N_EXTRA_SUNS = 12u;    // extra: sun queries inside the full shades
 const MS_N_OTHER_STAMPED = 13u; // extra: other texels that are stamped cells'
-const MS_N_PROBES_REUSED = 14u; // extra: a full shade that took its probed sun
+const MS_N_PROBES_REUSED = 14u; // extra: a full shade that took its probe's ray (FIX-R4)
 const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made (of `MS_N_SHADED`)
 
 fn msTally(i: u32, k: u32) {
@@ -345,23 +345,30 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // The neighbour (in `extra`'s order) whose main texel is `want`, or (-1, -1).
 fn msNeighbour(p: vec2<i32>, size: vec2<i32>, want: vec2<u32>) -> vec2<i32> {
+    // SHADER-3070: no return inside the loops (`rtx3070_rules.rs`): the first match ends both.
+    var found = vec2(-1);
     for (var j = -1; j <= 1; j++) {
         for (var k = -1; k <= 1; k++) {
             let q = clamp(p + vec2(k, j), vec2(0), size - 1);
             let m = msKeys[q.y * size.x + q.x];
-            if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) { return q; }
+            if (m.x == want.x && (m.y & KEY_TEXEL) == want.y) { found = q; break; }
         }
+        if (found.x >= 0) { break; }
     }
-    return vec2(-1);
+    return found;
 }
 
 // RC-LOD: the far-zoom cap on the extra pass (`mesh_core::ShadeCap`). `x`: the most distinct
 // texels a pixel shades (its main texel among them; 0: no cap); `y`: the cap holds where a face
 // texel spans fewer pixels than this at the main texel's depth. A capped pixel's other texels
 // take the colour of the nearest texel shaded or reused on the same face plane; where none is,
-// they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1); `w` 1
+// they are shaded (`z` 0) or take the nearest coloured texel of any face (`z` 1); `w` bit 0
 // (LOD-EDGES): only a texel of their own class (`msClass`), else they are shaded.
 var<immediate> msCap: vec4<f32>;
+// `msCap.w`'s bits (`ShadeCap::immediates`): borrow by class (LOD-EDGES); FIX-R4's debug
+// switch, the full shade casting a probed texel's sun again (`MeshCore::set_recast_probes`).
+const MS_CAP_CLASSES = 1u;
+const MS_CAP_RECAST = 2u;
 
 // How many pixels a face texel spans at view depth `depth`: the texel's size over a pixel's
 // footprint there (the ray step a pixel down, plus the fan a pixel down times the depth).
@@ -427,12 +434,17 @@ fn msBands(c: vec3<i32>, n: vec3<i32>, f: RcFace, d: vec3<f32>) -> u32 {
     return b;
 }
 
+// Whether `rcLit` casts a sun ray for this texel's own face (lit, and turned to a sun above
+// the horizon).
+fn msSunCast(h: MsHit) -> bool {
+    return LIT && max(dot(vec3<f32>(h.n), u.sunK.xyz), 0.0) > 0.0 && u.sunK.y > 0.0;
+}
+
 // The sun `rcLit` gives this texel (its own march; -1 unlit, as `RC_SUN` is left).
 fn msSun(h: MsHit, f: RcFace) -> f32 {
-    if (!LIT) { return -1.0; }
-    let ndl = max(dot(vec3<f32>(h.n), u.sunK.xyz), 0.0);
-    if (ndl > 0.0 && u.sunK.y > 0.0) { return rcSun(f.pc, h.c + h.n); }
-    return 0.0;
+    var sun = select(-1.0, 0.0, LIT);
+    if (msSunCast(h)) { sun = rcSun(f.pc, h.c + h.n); }
+    return sun;
 }
 
 // The listed pixels: their other texels, each taken from a neighbour whose main texel it is
@@ -494,6 +506,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if (j < 0) { break; }
         let past = capped && shaded >= cap;
+        var probeRay = false;
         if (!past && jobs != 0u) {
             let o = msJobs.job[jobs - 1u + nextJob];
             nextJob += 1u;
@@ -510,7 +523,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
             // The nearest coloured texel of the same class on the same face plane (LOD-EDGES:
             // the sun's march only once a texel of its material and bands is there).
             let a = select(select(2, 1, h.n.y != 0), 0, h.n.x != 0);
-            let classes = msCap.w != 0.0;
+            let classes = (u32(msCap.w) & MS_CAP_CLASSES) != 0u;
             var want = 0u;
             if (classes) {
                 var bands = 0u;
@@ -518,13 +531,15 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 want = msClassOf(h, v, bands);
             }
             var sunKnown = false;
+            var probed = -1.0;
             var near = -1;
             var best = 3.0e38;
             for (var i = 0; i < g.known; i++) {
                 if (!have[i]) { continue; }
                 if (classes && ((cls[i] ^ want) & ~MS_SUN_CLASS) != 0u) { continue; }
                 if (classes && !sunKnown) {
-                    want |= msSunBit(msSun(h, f)) << 11u;
+                    probed = msSun(h, f);
+                    want |= msSunBit(probed) << 11u;
                     sunKnown = true;
                     nProbes += 1u;
                 }
@@ -546,12 +561,20 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             nFallback += 1u;
-            nLost += select(0u, 1u, sunKnown);
+            // FIX-R4: the full shade takes the ray the probe cast (`rcGiveSun`; the same
+            // point and cell `rcLit` asks for this texel's own face), unless the debug switch
+            // casts it again (`MeshCore::set_recast_probes`).
+            probeRay = sunKnown && msSunCast(h);
+            if (probeRay && (u32(msCap.w) & MS_CAP_RECAST) == 0u) { rcGiveSun(f.pc, h.c + h.n, probed); }
         }
         nShaded += 1u;
         RC_DEPTH = msDepth(h.p);
         RC_SUN = -1.0;
+        let taken = RC_SUNS_TAKEN;
         let sh = msShade(h, v, f, d);
+        // A probe's ray the full shade did not take is lost (cast again, or not asked).
+        nLost += select(0u, 1u, probeRay && RC_SUNS_TAKEN == taken);
+        RC_GIVEN = false;
         col[j] = sh.rgb;
         cls[j] = msClassOf(h, v, sh.bands) | (msSunBit(RC_SUN) << 11u);
         have[j] = true;
@@ -581,6 +604,7 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_SHADED, nShaded);
         msTally(MS_N_PROBES, nProbes);
         msTally(MS_N_PROBES_LOST, nLost);
+        msTally(MS_N_PROBES_REUSED, RC_SUNS_TAKEN);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
     }
 }

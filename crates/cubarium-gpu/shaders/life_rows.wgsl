@@ -51,32 +51,39 @@ fn rowAt(v: RowView, key: u32) -> Row {
 }
 
 // `a` blended `s` of the way to `b`, `b` itself from 1 on; the alphas are `b`'s.
+// SHADER-3070: one return (the RTX 3070 rule, `rtx3070_rules.rs`); `!(s >= 1.0)` keeps a NaN
+// share on the blend, as the early return did.
 fn blendRows(a: Row, b: Row, s: f32) -> Row {
-    if (s >= 1.0) {
-        return b;
-    }
     var o = b;
-    o.wood = vec4<f32>(mix(a.wood.xyz, b.wood.xyz, s), b.wood.w);
-    o.crown = vec4<f32>(mix(a.crown.xyz, b.crown.xyz, s), b.crown.w);
-    o.heart = vec4<f32>(mix(a.heart.xyz, b.heart.xyz, s), b.heart.w);
-    o.emit = vec4<f32>(mix(a.emit.xyz, b.emit.xyz, s), b.emit.w);
+    if (!(s >= 1.0)) {
+        o.wood = vec4<f32>(mix(a.wood.xyz, b.wood.xyz, s), b.wood.w);
+        o.crown = vec4<f32>(mix(a.crown.xyz, b.crown.xyz, s), b.crown.w);
+        o.heart = vec4<f32>(mix(a.heart.xyz, b.heart.xyz, s), b.heart.w);
+        o.emit = vec4<f32>(mix(a.emit.xyz, b.emit.xyz, s), b.emit.w);
+    }
     return o;
 }
 
 // Where a fade from `prev` to `key` starts: the captured row (`FROM_BIT`; `fromAt` is the
 // instance's region start plus one, 0: none) or the previous key's row.
 fn startRow(v: RowView, prev: u32, fromAt: u32) -> Row {
+    var r: Row;
     if ((prev & FROM_BIT) != 0u && fromAt != 0u) {
-        return rows[fromAt - 1u + (prev & ~FROM_BIT)];
+        r = rows[fromAt - 1u + (prev & ~FROM_BIT)];
+    } else {
+        r = rowAt(v, prev & ~FROM_BIT);
     }
-    return rowAt(v, prev & ~FROM_BIT);
+    return r;
 }
 
 // What a cell of key `key`, fading from `prev`, shows at `now` for an instance changing
 // from `t0`.
 fn shownRow(v: RowView, key: u32, prev: u32, fromAt: u32, t0: f32, now: f32) -> Row {
+    var r: Row;
     if (prev == key) {
-        return rowAt(v, key);
+        r = rowAt(v, key);
+    } else {
+        r = blendRows(startRow(v, prev, fromAt), rowAt(v, key), fadeShare(now, t0, v.fade));
     }
-    return blendRows(startRow(v, prev, fromAt), rowAt(v, key), fadeShare(now, t0, v.fade));
+    return r;
 }

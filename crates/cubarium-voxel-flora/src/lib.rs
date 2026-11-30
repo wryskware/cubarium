@@ -129,6 +129,8 @@ mod touched_tests;
 mod fm2_tests;
 #[cfg(test)]
 mod plant_spread_indep_tests;
+#[cfg(test)]
+mod plant_slices_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
