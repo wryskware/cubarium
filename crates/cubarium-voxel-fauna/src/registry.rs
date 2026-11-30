@@ -709,7 +709,8 @@ fn founder_rows() -> Vec<Row> {
         r("pack.tactics.retreat_m", "m", nonneg, "VH-TACTICS: ...walking this far off the kicker that hurt it, or the nearest it senses, and resting there while it senses it, before any walk home (HOUND-WOUND); with no kicker, this far off the point it gave up at when it cannot go home").optional(),
         r("pack.tactics.lie_up_wound", "wound", fraction, "HOUND-WOUND: a hound whose own wound reaches this starts no hunt (no test, commitment, cue taken up or switch; a test in hand is broken off) until healed under hunt_again_wound; it still feeds, rests and provisions, follows a regroup howl when hungry, else walks off the kicker and lies up (1: off)").optional(),
         r("pack.tactics.hunt_again_wound", "wound", fraction, "HOUND-WOUND: ...a hound lying up hunts again once its wound heals under this (hysteresis)").optional(),
-        r("pack.tactics.desperate_s", "s", nonneg, "VH-MEND: a hound lying up that has starved this long (its emergency latch on, its stomach empty) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; fed or out of the emergency the clock restarts (inf: never)").optional(),
+        r("pack.tactics.desperate_s", "s", nonneg, "VH-MEND: a hound lying up that has starved this long (its emergency latch on, no meal building its reserve) gets up despite the wound: it tests and commits, and its own wound no longer gives its chase up; a meal building reserve (clock_reset_reserve) or out of the emergency the clock restarts (inf: never)").optional(),
+        r("pack.tactics.clock_reset_reserve", "x reserve", fraction, "VH-CLOCK: before desperation the starving clock restarts only once the hound's reserve has risen this share of its full reserve above its lowest since the clock started (scraps upkeep burns, or a reserve jittering at zero, leave it running)").optional(),
         r("pack.tactics.dc_margin_m", "m", nonneg, "VH-TACTICS: encircle: dc is a kicker's reach as judged plus this").optional(),
         r("pack.tactics.da_factor", "x dc", nonneg, "VH-TACTICS: encircle: packmates and kin within this x dc of the target repel (Escobedo: 1.5)").optional(),
         r("pack.tactics.dc_lame_factor", "x dc", nonneg, "VH-TACTICS: encircle: dc x this for a lame target").optional(),
@@ -1354,4 +1355,25 @@ fn species_rules(at: &str, sc: &SpeciesConfig, larva: bool) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod save_defaults_tests {
+    /// SAVE-DEFAULTS' guard on a default changing: the animal layer's code defaults are the
+    /// values `design/parameters.md` shows (`Registry::defaults_moved_since`); a failure asks
+    /// whether saves holding the old value should follow (`Row::retired`).
+    #[test]
+    fn the_animal_defaults_are_the_ones_the_parameter_dump_shows() {
+        let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/parameters.md")).unwrap();
+        let moved = super::registry().defaults_moved_since(&crate::FaunaConfig::default(), &md).unwrap();
+        assert!(moved.is_empty(), "{}", moved.join("\n"));
+    }
+
+    /// A knob with retired defaults is not rescaled with the voxel.
+    #[test]
+    fn no_animal_knob_with_retired_defaults_is_rescaled() {
+        for row in super::registry().rows().iter().filter(|r| r.has_retired_defaults()) {
+            assert_eq!(row.scale, cubarium_voxel::registry::Scale::None, "`{}`", row.path);
+        }
+    }
 }

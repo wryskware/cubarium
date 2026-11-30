@@ -132,6 +132,10 @@ mod plant_spread_indep_tests;
 #[cfg(test)]
 mod plant_slices_indep_tests;
 #[cfg(test)]
+mod save_defaults_tests;
+#[cfg(test)]
+mod save_defaults_indep_tests;
+#[cfg(test)]
 mod plant_slice_cost_indep_tests;
 #[cfg(test)]
 mod first_tick_lookup_tests;
@@ -140,7 +144,15 @@ mod first_tick_lookup_indep_tests;
 #[cfg(test)]
 mod review_sim_fix_tests;
 #[cfg(test)]
+mod plant_threads_tests;
+#[cfg(test)]
+mod oracle_check_tests;
+#[cfg(test)]
 mod review_sim_fix_indep_tests;
+#[cfg(test)]
+mod plant_threads_worlds;
+#[cfg(test)]
+mod plant_threads_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
@@ -3739,9 +3751,13 @@ pub struct FloraConfig {
     /// full step's `dt`, so the plant work is spread over the clock instead of landing on one
     /// tick. Every site still steps once per `step_every` ticks. `1` steps the whole layer
     /// on one tick (as before 2026-11-02); more than `step_every` counts as `step_every`.
-    /// **20** (PLANT-SPREAD F, 2026-11-03): one slice every other tick of the default clock;
-    /// it was 40, one a tick, which cost more per clock on the terrarium save (round E's
-    /// timing: +18 % against +10 % for 20). A scheduling numeric, not ecology.
+    /// **40** (PLANT-EVERY-TICK, 2026-11-30; Wrysk: "half-size plant slices every tick (40
+    /// slices per 2 s instead of 20 on alternating ticks, same 2 s period)"): one half-size
+    /// slice on every tick of the default clock, so no tick carries the plant work alone
+    /// and none goes without it. It was 20 (PLANT-SPREAD F, 2026-11-03), one slice every
+    /// other tick, when a slice's fixed costs made 40 dearer per clock (round E: +18 %
+    /// against +10 %); PLANT-SLICE-COST made those costs follow the slice. A saved world
+    /// at a retired count takes the current default. Other named counts are kept.
     pub plant_slices: u32,
     /// **The slices' shape**, in columns: `n > 0` cuts the world into `n × n` tiles of
     /// columns dealt to the slices in a fixed shuffle, so neighbouring tiles step on
@@ -3996,7 +4012,7 @@ impl Default for FloraConfig {
             // Plants live on minute-to-hour clocks: a step every quarter second is
             // invisible on the display and a fifth of the per-tick cost.
             step_every: 40,
-            plant_slices: 20,
+            plant_slices: 40,
             plant_slice_tile: 16,
             sprout_after_arming: true,
             upkeep_q10: 2.0,
@@ -5486,18 +5502,63 @@ impl CrownCache {
         true
     }
 
+    /// This cache against `whole`, a refresh from nothing, **as its readers read it**
+    /// (ORACLE-CHECK). A consumer's withdrawal between plant steps ([`Flora::take_mycelium`])
+    /// moves a stand's wood without a splice, so its crown stays as it was until a step or a
+    /// command next reads that stand; [`FloraView::cached_crown`] never hands such a crown
+    /// out (it no longer [`Crown::matches`]), and its reach footprint, kept with it, only
+    /// lists the stand at more columns than its crown now reaches, which every reader of
+    /// [`FloraView::stands_near`] filters by the crown's own layers. So: every crown in its
+    /// stand's place; a crown a reader can get equal to the rebuilt one; each column's stands
+    /// ascending, holding every stand the rebuilt column holds, and others only where their
+    /// crown is one no reader gets. `None` when so, else the first difference.
     fn diff(&self, whole: &Self, stands: &[Stand]) -> Option<String> {
         if self.wrap() != whole.wrap() || self.indexed != whole.indexed || self.reach.len() != whole.reach.len() {
             return Some("reach index dimensions or stand count differ".into());
         }
+        let mut unread = vec![false; stands.len()];
         for (i, s) in stands.iter().enumerate() {
-            if self.reach.crown(i, s.site.x) != whole.reach.crown(i, s.site.x) {
-                return Some(format!("crown {i} differs"));
+            let (kept, fresh) = (self.reach.crown(i, s.site.x), whole.reach.crown(i, s.site.x));
+            let (Some(kept), Some(fresh)) = (kept, fresh) else {
+                if kept.is_some() != fresh.is_some() {
+                    return Some(format!("crown {i} is missing on one side"));
+                }
+                continue;
+            };
+            if (kept.site, kept.place) != (fresh.site, fresh.place) {
+                return Some(format!("crown {i} is another stand's: {:?} {:?} for {:?} {:?}", kept.site, kept.place, s.site, s.place));
+            }
+            if kept.matches(s) && kept.voxel_bits == fresh.voxel_bits {
+                if kept != fresh {
+                    return Some(format!("crown {i} differs"));
+                }
+            } else {
+                unread[i] = true;
             }
         }
-        for i in 0..self.width as usize * self.depth as usize {
-            if self.reach.column(Some(i)).ne(whole.reach.column(Some(i))) {
-                return Some(format!("reach index differs at column {i}"));
+        for c in 0..self.width as usize * self.depth as usize {
+            let mut kept = self.reach.column(Some(c)).peekable();
+            let mut last = None;
+            for want in whole.reach.column(Some(c)).map(Some).chain([None]) {
+                while let Some(&j) = kept.peek() {
+                    if last.is_some_and(|l| j <= l) {
+                        return Some(format!("reach index at column {c} is out of order at stand {j}"));
+                    }
+                    if want.is_some_and(|w| j > w) {
+                        break;
+                    }
+                    kept.next();
+                    last = Some(j);
+                    if Some(j) == want {
+                        break;
+                    }
+                    if !unread[j as usize] {
+                        return Some(format!("reach index at column {c} lists stand {j}, whose crown does not reach it"));
+                    }
+                }
+                if let Some(w) = want.filter(|&w| last != Some(w)) {
+                    return Some(format!("reach index at column {c} misses stand {w}"));
+                }
             }
         }
         None
@@ -6540,7 +6601,8 @@ impl Flora {
 
     pub fn replace_config(&mut self, config: FloraConfig) -> Result<(), String> {
         config.validate()?;
-        self.config = config;
+        let old = std::mem::replace(&mut self.config, config);
+        self.carry_slice_clock(&old);
         for s in &mut self.stands {
             s.resync_layers(self.config.species(s.species));
         }
@@ -6554,6 +6616,29 @@ impl Flora {
 
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// **The per-slice clock under a new slice map** ([`spread::carry_since`]): when the
+    /// config just replaced (`old`) spread the step over other slices or tiles than the new
+    /// one, each new slice's count of ticks since it last stepped is carried from the old
+    /// slices its columns belonged to. A 20-to-40 load accounts for each elapsed tick once.
+    /// A stand can be visited again later in the clock that contains the load.
+    /// Left to the clock (which reseeds every slice from the stalest) when
+    /// either side steps whole, the layer has not stepped spread since it was made or loaded,
+    /// or the world's size is not known yet (no crowns indexed against a world).
+    fn carry_slice_clock(&mut self, old: &FloraConfig) {
+        let (from, to) = (spread::slices_of(old), spread::slices_of(&self.config));
+        if from <= 1 || to <= 1 || self.slice_since.len() != from as usize {
+            return;
+        }
+        if from == to && old.plant_slice_tile == self.config.plant_slice_tile {
+            return;
+        }
+        let Some(wrap) = self.crowns.wrap() else { return };
+        let before = spread::SliceMap::new(from, old.plant_slice_tile, wrap);
+        let after = spread::SliceMap::new(to, self.config.plant_slice_tile, wrap);
+        self.slice_since = spread::carry_since(&before, &self.slice_since, &after);
+        self.spread_map = None;
     }
 
     /// This tick's delivery receipts: who sent a package, where it landed and how much of

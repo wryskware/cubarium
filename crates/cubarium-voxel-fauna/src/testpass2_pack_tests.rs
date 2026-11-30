@@ -726,8 +726,8 @@ fn close_in_m_zero_restores_the_chase() {
 /// schema 58): CHURN's progress clock on a pack (a finite nearest-so-far and an infinite one),
 /// LIFE-HISTORY's season on a pack and on a body, the new ledger lines, and the knobs of CHURN,
 /// STRIKE, STRIKE-2, LIFE-HISTORY, PIT, PIT-2, BELLWING and EDGE set off their defaults; EDGE's
-/// session state (the pressed run, the walk and its give-ups, the route flight) is not saved
-/// and loads empty.
+/// state under way (the pressed run, the walk and its give-ups, the route flight) loads as it
+/// was (LOAD-EQUAL: until then it was not saved and loaded empty).
 #[test]
 fn every_new_state_field_and_knob_round_trips_a_snapshot() {
     let world = world(961);
@@ -792,8 +792,9 @@ fn every_new_state_field_and_knob_round_trips_a_snapshot() {
     assert_eq!(back.packs(), fauna.packs(), "the pack's progress clock and season");
     assert_eq!(back.animals(), fauna.animals(), "the body's season");
     assert_eq!(back.ledger, fauna.ledger, "the new ledger lines");
-    assert_eq!(back.press_of(m), (0, None, Vec::new()), "EDGE's session state loads empty");
-    assert!(back.side().route_flee.is_empty());
+    assert_eq!(back.press_of(m), fauna.press_of(m), "EDGE's state under way loads as it was");
+    assert_ne!(back.press_of(m), (0, None, Vec::new()), "fixture: a pressed run under way");
+    assert_eq!(back.side().route_flee.get(&m), Some(&5), "the route flight loads as it was");
     // An unbounded nearest-so-far (a commit on a target gone) loads as it was.
     fauna.pack_mut(own).unwrap().chase_best_m = f64::INFINITY;
     let back = crate::snapshot::decode(&crate::snapshot::encode(&fauna)).expect("an infinite nearest-so-far loads");

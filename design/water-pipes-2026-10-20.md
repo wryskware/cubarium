@@ -106,7 +106,9 @@ one drawn to its retention and held film, or one standing off a neighbour outsid
 over a conducting face, so a pool risen over a dry sill spills). A sleeper the exchange does
 not look at takes no part in the pipes. Result there: 78 % asleep, the lake's face
 differences as awake; the water step about a sixth faster than awake (loaded desktop). The
-sleep switch stays off by default. All four knobs at zero: the rule above.
+sleep switch stayed off by default in that experiment. All four knobs at zero: the rule above.
+The current default still head is `4e-4` cells (0.05 mm on 0.125 m voxels). With a wake
+factor of 2, the corresponding wake head is `8e-4` cells (0.1 mm).
 
 ## Caves keep the local exchange; where they meet
 

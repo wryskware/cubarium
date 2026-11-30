@@ -140,8 +140,40 @@ pub fn decode_in_world(bytes: &[u8], world: &World) -> anyhow::Result<Flora> {
     decode_with_world(bytes, Some(world))
 }
 
+/// **The decode before LOAD-EQUAL**: [`decode`] with the cover's working indexes left for the
+/// plants' first step, so its face lookups take the unindexed path (FIRST-TICK's face map,
+/// every flower face its own bloom). No load reads a layer so any more; for the tests of
+/// that path.
+#[doc(hidden)]
+pub fn decode_unindexed(bytes: &[u8]) -> anyhow::Result<Flora> {
+    decode_with(bytes, None, &FloraConfig::default(), crate::registry::registry(), false)
+}
+
 fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flora> {
+    decode_over(bytes, world, &FloraConfig::default(), crate::registry::registry())
+}
+
+/// [`decode_with_world`] over `defaults` (the code defaults at their own cell size) and the
+/// retired defaults of `registry`'s rows: a test's way to load a save under a default that
+/// has moved.
+pub(crate) fn decode_over(
+    bytes: &[u8],
+    world: Option<&World>,
+    defaults: &FloraConfig,
+    registry: &cubarium_voxel::registry::Registry,
+) -> anyhow::Result<Flora> {
+    decode_with(bytes, world, defaults, registry, true)
+}
+
+fn decode_with(
+    bytes: &[u8],
+    world: Option<&World>,
+    defaults: &FloraConfig,
+    registry: &cubarium_voxel::registry::Registry,
+    index: bool,
+) -> anyhow::Result<Flora> {
     use cubarium_voxel::statecodec::{Head, head};
+    let mut moved_to = None;
     let decoded = cubarium_voxel::savefile::decompress(bytes)?;
     let bytes = decoded.as_ref();
     let mut flora = match head(bytes) {
@@ -155,11 +187,19 @@ fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flor
             // The saved config is the one the layer ran, at the world's cell size; a knob
             // the save lacks takes the default at that same cell size.
             let voxel_m = cubarium_voxel::savedoc::field_f64(&env.config, "voxel_m")
-                .unwrap_or(FloraConfig::default().voxel_m);
-            let base = FloraConfig::default().rescaled_to(voxel_m);
+                .unwrap_or(defaults.voxel_m);
+            let base = defaults.clone().rescaled_to(voxel_m);
             let (config, ignored) = cubarium_voxel::savedoc::from_doc(&env.config, &base)
                 .context("the flora snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("flora", &ignored);
+            // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
+            // as a live change once the layer stands under the config it was saved with.
+            let (current, moved) = cubarium_voxel::savedoc::take_new_defaults(config.clone(), &base, registry)
+                .context("the flora snapshot's config")?;
+            cubarium_voxel::savedoc::note_moved("flora", &moved);
+            if !moved.is_empty() {
+                moved_to = Some(current);
+            }
             let mut flora = env.flora;
             flora.config = config;
             flora
@@ -176,6 +216,19 @@ fn decode_with_world(bytes: &[u8], world: Option<&World>) -> anyhow::Result<Flor
     })?;
     // The crowns are derived and not saved.
     flora.refresh_crowns(world);
+    // A moved knob goes in the way a live change does (`Flora::replace_config`): the stands
+    // re-binned, the crowns refreshed and the per-slice clock carried to a new slice map
+    // (with the world's size known from the crowns just indexed).
+    if let Some(current) = moved_to {
+        flora.replace_config(current).map_err(|e| {
+            anyhow::anyhow!("the saved flora config at its new defaults is not one a plant can live under: {e}")
+        })?;
+    }
+    // LOAD-EQUAL: the cover's indexes and blooms too, so the first reader sees the blooms a
+    // layer never saved shows (not every flower face its own bloom until the plants step).
+    if index {
+        flora.index_cover_after_load();
+    }
     Ok(flora)
 }
 

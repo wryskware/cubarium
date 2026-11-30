@@ -389,10 +389,29 @@ pub enum Count {
     BloomBlockCuts,
     /// FAUNA-FLOOR: whole-roster gathers a lane that only set bodies aside did not need.
     FaunaGathersSpared,
+    GridStandRows,
+    GridStandChanged,
+    GridStandShift,
+    GridPoolEdits,
+    GridPoolRuns,
+    BeaconStandReads,
+    BeaconStandsChanged,
+    BeaconEntriesKept,
+    BeaconBloomReads,
+    BeaconBloomGroups,
+    BeaconFacesChanged,
+    /// SCHEDULE: the stands in a spread plant step's slice, once per slice step.
+    SliceStands,
+    /// SCHEDULE: the walking-graph faces the animals' water map re-read.
+    WaterMapFaces,
+    /// SCHEDULE: the water map's nodes whose distance was searched again.
+    WaterMapSearched,
+    /// SCHEDULE: the animals' cue fields updated (detritus, fungal, film, scent).
+    CueFieldUpdates,
 }
 
 impl Count {
-    pub const ALL: [Count; 50] = [
+    pub const ALL: [Count; 65] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -443,6 +462,21 @@ impl Count {
         Count::BloomHeads,
         Count::BloomBlockCuts,
         Count::FaunaGathersSpared,
+        Count::GridStandRows,
+        Count::GridStandChanged,
+        Count::GridStandShift,
+        Count::GridPoolEdits,
+        Count::GridPoolRuns,
+        Count::BeaconStandReads,
+        Count::BeaconStandsChanged,
+        Count::BeaconEntriesKept,
+        Count::BeaconBloomReads,
+        Count::BeaconBloomGroups,
+        Count::BeaconFacesChanged,
+        Count::SliceStands,
+        Count::WaterMapFaces,
+        Count::WaterMapSearched,
+        Count::CueFieldUpdates,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -502,6 +536,21 @@ impl Count {
             Count::BloomHeads => "blooms: heads in the stage's list",
             Count::BloomBlockCuts => "blooms: block index cuts",
             Count::FaunaGathersSpared => "animal bodies: whole-roster gathers spared (set-aside lanes)",
+            Count::GridStandRows => "grid splice: replacement stand records read",
+            Count::GridStandChanged => "grid splice: changed stand keys or stocks",
+            Count::GridStandShift => "grid splice: other stand records shifted",
+            Count::GridPoolEdits => "grid splice: pool arrivals and departures",
+            Count::GridPoolRuns => "grid splice: old pool runs visited",
+            Count::BeaconStandReads => "beacon splice: replacement stands read",
+            Count::BeaconStandsChanged => "beacon patch: changed stand entries",
+            Count::BeaconEntriesKept => "beacon splice: retained entries copied",
+            Count::BeaconBloomReads => "beacon patch: flower-phase members read",
+            Count::BeaconBloomGroups => "beacon patch: bloom groups evaluated",
+            Count::BeaconFacesChanged => "beacon patch: changed flower-phase slots",
+            Count::SliceStands => "plant step: stands in the slice stepped",
+            Count::WaterMapFaces => "water map: walking-graph faces re-read",
+            Count::WaterMapSearched => "water map: nodes whose distance was searched again",
+            Count::CueFieldUpdates => "cue fields updated",
         }
     }
 }
@@ -1007,8 +1056,13 @@ pub mod oracle {
         // the whole comparison.
         VineSlices => "vine_slices",
         GroundListed => "ground_listed",
-        // M5: old routed straight-line choice versus the nearest water by walk.
+        // M5: old routed straight-line choice versus the nearest water by walk. Not a patch
+        // oracle: a comparison of two rules, so it differs wherever M5 chose a nearer water
+        // by walk (by design; `water_walk_gap` has the steps).
         WaterChoice => "water_choice",
+        // ORACLE-CHECK: the water field's walk (M5) against a search from the snail alone,
+        // over the field's own facts.
+        WaterWalk => "water_walk",
     }
 
     impl Check {

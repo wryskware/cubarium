@@ -199,11 +199,18 @@ pub struct Tactics {
     /// up whose emergency latch ([`crate::Animal::emergency`]) stays on for this long without
     /// intake gets up despite the wound: it tests and commits again, and its own wound
     /// (`give_up_wound`) no longer breaks its chase; every other hunt term (value, the kick
-    /// risk its wound raises, hunger relief) stands. Before desperation, intake resets the
-    /// clock. Once desperate, it stays so through intake until the emergency latch goes off,
-    /// clearing desperation and the clock; the lie-up rule then applies again.
+    /// risk its wound raises, hunger relief) stands. Before desperation, only a meal that
+    /// builds its reserve resets the clock (VH-CLOCK, `clock_reset_reserve`). Once desperate,
+    /// it stays so through intake until the emergency latch goes off, clearing desperation and
+    /// the clock; the lie-up rule then applies again.
     /// Seconds (infinite: never becomes desperate).
     pub desperate_s: f64,
+    /// **VH-CLOCK, only a meal that builds reserve resets the clock** (Wrysk 2026-10-29, "you
+    /// can do A i guess"): before desperation the starving clock restarts only once the
+    /// hound's reserve has risen this share of its full reserve above the lowest it has been
+    /// since the clock started. Scraps that upkeep burns before they reach the reserve, and a
+    /// reserve jittering at zero, leave the clock running. Fraction of the reserve (0..1).
+    pub clock_reset_reserve: f64,
     /// **Encircle** (Escobedo et al. 2014): approach to `dc` (a kicker's reach as judged plus
     /// `dc_margin_m`), and inside `da = da_factor × dc` of the target move away from the
     /// packmates and grown kin there. `dc` × `dc_lame_factor` for a lame target, + `dc_kick_m`
@@ -396,6 +403,9 @@ impl Tactics {
         // time later (under a tenth of its grown body). Half a day leaves the pack a rest at
         // the den to bring it food, and it gets up while still near its grown size to hunt.
         desperate_s: 3600.0,
+        // VH-CLOCK (placeholder): 1% of the reserve, about a quarter hour of its upkeep lying
+        // still (the latch's tenth is a game day and a quarter): a real meal, not a scrap.
+        clock_reset_reserve: 0.01,
         dc_margin_m: 0.5,
         da_factor: 1.5,
         dc_lame_factor: 0.7,
@@ -519,15 +529,16 @@ pub struct Hound {
     #[serde(skip)]
     pub dragging: bool,
     /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]): the tick its emergency
-    /// latch started running (0: clock reset). Intake resets it before desperation only;
-    /// the latch going off always resets it.
+    /// latch started running (0: clock reset). A meal that builds reserve resets it before
+    /// desperation only; the latch going off always resets it.
     /// Saved by name; a world saved before it loads with no clock running.
     #[serde(default)]
     pub starving_tick: u64,
-    /// Last sampled stomach organic and reserve, to notice intake without treating a
-    /// digesting residue as a new meal. Older saves start without a sample.
+    /// **VH-CLOCK:** the lowest reserve since the clock last started (None: none sampled), so
+    /// only a rise of `clock_reset_reserve` over it resets the clock. Older saves start
+    /// without one (the next sample sets it).
     #[serde(default)]
-    pub starving_sample: Option<[f64; 2]>,
+    pub starving_floor: Option<f64>,
     /// **VH-MEND:** the starving clock expired; stays desperate through intake until the
     /// emergency latch goes off. Older saves start without this latch set.
     #[serde(default)]
@@ -1035,7 +1046,7 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
     let was = fauna.side.lying_up.contains_key(&id);
     let now = lies_up(tac, wound, was);
     if now && !was {
-        fauna.side.lying_up.insert(id, ());
+        fauna.side.lying_up.insert(id, crate::side::On);
     } else if !now && was {
         fauna.side.lying_up.remove(&id);
     }
@@ -1043,27 +1054,26 @@ fn note_lying_up(fauna: &mut crate::live::Cx<'_>, id: u64, tac: &Tactics, wound:
 }
 
 /// **VH-MEND, the starving clock** ([`Tactics::desperate_s`]) of hound `a`, kept in its memory
-/// ([`Hound::starving_tick`]): running while its emergency latch is on. Intake (a rise in
-/// stomach organic or stomach + reserve since its last sample, by more than 1e-12 organic
-/// units to ignore rounding) resets it before desperation. Once it has run `desperate_s`,
-/// desperation persists through intake until the emergency latch goes off, clearing both
-/// desperation and the clock. Digestion transferring residue into reserve is not intake.
-/// Whether it is desperate. Its own body only.
+/// ([`Hound::starving_tick`]): running while its emergency latch is on. Before desperation,
+/// only a meal that builds reserve resets it (VH-CLOCK, [`Tactics::clock_reset_reserve`]): its
+/// reserve risen more than that share of its full reserve over the lowest it has been since the clock
+/// started ([`Hound::starving_floor`]). Scraps upkeep burns before they reach the reserve, and
+/// a reserve jittering at zero, do not. Once it has run `desperate_s`, desperation persists
+/// through intake until the emergency latch goes off, clearing both desperation and the
+/// clock. Whether it is desperate. Its own body only.
 fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> bool {
     let now = fauna.tick;
-    let sample = [a.stomach.organic(), a.reserve];
+    let full = crate::body::effective_config(&fauna.config, a).reserve_of(a.body);
     let mem = fauna.side.hounds.entry(a.id).or_default();
-    const INTAKE_EPS: f64 = 1e-12; // Organic units; far below a real feed.
-    let intake = mem.starving_sample.is_some_and(|last| {
-        sample[0] - last[0] > INTAKE_EPS
-            || (sample[0] + sample[1]) - (last[0] + last[1]) > INTAKE_EPS
-    });
-    mem.starving_sample = Some(sample);
+    let floor = mem.starving_floor.map_or(a.reserve, |f| f.min(a.reserve));
+    let built = a.reserve - floor > tac.clock_reset_reserve * full;
+    mem.starving_floor = Some(if built { a.reserve } else { floor });
     if !a.emergency {
         mem.starving_tick = 0;
         mem.desperate = false;
+        mem.starving_floor = Some(a.reserve);
     } else if !mem.desperate {
-        mem.starving_tick = if intake {
+        mem.starving_tick = if built {
             0
         } else if mem.starving_tick == 0 {
             now.max(1)
@@ -1076,23 +1086,17 @@ fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> 
     mem.desperate
 }
 
-/// **HOUND-WOUND, on a load:** lying up is session state (a saved field would refuse every
-/// older world), so a loaded hound wounded at or over `hunt_again_wound` is taken as lying
-/// up: it heals before it hunts, as it would have had it been laid up before the save.
-pub(crate) fn seed_lying_up(fauna: &mut crate::live::Cx<'_>) {
-    let up: Vec<(u64, [f64; 2])> = fauna
-        .animals
-        .iter()
-        .filter(|a| a.pack.is_some_and(|m| !m.pup))
-        .filter(|a| a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|pk| pk.tactics.enabled && a.wound >= pk.tactics.hunt_again_wound.min(pk.tactics.lie_up_wound)))
-        .map(|a| (a.id, [a.pose.x, a.pose.z]))
-        .collect();
-    for (id, at) in up {
-        fauna.side.lying_up.insert(id, ());
-        // Never given up: it lies up where it stands, not off a default point.
-        let m = fauna.side.hounds.entry(id).or_default();
+/// Restore an adult pack member from a save predating the lie-up field.
+pub(crate) fn seed_lying_up(config: &crate::FaunaConfig, a: &Animal, sides: &mut crate::side::SavedSides) {
+    if !a.pack.is_some_and(|m| !m.pup) {
+        return;
+    }
+    let Some(pk) = a.founder.and_then(|f| config.founder(f).pack) else { return };
+    if pk.tactics.enabled && a.wound >= pk.tactics.hunt_again_wound.min(pk.tactics.lie_up_wound) {
+        sides.lying_up = Some(Some(crate::side::On));
+        let m = sides.hounds.get_or_insert_with(Default::default);
         if m.gave_up_tick == 0 {
-            m.gave_up_at = at;
+            m.gave_up_at = [a.pose.x, a.pose.z];
         }
     }
 }

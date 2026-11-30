@@ -354,7 +354,7 @@ func _build_ui() -> void:
 
 	map_editor = MapEditor.instantiate()
 	map_editor.shell = self
-	map_editor.back.connect(close_map_editor)
+	map_editor.back.connect(leave_map_editor)
 	ui.add_child(map_editor)
 	map_editor.setup(session, world_view)
 
@@ -559,7 +559,7 @@ func _input(event: InputEvent) -> void:
 			return
 		if event.is_action_pressed("shell_menu") or event.is_action_pressed("shell_back"):
 			get_viewport().set_input_as_handled()
-			close_map_editor()
+			leave_map_editor()
 		return
 	if event.is_action_pressed("shell_menu"):
 		get_viewport().set_input_as_handled()
@@ -627,7 +627,7 @@ func back_one(start := false) -> bool:
 		dialog.cancel()
 		return true
 	if editor_mode:
-		close_map_editor()
+		leave_map_editor()
 		return true
 	if not overlay_open() and colony.escape():
 		return true
@@ -723,6 +723,15 @@ func open_map_editor() -> void:
 	editor_mode = true
 	player_paused = false
 	map_editor.open()
+
+
+## Leave the editor for the title (Back to title, Esc, the pad's Start or B). With unsaved map
+## work it asks first, as Quit does (Wrysk 2026-11-30, design/direction.md "Map Editor
+## unsaved-changes prompt"); Cancel stays in the editor with everything as it was.
+func leave_map_editor() -> void:
+	if map_editor.ask_unsaved("Leave without saving?", "Leave without saving", close_map_editor):
+		return
+	close_map_editor()
 
 
 func close_map_editor() -> void:

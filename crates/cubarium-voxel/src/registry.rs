@@ -230,6 +230,45 @@ impl fmt::Display for Range {
     }
 }
 
+/// A numeric save value, retaining every bit of integer knobs and their log entries.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum KnobNumber {
+    Integer(i128),
+    Float(f64),
+}
+
+impl KnobNumber {
+    pub(crate) fn from_cbor(v: &ciborium::Value) -> Option<Self> {
+        match v {
+            ciborium::Value::Integer(i) => Some(Self::Integer((*i).into())),
+            ciborium::Value::Float(x) => Some(Self::Float(*x)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn matches(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            // Previously integer defaults were declared as floats. Convert only in the
+            // exact direction. Check the range first so the float-to-integer cast cannot saturate.
+            (Self::Integer(i), Self::Float(f)) | (Self::Float(f), Self::Integer(i)) => {
+                f.fract() == 0.0 && (i128::MIN as f64..-(i128::MIN as f64)).contains(&f)
+                    && f as i128 == i
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for KnobNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Integer(i) => write!(f, "{i}"),
+            Self::Float(x) => write!(f, "{x}"),
+        }
+    }
+}
+
 /// One declared parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -259,6 +298,11 @@ pub struct Row {
     pub provenance: &'static str,
     /// One line on what it is.
     pub what: &'static str,
+    /// **Defaults this knob used to have** (SAVE-DEFAULTS, Wrysk 2026-11-30: "yes existing
+    /// saves take new defaults"): a saved config whose value here is one of these loads with
+    /// the knob's current default ([`crate::savedoc::take_new_defaults`]); any other saved
+    /// value is kept. Empty for most rows. See [`Row::retired`].
+    retired: Vec<(&'static [&'static str], KnobNumber)>,
 }
 
 impl Row {
@@ -278,6 +322,7 @@ impl Row {
             grade: "-",
             provenance: "placeholder",
             what,
+            retired: Vec::new(),
         }
     }
     /// Marked for evolution over `[lo, hi]`.
@@ -314,6 +359,42 @@ impl Row {
     pub fn prov(mut self, provenance: &'static str) -> Row {
         self.provenance = provenance;
         self
+    }
+    /// **Retire old defaults**: when a knob's default changes and saves holding the old one
+    /// should follow, list the old value here (one entry per past default; keep them listed
+    /// for as long as saves made under them should load). A saved value equal to one of them
+    /// loads as the current default, logged once per load; any other saved value is the
+    /// author's or the user's and is kept. A value the user set to exactly a retired default
+    /// is indistinguishable from an untouched one and moves too (the owner accepted that).
+    /// A retired value equal to the current default changes nothing. Only saves follow: a
+    /// map file or a config TOML that names the value keeps it. Declare it only on a knob a
+    /// loaded layer can take changed (the world's: [`crate::World::loaded_knob_admitted`]),
+    /// and not on a voxel-scaled row (its saved value is rescaled, so it would not match).
+    pub fn retired<T: Copy + Into<ciborium::Value>>(self, old_defaults: &[T]) -> Row {
+        self.retired_at(&[], old_defaults)
+    }
+
+    /// One key per wildcard, in path order, using the registry's display name (or
+    /// the decimal array index for an unnamed element). Calls accumulate past defaults.
+    pub fn retired_at<T: Copy + Into<ciborium::Value>>(mut self, keys: &'static [&'static str], old_defaults: &[T]) -> Row {
+        for &v in old_defaults {
+            let number = KnobNumber::from_cbor(&v.into()).expect("retired defaults must be numbers");
+            self.retired.push((keys, number));
+        }
+        self
+    }
+
+    pub fn has_retired_defaults(&self) -> bool {
+        !self.retired.is_empty()
+    }
+
+    /// Match the wildcard keys after the registry has selected this row.
+    fn was_default(&self, path: &str, value: KnobNumber) -> bool {
+        self.retired.iter().any(|(keys, old)| {
+            old.matches(value) && self.path.split('.').zip(path.split('.'))
+                .filter_map(|(pattern, key)| (pattern == "*").then_some(key))
+                .eq(keys.iter().copied())
+        })
     }
     /// The same row under `prefix` (`"fauna.founders.*.core"` + `"maintenance_per_s"`).
     pub fn under(mut self, prefix: &str) -> Row {
@@ -438,6 +519,11 @@ impl Registry {
         let mut exact = std::collections::HashMap::new();
         let mut wild = Vec::new();
         for (i, row) in rows.iter().enumerate() {
+            for (keys, _) in &row.retired {
+                assert_eq!(keys.len(), row.wildcards(), "{} needs one retired-default key per wildcard", row.path);
+            }
+            assert!(root != "world" || !row.has_retired_defaults() || crate::World::loaded_knob_admitted(&row.path),
+                "a loaded world cannot take a retired default for {}", row.path);
             if row.wildcards() == 0 {
                 exact.insert(row.path.clone(), i);
             } else {
@@ -544,6 +630,12 @@ impl Registry {
             .map(|&i| &self.rows[i])
             .filter(|r| r.matches(&shown) || r.matches(&canon))
             .min_by_key(|r| r.wildcards())
+    }
+
+    /// Whether this concrete knob once held `value` as a default. Fixed segments of
+    /// a row may be indexed or named. Wildcard keys use the element's display name.
+    pub fn was_default(&self, path: &str, value: KnobNumber) -> bool {
+        self.row_for(path).is_some_and(|row| row.has_retired_defaults() && row.was_default(&self.display(path), value))
     }
 
     /// Whether `path` lies in an opaque subtree (opaque paths name no aliased element).
@@ -843,6 +935,65 @@ impl Registry {
             _ => return Err(unknown(path)),
         }
         Ok(())
+    }
+}
+
+/// The value cell `design/parameters.md` shows for `row`, from a [`Registry::dump`]: its
+/// values joined in full so a change to any element is visible, `(absent)` for none.
+pub fn dump_cell(lines: &[DumpLine], row: &Row) -> String {
+    let values: Vec<&str> = lines.iter().filter(|l| l.row.path == row.path).map(|l| l.value.as_str()).collect();
+    match values.len() {
+        0 => "(absent)".to_string(),
+        _ => values.join(", "),
+    }
+}
+
+impl Registry {
+    /// **Defaults that moved since `design/parameters.md` was generated** (SAVE-DEFAULTS'
+    /// guard): one line per row whose value cell in `markdown` (the generated dump) differs
+    /// from `cfg`'s (the code defaults). A row the dump lacks (a new knob) is not listed.
+    /// Retuning a default stays one regeneration away; the line asks whether saves holding
+    /// the old value should follow ([`Row::retired`]), so a default change cannot reach a
+    /// merge without that question showing up.
+    pub fn defaults_moved_since<T: Serialize>(&self, cfg: &T, markdown: &str) -> Result<Vec<String>, String> {
+        let lines = self.dump(cfg)?;
+        let prefix = format!("| `{}.", self.root);
+        let shown: std::collections::HashMap<&str, &str> = markdown
+            .lines()
+            .filter(|l| l.starts_with(&prefix))
+            .filter_map(|l| {
+                let mut cells = l.split(" | ");
+                let path = cells.next()?.strip_prefix("| `")?.strip_suffix('`')?;
+                Some((path, cells.next()?))
+            })
+            .collect();
+        if shown.is_empty() {
+            return Err(format!("the dump shows no row of `{}.*`", self.root));
+        }
+        let mut out = Vec::new();
+        for row in &self.rows {
+            let Some(&was) = shown.get(row.path.as_str()) else { continue };
+            let now = dump_cell(&lines, row);
+            if was == now {
+                continue;
+            }
+            let prior = was.parse::<i128>().map(KnobNumber::Integer).ok()
+                .or_else(|| was.parse::<f64>().ok().map(KnobNumber::Float));
+            let retired = row.wildcards() == 0 && prior.is_some_and(|v| row.was_default(&row.path, v));
+            out.push(format!(
+                "`{}`: design/parameters.md shows {was}, the code's default is now {now}: {} then regenerate the dump \
+                 (cargo run -p cubarium-voxel-sim --example params -- --write design/parameters.md)",
+                row.path,
+                if retired {
+                    "saves holding the old value follow (it is a retired default);".to_string()
+                } else if row.wildcards() != 0 {
+                    "if saves should follow, declare each changed element with `.retired_at(keys, &[old])`;".to_string()
+                } else {
+                    format!("if saves holding {was} should take the new default, add `.retired(&[{was}])` to its row;")
+                }
+            ));
+        }
+        Ok(out)
     }
 }
 

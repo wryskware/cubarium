@@ -159,12 +159,109 @@ pub struct SleepStats {
 /// a freshly cloned write tracker may need an extra read.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SleepWork {
+    pub visits: ColumnVisits,
     pub fill_reads: [u64; 4],
     pub pools_shared: [u64; 4],
 }
 
+/// Column numbers keep their plane indices. Workers mask their first and last word,
+/// so even a range ending in the middle of a word visits each column exactly once.
+#[derive(Clone, Default, Debug)]
+pub struct ColumnSet {
+    words: Vec<u64>,
+}
+
+impl ColumnSet {
+    pub(super) fn reset(&mut self, plane: usize) {
+        self.words.resize(plane.div_ceil(64), 0);
+        self.words.fill(0);
+    }
+
+    pub(super) fn shared_empty(&mut self, plane: usize) -> &[AtomicU64] {
+        self.reset(plane);
+        AtomicU64::from_mut_slice(&mut self.words)
+    }
+
+    pub(super) fn insert(&mut self, col: usize) {
+        self.words[col / 64] |= 1 << (col % 64);
+    }
+
+    pub(super) fn include(&mut self, grid: Grid, col: usize) {
+        self.insert(col);
+        for n in grid.neighbours(col) {
+            if n != NONE { self.insert(n); }
+        }
+    }
+
+    pub(super) fn all(&mut self, plane: usize) {
+        self.words.resize(plane.div_ceil(64), 0);
+        self.words.fill(u64::MAX);
+        if plane % 64 != 0 {
+            *self.words.last_mut().unwrap() = (1 << (plane % 64)) - 1;
+        }
+    }
+
+    pub(super) fn bytes(&self) -> usize { self.words.capacity() * size_of::<u64>() }
+
+    pub(super) fn len(&self) -> u64 {
+        self.words.iter().map(|w| u64::from(w.count_ones())).sum()
+    }
+
+    pub(super) fn departed(&self, next: &Self, mut clear: impl FnMut(usize)) {
+        for (k, (&old, &new)) in self.words.iter().zip(&next.words).enumerate() {
+            let mut bits = old & !new;
+            while bits != 0 {
+                clear(k * 64 + bits.trailing_zeros() as usize);
+                bits &= bits - 1;
+            }
+        }
+    }
+}
+
+/// With no bitmap the same phase walks its original column range.
+pub(super) fn columns(set: Option<&ColumnSet>, range: core::ops::Range<usize>) -> impl Iterator<Item = usize> + '_ {
+    let mut word = range.start / 64;
+    let mut bits = 0u64;
+    let mut base = 0;
+    let mut dense = range.clone();
+    core::iter::from_fn(move || {
+        let Some(set) = set else { return dense.next() };
+        while bits == 0 {
+            base = word * 64;
+            if base >= range.end { return None; }
+            bits = set.words[word] & (u64::MAX << range.start.saturating_sub(base));
+            if range.end - base < 64 {
+                bits &= (1 << (range.end - base)) - 1;
+            }
+            word += 1;
+        }
+        let col = base + bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        Some(col)
+    })
+}
+
+/// Selection and visit counts for the CPU exchange. A caller supplying its own sleep
+/// masks can omit this and run the full plane.
+pub struct ColumnPass<'a> {
+    pub(super) set: &'a mut ColumnSet,
+    pub(super) dense: bool,
+    pub(super) flow_checked: bool,
+    pub(super) visits: &'a mut ColumnVisits,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ColumnVisits {
+    pub pipes: u64,
+    pub rule: u64,
+    pub head: u64,
+    pub update: u64,
+    pub clears: u64,
+}
+
 /// What the exchange reads and writes for one substep of sleeping columns. Per column.
 pub struct SleepPass<'a> {
+    pub columns: Option<ColumnPass<'a>>,
     /// Nonzero: the column is asleep — it makes no proposals unless it is looked at and wakes.
     pub asleep: &'a [u8],
     /// Nonzero: phase A computes the column's heads (it is awake and wet, or asleep beside an
@@ -211,7 +308,12 @@ pub struct Sleep {
     run: Vec<u8>,
     /// Wet membership at the previous check, including sleepers. A drying column must
     /// still make its neighbours look after it has disappeared from the current wet set.
-    wet: Vec<u8>,
+    wet: Vec<u32>,
+    asleep_cells: u64,
+    flow_checked: bool,
+    active: ColumnSet,
+    previous: ColumnSet,
+    force_plane: bool,
     drifted: Vec<u8>,
     heads: Vec<u8>,
     woke: Vec<u8>,
@@ -345,6 +447,8 @@ impl Sleep {
             return;
         }
         let stats = self.stats;
+        let mut active = ColumnSet::default();
+        active.all(plane);
         *self = Sleep {
             plane,
             asleep: vec![0; plane],
@@ -353,6 +457,11 @@ impl Sleep {
             pending: Vec::new(),
             run: vec![0; plane],
             wet: vec![0; plane],
+            asleep_cells: 0,
+            flow_checked: false,
+            active,
+            previous: ColumnSet::default(),
+            force_plane: self.force_plane,
             drifted: vec![0; plane],
             heads: vec![0; plane],
             woke: vec![0; plane],
@@ -365,8 +474,25 @@ impl Sleep {
         };
     }
 
+    /// Run the plane reference while retaining the same sleep and written flags.
+    pub fn force_plane(&mut self, force: bool) {
+        self.force_plane = force;
+    }
+
+    /// A column written after the fall and its four possible exchange neighbours.
+    pub fn include_delivery(&mut self, grid: Grid, col: usize) {
+        self.active.include(grid, col);
+    }
+
+    /// Overflow may have been placed anywhere reachable from a full column.
+    pub fn include_plane(&mut self) {
+        self.active.all(self.plane);
+    }
+
     /// Every column awake, every quiet window restarted.
     pub fn reset(&mut self) {
+        self.active.all(self.plane);
+        self.asleep_cells = 0;
         self.asleep.fill(0);
         self.quiet.fill(0);
         self.pending.clear();
@@ -486,6 +612,21 @@ impl Sleep {
         woken: &[u32],
         drifted: &[u32],
     ) {
+        self.after_fall_with_faces(exec, grid, layout, wet, woken, drifted, None);
+        // This public interface lends writable movement masks to arbitrary callers.
+        // They may mark even a remote sleeper after the check.
+        self.include_plane();
+    }
+
+    /// A saved face can still carry discharge after its column dries. Discover its owner
+    /// during the same wet-mask walk so the pipes can retire that discharge. The CPU host
+    /// registers late deliveries with `include_delivery` and unknown spill sites with
+    /// `include_plane` before the next pass.
+    pub fn after_fall_with_faces<L: Layout>(
+        &mut self, exec: &Exec<'_>, grid: Grid, layout: L, wet: &[u128],
+        woken: &[u32], drifted: &[u32], faces: Option<(&[f64], &[f64])>,
+    ) {
+        self.flow_checked = faces.is_some();
         let plane = grid.plane();
         self.stats.substeps += 1;
         for &col in woken {
@@ -508,81 +649,112 @@ impl Sleep {
                 self.drifted[col as usize] = 1;
             }
         }
-        let asleep: &[u8] = &self.asleep;
+        core::mem::swap(&mut self.previous, &mut self.active);
+        self.active.reset(plane);
+        let asleep = &self.asleep;
         let run = AtomicU8::from_mut_slice(&mut self.run);
-        let previous_wet = AtomicU8::from_mut_slice(&mut self.wet);
+        let previous_wet = AtomicU32::from_mut_slice(&mut self.wet);
         let drying = AtomicU8::from_mut_slice(&mut self.drifted);
-        let counts = exec.columns(plane, |cols| {
-            let (mut wet_n, mut asleep_n, mut cells) = (0u64, 0u64, 0u64);
-            for col in cols {
-                let n: u32 = layout.column(wet, col).iter().map(|m| m.count_ones()).sum();
-                cells += u64::from(n);
-                let (is_wet, a) = (n != 0, asleep[col] != 0);
-                // Losing the last wet row changes a neighbour's receiving room even
-                // though this column can no longer enter `run`. Keep that disturbance
-                // for this exchange, whether the column was asleep or awake.
-                if !is_wet && previous_wet[col].load(Relaxed) != 0 {
-                    put_u8(&drying[col], 1);
+        self.asleep_cells = 0;
+        let mut sleeping = 0;
+        // Discover wet/dry transitions once. Return one mask per 64 columns, including
+        // the final partial word, in plane order on either execution path.
+        let parts = exec.columns(plane.div_ceil(64), |words| {
+            let mut masks = Vec::with_capacity(words.len());
+            let (mut wet_n, mut asleep_n, mut cells, mut asleep_cells) = (0u64, 0u64, 0u64, 0u64);
+            for k in words {
+                let mut moving = 0u64;
+                let mut flowing = 0u64;
+                for col in k * 64..((k + 1) * 64).min(plane) {
+                    let n: u32 = layout.column(wet, col).iter().map(|m| m.count_ones()).sum();
+                    let a = asleep[col] != 0;
+                    if n == 0 && previous_wet[col].load(Relaxed) != 0 {
+                        drying[col].store(1, Relaxed);
+                    }
+                    put_u32(&previous_wet[col], n);
+                    put_u8(&run[col], u8::from(n != 0 && !a));
+                    if (n != 0 && !a) || drying[col].load(Relaxed) != 0 {
+                        moving |= 1 << (col % 64);
+                    }
+                    if faces.is_some_and(|(x, z)| x.get(col).is_some_and(|&q| q != 0.0) || z.get(col).is_some_and(|&q| q != 0.0)) {
+                        flowing |= 1 << (col % 64);
+                    }
+                    cells += u64::from(n);
+                    wet_n += u64::from(n != 0);
+                    if a {
+                        asleep_n += u64::from(n != 0);
+                        asleep_cells += u64::from(n);
+                    }
                 }
-                put_u8(&previous_wet[col], u8::from(is_wet));
-                wet_n += u64::from(is_wet);
-                asleep_n += u64::from(is_wet && a);
-                put_u8(&run[col], u8::from(is_wet && !a));
+                masks.push((moving, flowing));
             }
-            (wet_n, asleep_n, cells)
+            (masks, wet_n, asleep_n, cells, asleep_cells)
         });
-        let (mut wet_n, mut asleep_n) = (0u64, 0u64);
-        for (w, a, c) in counts {
-            wet_n += w;
-            asleep_n += a;
-            self.stats.wet_cells += c;
-        }
-        self.stats.wet += wet_n;
-        self.stats.asleep += asleep_n;
-        // Asleep and dry columns alike count here: a dried sleeper woke in the fall.
-        self.any_asleep = asleep_n > 0;
-        // A sleeper beside an awake wet column is looked at, since that neighbour may have
-        // changed; so is a drifted sleeper and every sleeper beside a drifted or newly dry
-        // column. Drying is a one-check disturbance, cleared by `update`.
-        if self.any_asleep {
-            let (run, drifted, asleep) = (&self.run[..], &self.drifted[..], &self.asleep[..]);
-            let heads = AtomicU8::from_mut_slice(&mut self.heads);
-            let moving = |c: usize| run[c] != 0 || drifted[c] != 0;
-            exec.columns(plane, |cols| {
-                for col in cols {
-                    let h = run[col] != 0
-                        || (asleep[col] != 0
-                            && (drifted[col] != 0 || grid.neighbours(col).iter().any(|&n| n != NONE && moving(n))));
-                    put_u8(&heads[col], u8::from(h));
+        let mut base = 0;
+        let mut flows = Vec::new();
+        for (masks, w, a, cells, asleep_cells) in parts {
+            self.stats.wet += w;
+            self.stats.asleep += a;
+            self.stats.wet_cells += cells;
+            self.asleep_cells += asleep_cells;
+            sleeping += a;
+            for (mut bits, flowing) in masks {
+                if flowing != 0 { flows.push((base / 64, flowing)); }
+                while bits != 0 {
+                    let col = base + bits.trailing_zeros() as usize;
+                    self.active.include(grid, col);
+                    bits &= bits - 1;
                 }
-            });
-        } else {
-            for (h, &r) in self.heads.iter_mut().zip(&self.run) {
-                if *h != r {
-                    *h = r;
-                }
+                base += 64;
             }
         }
+        self.any_asleep = sleeping != 0;
+        if self.force_plane {
+            let moving = |c: usize| self.run[c] != 0 || self.drifted[c] != 0;
+            for col in 0..plane {
+                self.heads[col] = u8::from(self.run[col] != 0 || (self.any_asleep && asleep[col] != 0
+                    && (self.drifted[col] != 0 || grid.neighbours(col).into_iter().any(|n| n != NONE && moving(n)))));
+            }
+            self.active.all(plane);
+            return;
+        }
+        // Every sleeper in this first ring is either disturbed itself or touches a
+        // disturbance. Its proposals can reach another column beyond the ring.
+        let mut looked = Vec::new();
+        for col in columns(Some(&self.active), 0..plane) {
+            self.heads[col] = u8::from(self.run[col] != 0 || (self.any_asleep && asleep[col] != 0));
+            if self.heads[col] != 0 && asleep[col] != 0 { looked.push(col); }
+        }
+        // A former head in the new outer ring must lose its old mark too.
+        self.previous.departed(&self.active, |col| self.heads[col] = 0);
+        for col in looked { self.active.include(grid, col); }
+        for (k, bits) in flows { self.active.words[k] |= bits; }
+        self.previous.departed(&self.active, |col| {
+            self.work.visits.clears += 3;
+            self.woke[col] = 0;
+            self.gave[col] = 0;
+            self.took[col] = 0;
+            if self.asleep[col] == 0 { self.quiet[col] = 0; }
+        });
     }
 
     /// SIM-SCOPE (a diagnostic): columns marked so far this substep as having given or taken
     /// water across a face that counts.
     pub fn marked(&self) -> u64 {
-        self.gave.iter().zip(&self.took).filter(|(g, t)| **g != 0 || **t != 0).count() as u64
+        columns((!self.force_plane).then_some(&self.active), 0..self.plane)
+            .filter(|&col| self.gave[col] != 0 || self.took[col] != 0).count() as u64
     }
 
-    /// The exchange's view for this substep, after [`Sleep::check`]; its outputs cleared.
+    /// Clear the exchange outputs once, before its first pass.
     pub fn pass(&mut self) -> SleepPass<'_> {
-        clear_bytes(&mut self.woke);
-        clear_bytes(&mut self.gave);
-        clear_bytes(&mut self.took);
-        SleepPass {
-            asleep: &self.asleep,
-            heads: &self.heads,
-            woke: &mut self.woke,
-            gave: &mut self.gave,
-            took: &mut self.took,
+        let selected = (!self.force_plane).then_some(&self.active);
+        for col in columns(selected, 0..self.plane) {
+            self.woke[col] = 0;
+            self.gave[col] = 0;
+            self.took[col] = 0;
         }
+        self.work.visits.clears += 3 * selected.map_or(self.plane as u64, ColumnSet::len);
+        self.pass_more()
     }
 
     /// The same view as [`Sleep::pass`] **without clearing** what the exchange already wrote
@@ -590,6 +762,7 @@ impl Sleep {
     /// its own `woke`, `gave` and `took` to theirs.
     pub fn pass_more(&mut self) -> SleepPass<'_> {
         SleepPass {
+            columns: Some(ColumnPass { set: &mut self.active, dense: self.force_plane, flow_checked: self.flow_checked, visits: &mut self.work.visits }),
             asleep: &self.asleep,
             heads: &self.heads,
             woke: &mut self.woke,
@@ -603,6 +776,7 @@ impl Sleep {
     /// wakes; an awake column does not count towards rest.
     pub fn took(&mut self, col: usize) {
         if col < self.plane {
+            self.active.insert(col);
             self.took[col] = 1;
         }
     }
@@ -630,10 +804,16 @@ impl Sleep {
         let drifted = AtomicU8::from_mut_slice(&mut self.drifted);
         let quiet = AtomicU16::from_mut_slice(&mut self.quiet);
         let anchor = AtomicU64::from_mut_slice(bytemuck::cast_slice_mut(&mut self.anchor));
+        let selected = (!self.force_plane).then_some(&self.active);
+        self.work.visits.update += selected.map_or(plane as u64, ColumnSet::len);
+        // Untouched sleepers have the same rows as at discovery. Count those once;
+        // the dense reference counts every sleeper from its actual post-exchange mask.
+        let mut skipped = if selected.is_some() { self.asleep_cells } else { 0 };
         let parts = exec.columns(plane, |cols| {
             let mut st = SleepStats::default();
             let mut fresh = Vec::new();
-            for col in cols {
+            let mut checked_cells = 0;
+            for col in columns(selected, cols) {
                 // A load and a store, not a swap: each column is one task's, and a locked
                 // read-modify-write on every column of the plane each substep is not free.
                 let was_drifted = drifted[col].load(Relaxed) != 0;
@@ -641,6 +821,7 @@ impl Sleep {
                     drifted[col].store(0, Relaxed);
                 }
                 if asleep[col].load(Relaxed) != 0 {
+                    if selected.is_some() { checked_cells += u64::from(self.wet[col]); }
                     st.looked += u64::from(heads[col] != 0);
                     if heads[col] == 0 {
                         st.skipped_cells += u64::from(layout.column(wet, col).iter().map(|m| m.count_ones()).sum::<u32>());
@@ -687,10 +868,11 @@ impl Sleep {
                     put_u16(&quiet[col], 0);
                 }
             }
-            (st, fresh)
+            (st, fresh, checked_cells)
         });
         self.pools.fresh.clear();
-        for (st, fresh) in parts {
+        for (st, fresh, checked_cells) in parts {
+            skipped -= checked_cells;
             self.pools.fresh.extend(fresh);
             let t = &mut self.stats;
             t.looked += st.looked;
@@ -703,6 +885,7 @@ impl Sleep {
             t.loose += st.loose;
             t.sleeps += st.sleeps;
         }
+        self.stats.skipped_cells += skipped;
     }
 
     /// **After [`Sleep::update`], with the pipes**: the sleeping pools share what reached them
@@ -1130,16 +1313,6 @@ impl Sleep {
     }
 }
 
-/// Zero a per-column byte mask, storing only where a byte is not already zero.
-#[inline(always)]
-fn clear_bytes(bytes: &mut [u8]) {
-    for b in bytes {
-        if *b != 0 {
-            *b = 0;
-        }
-    }
-}
-
 /// The water a pool member keeps under its share: its floor's retention and the held film,
 /// cells.
 #[inline]
@@ -1303,6 +1476,27 @@ fn off_local_edge(grid: Grid, col: usize, n: usize, eta: f64, wet: &[u128], free
 mod dry_wake_tests;
 
 #[cfg(test)]
+mod column_set_tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_worker_ranges_can_start_and_stop_inside_a_word() {
+        let plane = 173;
+        let mut set = ColumnSet::default();
+        set.reset(plane);
+        for c in (0..plane).filter(|c| c % 5 < 2 || *c == 63 || *c == 64) {
+            set.insert(c);
+        }
+        for split in 0..=plane {
+            let got: Vec<_> = columns(Some(&set), 0..split)
+                .chain(columns(Some(&set), split..plane)).collect();
+            let expected: Vec<_> = (0..plane).filter(|c| c % 5 < 2 || *c == 63 || *c == 64).collect();
+            assert_eq!(got, expected);
+        }
+    }
+}
+
+#[cfg(test)]
 mod lake_sleep_edge_tests {
     use super::*;
 
@@ -1449,8 +1643,10 @@ fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: us
 #[cfg(not(target_arch = "nvptx64"))]
 impl Sleep {
     /// Retained and live bytes per buffer, for host diagnostics.
-    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 14] {
+    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 16] {
         [
+            ("active", self.active.bytes(), self.active.words.len() * 8),
+            ("previous_active", self.previous.bytes(), self.previous.words.len() * 8),
             ("asleep", self.asleep.capacity() * core::mem::size_of::<u8>(), self.asleep.len() * core::mem::size_of::<u8>()),
             ("quiet", self.quiet.capacity() * core::mem::size_of::<u16>(), self.quiet.len() * core::mem::size_of::<u16>()),
             ("pool_surface", self.pools.surface.capacity() * 8, self.pools.surface.len() * 8),
@@ -1459,7 +1655,7 @@ impl Sleep {
             ("anchor", self.anchor.capacity() * core::mem::size_of::<f64>(), self.anchor.len() * core::mem::size_of::<f64>()),
             ("pending", self.pending.capacity() * core::mem::size_of::<u32>(), self.pending.len() * core::mem::size_of::<u32>()),
             ("run", self.run.capacity() * core::mem::size_of::<u8>(), self.run.len() * core::mem::size_of::<u8>()),
-            ("wet", self.wet.capacity() * core::mem::size_of::<u8>(), self.wet.len() * core::mem::size_of::<u8>()),
+            ("wet", self.wet.capacity() * 4, self.wet.len() * 4),
             ("drifted", self.drifted.capacity() * core::mem::size_of::<u8>(), self.drifted.len() * core::mem::size_of::<u8>()),
             ("heads", self.heads.capacity() * core::mem::size_of::<u8>(), self.heads.len() * core::mem::size_of::<u8>()),
             ("woke", self.woke.capacity() * core::mem::size_of::<u8>(), self.woke.len() * core::mem::size_of::<u8>()),
