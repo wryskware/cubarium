@@ -11,6 +11,9 @@ pub mod life_feed;
 mod perf_tests;
 #[cfg(test)]
 mod readback_tests;
+// VRAM-TESTS: the read-back ring's lazily made buffers, checked independently.
+#[cfg(test)]
+mod readback_independent_tests;
 pub mod mesh_core;
 pub mod render_core;
 pub mod inline;
