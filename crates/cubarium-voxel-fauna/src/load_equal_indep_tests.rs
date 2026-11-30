@@ -332,15 +332,19 @@ fn a_save_right_after_a_terrain_edit_steps_as_the_run_never_saved() {
     verdict("a terrain edit", cases, &seen, &fails, &["scent laid"]);
 }
 
-/// **Saved twice in a row, and a load of a load's save** (seed 5, saved at tick 50): a load
-/// saved again writes the bytes it was read from (every layer), its load steps as the run
-/// never saved; and a run saved, loaded, stepped five ticks, saved and loaded again steps on
-/// as the run never saved.
+/// **Saved twice in a row, and a load of a load's save** (seed 5, saved at the first quiet
+/// tick past 120 with two callers or more cooling: their cooldowns are a hash map in the
+/// running layer): a load saved again writes the bytes it was read from (every layer), its
+/// load steps as the run never saved; and a run saved, loaded, stepped five ticks, saved and
+/// loaded again steps on as the run never saved.
 #[test]
 fn a_load_saved_again_writes_its_bytes_and_a_load_of_a_load_steps_as_the_run_never_saved() {
     let (mut w, mut f, mut a) = populated(5, Topology::Ring);
-    for _ in 0..50 {
+    let mut n = 0;
+    while n < 120 || a.last_call.len() < 2 || !a.calls.is_empty() {
         tick(&mut w, &mut f, &mut a, 1);
+        n += 1;
+        assert!(n < 600, "fixture: a quiet tick with two callers cooling in 600 ticks");
     }
     let mut kept = vec![save(&w, &f, &a)];
     for _ in 0..30 {
@@ -411,8 +415,8 @@ fn a_veilhound_wounded_between_the_lie_up_thresholds_loads_as_it_was() {
     });
     let bytes = save(&w, &f, &a);
     let (mut lw, mut lf, mut la) = load(&bytes, 1);
-    assert!(la.side().lying_up.get(&up).is_none(), "a hound between the thresholds that was up loads up (it was not lying up)");
     assert!(la.side().lying_up.get(&down).is_some(), "a hound lying up loads lying up");
+    assert!(la.side().lying_up.get(&up).is_none(), "a hound between the thresholds that was up loads up (it was not lying up)");
     assert_eq!(format!("{:?}", la.side().hounds.get(&up)), format!("{:?}", a.side().hounds.get(&up)), "its hunting memory loads as it was");
     for t in 1..=20 {
         tick(&mut w, &mut f, &mut a, 1);
@@ -553,7 +557,8 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
     ] {
         assert!(empty, "an old save holds no {kind}");
     }
-    assert!(!a.side().walk_targets.is_empty() && !a.last_call.is_empty(), "fixture: the run never saved had walks and cooldowns under way");
+    assert!(!a.side().walk_targets.is_empty() && !a.side().rove.is_empty(), "fixture: the run never saved had walks under way");
+    eprintln!("under way in the run never saved at the old save's tick: {:?}", under_way(&w, &a));
     let mut parted = None;
     for t in 1..=40 {
         tick(&mut lw, &mut lf, &mut la, 1);
@@ -563,4 +568,28 @@ fn an_old_save_loads_with_the_new_state_empty_and_steps() {
         }
     }
     eprintln!("an old save's animals part from the run never saved {parted:?} ticks after the load");
+}
+
+/// **A body forced to its own step loads forced** (`Fauna::force_own`, a kind that holds no
+/// value): three bodies forced at tick 50 (seed 5), saved, loaded; both runs step 30 ticks and
+/// agree after each, and the loaded layer holds the three as forced.
+#[test]
+fn bodies_forced_to_their_own_step_load_forced_and_step_as_never_saved() {
+    let (mut w, mut f, mut a) = populated(5, Topology::Ring);
+    for _ in 0..50 {
+        tick(&mut w, &mut f, &mut a, 1);
+    }
+    let ids: Vec<u64> = a.animals().iter().filter(|x| x.founder.is_some()).map(|x| x.id).take(3).collect();
+    for &id in &ids {
+        a.force_own(id, true);
+    }
+    let (mut lw, mut lf, mut la) = load(&save(&w, &f, &a), 1);
+    for id in &ids {
+        assert!(la.side().forced_own.get(id).is_some(), "body {id} loads forced to its own step");
+    }
+    for t in 1..=30 {
+        tick(&mut w, &mut f, &mut a, 1);
+        tick(&mut lw, &mut lf, &mut la, 1);
+        assert!(save(&lw, &lf, &la) == save(&w, &f, &a), "{t} ticks after the load the world differs from the world never saved");
+    }
 }
