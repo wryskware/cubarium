@@ -543,7 +543,7 @@ pub fn writes_for_upload(w: &mut World, since: Option<(u64, u64)>, mut before: O
     let mut bricks: Vec<(u32, u32)> = changes.iter().map(|(bx, by, bz)| (bz * bx_n + bx, by)).collect();
     bricks.sort_unstable();
     let material = &w.material;
-    let (free, _marks) = w.free.split_mut();
+    let free = w.free.cells_for_gpu_snap();
     let mut groups: Vec<[u32; 3]> = Vec::new();
     let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(bricks.len() * (b * b * b) as usize);
     let mut dried = Vec::new();
@@ -598,7 +598,7 @@ fn exact_writes(w: &mut World, log: Vec<u32>, mut before: Option<&mut BeforeWate
     keys.sort_unstable();
     keys.dedup();
     let material = &w.material;
-    let (free, _marks) = w.free.split_mut();
+    let free = w.free.cells_for_gpu_snap();
     let mut groups: Vec<[u32; 3]> = Vec::new();
     let mut pairs: Vec<[u32; 2]> = Vec::with_capacity(keys.len());
     let mut dried = Vec::new();
@@ -637,7 +637,7 @@ pub fn fills(w: &mut World) -> Vec<u32> {
 pub fn fills_for_upload(w: &mut World, mut before: Option<&mut BeforeWater>) -> Vec<u32> {
     super::begin(w);
     let material = &w.material;
-    let (free, _marks) = w.free.split_mut();
+    let free = w.free.cells_for_gpu_snap();
     let mut out = Vec::with_capacity(free.len());
     let mut dried = Vec::new();
     let mut gained = 0.0;

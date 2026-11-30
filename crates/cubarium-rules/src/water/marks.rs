@@ -18,13 +18,14 @@
 //! [`Marks::none`] marks nothing: what a caller without a journal (a test, a trial driver)
 //! passes.
 
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU32, AtomicU8};
 use core::sync::atomic::Ordering::Relaxed;
 
 /// One word per column of band bits, shared by a phase's tasks ([`crate::water::marks`]).
 #[derive(Clone, Copy)]
 pub struct Marks<'a> {
     cols: &'a [AtomicU32],
+    written: &'a [AtomicU8],
     /// `log2` of the rows per band.
     shift: u32,
     /// The world's height in rows (the last row is `height - 1`).
@@ -34,7 +35,7 @@ pub struct Marks<'a> {
 impl Marks<'static> {
     /// Marks nothing.
     pub const fn none() -> Marks<'static> {
-        Marks { cols: &[], shift: 0, height: 0 }
+        Marks { cols: &[], written: &[], shift: 0, height: 0 }
     }
 }
 
@@ -43,7 +44,49 @@ impl<'a> Marks<'a> {
     /// tall. `(height - 1) >> shift` must be under 32.
     pub fn new(cols: &'a [AtomicU32], shift: u32, height: usize) -> Marks<'a> {
         assert!(height == 0 || ((height - 1) >> shift) < 32, "a column's bands must fit one word");
-        Marks { cols, shift, height }
+        Marks { cols, written: &[], shift, height }
+    }
+
+    /// Track changes independently of the renderer sealing its journal. Without tracking,
+    /// consumers must treat every column as written.
+    pub fn track(mut self, written: &'a [AtomicU8]) -> Self {
+        debug_assert!(written.is_empty() || written.len() == self.cols.len());
+        self.written = written;
+        self
+    }
+
+    #[inline]
+    pub fn tracks_sleep(&self) -> bool {
+        !self.written.is_empty()
+    }
+
+    #[inline]
+    pub fn written(&self, col: usize) -> bool {
+        self.written.is_empty() || self.written[col].load(Relaxed) & 1 != 0
+    }
+
+    /// The fall established that this sleeper has no work until the next write.
+    #[inline]
+    pub fn checked_fall(&self, col: usize) {
+        if !self.written.is_empty() {
+            let flag = &self.written[col];
+            flag.store(flag.load(Relaxed) & !1, Relaxed);
+        }
+    }
+
+    /// The pool needs the member's current signature and stack.
+    #[inline]
+    pub fn pool_written(&self, col: usize) -> bool {
+        self.written.is_empty() || self.written[col].load(Relaxed) & 2 != 0
+    }
+
+    /// The pool cached the current stack and re-anchored the member.
+    #[inline]
+    pub fn anchored(&self, col: usize) {
+        if !self.written.is_empty() {
+            let flag = &self.written[col];
+            flag.store(flag.load(Relaxed) & !2, Relaxed);
+        }
     }
 
     /// Whether these marks record anything.
@@ -82,6 +125,9 @@ impl<'a> Marks<'a> {
     pub fn put(&self, col: usize, bits: u32) {
         if bits == 0 || self.cols.is_empty() {
             return;
+        }
+        if !self.written.is_empty() && self.written[col].load(Relaxed) != 3 {
+            self.written[col].store(3, Relaxed);
         }
         let a = &self.cols[col];
         if a.load(Relaxed) & bits != bits {

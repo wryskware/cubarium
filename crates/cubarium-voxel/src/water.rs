@@ -897,8 +897,8 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     let ground = |i: usize| table[material[i] as usize];
     let view = if sleeping { water_sleep.state.fall_view(&sp) } else { None };
     let (free, marks) = free.split_mut();
-    let (delta, woken, drifted) = with_exec(plane, threads, |exec| {
-        host::fall_free(
+    let (delta, woken, drifted, reads) = with_exec(plane, threads, |exec| {
+        host::fall_free_counted(
             exec,
             grid,
             voxel,
@@ -913,6 +913,9 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
     if sleeping {
         let masks = w.wet.columns().expect("water sets use column masks");
         let state = &mut w.water_sleep.state;
+        let phase = (state.stats.substeps % 4) as usize;
+        state.work.fill_reads[phase] = reads;
+        state.work.pools_shared[phase] = 0;
         with_exec(plane, threads, |exec| {
             if grid.mask_words() == 1 {
                 state.after_fall(&exec, grid, cubarium_rules::water::One, masks, &woken, &drifted);
@@ -937,6 +940,7 @@ fn fall_phase(w: &mut World, threads: usize, dt: f64) {
 pub(crate) struct SleepCache {
     pub(crate) state: cubarium_rules::water::sleep::Sleep,
     seen: Option<u64>,
+    force_written: bool,
     checked: bool,
     /// The fall's thread count, which the exchange's bookkeeping after it runs on.
     threads: usize,
@@ -947,6 +951,18 @@ pub(crate) struct SleepCache {
 pub(crate) fn wake_column(w: &mut World, i: usize) {
     let grid = w.config.water_grid();
     w.water_sleep.wake_column(grid, i % grid.plane());
+}
+
+impl World {
+    pub fn water_sleep_work(&self) -> cubarium_rules::water::sleep::SleepWork {
+        self.water_sleep.state.work
+    }
+
+    /// Reference path for comparing sleep checks against a full read of every sleeper.
+    pub fn force_water_written(&mut self, force: bool) {
+        self.water_sleep.force_written = force;
+        self.free.track_sleep(force);
+    }
 }
 
 impl SleepCache {
@@ -999,6 +1015,7 @@ fn sleep_begin(w: &mut World) -> bool {
     let grid = w.config.water_grid();
     let plane = grid.plane();
     cache.state.ensure(plane);
+    w.free.track_sleep(cache.force_written);
     let version = w.solid_log.version();
     if cache.seen != Some(version) {
         match cache.seen.and_then(|seen| w.solid_log.since(seen)) {
@@ -2630,8 +2647,6 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
     #[cfg(feature = "profile")]
     let census = crate::profile::census::before(w, crate::profile::census::Tag::Infiltrate);
     crate::voxel_phase!(Infiltrate, {
-        #[cfg(feature = "profile")]
-        crate::profile::add(crate::profile::Count::InfiltrateCells, w.wet.len() as u64);
         ensure_sets(w);
         let flux = MATERIALS.map(|m| pore_flux_m3(m, &w.config, dt));
         // RAISED-LAKES: water standing in a sealed raised lake is never offered to its bed.
@@ -2642,55 +2657,58 @@ pub fn infiltrate(w: &mut World, dt: f64, threads: usize) {
             std::mem::take(&mut w.raised_seal).ensure(w)
         };
         let sealed: &[(u16, u16)] = &seal.cols;
+        let height = w.config.height as usize;
         let delta: isize = bucket_columns(w, threads, |b| {
             let mut delta = 0isize;
+            #[cfg(feature = "profile")]
+            let mut visits = 0;
             for j in 0..b.chunk.columns() {
                 let col = b.chunk.first + j;
-                let runs = b.chunk.runs(j);
-                if runs.is_empty() {
+                let own = &b.wet[j * b.words..(j + 1) * b.words];
+                if own.iter().all(|&word| word == 0) {
                     continue;
                 }
-                for k in 0..b.words {
-                    // The word as it stands before this word's cells move: infiltration only
-                    // takes water away, so no cell it wets is visited.
-                    let mut bits = b.wet[j * b.words + k];
-                    while bits != 0 {
-                        let y = k * MASK_ROWS + bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        if y == 0 || (!sealed.is_empty() && crate::raised::Seal::holds(sealed, col, y)) {
-                            continue;
-                        }
-                        let Some(r) = runs.clone().find(|&r| usize::from(b.chunk.slots[r].run.hi) == y - 1)
-                        else {
-                            continue;
-                        };
-                        let slot = &mut b.chunk.slots[r];
-                        let material = slot.run.material;
-                        if b.mats.permeability_per_s(material) <= 0.0 {
-                            continue;
-                        }
-                        let i = y * b.plane + col;
-                        let f = b.free.get(i);
-                        if f <= 0.0 {
-                            continue;
-                        }
-                        let want = (f * b.voxel).min(flux[material as usize]).min(b.geo.room(b.mats, slot, 0));
-                        let got = b.geo.add_raw(b.mats, slot, 0, want);
-                        if got <= 0.0 {
-                            continue;
-                        }
-                        b.geo.mark(b.mats, slot);
-                        b.chunk.mark_layer(&b.geo, j, r, 0);
-                        let (after, _) = cubarium_rules::water::empty(f, got, b.voxel);
-                        b.free.set(i, after);
-                        b.marks.mark(col, y);
-                        if after <= 0.0 {
-                            b.wet[j * b.words + k] &= !(1u128 << (y % MASK_ROWS));
-                            delta -= 1;
-                        }
+                // Soil runs are disjoint and bottom-up. Only the wet cell just above a
+                // run can make the transfer, including in a column with several beds.
+                for r in b.chunk.runs(j) {
+                    let y = usize::from(b.chunk.slots[r].run.hi) + 1;
+                    let k = y / MASK_ROWS;
+                    if y >= height || b.wet[j * b.words + k] & (1u128 << (y % MASK_ROWS)) == 0 {
+                        continue;
+                    }
+                    #[cfg(feature = "profile")]
+                    { visits += 1; }
+                    if !sealed.is_empty() && crate::raised::Seal::holds(sealed, col, y) {
+                        continue;
+                    }
+                    let slot = &mut b.chunk.slots[r];
+                    let material = slot.run.material;
+                    if b.mats.permeability_per_s(material) <= 0.0 {
+                        continue;
+                    }
+                    let i = y * b.plane + col;
+                    let f = b.free.get(i);
+                    if f <= 0.0 {
+                        continue;
+                    }
+                    let want = (f * b.voxel).min(flux[material as usize]).min(b.geo.room(b.mats, slot, 0));
+                    let got = b.geo.add_raw(b.mats, slot, 0, want);
+                    if got <= 0.0 {
+                        continue;
+                    }
+                    b.geo.mark(b.mats, slot);
+                    b.chunk.mark_layer(&b.geo, j, r, 0);
+                    let (after, _) = cubarium_rules::water::empty(f, got, b.voxel);
+                    b.free.set(i, after);
+                    b.marks.mark(col, y);
+                    if after <= 0.0 {
+                        b.wet[j * b.words + k] &= !(1u128 << (y % MASK_ROWS));
+                        delta -= 1;
                     }
                 }
             }
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Count::InfiltrateCells, visits);
             delta
         })
         .into_iter()
@@ -3911,6 +3929,111 @@ pub(crate) fn rules_proposals(w: &mut World) -> Vec<(usize, usize, f64)> {
 /// as the wet-column walk did, one cell per call, and keep the wet set honest. In-module so
 /// the private `wet` set can be checked directly
 /// (`design/handoffs/voxel-sparse-fall-2026-09-18.md`).
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+
+    fn lake() -> World {
+        let cfg = Config {
+            width: 32, depth: 16, height: 7, voxel_m: 1.0,
+            closed_water_budget: false, evaporation_m_per_s: 0.001,
+            initial_aquifer_head_m: 0.0,
+            water_sleep: crate::WaterSleep { enabled: true, rest_substeps: 1, ..Default::default() },
+            pipes: crate::Pipes { enabled: true, ..Default::default() },
+            ..Config::default()
+        };
+        let mut w = World::empty(cfg);
+        for z in 0..16 {
+            for x in 0..32 {
+                w.apply(Command::SetMaterial { x, y: 1, z, material: Material::Soil });
+                w.apply(Command::AddWater { x, y: 2, z, volume_m3: 0.625 });
+            }
+        }
+        w
+    }
+
+    fn substep(w: &mut World, threads: usize) {
+        fall(w, threads);
+        exchange(w, threads);
+    }
+
+    fn compare_writer(initial: &World, threads: usize, name: &str, write: impl Fn(&mut World)) {
+        let (mut fast, mut reference) = (initial.clone(), initial.clone());
+        reference.force_water_written(true);
+        for w in [&mut fast, &mut reference] {
+            for _ in 0..4 { substep(w, threads); }
+            assert!(w.water_column_asleep(0), "{name}: the writer must reach a sleeper");
+        }
+        assert!(!fast.free.journal().marks().written(0));
+        assert!(!fast.free.journal().marks().pool_written(0));
+        for w in [&mut fast, &mut reference] {
+            write(w);
+            // Rendering can seal its own marks at any time between phases.
+            w.free.journal().key();
+        }
+        for n in 0..4 {
+            substep(&mut fast, threads);
+            substep(&mut reference, threads);
+            assert!(fast.save() == reference.save(), "{name}, {threads} threads, substep {n}");
+            assert_eq!(fast.water_sleep_stats(), reference.water_sleep_stats(), "{name}");
+        }
+    }
+
+    #[test]
+    fn sleeping_writers_match_a_full_read_at_each_thread_count() {
+        let initial = lake();
+        for threads in [1, 2, 8] {
+            compare_writer(&initial, threads, "rain then uniform evaporation", |w| {
+                assert!(w.apply(Command::RainPulse { volume_m3: 0.03125 }) > 0.0);
+                evaporate(w);
+                assert!(w.ledger.evaporation_out > 0.0);
+            });
+            compare_writer(&initial, threads, "soil contact and root draw", |w| {
+                let i = w.config.index(0, 2, 0);
+                let before = w.free[i];
+                infiltrate(w, DT, threads);
+                assert!(w.free[i] < before);
+                assert!(w.apply(Command::WithdrawPore { x: 0, y: 1, z: 0, volume_m3: 0.01 }) < 0.0);
+            });
+            compare_writer(&initial, threads, "saturated ground seeps", |w| {
+                // A full water table beneath the partially filled surface cell.
+                w.soil.sat_rows = 2;
+                let table = Table::new(3.0, 1.0, 7);
+                assert!(seep(w, &table, 0.015625, DT) > 0.0);
+            });
+            compare_writer(&initial, threads, "spring and outlet", |w| {
+                assert!(spring_emerge(w, (0, 2, 0), 0.001, &mut Vec::new()) > 0.0);
+                w.outlet_cell = Some((0, 2, 0));
+                w.outlet_open = true;
+                outlet(w);
+                assert!(w.ledger.outlet_out > 0.0);
+            });
+            compare_writer(&initial, threads, "edit", |w| {
+                w.apply(Command::RemoveWater { x: 0, y: 2, z: 0, volume_m3: 0.01 });
+                w.apply(Command::SetMaterial { x: 1, y: 1, z: 0, material: Material::Air });
+            });
+            compare_writer(&initial, threads, "returned fills", |w| {
+                let i = w.config.index(0, 2, 0);
+                // CPU-side mirrors only. Use both receipt shapes, including the banded scatter.
+                gpu::Fills::Cells(vec![[i as u32, gpu::ONE / 3]]).scatter(w, threads);
+                let mut fills: Vec<_> = w.free.iter().map(|&f| gpu::units(f)).collect();
+                fills[i + 1] = gpu::ONE / 4;
+                gpu::Fills::All(fills).scatter(w, threads);
+            });
+            compare_writer(&initial, threads, "clone with a pending change", |w| {
+                w.apply(Command::RemoveWater { x: 0, y: 2, z: 0, volume_m3: 0.002 });
+                *w = w.clone();
+            });
+            compare_writer(&initial, threads, "load", |w| {
+                let force = w.water_sleep.force_written;
+                *w = World::load(&w.save()).unwrap();
+                w.force_water_written(force);
+                assert!(!w.water_column_asleep(0));
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod fall_tests {
     use super::fall;

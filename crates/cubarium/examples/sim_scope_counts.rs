@@ -8,7 +8,7 @@
 //! milliseconds.
 //!
 //! ```text
-//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady]
+//! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [force_written=1]
 //! ```
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase).
@@ -428,6 +428,9 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str) {
         d(s0.wet_cells, s1.wet_cells) / subs,
         d(s0.skipped_cells, s1.skipped_cells) / subs
     );
+    let work = sim.world().water_sleep_work();
+    println!("sleep checks in the last four substeps: fill reads {:?}, pools shared {:?}",
+        work.fill_reads, work.pools_shared);
     println!(
         "sleep: pool members shared {:.0}  pool builds {:.3}  pool wakes {:.2}",
         d(s0.pooled, s1.pooled) / subs,
@@ -464,6 +467,7 @@ fn main() -> Result<()> {
         }
         sim.world_mut().set_water_sleep(s);
     }
+    sim.world_mut().force_water_written(get("force_written", 0) != 0);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
     let c = sim.world().config().clone();
     println!("world {}x{}x{} at tick {}; sim threads {}; overlap {}", c.width, c.height, c.depth, sim.world().tick(), sim.config().threads, sim.config().overlap);
@@ -497,6 +501,9 @@ fn main() -> Result<()> {
     if serial > 0 {
         sim.set_threads(1);
         window(&mut sim, serial, raining, "one thread");
+    }
+    if let Some(out) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(std::path::Path::new(&out), sim.world(), sim.flora(), sim.fauna())?;
     }
     Ok(())
 }
