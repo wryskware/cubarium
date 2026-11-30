@@ -736,9 +736,10 @@ impl Cover {
         self.faces.get(slot)
     }
 
-    /// **How many times a face was covered or cleared** since this layer was built or loaded
-    /// (PLANT-SPREAD F): unchanged, the slots hold the same faces and the blooms are cut as
-    /// before, so a reader of the listed slots ([`crate::Touched`]) knows only their stocks
+    /// **How many times a face was covered or cleared**, or the blooms were cut afresh (the
+    /// layer indexed after a load, a new bloom shape: BEACON-PATCH), since this layer was built
+    /// or loaded (PLANT-SPREAD F): unchanged, the slots hold the same faces and the blooms are
+    /// cut as before, so a reader of the listed slots ([`crate::Touched`]) knows only their stocks
     /// moved. Never saved.
     pub fn reshapes(&self) -> u64 {
         self.rt.reshapes
@@ -889,11 +890,16 @@ impl Cover {
             if self.rt.blooms.shape() != blooms {
                 let faces: Vec<Face> = self.faces.iter().map(|c| c.face).collect();
                 self.rt.blooms.rebuild(blooms, &faces);
+                // BEACON-PATCH: the blooms cut otherwise is a reshape to their readers.
+                self.rt.reshapes += 1;
             }
             return;
         }
         let faces: Vec<Face> = self.faces.iter().map(|c| c.face).collect();
         self.rt.blooms.rebuild(blooms, &faces);
+        // BEACON-PATCH: an unindexed layer reads every face as its own bloom; indexed, the
+        // faces group into blooms: a reshape to the blooms' readers.
+        self.rt.reshapes += 1;
         let rt = &mut self.rt;
         rt.lookup.take();
         rt.index.clear();

@@ -260,6 +260,10 @@ fn run(seed: u64, step_every: u32, ticks: u32, events: &[(u32, Event)]) -> (Beac
                 Event::Load => {
                     let bytes = cubarium_voxel_flora::snapshot::encode(&flora);
                     flora = cubarium_voxel_flora::snapshot::decode_in_world(&bytes, &world).expect("the plants load");
+                    // The session sets the loaded layer's config (the crowns read afresh: a
+                    // generation of their own), before any plant step indexes the cover.
+                    let config = flora.config().clone();
+                    flora.replace_config(config).expect("the same config");
                     // As after a real load: the beacons are not saved, and the first read is
                     // of the layer not yet indexed (every flower face its own bloom); the
                     // plants' next step indexes it, and the blooms must be cut again.

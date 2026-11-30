@@ -941,8 +941,8 @@ impl Beacons {
         // flower moved nothing a beacon reads.
         // BEACON-PATCH: a full build no longer clears the reshape stamp (it records the cover's
         // count), so the blooms are re-read for a reshape since the last read, listed faces or
-        // not. (The blooms cut afresh when a loaded layer is first indexed are no reshape: the
-        // crowns' generation is 0 until that step, and every read until then builds whole.)
+        // not: the cover counts its blooms cut afresh (a loaded layer first indexed, a new
+        // bloom shape) as a reshape, and lists no face for it.
         let reshaped = self.reshapes != Some(fv.cover.reshapes());
         let blooms_afresh = self.grid.is_some()
             && (reshaped
