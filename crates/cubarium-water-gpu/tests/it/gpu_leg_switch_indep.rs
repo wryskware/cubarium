@@ -60,7 +60,7 @@ fn dig(w: &mut World) -> usize {
     let mut dug = 0;
     for z in 10..14 {
         for x in 8..40i64 {
-            if let Some(y) = (0..HEIGHT).rev().find(|&y| w.material_at(x, y, z) == Material::Soil) {
+            if let Some(y) = (0..HEIGHT).rev().find(|&y| w.view().material_at(x, y, z) == Material::Soil) {
                 w.apply(Command::SetMaterial { x, y, z, material: Material::Air });
                 dug += 1;
             }
@@ -75,7 +75,8 @@ struct Run {
     ticks: Vec<(usize, u64)>,
 }
 
-fn run(leg: &mut GpuLeg, threads: usize, label: &str) -> Run {
+/// `leg`: the GPU route; `None`: the CPU's whole leg (the fixture's check, no device).
+fn run(mut leg: Option<&mut GpuLeg>, threads: usize, label: &str) -> Run {
     let mut w = world();
     let plane = (WIDTH * DEPTH) as usize;
     let all0 = w.view().total_water_m3();
@@ -98,8 +99,22 @@ fn run(leg: &mut GpuLeg, threads: usize, label: &str) -> Run {
         }
         water::begin(&mut w);
         let due = w.water_due();
-        let tick = leg.step_with(&mut w, threads, None).expect("the GPU leg steps");
-        assert_eq!(tick.short, 0, "{label} tick {t}: units a take or commit could not find");
+        if let Some(leg) = leg.as_deref_mut() {
+            let tick = leg.step_with(&mut w, threads, None).expect("the GPU leg steps");
+            assert_eq!(tick.short, 0, "{label} tick {t}: units a take or commit could not find");
+            ticks.push((tick.scattered_cells, tick.infil_units));
+        } else {
+            water::rain(&mut w);
+            water::evaporate(&mut w);
+            let substeps = w.config().water_substeps.max(1);
+            for _ in 0..substeps {
+                water::infiltrate(&mut w, DT / f64::from(substeps), threads);
+                water::fall(&mut w, threads);
+                if due {
+                    water::exchange(&mut w, threads);
+                }
+            }
+        }
         if due {
             water::slow_phases(&mut w, threads);
         }
@@ -110,7 +125,9 @@ fn run(leg: &mut GpuLeg, threads: usize, label: &str) -> Run {
         if let Some(i) = v.free.iter().position(|f| !f.is_finite() || *f < 0.0 || *f > 1.0) {
             panic!("{label} tick {t}: cell {i} holds {}", v.free[i]);
         }
-        ticks.push((tick.scattered_cells, tick.infil_units));
+    }
+    if leg.is_none() {
+        return Run { save: w.save(), ticks };
     }
     // The fixture: dense readbacks in both downpours, and a sparse tick that infiltrated
     // straight after a dense one (the cache's first sparse refresh) in the dry spell.
@@ -129,12 +146,15 @@ fn run(leg: &mut GpuLeg, threads: usize, label: &str) -> Run {
 
 #[test]
 fn a_downpour_across_a_dig_keeps_its_books_and_the_pool_settles_as_one_thread() {
+    // The fixture on the CPU route: the script runs (the downpour starts, the dig finds soil)
+    // and the closed budget's law holds there.
+    run(None, 8, "cpu");
     let Some(mut leg) = device() else { return };
-    let a = run(&mut leg, 8, "pool-a");
+    let a = run(Some(&mut leg), 8, "pool-a");
     drop(leg);
     // A fresh leg (and device state) a run, so each starts from the same nothing.
-    let b = run(&mut device().expect("a second leg"), 8, "pool-b");
-    let one = run(&mut device().expect("a third leg"), 1, "serial");
+    let b = run(Some(&mut device().expect("a second leg")), 8, "pool-b");
+    let one = run(Some(&mut device().expect("a third leg")), 1, "serial");
     if a.save != b.save || a.ticks != b.ticks {
         let differ = a.save.iter().zip(&b.save).filter(|(x, y)| x != y).count();
         eprintln!("the device did not repeat itself: two pooled runs differ in {differ} bytes; only the books are asserted");
