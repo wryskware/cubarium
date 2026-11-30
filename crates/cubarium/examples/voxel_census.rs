@@ -2682,6 +2682,10 @@ fn print_header() {
     // the hostless hatchlings that set out for a host, took one, went free, and look now.
     header.push_str(",lj_hatched_laid,lj_hatched_founding,lj_laid_recruits");
     header.push_str(",hatch_quests,hatch_quest_hosted,hatch_quest_gave_up,hatch_seekers");
+    // ECO-LJ-YOUNG (2026-11-30), this process only: lanternjaw young hatched here that never had
+    // a host (free scavengers from their quest's end), and of them the starved, the otherwise
+    // dead (killed, drowned...) and the living.
+    header.push_str(",lj_hostless_hatched,lj_hostless_starved,lj_hostless_died_other,lj_hostless_alive");
     println!("{header}");
 }
 
@@ -3412,6 +3416,7 @@ fn print_row(
         row.push(q.gave_up.to_string());
         row.push(sim.fauna().hatch_seekers().to_string());
     }
+    row.extend(lj.hostless().iter().map(|n| n.to_string()));
     println!("{}", row.join(","));
 }
 
@@ -3701,6 +3706,9 @@ struct LjChain {
     bodies: std::collections::BTreeMap<u64, LjBody>,
     done: Vec<LjBody>,
     start: cubarium_voxel_fauna::FaunaLedger,
+    /// ECO-LJ-YOUNG: the tick this process began at (a body born at or after it was seen
+    /// hatching here).
+    start_tick: u64,
     start_switch: cubarium_voxel_fauna::HostSwitchTally,
     last_deaths: [u64; Departure::COUNT],
     /// LJ-QUEST: before a dusk tick, the clock, the next body id and the eggs died so far, to
@@ -3761,6 +3769,7 @@ impl LjChain {
             bodies: Default::default(),
             done: Vec::new(),
             start: fa.ledger.clone(),
+            start_tick: fa.tick,
             start_switch: sim.fauna().host_switches(),
             last_deaths: fa.ledger.deaths_by_founder_cause[Founder::Lanternjaw.index()],
             pre_tick: 0,
@@ -3875,6 +3884,24 @@ impl LjChain {
     /// LJ-QUEST: hatchlings of laid eggs (this process) that reached adulthood.
     fn laid_recruits(&self) -> usize {
         self.done.iter().chain(self.bodies.values()).filter(|b| b.laid == Some(true) && b.adult).count()
+    }
+
+    /// ECO-LJ-YOUNG: the young hatched this process that never had a host (hatched with none
+    /// in contact and found none, so lived free): `[hatched, starved, died otherwise, alive]`.
+    /// A death's cause is the tick's lineage row as [`LjChain::track`] reads it, so with
+    /// several lanternjaws leaving in one tick the split is approximate (the total is not).
+    fn hostless(&self) -> [u64; 4] {
+        let mut n = [0u64; 4];
+        let young = self.done.iter().chain(self.bodies.values()).filter(|b| b.born_tick >= self.start_tick && !b.rider && b.first_host.is_none());
+        for b in young {
+            n[0] += 1;
+            match b.death {
+                Some(("starved", _)) => n[1] += 1,
+                Some(_) => n[2] += 1,
+                None => n[3] += 1,
+            }
+        }
+        n
     }
 
     fn dusk(&mut self, sim: &Sim, hatched: u64) {
