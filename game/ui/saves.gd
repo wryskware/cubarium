@@ -34,7 +34,8 @@ func _init(root_dir: String) -> void:
 ## Put back any slot a crash left half replaced. A replacement (here, or the extension's
 ## autosave in world_save.rs) moves the slot to `<root>.staging/.previous-<name>` and then
 ## moves the new save in; a crash between the two leaves only the previous save, which is
-## moved back when its slot is missing. Returns the names restored. Folders set aside to be
+## moved back when its slot is missing; when the slot is there the new save had moved in, and
+## the stale previous one is deleted. Returns the names restored. Folders set aside to be
 ## deleted that the app closed before deleting are deleted now, off the app's thread.
 func recover() -> Array:
 	var restored := []
@@ -49,7 +50,13 @@ func recover() -> Array:
 		if not dir.begins_with(".previous-"):
 			continue
 		var slot := dir.trim_prefix(".previous-")
-		if name_problem(slot) != "" or exists(slot):
+		if name_problem(slot) != "":
+			continue
+		if exists(slot):
+			# The new save moved in before the crash: this previous one is stale. Left in
+			# place it would come back as the slot the next time the player deleted or
+			# renamed that slot (found by APP-SAVE-STALL's independent tests).
+			files.submit({"kind": "remove", "path": staging.path_join(dir)})
 			continue
 		if DirAccess.rename_absolute(staging.path_join(dir), path_of(slot)) == OK:
 			restored.append(slot)
