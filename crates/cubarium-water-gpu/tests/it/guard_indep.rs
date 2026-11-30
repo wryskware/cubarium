@@ -43,7 +43,8 @@ struct Child {
 fn child(vars: &[(&str, &str)]) -> Child {
     let exe = std::env::current_exe().expect("this test binary");
     let mut cmd = Command::new(exe);
-    cmd.args(["guard_indep_child", "--exact", "--nocapture", "--test-threads=1"]);
+    // The test's name in the shared binary is its module path below the crate root.
+    cmd.args(["guard_indep::guard_indep_child", "--exact", "--nocapture", "--test-threads=1"]);
     for (k, _) in std::env::vars() {
         if k == "CLAUDECODE" || k == "NEXTEST" || k.starts_with("CODEX_") || k.starts_with("CUBARIUM_") || k.starts_with("VK_") {
             cmd.env_remove(k);

@@ -15,6 +15,7 @@ mod defence;
 mod flora;
 mod flower_fruit;
 mod flowering;
+mod fragment_geometry;
 mod glowcap;
 mod graze_refuge;
 mod harvest_export;
