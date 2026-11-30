@@ -161,6 +161,59 @@ fn the_split_extra_pass_draws_the_single_pass_picture_with_and_past_its_room() {
     rig.no_errors();
 }
 
+/// **VRAM: the job room in the core's targets grows to what the frames ask for, and the
+/// picture never changes.** The deep pillar world near and straight down, uncapped (every
+/// listed texel a job, all within today's room). The reference is the split off. With the
+/// room started at 16 jobs (fewer than the view asks for), the first split frame passes it,
+/// its count read back as it is submitted grows the room to half again what it asked, and
+/// from the next frame every job fits (`jobs == shaded`); every frame is the reference's byte
+/// for byte, picture and surface. Rejects a room that does not follow the count, a resized
+/// job buffer the extra pass does not rebind (the picture or a validation error), and a
+/// count that is never read back.
+#[test]
+fn the_extra_job_room_grows_to_what_frames_ask_for_and_the_picture_never_changes() {
+    let Some(mut rig) = big_rig() else { return };
+    let scene = big_world();
+    rig.load(&scene);
+    let mut core = rig.core();
+    core.set_shade_cap(ShadeCap::OFF);
+    core.set_split_extra(false);
+    let today = (PX * 3).div_ceil(2);
+    // The first of the split test's views whose jobs pass the start but fit today's room.
+    let (view, one, need) = [
+        CoreCamera::orthographic([20.0, 4.0, 30.0], 0.0, 90.0, 8.0).view(PIC),
+        CoreCamera::perspective([16.0, 4.0, 30.0], 37.0, 40.0, 40.0, 14.0).view(PIC),
+        CoreCamera::orthographic([0.5, 4.0, 32.0], 143.0, 60.0, 44.0).view(PIC),
+        CoreCamera::orthographic([32.0, 2.0, 32.0], 0.0, 90.0, 56.0).view(PIC),
+    ]
+    .into_iter()
+    .find_map(|view| {
+        frame(&rig, &mut core, &scene, &view, mesh_look());
+        let (one, n_one) = counted(&rig, &mut core, &scene, &view, mesh_look());
+        let need = u64::from(n_one.shaded);
+        eprintln!("{need} jobs asked (today's room {today})");
+        (need > 16 && need <= today).then_some((view, one, need))
+    })
+    .expect("no view asks for more jobs than the start and fewer than today's room");
+    core.set_split_extra(true);
+    core.mesh.as_mut().unwrap().restart_job_room(16);
+    let held = |core: &RenderCore| core.mesh.as_ref().unwrap().job_room_held().unwrap();
+    let (first, n_first) = counted(&rig, &mut core, &scene, &view, mesh_look());
+    same_picture(&first, &one, "the first frame, past its room of 16");
+    assert_eq!(held(&core), 16, "the first frame's room is the start");
+    assert!(u64::from(n_first.jobs) <= 16, "{} jobs in a room of 16", n_first.jobs);
+    let mut rooms = Vec::new();
+    for i in 0..3 {
+        let (shot, n) = counted(&rig, &mut core, &scene, &view, mesh_look());
+        same_picture(&shot, &one, &format!("frame {} after the first", i + 1));
+        rooms.push(held(&core));
+        assert_eq!(u64::from(n.jobs), need, "frame {}: {} jobs of {need} in a room of {}", i + 1, n.jobs, held(&core));
+    }
+    assert!(core.mesh.as_ref().unwrap().job_reads() >= 1, "no count was read back");
+    assert!(rooms.iter().all(|&r| r >= need && r <= today), "rooms {rooms:?} for {need} jobs (today's {today})");
+    rig.no_errors();
+}
+
 // Compare the saved membership with a fresh grouping by visibility key, including
 // the picture after neighbour reuse, cap selection and job overflow.
 #[test]

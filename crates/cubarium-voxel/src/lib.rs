@@ -186,3 +186,4 @@ pub const DT: f64 = 1.0 / TICK_HZ as f64;
 
 /// Read-only retained heap diagnostics.
 pub mod memory;
+pub mod shared;

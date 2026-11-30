@@ -1548,7 +1548,7 @@ impl Packer {
             ease: self.ease.clone(),
             vine_fades: self.vine_fades.clone(),
             plants: self.plants.as_ref().map(|t| t.presenter_copy()),
-            effects: self.effects.clone(),
+            effects: self.effects.presenter_copy(),
             packed_animals: packed_animals.then(|| (self.figure_models.clone(), self.fine_animals.clone())),
             fine_bloomcrowns: self.fine_bloomcrowns.clone(),
             fed_plants: self.fed_plants.clone(),

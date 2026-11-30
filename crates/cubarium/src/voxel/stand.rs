@@ -977,7 +977,7 @@ impl Stands {
     /// Rebuild from a flora view with the **dev-mode glyphs**: every stand drawn by
     /// [`parts_of`]. Reuses the allocation: the presenter calls this every frame.
     pub fn rebuild(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>) {
-        self.rebuild_inner(view, flora, None);
+        self.rebuild_inner(view, flora, None, None);
     }
 
     /// Rebuild from a flora view with the **baked models**
@@ -987,7 +987,13 @@ impl Stands {
     /// voxel size, draws [`parts_of`] exactly as [`Stands::rebuild`] does.
     pub fn rebuild_with(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, lib: &ModelLibrary) {
         let lib = lib.serves(view.config.voxel_m).then_some(lib);
-        self.rebuild_inner(view, flora, lib);
+        self.rebuild_inner(view, flora, lib, None);
+    }
+
+    /// Rebuild the encoder's ground marks from the sites changed since its last snapshot.
+    pub(crate) fn rebuild_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, sites: Option<&[cubarium_voxel_flora::Site]>) {
+        debug_assert!(self.marks_only && self.inc.is_some());
+        self.rebuild_inner(view, flora, None, sites);
     }
 
     /// The film's clock this rebuild.
@@ -1000,6 +1006,7 @@ impl Stands {
         view: &VoxelView<'_>,
         flora: FloraView<'_>,
         lib: Option<&ModelLibrary>,
+        ground_sites: Option<&[cubarium_voxel_flora::Site]>,
     ) {
         let c = view.config;
         self.advance_fade_clock();
@@ -1031,7 +1038,7 @@ impl Stands {
             }
             self.stand_ids = stand_ids;
         } else if self.inc.is_some() {
-            return delta::rebuild(self, view, flora, lib);
+            return delta::rebuild(self, view, flora, lib, ground_sites);
         } else {
             // Only what the last rebuild stamped: the grid is otherwise all empty.
             for i in self.stamped.drain(..) {
@@ -1042,7 +1049,7 @@ impl Stands {
             self.emits.clear();
         }
         if self.inc.is_some() {
-            return delta::rebuild(self, view, flora, lib);
+            return delta::rebuild(self, view, flora, lib, ground_sites);
         }
         self.model_styles.fill(NO_STYLE);
         // Stands arrive in site order, which is the order the styles are pushed in, so
@@ -1512,16 +1519,20 @@ impl Stands {
 
     /// Ease the drawn film strengths one rebuild ([`ease_film`]) on the film's clock.
     fn ease_film_marks(&mut self, flora: FloraView<'_>) {
+        let k = self.film_step();
+        let marks = film_marks(flora);
+        self.film_drawn = ease_film(&self.film_drawn, &marks, k);
+    }
+
+    fn film_step(&mut self) -> f32 {
         let now = self.film_clock_now();
-        let k = match self.film_clock.replace(now) {
+        match self.film_clock.replace(now) {
             None => 1.0,
             Some(then) => {
                 let dt = now.duration_since(then).as_secs_f32();
                 1.0 - (-dt / FILM_FADE_S).exp()
             }
-        };
-        let marks = film_marks(flora);
-        self.film_drawn = ease_film(&self.film_drawn, &marks, k);
+        }
     }
 
     /// Write one part, letting the stronger claim keep the cell. Wood beats canopy —
