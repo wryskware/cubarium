@@ -1780,4 +1780,44 @@ mod par {
         if let Some(p) = plan { p.visits.head += head_visits; }
         count
     }
+    #[cfg(test)]
+    mod active_tests {
+        use super::*;
+        use crate::water::host::Exec;
+        use crate::water::sleep::{Sleep, SleepParams};
+
+        #[test]
+        fn exchange_chunks_splitting_bitmap_words_match_the_plane_at_each_tick() {
+            let grid = Grid { width: 67, depth: 3, height: 3, wrap_z: true };
+            let plane = grid.plane();
+            let mut void = vec![7; plane];
+            let mut wet = vec![0; plane];
+            let mut free = vec![0.0; grid.cells()];
+            // A confined row and a free surface straddle both kinds of boundary.
+            for col in [0, 36, 63, 64, 66, plane - 1] {
+                wet[col] = 1;
+                free[col] = 1.0;
+                if col == 63 { void[col] = 1; }
+            }
+            let p = Params { min_spread: 1e-6, transfer_cap: 0.25, deadband: 1e-6,
+                retain_rock: 0.0, retain_soil: 0.0 };
+            let sp = SleepParams { eps: 1e-6, rest_substeps: 2, pool_wake: 0.0, edge_head: 0.0 };
+            let mut fast = (Sleep::default(), Parallel::new(2), free.clone(), wet.clone());
+            let mut full = (Sleep::default(), Parallel::new(2), free, wet);
+            fast.1.grain = 37;
+            full.0.force_plane(true);
+            for _ in 0..8 {
+                for (sleep, backend, free, wet) in [&mut fast, &mut full] {
+                    sleep.begin(plane);
+                    sleep.after_fall_with_faces(&Exec::serial(), grid, One, wet, &[], &[], None);
+                    backend.exchange_sleeping(grid, free, &void, &[], &[], wet, &p, Some(&mut sleep.pass()));
+                    sleep.update(&Exec::serial(), grid, One, free, wet, &void, &sp);
+                }
+                assert_eq!(fast.3, full.3);
+                assert!(fast.2.iter().zip(&full.2).all(|(a, b)| a.to_bits() == b.to_bits()));
+                assert_eq!(fast.0.stats, full.0.stats);
+            }
+        }
+    }
+
 }
