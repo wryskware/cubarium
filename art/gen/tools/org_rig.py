@@ -36,7 +36,8 @@ How, in order (every step is measured from the model; nothing is placed by hand)
    has, with its name and length, and `walk` (the fine pass's pose driver plays `walk` while a
    body moves and `graze` while it eats; `graze` is written as today's feeding clip). A clip
    that reads two fair ways is written twice, `<clip>.a` and `<clip>.b`; `--plain` says which
-   reading also gets the plain name the app plays (default a: a placeholder, not a pick).
+   reading also gets the plain name the app plays (default: the row's `plain`, Wrysk's pick;
+   a where the row names none: a placeholder, not a pick).
 5. **Checks** and the two exports.
 
 A new organism of a plan that exists is a row in ORGANISMS; a new body plan is a function in
@@ -72,6 +73,8 @@ ORGANISMS = {
     "littershredder": {
         "seed": "A",
         "plan": "crawler",
+        # Wrysk's pick, 2026-11-29: "littershredder walk B, cropping A"
+        "plain": {"walk": "b", "cropping": "a"},
         "today_rig": "assets/voxel-models/125/littershredder.rig",
         "seal": 3,
         # the back, as seed A has it: the head plate (plough), four plates, the tail
@@ -1178,7 +1181,7 @@ def main():
     ids, W = weights(body, rig, owner, blend)
     log("weights solved")
     made = clip_maker(rig, parts, o, rep)
-    plain = {"walk": "a", "cropping": "a"}
+    plain = {"walk": "a", "cropping": "a", **o.get("plain", {})}
     plain.update(dict(kv.split("=") for kv in a.plain.split(",") if kv))
     clips, glb_clips = [], []
     rep["clips"] = {}

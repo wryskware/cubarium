@@ -578,8 +578,10 @@ ambient piece stays a mode.
   (`art/gen/runs/org-fine-2026-11-27/`). Seen 2026-11-27: littershredder "looks okay on seed A. not
   perfect, but good enough to include before making real assets." Capgnawer "did not work. in fact, the
   original image has its legs like messed up, and none of the models were able to extrapolate a decent
-  rear view so we might need to like make new art for it first, maybe flux 3" (a leaning: no new
-  capgnawer art is accepted yet).
+  rear view so we might need to like make new art for it first, maybe flux 3". Seen 2026-11-29, after
+  new reference sets from local models (`art/gen/runs/capgnawer-art-2026-11-27/`): "littershredder walk B,
+  cropping A. the capgnawer stuff didnt realyl work. lets just move on and wait for an artist on it" (the
+  capgnawer keeps today's coarse model; no generated capgnawer art is accepted).
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
