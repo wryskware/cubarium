@@ -515,3 +515,42 @@ fn the_tree_built_on_the_pool_is_the_serial_tree() {
         }
     }
 }
+
+/// FIRST-TICK: a full beacon build split over the pool — the stands and the blooms read in
+/// ranges, each beacon's sky marched on whichever thread reads it — is the serial build:
+/// the same list, scent shares to the bit, sources and bloom members, in the same order. Each
+/// build runs on a fresh clone of the world (a clone's sky memo starts empty, as a load's
+/// does), so every sky is marched inside the split; then again on the warm memo. Ranges of one
+/// item and of two, so every split point falls somewhere, and on a plant layer whose blooms are
+/// not yet indexed (a decoded snapshot: every flower face its own bloom).
+#[test]
+fn a_beacon_build_split_over_the_pool_is_the_serial_build() {
+    type Built = (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, Face)>);
+    fn bits(b: &Built) -> (Vec<Beacon>, Vec<u64>, Vec<Source>, Vec<(u32, Face)>) {
+        (b.0.clone(), b.1.iter().map(|x| x.to_bits()).collect(), b.2.clone(), b.3.clone())
+    }
+    let full = FaunaConfig::default().scent.nectar_full;
+    for seed in [5u64, 23] {
+        let (world, flora, ..) = scene(seed);
+        let decoded = cubarium_voxel_flora::snapshot::decode(&cubarium_voxel_flora::snapshot::encode(&flora)).expect("decodes");
+        for (what, layer) in [("stepped", &flora), ("decoded", &decoded)] {
+            let build = |world: &World, split: (usize, usize)| -> Built {
+                let (view, fv) = (world.view(), layer.view());
+                Beacons::build_split(&view, &fv, full, fv.cover.flower_phase_in_slots(), split)
+            };
+            let cold = world.clone();
+            let serial = build(&cold, (1, 1));
+            assert!(serial.0.iter().any(|b| b.kind == BeaconKind::Flower) && serial.3.len() > 1, "fixture {seed} {what}: flowers and blooms");
+            assert!(layer.view().stands.len() >= 4, "fixture {seed} {what}: stands to split");
+            for threads in [2usize, 3, 8] {
+                for min in [1usize, 2] {
+                    let fresh = world.clone();
+                    let split = build(&fresh, (threads, min));
+                    assert_eq!(bits(&split), bits(&serial), "seed {seed} {what}: {threads} threads, ranges of {min}, cold sky");
+                    let warm = build(&fresh, (threads, min));
+                    assert_eq!(bits(&warm), bits(&serial), "seed {seed} {what}: {threads} threads, ranges of {min}, warm sky");
+                }
+            }
+        }
+    }
+}

@@ -635,6 +635,13 @@ impl Cover {
         self.slot_any(face).map(|s| &self.faces[s])
     }
 
+    /// FIRST-TICK tests: whether the layer is indexed, and the address of the unindexed
+    /// layer's face map when one is held (the same address after many reads: built once).
+    #[cfg(test)]
+    pub(crate) fn lookup_state(&self) -> (bool, Option<usize>) {
+        (self.rt.built, self.rt.lookup.get().map(|m| m as *const _ as usize))
+    }
+
     /// The face → slot map of a layer not yet indexed ([`Runtime::lookup`]).
     fn unbuilt_lookup(&self) -> &FxHashMap<Face, u32> {
         self.rt.lookup.get_or_init(|| {

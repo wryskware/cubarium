@@ -842,7 +842,7 @@ impl Beacons {
         self.sources.truncate(ns);
         self.live.truncate(ns);
         let mut members = Vec::new();
-        Beacons::bloom_beacons(view, fv, nectar_full, fv.cover.flower_phase_in_slots(), &mut self.built, &mut self.built_scent, &mut self.sources, &mut members);
+        Beacons::bloom_beacons(view, fv, nectar_full, fv.cover.flower_phase_in_slots(), &mut self.built, &mut self.built_scent, &mut self.sources, &mut members, (crate::par::pool_threads(), BEACON_RANGE_MIN));
         let added: Vec<u32> = (ns as u32..self.built.len() as u32).collect();
         self.live.resize(self.built.len(), 0);
         self.members = members;
@@ -1326,6 +1326,19 @@ impl Beacons {
         nectar_full: f64,
         flowers: impl Iterator<Item = (usize, &'a cubarium_voxel_flora::CoveredFace)>,
     ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
+        Self::build_split(view, fv, nectar_full, flowers, (crate::par::pool_threads(), BEACON_RANGE_MIN))
+    }
+
+    /// [`Beacons::build_sourced_with_flowers`] split over `split.0` threads in ranges of at
+    /// least `split.1` stands or blooms.
+    fn build_split<'a>(
+        view: &VoxelView<'_>,
+        fv: &FloraView<'_>,
+        nectar_full: f64,
+        flowers: impl Iterator<Item = (usize, &'a cubarium_voxel_flora::CoveredFace)>,
+        split: (usize, usize),
+    ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
+        let (threads, min) = split;
         let mut out = Vec::new();
         let mut scent = Vec::new();
         let mut sources = Vec::new();
@@ -1334,14 +1347,14 @@ impl Beacons {
         // clear: read one by one, the first build after a load marched every beacon's fan in
         // turn. Each stand's beacon reads only the frozen layers, so the fold is the list one
         // pass in stand order builds, whatever the thread count.
-        let ranges = crate::par::ranges(fv.stands.len(), crate::par::pool_threads(), BEACON_RANGE_MIN);
+        let ranges = crate::par::ranges(fv.stands.len(), threads, min);
         let jobs: Vec<crate::par::Job<'_, Vec<(Beacon, f64, Source)>>> = ranges
             .into_iter()
             .map(|r| -> crate::par::Job<'_, _> {
                 Box::new(move || r.filter_map(|at| Beacons::stand_beacon(view, fv, nectar_full, at)).collect())
             })
             .collect();
-        for part in crate::par::run(crate::par::pool_threads(), jobs) {
+        for part in crate::par::run(threads, jobs) {
             for (b, q, src) in part {
                 out.push(b);
                 scent.push(q);
@@ -1349,12 +1362,13 @@ impl Beacons {
             }
         }
         let mut members = Vec::new();
-        Beacons::bloom_beacons(view, fv, nectar_full, flowers, &mut out, &mut scent, &mut sources, &mut members);
+        Beacons::bloom_beacons(view, fv, nectar_full, flowers, &mut out, &mut scent, &mut sources, &mut members, split);
         (out, scent, sources, members)
     }
 
     /// The vine blooms' beacons as a full build reads them, after the stands', appended to
-    /// `out`, `scent` and `sources`, their faces to `members`.
+    /// `out`, `scent` and `sources`, their faces to `members`; read over `split.0` threads in
+    /// ranges of at least `split.1` blooms.
     #[allow(clippy::too_many_arguments)]
     fn bloom_beacons<'a>(
         view: &VoxelView<'_>,
@@ -1365,6 +1379,7 @@ impl Beacons {
         scent: &mut Vec<f64>,
         sources: &mut Vec<Source>,
         members: &mut Vec<(u32, cubarium_voxel_flora::Face)>,
+        split: (usize, usize),
     ) {
         let c = view.config;
         let v = c.voxel_m;
@@ -1443,10 +1458,10 @@ impl Beacons {
         };
         // FIRST-TICK: the blooms read side by side in ranges (each its own sky fan, see
         // `build_sourced_with_flowers`), folded back in bloom order.
-        let threads = crate::par::pool_threads();
+        let (threads, min) = split;
         let blooms = &blooms;
         let beacon_of = &beacon_of;
-        let jobs: Vec<crate::par::Job<'_, Vec<Option<(Beacon, f64)>>>> = crate::par::ranges(blooms.len(), threads, BEACON_RANGE_MIN)
+        let jobs: Vec<crate::par::Job<'_, Vec<Option<(Beacon, f64)>>>> = crate::par::ranges(blooms.len(), threads, min)
             .into_iter()
             .map(|r| -> crate::par::Job<'_, _> { Box::new(move || blooms[r].iter().map(|(_, faces)| beacon_of(faces)).collect()) })
             .collect();
