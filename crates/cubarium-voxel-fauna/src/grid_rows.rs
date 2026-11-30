@@ -180,3 +180,7 @@ impl<T> cubarium_voxel::memory::HeapBytes for Rows<T> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "grid_rows_indep_tests.rs"]
+mod indep_tests;
