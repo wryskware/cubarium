@@ -1437,3 +1437,5 @@ mod still_rest_emerge_indep;
 mod eco_bw_spread;
 #[path = "eco_bw_feed_tests.rs"]
 mod eco_bw_feed;
+#[path = "eco_bw_indep_tests.rs"]
+mod eco_bw_indep;
