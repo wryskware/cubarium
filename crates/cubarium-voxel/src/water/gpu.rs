@@ -722,6 +722,21 @@ impl Fills {
     pub fn infiltration_columns(&self, plane: usize, table: &Infiltration, got: &[u32]) -> Vec<u32> {
         let mut columns = Vec::new();
         match self {
+            Self::Cells(cells) if cells.len() >= plane.div_ceil(64) => {
+                // A bit per column also orders the receipts. Keep the short-list
+                // path below for large worlds with only a handful of deltas.
+                let mut seen = vec![0u64; plane.div_ceil(64)];
+                for &[i, _] in cells {
+                    let col = i as usize % plane;
+                    seen[col / 64] |= 1 << (col % 64);
+                }
+                for (word, mut bits) in seen.into_iter().enumerate() {
+                    while bits != 0 {
+                        columns.push((64 * word + bits.trailing_zeros() as usize) as u32);
+                        bits &= bits - 1;
+                    }
+                }
+            }
             Self::Cells(cells) => {
                 for &[i, _] in cells {
                     let col = (i as usize % plane) as u32;
