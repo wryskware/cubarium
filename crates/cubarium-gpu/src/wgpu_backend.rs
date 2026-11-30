@@ -9,6 +9,8 @@ pub mod headless;
 pub mod life_feed;
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+mod readback_tests;
 pub mod mesh_core;
 pub mod render_core;
 pub mod inline;
@@ -997,7 +999,9 @@ impl ReadbackRows<'_> {
 type MapReply = Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>;
 
 struct ReadbackSlot {
-    buffer: wgpu::Buffer,
+    /// VRAM: made the first time a frame in this slot is read back; never while the frame
+    /// handoff takes every frame (at 3840x2160 each is 32 MiB).
+    buffer: Option<wgpu::Buffer>,
     ready: MapReply,
     tag: u64,
     submission: Option<wgpu::SubmissionIndex>,
@@ -1010,8 +1014,12 @@ struct ReadbackSlot {
 
 /// Ordered asynchronous readback. A mapped slot is reusable only after poll has
 /// copied its bytes and unmapped it. Completion callbacks never touch renderer state.
+/// VRAM: a slot's buffer is made when a frame first goes the CPU way in it, so a ring whose
+/// frames the handoff takes holds none, and one is made as soon as a frame is not taken.
 pub struct ReadbackRing {
     slots: Vec<ReadbackSlot>,
+    /// The bytes of one slot's buffer.
+    slot_bytes: u64,
     flight: VecDeque<usize>,
     size: (u32, u32),
     stride: u32,
@@ -1021,7 +1029,8 @@ pub struct ReadbackRing {
 }
 
 impl ReadbackRing {
-    pub fn new(gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Self> {
+    /// The ring's buffers are made as frames are read back (VRAM), not here.
+    pub fn new(_gpu: &Gpu, size: (u32, u32), slots: usize) -> Result<Self> {
         ensure!(
             size.0 > 0 && size.1 > 0 && slots > 0,
             "readback requires a nonempty extent and ring"
@@ -1031,12 +1040,7 @@ impl ReadbackRing {
             row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let slots = (0..slots)
             .map(|_| ReadbackSlot {
-                buffer: gpu.buffer(&wgpu::BufferDescriptor {
-                    label: Some("readback"),
-                    size: u64::from(stride) * u64::from(size.1),
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
+                buffer: None,
                 ready: Arc::new(Mutex::new(None)),
                 tag: 0,
                 submission: None,
@@ -1046,6 +1050,7 @@ impl ReadbackRing {
             .collect();
         Ok(Self {
             slots,
+            slot_bytes: u64::from(stride) * u64::from(size.1),
             flight: VecDeque::new(),
             size,
             stride,
@@ -1062,6 +1067,11 @@ impl ReadbackRing {
 
     pub fn in_flight(&self) -> usize {
         self.flight.len()
+    }
+
+    /// VRAM: the slots holding a read-back buffer (made at a slot's first frame read back).
+    pub fn buffers_made(&self) -> usize {
+        self.slots.iter().filter(|s| s.buffer.is_some()).count()
     }
     pub fn can_submit(&self) -> bool {
         self.flight.len() < self.slots.len() && self.handoff.as_ref().is_none_or(|h| h.has_room(self.size))
@@ -1210,11 +1220,22 @@ impl ReadbackRing {
         let handed = self.handoff.as_ref().and_then(|h| h.begin(gpu, texture));
         let read_back = handed.is_none() || self.handoff.as_ref().is_some_and(|h| h.also_read_back());
         let slot = &mut self.slots[i];
+        // VRAM: the slot's buffer made at its first frame read back (in the caller's fault
+        // scope, which `check` ends: a refused one is dropped below, never mapped).
+        let made = read_back && slot.buffer.is_none();
+        if made {
+            slot.buffer = Some(gpu.buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: self.slot_bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
         if read_back {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &slot.buffer,
+                    buffer: slot.buffer.as_ref().expect("a read-back slot's buffer"),
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(self.stride),
@@ -1233,6 +1254,9 @@ impl ReadbackRing {
             // Nothing is submitted: a slot begun for this frame is free again at once.
             if let Some((_, ticket)) = handed {
                 ticket.unsubmitted();
+            }
+            if made {
+                slot.buffer = None;
             }
             return Err(e);
         }
@@ -1260,6 +1284,8 @@ impl ReadbackRing {
         if read_back {
             let ready = slot.ready.clone();
             slot.buffer
+                .as_ref()
+                .expect("a read-back slot's buffer")
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     *ready.lock().expect("readback callback mutex") = Some(result);
@@ -1303,8 +1329,9 @@ impl ReadbackRing {
                 let Some(result) = slot.ready.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                     break;
                 };
+                let buffer = slot.buffer.as_ref().expect("a read-back slot's buffer");
                 let delivered = result.context("map readback buffer").and_then(|_| {
-                    let view = slot.buffer.slice(..).get_mapped_range()?;
+                    let view = buffer.slice(..).get_mapped_range()?;
                     done(
                         slot.tag,
                         ReadbackRows {
@@ -1317,7 +1344,7 @@ impl ReadbackRing {
                     );
                     Ok(())
                 });
-                slot.buffer.unmap();
+                buffer.unmap();
                 delivered
             } else {
                 let rows = ReadbackRows { data: &[], stride: row_bytes, row_bytes, height: 0, handoff: slot.handoff.as_ref() };
@@ -1363,8 +1390,10 @@ impl ReadbackRing {
     fn cancel(&mut self) {
         for i in self.flight.drain(..) {
             let slot = &mut self.slots[i];
-            if slot.read_back {
-                slot.buffer.unmap();
+            if slot.read_back
+                && let Some(buffer) = &slot.buffer
+            {
+                buffer.unmap();
             }
             slot.ready = Arc::new(Mutex::new(None));
             slot.submission = None;
