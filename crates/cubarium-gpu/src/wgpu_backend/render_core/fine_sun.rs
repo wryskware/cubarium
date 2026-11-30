@@ -33,15 +33,14 @@ pub const HEADER_WORDS: usize = 64;
 pub const HEIGHTS_AT: u64 = (((HEADER_WORDS + HIDDEN_CAP) * 4) as u64).next_multiple_of(256);
 pub(super) const BASE_WORDS: u32 = (HEIGHTS_AT / 4) as u32 + MAP * MAP / 2 + super::fine::MAX_ENTRIES as u32;
 
-/// World sun map ABI in rcExtra. Words 24..44 inclusive, integers unless marked f32:
+/// World sun map ABI in rcExtra. Words 24..43 inclusive, integers unless marked f32:
 /// 24 on, 25 width, 26 height, 27 first depth word (row major, even texel low half).
 /// 28..30 unit vector toward the sun, 31..33 U, 34..36 V, 37..39 world-space origin
 /// (lower-index corner on the sun-side plane), all f32. UV = dot(P-origin, U/V) times
 /// word 40 (f32 texels/voxel). Word 41 is voxels/depth unit (f32), 65535 is a miss.
 /// Compare against dot(origin-P, sun), allowing half a quantization unit.
 /// 42 and 43 are absolute word offsets of the fade and valid masks, least significant
-/// bit first in row-major order, per texel and per 32×32 tile. 44 is the exclusive
-/// shown top. Use the receiver's unwrapped lap. A lookup outside the window is unsure.
+/// bit first in row-major order, per texel and per 32×32 tile. Use the receiver's unwrapped lap. A lookup outside the window is unsure.
 pub(super) const WORLD_HEADER: usize = 24;
 
 /// The map's format: a voxel's height over the world's height.

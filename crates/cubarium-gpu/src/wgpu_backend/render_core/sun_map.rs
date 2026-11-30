@@ -7,7 +7,8 @@ mod feed;
 pub(super) const TILE: u32 = 32;
 const MAX_SIDE: u32 = 4096;
 const BUDGET: usize = 512; // 32 frames for 4096². Dirty tiles share this budget.
-pub(super) const HEADER: usize = 21;
+pub(super) const HEADER: usize = 20;
+const BUILD_HEADER: usize = HEADER + 1; // the build also needs the shown top
 const CLEAN: u8 = 0;
 const SWEEP: u8 = 1;
 pub(super) const PLANT: u8 = 2;
@@ -104,11 +105,11 @@ impl Window {
         })
     }
 
-    fn words(self, bank: usize) -> [u32; HEADER] {
+    fn words(self, bank: usize) -> [u32; BUILD_HEADER] {
         let n = self.side * self.side;
         let valid_words = (n / (TILE * TILE)).div_ceil(32);
         let base = fine_sun::BASE_WORDS + bank as u32 * (n / 2 + n / 32 + valid_words);
-        let mut h = [0; HEADER];
+        let mut h = [0; BUILD_HEADER];
         h[..4].copy_from_slice(&[1, self.side, self.side, base]);
         for (dst, a) in h[4..16]
             .chunks_exact_mut(3)
@@ -175,6 +176,12 @@ impl Bank {
             valid: vec![0; tiles.div_ceil(32)],
         }
     }
+    fn all(&mut self, cause: u8) {
+        self.owed.fill(cause);
+        self.valid.fill(0);
+        self.pending = [0; 4];
+        self.pending[cause as usize] = self.owed.len();
+    }
     fn dirty(&mut self, b: &CellBox, dims: (u32, u32, u32), wrap_z: bool, cause: u8) {
         let w = self.window;
         if b.x.is_empty() || b.z.is_empty() || b.y.start >= b.y.end.min(w.top) {
@@ -190,9 +197,17 @@ impl Bank {
         } else {
             0..=0
         };
+        let xs = laps(&b.x, dims.0, footprint[0]);
+        // At a very distant zoom one edit can repeat through thousands of laps. Bound
+        // CPU projection as well as GPU work; unreadied tiles stay invalid.
+        let lap_count = |r: &std::ops::RangeInclusive<i32>| (i64::from(*r.end()) - i64::from(*r.start()) + 1).max(0);
+        if lap_count(&xs).saturating_mul(lap_count(&zs)) > self.owed.len() as i64 {
+            self.all(cause);
+            return;
+        }
         let count = (w.side / TILE) as i32;
         for z in zs {
-            for x in laps(&b.x, dims.0, footprint[0]) {
+            for x in xs.clone() {
                 let lo = [
                     b.x.start as f32 + x as f32 * dims.0 as f32,
                     b.y.start as f32,
@@ -244,10 +259,7 @@ struct Schedule {
 impl Schedule {
     fn all(&mut self, cause: u8) {
         for b in self.banks.iter_mut().flatten() {
-            b.owed.fill(cause);
-            b.valid.fill(0);
-            b.pending = [0; 4];
-            b.pending[cause as usize] = b.owed.len();
+            b.all(cause);
         }
     }
 
@@ -384,7 +396,7 @@ impl SunMap {
         );
         let params = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("world sun tile jobs"),
-            size: ((2 * HEADER + BUDGET) * 4) as u64,
+            size: ((2 * BUILD_HEADER + BUDGET) * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -464,13 +476,13 @@ impl SunMap {
                 .extend(cells.iter().filter(|e| e.plant.is_some()).map(|e| e.cell));
         }
         let target = Window::fit(view, size, r.params().s, r.look().sun, self.side, top);
-        if paused || self.feed.whole || target.is_none() {
+        if paused || target.is_none() {
             return [0; HEADER];
         }
         let old_front = self.schedule.front;
         self.counts = self.schedule.advance(target.unwrap(), BUDGET, &mut self.jobs);
         let front = self.schedule.front;
-        let mut desc = [[0; HEADER]; 2];
+        let mut desc = [[0; BUILD_HEADER]; 2];
         for (i, b) in self.schedule.banks.iter().enumerate() {
             if let Some(b) = b {
                 desc[i] = b.window.words(i);
@@ -483,8 +495,11 @@ impl SunMap {
         if !self.jobs.is_empty() {
             gpu.queue
                 .write_buffer(&self.params, 0, bytemuck::cast_slice(desc.as_flattened()));
-            gpu.queue
-                .write_buffer(&self.params, (2 * HEADER * 4) as u64, bytemuck::cast_slice(&self.jobs));
+            gpu.queue.write_buffer(
+                &self.params,
+                (2 * BUILD_HEADER * 4) as u64,
+                bytemuck::cast_slice(&self.jobs),
+            );
             let mut pass = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("world sun depth tiles"),
                 timestamp_writes: None,
@@ -497,7 +512,7 @@ impl SunMap {
         if front != old_front {
             self.schedule.banks[old_front] = None;
         }
-        desc[front]
+        desc[front][..HEADER].try_into().unwrap()
     }
 }
 

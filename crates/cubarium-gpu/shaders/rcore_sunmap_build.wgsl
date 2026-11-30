@@ -1,5 +1,5 @@
 // Each workgroup owns one complete row of a 32 × 32 tile, including its fade word.
-// jobs starts with the two bank descriptors in the public rcExtra header format.
+// jobs starts with the two bank descriptors: each public rcExtra header followed by the shown top.
 @group(1) @binding(24) var<storage, read> smJobs: array<u32>;
 var<workgroup> smRow: array<u32, 32>;
 

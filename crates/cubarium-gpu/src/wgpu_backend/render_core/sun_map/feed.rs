@@ -12,7 +12,7 @@ struct Edit {
 #[derive(Default)]
 pub(super) struct Feed {
     edits: Vec<Edit>,
-    pub(super) whole: bool,
+    whole: bool,
     whole_release: Option<f64>,
     seen: bool,
 }
@@ -56,7 +56,7 @@ impl Feed {
                 self.whole = false;
                 self.whole_release = None;
             }
-            *schedule = Schedule::default();
+            schedule.all(TERRAIN);
         }
         self.edits.retain_mut(|e| {
             for b in schedule.banks.iter_mut().flatten() {
