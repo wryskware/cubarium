@@ -313,9 +313,13 @@ fn a_dig_with_the_saturated_zone_moved_owes_the_whole_pore_grid() {
     let sat = world.view().soil().map(|s| s.sat_rows());
     let before = pores(&world);
     world.apply_batch(&[edit(13, 3, 10, Material::Air)]);
-    world.step();
+    // One period of the slow water (the water table runs on its own phase of it since
+    // TICK-TAILS, no longer on the first tick): the interval holds the dig and the zone's move.
+    for _ in 0..c.slow_water_every.max(1) {
+        world.step();
+    }
     let after = pores(&world);
-    assert_ne!(world.view().soil().map(|s| s.sat_rows()), sat, "fixture: the step moved the saturated zone");
+    assert_ne!(world.view().soil().map(|s| s.sat_rows()), sat, "fixture: the steps moved the saturated zone");
     let far = |i: usize| {
         let (x, _, z) = c.coords(i);
         !((8..16).contains(&x) && (8..16).contains(&z))

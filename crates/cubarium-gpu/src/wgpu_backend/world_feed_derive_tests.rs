@@ -503,3 +503,111 @@ fn columns_follow_water_and_material_records() {
     frame(&gpu, |e, up| feed.upload_whole(&gpu, e, up, &[WholeSlice::Terrain { first: 0, words: &words }]).expect("whole"));
     assert_eq!(feed.take_columns(), FeedColumns { water: Columns::All, material: Columns::All, sky: SkyBoxes::All });
 }
+
+// --- PRESENTER-QUIET: kept bind groups follow every resource they bind ------------------------
+
+/// A list in the resolve's form (`plant_resolve.rs`): the count at word 1, `bricks` from word 8.
+fn brick_list(gpu: &Gpu, bricks: &[u32]) -> wgpu::Buffer {
+    let mut words = vec![0u32, bricks.len() as u32, 0, 0, 0, 0, 0, 0];
+    words.extend_from_slice(bricks);
+    let buffer = gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("test brick list"),
+        size: words.len() as u64 * 4,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&words));
+    buffer
+}
+
+/// **The hierarchy's and the roof's kept groups follow a new volume, new levels, another list
+/// and a new roof texture; the same inputs again make no group.** A feed warmed on volume A,
+/// levels A and roof A, then given: volume B (another world's texels) into levels A; levels B
+/// from volume B; a list naming only brick X, then another buffer naming only brick Y, then X's
+/// again; a fresh roof texture. Each result against the CPU rule over the volume or terrain it
+/// was given (`level1`, `roof_ref`): a group kept over a replaced resource would read volume A,
+/// write levels A or roof A, or rebuild the old list's brick. Guards PRESENTER-QUIET's caches
+/// (`derive.rs`'s `DeriveGroups`).
+#[test]
+fn kept_hierarchy_and_roof_groups_follow_every_replaced_resource() {
+    let Some(gpu) = device() else { return };
+    let dims = (16, 9, 24);
+    let (terrain, marks) = scene(dims, 21);
+    let mut feed = loaded(&gpu, dims, true, &terrain, &marks);
+    let (terrain_b, marks_b) = scene(dims, 22);
+    let mut other = loaded(&gpu, dims, true, &terrain_b, &marks_b);
+    let bins = LifeBins::empty(&gpu, dims);
+    let (vol_a, vol_b) = (volume(&gpu, dims), volume(&gpu, dims));
+    let roof_ok = roof_storage_ok(&gpu);
+    let n = (dims.0 * dims.1 * dims.2) as usize;
+    let roof_a = roof_ok.then(|| texture(&gpu, "test roof a", dims, wgpu::TextureFormat::R8Uint, ROOF_USAGE));
+    let (l1a, l2a) = levels(&gpu, dims);
+    let (v1a, v2a) = views(&l1a, &l2a);
+    frame(&gpu, |e, up| {
+        feed.record_compose(&gpu, e, up, &vol_a, &bins, None, COMPOSE_BUDGET).expect("composed");
+        feed.record_hierarchy(&gpu, e, up, &vol_a, (&v1a, &v2a), false).expect("hierarchy");
+        if let Some(r) = &roof_a {
+            feed.record_roof(&gpu, e, up, r, true).expect("roof");
+        }
+        other.record_compose(&gpu, e, up, &vol_b, &bins, None, COMPOSE_BUDGET).expect("composed b");
+    });
+    assert_levels(&gpu, &feed, &vol_a, &l1a, &l2a, "warm, volume A");
+    assert_ne!(level1(&feed.read_volume(&gpu, &vol_a).unwrap(), dims), level1(&feed.read_volume(&gpu, &vol_b).unwrap(), dims), "fixture: the volumes differ in the hierarchy");
+
+    // The same inputs again: every group kept.
+    let before = gpu.creation_counts().bind_groups;
+    frame(&gpu, |e, up| {
+        feed.record_compose(&gpu, e, up, &vol_a, &bins, None, COMPOSE_BUDGET).expect("composed");
+        feed.record_hierarchy(&gpu, e, up, &vol_a, (&v1a, &v2a), false).expect("hierarchy");
+        if let Some(r) = &roof_a {
+            feed.record_roof(&gpu, e, up, r, false).expect("roof");
+        }
+    });
+    assert_eq!(gpu.creation_counts().bind_groups - before, 0, "the same inputs made bind groups");
+
+    // A new volume into the same levels.
+    sentinel_levels(&gpu, &l1a, &l2a);
+    frame(&gpu, |e, up| feed.record_hierarchy(&gpu, e, up, &vol_b, (&v1a, &v2a), true).expect("hierarchy"));
+    assert_levels(&gpu, &feed, &vol_b, &l1a, &l2a, "volume B into levels A");
+    // New levels from the same volume.
+    let (l1b, l2b) = levels(&gpu, dims);
+    let (v1b, v2b) = views(&l1b, &l2b);
+    sentinel_levels(&gpu, &l1a, &l2a);
+    frame(&gpu, |e, up| feed.record_hierarchy(&gpu, e, up, &vol_b, (&v1b, &v2b), true).expect("hierarchy"));
+    assert_levels(&gpu, &feed, &vol_b, &l1b, &l2b, "volume B into levels B");
+    assert!(feed.read_bricks(&gpu, &l1a).unwrap().iter().all(|&b| b == SENTINEL), "levels A were written after levels B replaced them");
+
+    // Lists: X's brick, then another buffer with Y's, then X's again.
+    let (w, h, _) = dims;
+    let n1 = dims1(dims);
+    let want1 = level1(&feed.read_volume(&gpu, &vol_b).unwrap(), dims);
+    let (bx, by) = (0u32, feed.bricks() - 1);
+    let (list_x, list_y) = (brick_list(&gpu, &[bx]), brick_list(&gpu, &[by]));
+    for (list, brick, what) in [(&list_x, bx, "list X"), (&list_y, by, "list Y"), (&list_x, bx, "list X again")] {
+        sentinel_levels(&gpu, &l1b, &l2b);
+        frame(&gpu, |e, up| feed.hierarchy_list(&gpu, e, up, &vol_b, (&v1b, &v2b), false, list, Some(1)).expect("hierarchy"));
+        let got1 = feed.read_bricks(&gpu, &l1b).unwrap();
+        for z in 0..n1.2 {
+            for y in 0..n1.1 {
+                for x in 0..n1.0 {
+                    let i = ((z * n1.1 + y) * n1.0 + x) as usize;
+                    let ours = crate::voxel::brick_of(w, h, 4 * x, 4 * y, 4 * z) == brick;
+                    assert_eq!(got1[i], if ours { want1[i] } else { SENTINEL }, "{what}: level 1 ({x}, {y}, {z})");
+                }
+            }
+        }
+    }
+
+    // A new roof texture.
+    if let Some(r) = roof_a {
+        assert_eq!(feed.read_roof(&gpu, &r).unwrap(), roof_ref(&terrain, dims), "warm roof A");
+        let roof_b = texture(&gpu, "test roof b", dims, wgpu::TextureFormat::R8Uint, ROOF_USAGE);
+        fill(&gpu, &roof_b, 1, &vec![ROOF_SENTINEL; n]);
+        fill(&gpu, &r, 1, &vec![ROOF_SENTINEL; n]);
+        frame(&gpu, |e, up| feed.record_roof(&gpu, e, up, &roof_b, true).expect("roof"));
+        assert_eq!(feed.read_roof(&gpu, &roof_b).unwrap(), roof_ref(&terrain, dims), "roof B");
+        assert!(feed.read_roof(&gpu, &r).unwrap().iter().all(|&b| b == ROOF_SENTINEL), "roof A was written after roof B replaced it");
+    } else {
+        eprintln!("the roof part skipped: this device has no R8Uint storage");
+    }
+}

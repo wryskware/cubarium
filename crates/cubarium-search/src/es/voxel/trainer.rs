@@ -1453,7 +1453,7 @@ pub fn train(spec: &TrainSpec, cancel: &AtomicBool) -> Result<TrainReport, Strin
     std::fs::create_dir_all(run_dir.join("centers"))
         .map_err(|e| format!("cannot create {}: {e}", run_dir.display()))?;
     let checkpoint_path = run_dir.join("checkpoint.json");
-    let mut cp = VoxelCheckpoint::fresh(protocol, crate::evaluate::BUILD_ID);
+    let mut cp = VoxelCheckpoint::fresh(protocol, &crate::evaluate::BUILD_ID);
     if let Some(init) = &spec.init_center {
         // The warm start: the source centre's exact weights, this run's own protocol
         // hash, and a **fresh** Adam state — the source's moments belong to the
