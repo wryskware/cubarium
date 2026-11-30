@@ -2809,6 +2809,15 @@ impl World {
                 self.free[i]
             );
         }
+        // The pipes' face discharges are either never sized (a world whose pipes have not run:
+        // both empty) or one per column, both: `PipeFlow::ensure` sizes them no other way, so
+        // any other length is a damaged file, not a world to quietly set at rest.
+        let plane = self.config.water_grid().plane();
+        let (px, pz) = (self.pipe_flow.x.len(), self.pipe_flow.z.len());
+        ensure!(
+            (px, pz) == (0, 0) || (px, pz) == (plane, plane),
+            "the pipes hold {px} x and {pz} z discharges, not none or one per column ({plane})"
+        );
         // The buckets are built for this terrain and this layering, every layer holds what
         // its pore space can, and the saturated zone fits the world.
         self.soil.validate(&self.config, &self.material)?;

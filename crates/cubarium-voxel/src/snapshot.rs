@@ -498,13 +498,24 @@ impl std::fmt::Display for SchemaMismatch {
 impl std::error::Error for SchemaMismatch {}
 
 /// Where a saved world's schema stands: a named envelope's `schema` entry, or a positional
-/// save's leading tag (a postcard varint, any value: a positional world of any schema reads as
-/// that schema, so one no converter reads is another version, not damage).
+/// save's leading tag; `None` for bytes that are neither, which are damage.
+///
+/// **The rule for a positional tag** (WORLD-SAVE-FIX): every positional world ever written,
+/// from schema 1 (`postcard::to_stdvec(&Envelope { schema: 1, .. })`, cd8c1300d) to 29, the
+/// last, starts with its schema as a postcard varint, and every one of those tags is below
+/// 128, so it is the file's first byte, alone, in `1..=29` (a compressed save's after its
+/// zstd frame is undone). Schema 30 and after are named, so no positional save has a tag of
+/// 0 or above 29, nor a tag of more than one byte. Bytes outside that rule (a MessagePack
+/// map that is not a world, an array, a named save cut short whose leading bytes happen to
+/// read as a long varint) cannot be an old save, so they are damage, never another version:
+/// telling a player their damaged world is "from another version" would have them start a
+/// fresh one instead of recovering it.
 fn head(bytes: &[u8]) -> Option<crate::statecodec::Head> {
     use crate::statecodec::Head;
-    match crate::statecodec::head(bytes) {
-        Some(Head::Named(t)) => Some(Head::Named(t)),
-        _ => postcard::take_from_bytes::<u32>(bytes).ok().map(|(t, _)| Head::Positional(t)),
+    match crate::statecodec::head(bytes)? {
+        Head::Named(t) => Some(Head::Named(t)),
+        Head::Positional(t) if (1..=v29::SCHEMA).contains(&t) => Some(Head::Positional(t)),
+        Head::Positional(_) => None,
     }
 }
 
@@ -517,9 +528,14 @@ pub fn schema_tag(bytes: &[u8]) -> Option<u32> {
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<World> {
     use crate::statecodec::Head;
-    let decoded = crate::savefile::decompress(bytes)?;
+    // A zstd frame that does not decode (cut short, corrupt) is a damaged file: no build wrote
+    // a frame it cannot read.
+    let decoded = crate::savefile::decompress(bytes)
+        .context("a damaged voxel world file: its compression does not decode")?;
     let bytes = decoded.as_ref();
-    let (doc, state) = match head(bytes).context("not a voxel world snapshot")? {
+    let (doc, state) = match head(bytes)
+        .context("not a voxel world snapshot (a damaged file, or not a world at all)")?
+    {
         Head::Named(SCHEMA) => {
             let env: EnvelopeIn = rmp_serde::from_slice(bytes).with_context(|| {
                 format!(
@@ -742,19 +758,48 @@ mod tests {
         assert!(super::reads(29) && super::reads(super::SCHEMA) && !super::reads(28));
     }
 
-    /// A positional save of a schema no converter reads (28 and before; any tag, one byte or
-    /// more) is another version, as it always was.
+    /// A positional save of a schema no converter reads (1 to 28) is another version, as it
+    /// always was. (A tag of more than one byte, such as 1030, was never written: every
+    /// positional schema was below 128, so such bytes are damage; see `head`.)
     #[test]
     fn an_older_positional_save_refuses_as_another_version() {
         let world = fixture();
         let v29 = super::v29::encode_for_tests(&world);
-        for tag in [28u32, 5, 1030] {
+        for tag in [28u32, 5, 1] {
             let mut old = postcard::to_stdvec(&tag).unwrap();
             old.extend_from_slice(&v29[1..]);
             let err = World::load(&old).expect_err("no converter");
             let m = err.downcast_ref::<super::SchemaMismatch>().expect("another version");
             assert_eq!((m.found, m.expected), (tag, super::SCHEMA));
         }
+    }
+
+    /// Bytes no build wrote as a positional world are damage, not another version: a leading
+    /// byte of 0 or of 30..=127 (no positional schema outside 1..=29), and a tag of more than
+    /// one byte (every positional schema was below 128).
+    #[test]
+    fn a_positional_tag_no_build_wrote_is_damage() {
+        let v29 = super::v29::encode_for_tests(&fixture());
+        for tag in [0u32, 30, 31, 127, 128, 1030] {
+            let mut bytes = postcard::to_stdvec(&tag).unwrap();
+            bytes.extend_from_slice(&v29[1..]);
+            let err = crate::World::load(&bytes).expect_err("not a world");
+            assert!(err.downcast_ref::<super::SchemaMismatch>().is_none(), "tag {tag}: {err:#}");
+            assert!(format!("{err:#}").contains("damaged"), "tag {tag}: {err:#}");
+        }
+    }
+
+    /// A pipe array of a length `PipeFlow::ensure` never makes is damage; none at all (pipes
+    /// never run) loads.
+    #[test]
+    fn pipe_discharges_of_a_length_no_world_has_are_damage() {
+        let mut w = rich_with(rich_config());
+        let plane = w.config.water_grid().plane();
+        w.pipe_flow = crate::water::PipeFlow { x: vec![0.5; plane], z: vec![0.0; plane - 1], speed: 0.0 };
+        let err = crate::World::load(&w.save()).expect_err("one column short");
+        assert!(format!("{err:#}").contains("invalid"), "{err:#}");
+        w.pipe_flow = crate::water::PipeFlow::default();
+        crate::World::load(&w.save()).expect("pipes never run");
     }
 
     /// The bulk arrays are binary entries, not a value per cell: the named save of a world is

@@ -258,8 +258,9 @@ fn a_save_from_another_version_is_refused_with_a_plain_error() {
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "voxel"))
         .unwrap();
-    let mut bytes = postcard::to_stdvec(&(real as u32 + 1000)).unwrap();
-    bytes.extend_from_slice(&[0u8; 16]);
+    // A later build writes a named envelope (world schema 30 on); a positional tag of more
+    // than one byte was never written, so it would be damage, not another version.
+    let bytes = cubarium_voxel::statecodec::encode(&json!({ "schema": real + 1000, "world": {} }));
     std::fs::write(&world, bytes).unwrap();
     let err = session.load_blocking(&save, Duration::from_secs(30)).expect_err("refused");
     assert!(err.contains("another version"), "{err}");
