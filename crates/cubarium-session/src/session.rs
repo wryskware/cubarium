@@ -2483,7 +2483,7 @@ impl Loop {
             let _ = w.join();
         }
         let (world, flora, fauna) = r.sim.layers();
-        let (world, mut flora, mut fauna) = (world.clone(), flora.clone(), fauna.clone());
+        let (world, mut flora, mut fauna) = (world.clone(), flora.clone(), fauna.clone_for_save());
         // Held things are not saved off the world: copies go back at their lift spots.
         r.held.restore_copies(&mut flora, &mut fauna);
         let out = self.out.clone();

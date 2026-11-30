@@ -514,6 +514,12 @@ impl Sim {
         cubarium_voxel_colony::install(&mut fauna).unwrap_or_else(|e| {
             panic!("the animal layer's colony state does not read (load it with saved::decode_fauna): {e:#}")
         });
+        let senses = senses.map(|initial| {
+            fauna.install_save_ext(std::sync::Arc::new(saved::AmbientCues))
+                .expect("load saved animals through saved::decode_fauna");
+            fauna.ecs_mut().remove_resource::<cubarium_voxel_fauna::SavedSenses>()
+                .map_or(initial, |saved| Senses::restore(saved, &world.view()))
+        });
         let ecs = fauna.ecs_mut();
         // The animal tick between its parts (every schedule splits it round the colony pass).
         ecs.init_resource::<BioStage>();
@@ -686,7 +692,7 @@ impl Sim {
     pub fn with_live_senses(world: cubarium_voxel::World, flora: Flora, mut fauna: Fauna, config: SimConfig) -> Sim {
         fauna.install_save_ext(std::sync::Arc::new(saved::AmbientCues)).expect("load saved animals through saved::decode_fauna");
         let senses = if let Some(saved) = fauna.ecs_mut().remove_resource::<cubarium_voxel_fauna::SavedSenses>() {
-            Senses::restore(saved, fauna.config().cue, &world.view())
+            Senses::restore(saved, &world.view())
         } else {
             let mut initial = Senses::with_cue(fauna.config().cue);
             initial.settle(&world.view(), &flora.view());

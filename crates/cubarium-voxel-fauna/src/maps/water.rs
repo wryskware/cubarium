@@ -85,7 +85,13 @@ struct SavedWater {
 impl Serialize for WaterFields {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let Some(field) = &self.0 else { return self.1.serialize(s) };
-        Some(SavedWater {
+        Some(SavedWater::from_field(field)).serialize(s)
+    }
+}
+
+impl SavedWater {
+    fn from_field(field: &WaterField) -> Self {
+        Self {
             facts: field.nodes.chunks(2).map(|pair| {
                 let high = pair.get(1).map_or(0, |n| n.facts as u8);
                 (pair[0].facts as u8) | (high << 4)
@@ -96,7 +102,7 @@ impl Serialize for WaterFields {
             period: field.period,
             film_at: field.film_at,
             params: field.params,
-        }).serialize(s)
+        }
     }
 }
 
@@ -113,6 +119,19 @@ impl<'de> Deserialize<'de> for WaterFields {
 }
 
 impl WaterFields {
+    /// A writer owns a fixed copy of the world. Later terrain edits on the live
+    /// world must not invalidate that copy's held facts while it is being written.
+    pub(crate) fn freeze_for_save(&mut self) {
+        if let Some(field) = self.0.take() {
+            self.1 = field.passage.as_ref().filter(|stamp| stamp.current())
+                .map(|_| Box::new(SavedWater::from_field(&field)));
+        } else if let Some(saved) = &mut self.1 {
+            if saved.passage.take().is_some_and(|stamp| !stamp.current()) {
+                self.1 = None;
+            }
+        }
+    }
+
     pub(crate) fn bind_loaded(&mut self, view: &VoxelView<'_>) {
         if let Some(saved) = self.1.as_mut().filter(|s| s.passage.is_none()) {
             saved.passage = view.passage_stamp();

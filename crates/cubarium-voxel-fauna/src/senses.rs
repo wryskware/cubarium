@@ -305,6 +305,7 @@ struct SavedCue {
 /// the saved fauna tick. Connectivity, diffusion scratch and lighting are derived.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, bevy_ecs::prelude::Resource)]
 pub struct SavedSenses {
+    cue: CueConfig,
     detritus: SavedCue,
     fungal: SavedCue,
     film: SavedCue,
@@ -839,6 +840,7 @@ impl Senses {
     /// Save just active support cells and each receptor's smoothed last reading.
     pub fn snapshot(&self) -> SavedSenses {
         SavedSenses {
+            cue: self.field.cue,
             detritus: self.field.snapshot(),
             fungal: self.fungal.snapshot(),
             film: self.film.snapshot(),
@@ -848,8 +850,8 @@ impl Senses {
 
     /// Restore each field on its own saved terrain. A stale field samples as
     /// invalid until its phase, when surviving cells carry their old values.
-    pub fn restore(saved: SavedSenses, cue: CueConfig, view: &VoxelView<'_>) -> Self {
-        let mut senses = Self::with_cue(cue);
+    pub fn restore(saved: SavedSenses, view: &VoxelView<'_>) -> Self {
+        let mut senses = Self::with_cue(saved.cue);
         senses.chem_trend = saved.trends.into_iter().map(|(id, smoothed)| (id, ChemTrend { smoothed })).collect();
         for (f, old) in [(&mut senses.field, saved.detritus), (&mut senses.fungal, saved.fungal), (&mut senses.film, saved.film)] {
             let current = old.terrain == Some(view.terrain_version);

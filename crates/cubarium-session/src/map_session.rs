@@ -903,7 +903,7 @@ impl Loop {
         Ok(EditorSnapshot {
             world: world.clone(),
             flora: flora.clone(),
-            fauna: fauna.clone(),
+            fauna: fauna.clone_for_save(),
             meta,
             revisions: e.revisions,
             prepared: e.water.prepared.clone(),

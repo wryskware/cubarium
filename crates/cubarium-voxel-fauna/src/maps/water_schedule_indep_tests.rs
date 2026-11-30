@@ -358,3 +358,19 @@ fn load_equal_held_water_facts_across_edits() {
         }
     }
 }
+
+#[test]
+fn load_equal_save_copy_survives_later_edits_to_the_live_world() {
+    let mut world = crate::reflex_test_support::flat(Topology::Torus);
+    let flora = crate::reflex_test_support::plants();
+    let mut fauna = crate::reflex_test_support::snail(&world, 10, 12);
+    warm(&mut fauna, &world.view(), &flora.view());
+    let bytes = fauna.save();
+    let loaded = crate::Fauna::load_in_world(&bytes, &world).unwrap();
+    let (live_copy, loaded_copy) = (fauna.clone_for_save(), loaded.clone_for_save());
+    world.apply(Edit::SetMaterial { x: 1, y: 2, z: 0, material: Material::Air });
+    assert!(fauna.save() != bytes, "edit must invalidate the live water map");
+    assert!(live_copy.save() == bytes);
+    assert!(loaded_copy.save() == bytes);
+    assert!(loaded.clone_for_save().save() == loaded.save(), "already invalid at capture");
+}

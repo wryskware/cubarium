@@ -140,8 +140,8 @@ fn awake_classes(sim: &Sim) {
     let mut depth = vec![0.0f64; plane];
     let mut under_roof = vec![false; plane];
     let (qx, qz, sky) = w.pipe_faces();
-    if qx.len() != plane {
-        println!("awake: no pipe faces yet");
+    if qx.len() != plane || qz.len() != plane || sky.len() != plane {
+        println!("awake: pipe or sky planes unavailable before the first water step");
         return;
     }
     for &i in &cells {

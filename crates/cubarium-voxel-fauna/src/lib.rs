@@ -5329,6 +5329,16 @@ impl Drop for BodyMut<'_> {
     }
 }
 
+impl Fauna {
+    /// Copy animal and receptor state for a snapshot written after the live
+    /// world resumes. The copy owns the water facts valid at this instant.
+    pub fn clone_for_save(&self) -> Self {
+        let mut copy = self.clone();
+        copy.core_mut().maps.water.freeze_for_save();
+        copy
+    }
+}
+
 impl Clone for Fauna {
     /// A new world from a copy of the core: the animal layer alone, whatever else the
     /// world held (a Sim's resources stay with the Sim).
