@@ -482,6 +482,11 @@ fn main() -> Result<()> {
     window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" });
     water_counts(&sim);
     awake_classes(&sim);
+    // `save_out=DIR`: the world, plants and animals after the counted window, for comparing
+    // two builds' saved state.
+    if let Some(dir) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(&PathBuf::from(dir), sim.world(), sim.flora(), sim.fauna())?;
+    }
     // `bio=N`: the plants and animals alone (the frozen-water schedule: no water leg at all),
     // N ticks on every thread and N on one: what the tick is when a GPU steps the water, and
     // how much of it the threads share out.

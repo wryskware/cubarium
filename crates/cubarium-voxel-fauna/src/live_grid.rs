@@ -238,6 +238,9 @@ struct PoolIndex {
     runs: Vec<(u32, u32, f64)>,
     /// Per ground entry, its run's slot in `runs`, or `u32::MAX` for none.
     slot: Vec<u32>,
+    /// Per run, its ground entry: `slot` inverted, kept beside it (GRID-BY-LIST) so that a
+    /// re-cut reads and writes only the runs, not every ground entry.
+    owner: Vec<u32>,
 }
 
 /// The cells `from..to` a ground entry's pool reaches and its top, as [`Band::lay_pools`]
@@ -275,35 +278,49 @@ impl PoolIndex {
         }
         let mut fill = col_start.clone();
         let mut out = vec![(0, 0, 0.0); runs.len()];
+        let mut owner = vec![u32::MAX; runs.len()];
         let mut slot = vec![u32::MAX; ground.len()];
         for (col, gi, run) in runs {
             out[fill[col] as usize] = run;
+            owner[fill[col] as usize] = gi as u32;
             slot[gi] = fill[col];
             fill[col] += 1;
         }
-        PoolIndex { col_start, runs: out, slot }
+        PoolIndex { col_start, runs: out, slot, owner }
+    }
+
+    /// Each run's entry again from `slot`, after the entries were renumbered (an arrival
+    /// merged into the keys).
+    fn reown(&mut self) {
+        self.owner.clear();
+        self.owner.resize(self.runs.len(), u32::MAX);
+        for (gi, &s) in self.slot.iter().enumerate() {
+            if s != u32::MAX {
+                self.owner[s as usize] = gi as u32;
+            }
+        }
     }
 
     /// **This index after pools came or went** (PLANT-SPREAD F): `came_went` lists `(entry,
     /// its run now or `None`)` for entries whose pool came or went, over the ground `keys`
     /// this index's `slot` already follows (the same sites; every other entry's run already
-    /// current). What [`PoolIndex::build`] gives, by copying the untouched columns' runs
-    /// whole and merging only the touched columns'.
-    fn reshaped(&self, keys: &[(Site, u64)], came_went: &[(usize, Option<(u32, u32, f64)>)], width: usize) -> PoolIndex {
+    /// current). Brought to what [`PoolIndex::build`] gives, by copying the untouched columns'
+    /// runs whole and merging only the touched columns'. GRID-BY-LIST: in place, through the
+    /// kept `owner`: the runs and their owners are copied, the column starts shifted from the
+    /// first touched column on, and only the moved runs' entries' slots written; no list as
+    /// long as the ground is read or copied.
+    fn reshape(&mut self, keys: &[(Site, u64)], came_went: &[(usize, Option<(u32, u32, f64)>)], width: usize) {
+        debug_assert_eq!(self.owner.len(), self.runs.len(), "the owners follow the runs");
         let plane = self.col_start.len().saturating_sub(1);
         let col_of = |gi: usize| keys[gi].0.z as usize * width + keys[gi].0.x as usize;
-        // Each run's entry.
-        let mut owner = vec![u32::MAX; self.runs.len()];
-        for (gi, &s) in self.slot.iter().enumerate() {
-            if s != u32::MAX {
-                owner[s as usize] = gi as u32;
-            }
-        }
         let mut edits: Vec<(usize, u32, Option<(u32, u32, f64)>)> = came_went.iter().map(|&(gi, run)| (col_of(gi), gi as u32, run)).collect();
         edits.sort_unstable_by_key(|e| (e.0, e.1));
-        let mut runs: Vec<(u32, u32, f64)> = Vec::with_capacity(self.runs.len() + edits.len());
-        let mut owners: Vec<u32> = Vec::with_capacity(self.runs.len() + edits.len());
-        let mut col_start = self.col_start.clone();
+        let (old_runs, owner) = (std::mem::take(&mut self.runs), std::mem::take(&mut self.owner));
+        let mut runs: Vec<(u32, u32, f64)> = Vec::with_capacity(old_runs.len() + edits.len());
+        let mut owners: Vec<u32> = Vec::with_capacity(old_runs.len() + edits.len());
+        // `col_start` is shifted in place: an entry past the column being merged is still the
+        // old start when it is read.
+        let col_start = &mut self.col_start;
         let mut delta: i64 = 0;
         let (mut copied, mut next_col) = (0usize, 0usize);
         let mut first_moved: Option<usize> = None;
@@ -311,11 +328,13 @@ impl PoolIndex {
         while e < edits.len() {
             let col = edits[e].0;
             let end = e + edits[e..].iter().take_while(|x| x.0 == col).count();
-            let (a, b) = (self.col_start[col] as usize, self.col_start[col + 1] as usize);
-            runs.extend_from_slice(&self.runs[copied..a]);
+            let (a, b) = (col_start[col] as usize, col_start[col + 1] as usize);
+            runs.extend_from_slice(&old_runs[copied..a]);
             owners.extend_from_slice(&owner[copied..a]);
-            for k in next_col..=col {
-                col_start[k] = (i64::from(self.col_start[k]) + delta) as u32;
+            if delta != 0 {
+                for k in next_col..=col {
+                    col_start[k] = (i64::from(col_start[k]) + delta) as u32;
+                }
             }
             first_moved.get_or_insert(runs.len());
             // The column's runs and its edits, merged in entry order.
@@ -335,7 +354,7 @@ impl PoolIndex {
                     }
                     (Some(r), _) => {
                         old.next();
-                        runs.push(self.runs[r]);
+                        runs.push(old_runs[r]);
                         owners.push(owner[r]);
                     }
                     (None, Some(&(_, gi, run))) => {
@@ -354,21 +373,23 @@ impl PoolIndex {
             next_col = col + 1;
             e = end;
         }
-        runs.extend_from_slice(&self.runs[copied..]);
+        runs.extend_from_slice(&old_runs[copied..]);
         owners.extend_from_slice(&owner[copied..]);
-        for k in next_col..=plane {
-            col_start[k] = (i64::from(self.col_start[k]) + delta) as u32;
+        if delta != 0 {
+            for k in next_col..=plane {
+                col_start[k] = (i64::from(col_start[k]) + delta) as u32;
+            }
         }
-        let mut slot = self.slot.clone();
         for &(gi, run) in came_went {
             if run.is_none() {
-                slot[gi] = u32::MAX;
+                self.slot[gi] = u32::MAX;
             }
         }
         for (r, &gi) in owners.iter().enumerate().skip(first_moved.unwrap_or(owners.len())) {
-            slot[gi as usize] = r as u32;
+            self.slot[gi as usize] = r as u32;
         }
-        PoolIndex { col_start, runs, slot }
+        self.runs = runs;
+        self.owner = owners;
     }
 
     #[inline]
@@ -624,6 +645,7 @@ impl LiveGrid {
                     && whole.cells.iter().zip(&self.cells).all(|(a, b)| a & env == b & env)
                     && whole.ground == self.ground
                     && whole.pools.slot == self.pools.slot
+                    && whole.pools.owner == self.pools.owner
                     && whole.pools.col_start == self.pools.col_start
                     && whole.pools.runs.len() == self.pools.runs.len()
                     && whole.pools.runs.iter().zip(&self.pools.runs).all(|(a, b)| (a.0, a.1, a.2.to_bits()) == (b.0, b.1, b.2.to_bits()));
@@ -748,15 +770,19 @@ impl LiveGrid {
         // bit, what the grid last read. A plant step, a command, a terrain edit or any change
         // the list cannot name begins it afresh, and the grid compares everything, as before.
         // PLANT-SPREAD C: a spread plant step's splices are in the list too; its ground moves
-        // are not (`ground_all`), nor is a ground list read at another address: the ground is
-        // then compared whole.
+        // are not when it may have moved the ground anywhere (`ground_all`, a pruned entry):
+        // the ground is then compared whole. GRID-BY-LIST: a ground list at another address
+        // is read from the list when a spread step closed an epoch since: the step re-lays the
+        // layer's list when an entry arrives (`ensure_slots`) and lists every site it moved or
+        // added, as the stands' own runs are trusted across it. Between steps a list at another
+        // address (a view built by hand) is still compared whole.
         let same_ground = self.touch.is_some_and(|t| t.1 == fv.ground.as_ptr() as usize);
         let touched = if plant_clock {
             self.touch.and_then(|t| fv.touched_since(t.0)).filter(|t| same_ground || t.splices.is_some())
         } else {
             None
         };
-        let ground_listed = touched.as_ref().is_some_and(|t| same_ground && !t.ground_all);
+        let ground_listed = touched.as_ref().is_some_and(|t| !t.ground_all);
         self.ground_by_list = false;
         // The stands: only the listed ones (after the splices' runs); else in place when the
         // list kept its shape (the usual stage: bites and a plant step's growth), else
@@ -778,13 +804,16 @@ impl LiveGrid {
                 self.touched += 1;
                 boxes
             }
-            None => match self.diff_in_place(fv, threads) {
-                Some(boxes) => {
-                    self.in_place += 1;
-                    boxes
+            // GRID-BY-LIST: a spot whose calls count the stages that compared every stand.
+            None => cubarium_voxel::voxel_spot!("grid.whole_stands", {
+                match self.diff_in_place(fv, threads) {
+                    Some(boxes) => {
+                        self.in_place += 1;
+                        boxes
+                    }
+                    None => self.diff_general(fv, threads),
                 }
-                None => self.diff_general(fv, threads),
-            },
+            }),
         };
         boxes.append(&mut spliced);
         cubarium_voxel::voxel_seq_next!(spots, "grid.mark_dirty");
@@ -883,7 +912,9 @@ impl LiveGrid {
             // PLANT-SPREAD D: a pool whose cells moved, came or went no longer sends the
             // whole ground to a rebuild while the list kept its sites: its run is patched and
             // its column re-laid.
-            None => match self.ground_in_place(view, fv, density, threads) {
+            // GRID-BY-LIST: a spot whose calls count the stages that compared every ground
+            // entry (and, under it, `grid.ground_reindexed` those that also re-indexed it).
+            None => match cubarium_voxel::voxel_spot!("grid.whole_ground", { self.ground_in_place(view, fv, density, threads) }) {
                 Some(moved) => {
                     for col in moved {
                         mark(&mut self.mask, col, &mut dirty);
@@ -894,6 +925,8 @@ impl LiveGrid {
             },
         };
         if !in_place {
+            #[cfg(feature = "profile")]
+            let _reindexed = cubarium_voxel::profile::spot::start("grid.ground_reindexed");
             let ground = ground_keys(fv);
             let pools = PoolIndex::build(view, fv.ground, density);
             // The columns whose runs moved: the old and new entries walked side by side
@@ -1197,15 +1230,29 @@ impl LiveGrid {
             return None;
         }
         let mut sites: Vec<Site> = listed.to_vec();
-        sites.sort_unstable();
+        // A spread step lists its sites sorted, in two or three runs with the consumers'
+        // between them: the stable sort merges runs (GRID-BY-LIST). Equal sites are equal.
+        sites.sort();
         sites.dedup();
-        // Each listed site's entry before and now, both lists walked forward in site order.
+        // Each listed site's entry before and now, in site order. GRID-BY-LIST: only the
+        // compact keys are searched. While the layer's list is the keys with the arrivals
+        // listed so far merged in, a site's place in it is its place among the keys plus the
+        // arrivals before it; the two entries around that place confirm it (in a sorted list
+        // the place below which every site is smaller and from which none is, is unique),
+        // so a wide ground entry is read once or twice, not searched. A layer whose list is
+        // not that (an entry came or went that the list does not name) fails the check and
+        // is compared whole.
         let mut fresh: Vec<(Site, u64)> = Vec::new();
         let mut now_at: Vec<(usize, bool)> = Vec::with_capacity(sites.len());
-        let (mut i, mut j) = (0usize, 0usize);
+        let mut i = 0usize;
         for &site in &sites {
             i = gallop_by(&self.ground, i, site, |k| k.0);
-            j = gallop_by(fv.ground, j, site, |g| g.site);
+            let j = i + fresh.len();
+            let below = j == 0 || fv.ground.get(j - 1).is_some_and(|g| g.site < site);
+            let from = fv.ground.get(j).is_none_or(|g| g.site >= site);
+            if !(below && from) {
+                return None;
+            }
             let was = self.ground.get(i).is_some_and(|k| k.0 == site);
             let is = fv.ground.get(j).is_some_and(|g| g.site == site);
             match (was, is) {
@@ -1238,6 +1285,8 @@ impl LiveGrid {
             slot.extend_from_slice(&self.pools.slot[from..]);
             self.ground = keys;
             self.pools.slot = slot;
+            // The entries past an arrival moved up: the runs' owners with them.
+            self.pools.reown();
         }
         debug_assert!(self.ground.iter().zip(fv.ground).all(|(k, g)| k.0 == g.site), "every entry where the layer has it");
         let mut moves: Vec<(usize, u64, Option<(u32, u32, f64)>)> = Vec::new();
@@ -1280,7 +1329,7 @@ impl LiveGrid {
         if !came_went.is_empty() {
             // PLANT-SPREAD F: only the touched columns' runs merged; a few came or went on
             // most spread steps, and the whole index is world-sized.
-            self.pools = self.pools.reshaped(&self.ground, &came_went, c.width as usize);
+            self.pools.reshape(&self.ground, &came_went, c.width as usize);
         }
         moved
     }
@@ -1605,7 +1654,7 @@ impl CellOccupancy for LiveView<'_> {
 }
 
 crate::memory::owner!(Bodies { vectors [slabs, next] maps [count] fields [] });
-crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot] maps [] fields [] });
+crate::memory::owner!(PoolIndex { vectors [col_start, runs, slot, owner] maps [] fields [] });
 crate::memory::owner!(LiveGrid { vectors [cells, stands, discs, ground, mask] maps [] fields [pools, flat, volume] });
 
 /// **WRAP-FAUNA: a body's slab and a crown's disc across the z seam** (plan §2.5, "spatial
@@ -1678,6 +1727,9 @@ mod clock_tests;
 #[cfg(test)]
 #[path = "fm2_grid_tests.rs"]
 mod fm2_tests;
+#[cfg(test)]
+#[path = "grid_by_list_tests.rs"]
+mod grid_by_list_tests;
 
 /// PLANT-SPREAD F: the pool index re-cut where pools came or went, and the ground read from
 /// a listed set of sites, against a build from nothing. Random grounds (a fixed key), every
@@ -1690,6 +1742,7 @@ mod pool_patch_tests {
     fn same(a: &PoolIndex, b: &PoolIndex) -> bool {
         a.col_start == b.col_start
             && a.slot == b.slot
+            && a.owner == b.owner
             && a.runs.len() == b.runs.len()
             && a.runs.iter().zip(&b.runs).all(|(x, y)| (x.0, x.1, x.2.to_bits()) == (y.0, y.1, y.2.to_bits()))
     }
