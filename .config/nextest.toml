@@ -12,7 +12,8 @@ slow-timeout = { period = "2s" }
 #
 # The group is every test that opens a device, found by where it lives, so a new test
 # joins by being put in the right place:
-# - anything in cubarium-gpu;
+# - anything in cubarium-gpu or cubarium-water-gpu (most of the water's tests open a device,
+#   its guard tests included);
 # - cubarium's unit tests under `sink::gpu::`;
 # - cubarium's integration-test modules named `tests/it/gpu_*.rs`. An integration test that
 #   opens a device (`VoxelGpuSink`, `Gpu::open`, the figure_capture fixture) goes in a
@@ -21,5 +22,5 @@ slow-timeout = { period = "2s" }
 gpu = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(cubarium-gpu) | test(/sink::gpu::/) | (package(cubarium) & kind(test) & test(/^gpu_/))'
+filter = 'package(cubarium-gpu) | package(cubarium-water-gpu) | test(/sink::gpu::/) | (package(cubarium) & kind(test) & test(/^gpu_/))'
 test-group = 'gpu'

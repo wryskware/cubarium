@@ -640,9 +640,14 @@ impl Registry {
 
     /// The value at `path` (root first).
     pub fn get<T: Serialize>(&self, cfg: &T, path: &str) -> Result<Value, String> {
-        let value = to_value(cfg)?;
+        self.get_in(&to_value(cfg)?, path)
+    }
+
+    /// [`Registry::get`] in a config already serialized ([`to_value`]), so that many reads
+    /// of one config serialize it once.
+    pub fn get_in(&self, tree: &Value, path: &str) -> Result<Value, String> {
         let rel = self.relative(path)?;
-        lookup(&value, &rel)
+        lookup(tree, &rel)
             .cloned()
             .ok_or_else(|| unknown(path))
     }
@@ -669,14 +674,22 @@ impl Registry {
             return Ok(());
         }
         let mut tree = to_value(cfg)?;
+        self.apply_in(&mut tree, sets)?;
+        *cfg = from_value(tree)?;
+        Ok(())
+    }
+
+    /// [`Registry::apply`]'s half before the struct: the sets put in a serialized config
+    /// ([`to_value`]) and range-checked. On an error the tree may hold some of the sets.
+    pub fn apply_in(&self, tree: &mut Value, sets: &[(String, Value)]) -> Result<(), String> {
         for (path, value) in sets {
-            self.put(&mut tree, path, value.clone())?;
+            self.put(tree, path, value.clone())?;
         }
         // Range-check what was set, under the paths it was set at, before the struct's
         // own types see it (a -1 in a `u32` is a range refusal, not a serde one).
         for (path, _) in sets {
             let rel = self.relative(path)?;
-            if let Some(v) = lookup(&tree, &rel) {
+            if let Some(v) = lookup(tree, &rel) {
                 let mut leaves = Vec::new();
                 self.walk(self.canonical(path), v, &mut leaves);
                 for (leaf, x) in leaves {
@@ -689,7 +702,6 @@ impl Registry {
                 }
             }
         }
-        *cfg = from_value(tree)?;
         Ok(())
     }
 
