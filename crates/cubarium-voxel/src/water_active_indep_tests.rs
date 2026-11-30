@@ -456,20 +456,26 @@ fn the_lake_drain_pushing_up_matches_the_plane() {
     );
 }
 
+/// An exit route: the weir draws off a sleeping lake cell. Its trickle is booked by the
+/// sleeping pool without waking it (in both traversals), so here the set need not regrow:
+/// the evidence is the draw itself and the visits saved.
 #[test]
 fn the_outlet_matches_the_plane() {
-    remote_route(
-        "outlet",
-        T,
-        &|w| {
-            w.outlet_cell = Some((25, 2, 3));
-            w.outlet_open = true;
-        },
-        // The weir's trickle off a half-full cell moves the sleeper's anchor slowly: long
-        // enough for it to drift past its rest and wake.
-        60,
-        &|w| w.ledger.outlet_out > 0.0,
-    );
+    for topology in [Topology::Ring, Topology::Torus] {
+        let base = settled(67, topology, 4);
+        for threads in THREADS {
+            let mut t = Twin::new(&base, threads, &format!("outlet ({topology:?})"));
+            t.ticks(2);
+            t.both(|w| {
+                w.outlet_cell = Some((25, 2, 3));
+                w.outlet_open = true;
+            });
+            let before = t.a.free[cell(&t.a, 25, 2, 3)];
+            t.ticks(30);
+            assert!(t.a.ledger.outlet_out > 0.0 && t.a.free[cell(&t.a, 25, 2, 3)] < before, "the weir must draw");
+            t.assert_fewer();
+        }
+    }
 }
 
 #[test]
@@ -533,6 +539,27 @@ fn a_water_edit_between_fall_and_exchange_matches_the_plane() {
         });
         t.ticks(3);
         assert!(column_water(&t.a, T.0 + 1, T.1) > 0.0);
+    }
+}
+
+/// A save carries the faces' discharge (it is state) but not the sleep: a loaded world's
+/// first walk must still find a moving face whose columns are both dry and far from any
+/// water, so the pipes retire it as the plane traversal does.
+#[test]
+fn a_saved_discharge_on_a_dry_face_far_from_water_is_retired_as_the_plane_does() {
+    for topology in [Topology::Ring, Topology::Torus] {
+        let mut w = settled(67, topology, 4);
+        let c = (T.1 * 67 + T.0) as usize;
+        w.pipe_flow.x[c] = 0.5;
+        w.pipe_flow.z[c] = -0.25;
+        let loaded = World::load(&w.save()).unwrap();
+        assert_eq!(loaded.pipe_flow.x[c], 0.5, "fixture: the save carries the discharge");
+        for threads in THREADS {
+            let mut t = Twin::new(&loaded, threads, &format!("saved dry discharge ({topology:?})"));
+            t.ticks(3);
+            assert_eq!(t.p.pipe_flow.x[c], 0.0, "the plane retires the dry face");
+            t.assert_fewer();
+        }
     }
 }
 
