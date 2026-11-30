@@ -14,6 +14,7 @@
 //! loads and stores, which compile to the plain moves a pointer would. No `unsafe`: the
 //! crate forbids it (Wrysk, 2026-10-08).
 
+use super::sleep::{ColumnPass, ColumnSet, columns};
 use core::marker::PhantomData;
 use core::ops::Range;
 use core::sync::atomic::Ordering::Relaxed;
@@ -99,6 +100,8 @@ fn awake(asleep: Option<&[u8]>, col: usize) -> bool {
 /// proposal and delta buffers are left zero at the end of each exchange.
 #[derive(Default)]
 struct Scratch {
+    previous: ColumnSet,
+    pressure: ColumnSet,
     full: Vec<u128>,
     /// The confined rows ([`super::confined_words`]): the full rows that carry head through
     /// submerged water.
@@ -120,6 +123,36 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// Confined sleepers still transmit head even across a sleeping lake. Include their
+    /// receivers, and keep a dormant wet column's last heads exactly as the plane pass did.
+    fn prepare(&mut self, grid: Grid, wet: &[u128], pass: Option<&mut ColumnPass<'_>>) {
+        self.ensure(grid);
+        let plane = grid.plane();
+        let words = grid.mask_words();
+        if let Some(p) = pass {
+            if self.fresh { p.set.all(plane); }
+            if !p.dense {
+                if !self.fresh {
+                    for col in columns(Some(&self.pressure), 0..plane) { p.set.include(grid, col); }
+                }
+                self.previous.departed(p.set, |col| {
+                    let range = col * words..(col + 1) * words;
+                    if wet[range.clone()].iter().all(|&m| m == 0) {
+                        clear_words(&mut self.full[range.clone()]);
+                        clear_words(&mut self.confined[range]);
+                    }
+                });
+                self.previous.clone_from(p.set);
+            } else {
+                self.previous.all(plane);
+            }
+            p.visits.rule += 4 * if p.dense { plane as u64 } else { p.set.len() };
+        } else {
+            self.previous.all(plane);
+        }
+        self.pressure.reset(plane);
+    }
+
     /// Each per-cell and per-column buffer's address range, `(name, start, bytes)`: for a
     /// resident-page reading; addresses as numbers, never dereferenced.
     fn spans(&self) -> [(&'static str, usize, usize); 8] {
@@ -237,16 +270,17 @@ fn serial_exchange<L: Layout>(
     sleep: Option<&mut SleepPass<'_>>,
     marks: super::Marks<'_>,
 ) -> isize {
-    sc.ensure(grid);
     let plane = grid.plane();
     let words = layout.words();
     assert!(soil.is_empty() || soil.len() == plane * words);
     assert!(sky.is_empty() || sky.len() == plane);
-    let fresh = std::mem::take(&mut sc.fresh);
-    let (asleep, heads_mask, mut out) = match sleep {
-        Some(s) => (Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
-        None => (None, None, None),
+    let (mut plan, asleep, heads_mask, mut out) = match sleep {
+        Some(s) => (s.columns.as_mut(), Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
+        None => (None, None, None, None),
     };
+    sc.prepare(grid, wet, plan.as_deref_mut());
+    let fresh = std::mem::take(&mut sc.fresh);
+    let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
     if sc.edges.is_empty() {
         sc.edges.push(Vec::new());
     }
@@ -269,7 +303,7 @@ fn serial_exchange<L: Layout>(
     // not changed, and no proposal reads it this substep. A dry column's masks are cleared
     // whatever the masks say: a neighbour's push walks it.
     let mut any_confined = false;
-    for col in 0..plane {
+    for col in columns(selected, 0..plane) {
         let w = layout.column(wet, col);
         let fm = &mut full[col * words..(col + 1) * words];
         let cm = &mut confined[col * words..(col + 1) * words];
@@ -289,11 +323,15 @@ fn serial_exchange<L: Layout>(
             d1[i] = h;
         });
         super::confined_words(grid, layout, layout.column(void, col), fm, cm);
-        any_confined |= cm.iter().any(|&m| m != 0);
+        if cm.iter().any(|&m| m != 0) {
+            any_confined = true;
+            sc.pressure.insert(col);
+        }
     }
     // Head through submerged water: Jacobi, the buffers alternating, over every column with
     // confined rows, asleep or not (a sleeper's driving head reaches it from up to
     // `HEAD_PASSES` columns away).
+    let mut head_visits = 0;
     let mut cur = 0;
     if any_confined {
         for _ in 0..HEAD_PASSES {
@@ -304,7 +342,9 @@ fn serial_exchange<L: Layout>(
                 (&b[0], &mut a[0])
             };
             let mut raised = false;
-            for col in 0..plane {
+            let confined_set = selected.map(|_| &sc.pressure);
+            head_visits += confined_set.map_or(plane as u64, ColumnSet::len);
+            for col in columns(confined_set, 0..plane) {
                 if layout.column(confined, col).iter().any(|&m| m != 0) {
                     raised |= column_drive_pass(grid, layout, col, &*wet, confined, src, |i, h| {
                         dst[i] = h;
@@ -332,7 +372,7 @@ fn serial_exchange<L: Layout>(
 
     // B: the proposals, kept: every awake column's, and every looked-at sleeper's (one that
     // makes any wakes and runs this substep).
-    for col in 0..plane {
+    for col in columns(selected, 0..plane) {
         if layout.column(wet, col).iter().all(|&m| m == 0) {
             continue;
         }
@@ -357,7 +397,7 @@ fn serial_exchange<L: Layout>(
         }
     }
     // C: every cell's net change: credits by column, debits by kept proposal.
-    for col in 0..plane {
+    for col in columns(selected, 0..plane) {
         let t = layout.column(touched, col);
         if t.iter().any(|&m| m != 0) {
             column_credits_words(&field, col, t, proposed, |i, d| delta[i] += d);
@@ -372,7 +412,7 @@ fn serial_exchange<L: Layout>(
     // D: commit, keeping the wet masks. A sleeper that did not run has no debits: only the
     // rows proposed into change.
     let mut count = 0isize;
-    for col in 0..plane {
+    for col in columns(selected, 0..plane) {
         let mut changed = 0u32;
         let ran = awake(asleep, col) || out.as_ref().is_some_and(|(woke, _, _)| woke[col] != 0);
         // Added to, never overwritten: under the virtual pipes this pass runs after them
@@ -412,6 +452,7 @@ fn serial_exchange<L: Layout>(
         }
         marks.put(col, changed);
     }
+    if let Some(p) = plan { p.visits.head += head_visits; }
     count
 }
 
@@ -1386,13 +1427,13 @@ pub use par::{Parallel, pool};
 
 #[cfg(feature = "par")]
 mod par {
-    use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use core::sync::atomic::{AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rayon::prelude::*;
 
     use super::{
-        ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
+        ColumnSet, columns, ExchangeBackend, F64s, Field, Grid, HEAD_PASSES, Layout, MASK_ROWS, One, Params, Scratch,
         SleepPass, Stride, awake, clear_words, column_credits_words, column_drive_pass,
         column_edges, column_heads_words, commit, flip_wet, looked, moved, on,
     };
@@ -1493,12 +1534,13 @@ mod par {
         marks: super::super::Marks<'_>,
     ) -> isize {
         let grain = this.grain;
-        let (asleep, heads_mask, mut out) = match sleep {
-            Some(s) => (Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
-            None => (None, None, None),
+        let (mut plan, asleep, heads_mask, mut out) = match sleep {
+            Some(s) => (s.columns.as_mut(), Some(s.asleep), Some(s.heads), Some((&mut *s.woke, &mut *s.gave, &mut *s.took))),
+            None => (None, None, None, None),
         };
         let sc = &mut this.sc;
-        sc.ensure(grid);
+        sc.prepare(grid, wet, plan.as_deref_mut());
+        let selected = plan.as_ref().filter(|p| !p.dense).map(|p| &*p.set);
         let fresh = std::mem::take(&mut sc.fresh);
         let plane = grid.plane();
         let words = layout.words();
@@ -1525,57 +1567,71 @@ mod par {
             confined,
             ..
         } = sc;
-        this.pool.install(|| {
+        let (count, head_visits) = this.pool.install(|| {
             // A: heads, full masks, both drive buffers.
-            let any_full = AtomicBool::new(false);
+            let mut head_visits = 0;
+            let mut any_full = false;
             {
                 let wet: &[u128] = wet;
                 let [d0, d1] = drive;
                 let (h, d0, d1) = (F64s::new(head), F64s::new(d0), F64s::new(d1));
                 let free: &[f64] = free;
-                full.par_chunks_mut(words)
-                    .zip(confined.par_chunks_mut(words))
+                let confined_lists: Vec<_> = full.par_chunks_mut(grain * words)
+                    .zip(confined.par_chunks_mut(grain * words))
                     .enumerate()
-                    .with_min_len(grain)
-                    .for_each(|(col, (fm, cm))| {
-                        let w = layout.column(wet, col);
-                        if w.iter().all(|&m| m == 0) {
-                            clear_words(fm);
-                            clear_words(cm);
-                        } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
-                            // Otherwise a wet column keeps what it had (as Serial).
-                            // Store each visited cell directly; comparing adds three loads.
-                            column_heads_words(grid, layout, col, w, fm, free, |i, v| {
-                                h.store(i, v);
-                                d0.store(i, v);
-                                d1.store(i, v);
-                            });
-                            super::super::confined_words(grid, layout, layout.column(void, col), fm, cm);
-                            if cm.iter().any(|&m| m != 0) {
-                                any_full.store(true, Ordering::Relaxed);
+                    .map(|(chunk, (full, confined))| {
+                        let mut list = Vec::new();
+                        let start = chunk * grain;
+                        for col in columns(selected, start..start + full.len() / words) {
+                            let j = (col - start) * words;
+                            let (fm, cm) = (&mut full[j..j + words], &mut confined[j..j + words]);
+                            let w = layout.column(wet, col);
+                            if w.iter().all(|&m| m == 0) {
+                                clear_words(fm);
+                                clear_words(cm);
+                            } else if fresh || on(heads_mask, col) || cm.iter().any(|&m| m != 0) {
+                                // Otherwise a wet column keeps what it had (as Serial).
+                                // Store each visited cell directly; comparing adds three loads.
+                                column_heads_words(grid, layout, col, w, fm, free, |i, v| {
+                                    h.store(i, v);
+                                    d0.store(i, v);
+                                    d1.store(i, v);
+                                });
+                                super::super::confined_words(grid, layout, layout.column(void, col), fm, cm);
+                                if cm.iter().any(|&m| m != 0) {
+                                    list.push(col);
+                                }
                             }
                         }
-                    });
+                        list
+                    }).collect();
+                for col in confined_lists.into_iter().flatten() {
+                    any_full = true;
+                    sc.pressure.insert(col);
+                }
             }
             // Head through submerged water.
             let mut cur = 0;
-            if any_full.into_inner() {
+            if any_full {
                 for _ in 0..HEAD_PASSES {
                     let [a, b] = &mut *drive;
                     let (src, dst) = if cur == 0 { (&*a, b) } else { (&*b, a) };
                     let (src, dst) = (&src[..], F64s::new(dst));
                     let confined: &[u128] = confined;
                     let wet: &[u128] = wet;
-                    let raised = (0..plane)
-                        .into_par_iter()
-                        .with_min_len(grain)
-                        .filter(|&col| layout.column(confined, col).iter().any(|&m| m != 0))
-                        .map(|col| {
-                            column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
-                                dst.store(i, v);
-                            })
-                        })
-                        .reduce(|| false, |a, b| a | b);
+                    let confined_set = selected.map(|_| &sc.pressure);
+                    head_visits += confined_set.map_or(plane as u64, ColumnSet::len);
+                    let raised = (0..chunks).into_par_iter().map(|chunk| {
+                        let mut raised = false;
+                        for col in columns(confined_set, chunk * grain..((chunk + 1) * grain).min(plane)) {
+                            if layout.column(confined, col).iter().any(|&m| m != 0) {
+                                raised |= column_drive_pass(grid, layout, col, wet, confined, src, |i, v| {
+                                    dst.store(i, v);
+                                });
+                            }
+                        }
+                        raised
+                    }).reduce(|| false, |a, b| a | b);
                     cur ^= 1;
                     if !raised {
                         break;
@@ -1605,7 +1661,7 @@ mod par {
                 edges.par_iter_mut().zip(gave_lists.par_iter_mut()).enumerate().for_each(|(c, (list, gv))| {
                     list.clear();
                     gv.clear();
-                    for col in c * grain..((c + 1) * grain).min(plane) {
+                    for col in columns(selected, c * grain..((c + 1) * grain).min(plane)) {
                         if layout.column(field.wet, col).iter().all(|&m| m == 0) {
                             continue;
                         }
@@ -1646,7 +1702,7 @@ mod par {
                 let touched: &[u128] = touched;
                 let free: &[f64] = field.free;
                 edges.par_iter().enumerate().for_each(|(c, list)| {
-                    for col in c * grain..((c + 1) * grain).min(plane) {
+                    for col in columns(selected, c * grain..((c + 1) * grain).min(plane)) {
                         let t = layout.column(touched, col);
                         if t.iter().any(|&m| m != 0) {
                             column_credits_words(&field, col, t, proposed, |i, v| {
@@ -1675,54 +1731,52 @@ mod par {
                 .map(|(c, (tch, wt))| {
                     let mut count = 0isize;
                     // Added to, never overwritten (as Serial): the pipes' marks stand.
-                    if let Some(tk) = took {
-                        for (j, t) in tch.chunks(words).enumerate() {
-                            if t.iter().any(|&m| m != 0) {
-                                tk[c * grain + j].store(1, Ordering::Relaxed);
-                            }
+                    let start = c * grain;
+                    for col in columns(selected, start..start + tch.len() / words) {
+                        let j = (col - start) * words;
+                        let touched = &mut tch[j..j + words];
+                        if let Some(tk) = took && touched.iter().any(|&m| m != 0) {
+                            tk[col].store(1, Ordering::Relaxed);
                         }
-                    }
-                    let mut changed = 0u32;
-                    for (k, (t, word)) in tch.iter_mut().zip(wt.iter_mut()).enumerate() {
-                        let col = c * grain + k / words;
+                        let mut changed = 0u32;
                         // A sleeper that did not run has no debits: only the rows proposed
                         // into change (as Serial).
                         let ran = awake(asleep, col) || woke.is_some_and(|w| w[col] != 0);
-                        let tv = *t;
-                        if tv != 0 {
-                            *t = 0;
-                        }
-                        let mut rows = if ran { *word | tv } else { tv };
-                        while rows != 0 {
-                            let bit = rows.trailing_zeros() as usize;
-                            let y = (k % words) * MASK_ROWS + bit;
-                            rows &= rows - 1;
-                            let i = y * plane + col;
-                            let dv = d.load(i);
-                            if dv.to_bits() != 0 {
-                                d.store(i, 0.0);
+                        for (k, (t, word)) in touched.iter_mut().zip(&mut wt[j..j + words]).enumerate() {
+                            let tv = *t;
+                            if tv != 0 {
+                                *t = 0;
                             }
-                            pr.clear(i);
-                            if dv != 0.0 {
-                                let old = fr.load(i);
-                                let new = commit(old, dv);
-                                fr.store(i, new);
-                                if marks.is_on() && new.to_bits() != old.to_bits() {
-                                    changed |= marks.rows(y);
+                            let mut rows = if ran { *word | tv } else { tv };
+                            while rows != 0 {
+                                let bit = rows.trailing_zeros() as usize;
+                                let y = k * MASK_ROWS + bit;
+                                rows &= rows - 1;
+                                let i = y * plane + col;
+                                let dv = d.load(i);
+                                if dv.to_bits() != 0 {
+                                    d.store(i, 0.0);
                                 }
-                                flip_wet(word, &mut count, bit, old, new);
+                                pr.clear(i);
+                                if dv != 0.0 {
+                                    let old = fr.load(i);
+                                    let new = commit(old, dv);
+                                    fr.store(i, new);
+                                    if marks.is_on() && new.to_bits() != old.to_bits() {
+                                        changed |= marks.rows(y);
+                                    }
+                                    flip_wet(word, &mut count, bit, old, new);
+                                }
                             }
                         }
-                        // A column's words are consecutive: its marks go in after its last.
-                        if k % words == words - 1 {
-                            marks.put(col, changed);
-                            changed = 0;
-                        }
+                        marks.put(col, changed);
                     }
                     count
                 })
                 .collect();
-            counts.into_iter().sum()
-        })
+            (counts.into_iter().sum(), head_visits)
+        });
+        if let Some(p) = plan { p.visits.head += head_visits; }
+        count
     }
 }
