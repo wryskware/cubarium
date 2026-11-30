@@ -1086,23 +1086,17 @@ fn note_starving(fauna: &mut crate::live::Cx<'_>, a: &Animal, tac: &Tactics) -> 
     mem.desperate
 }
 
-/// **HOUND-WOUND, on a load:** lying up is session state (a saved field would refuse every
-/// older world), so a loaded hound wounded at or over `hunt_again_wound` is taken as lying
-/// up: it heals before it hunts, as it would have had it been laid up before the save.
-pub(crate) fn seed_lying_up(fauna: &mut crate::live::Cx<'_>) {
-    let up: Vec<(u64, [f64; 2])> = fauna
-        .animals
-        .iter()
-        .filter(|a| a.pack.is_some_and(|m| !m.pup))
-        .filter(|a| a.founder.and_then(|f| fauna.config.founder(f).pack).is_some_and(|pk| pk.tactics.enabled && a.wound >= pk.tactics.hunt_again_wound.min(pk.tactics.lie_up_wound)))
-        .map(|a| (a.id, [a.pose.x, a.pose.z]))
-        .collect();
-    for (id, at) in up {
-        fauna.side.lying_up.insert(id, crate::side::On);
-        // Never given up: it lies up where it stands, not off a default point.
-        let m = fauna.side.hounds.entry(id).or_default();
+/// Restore an adult pack member from a save predating the lie-up field.
+pub(crate) fn seed_lying_up(config: &crate::FaunaConfig, a: &Animal, sides: &mut crate::side::SavedSides) {
+    if !a.pack.is_some_and(|m| !m.pup) {
+        return;
+    }
+    let Some(pk) = a.founder.and_then(|f| config.founder(f).pack) else { return };
+    if pk.tactics.enabled && a.wound >= pk.tactics.hunt_again_wound.min(pk.tactics.lie_up_wound) {
+        sides.lying_up = Some(Some(crate::side::On));
+        let m = sides.hounds.get_or_insert_with(Default::default);
         if m.gave_up_tick == 0 {
-            m.gave_up_at = at;
+            m.gave_up_at = [a.pose.x, a.pose.z];
         }
     }
 }

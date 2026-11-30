@@ -351,8 +351,13 @@ pub(crate) type Kinds = u64;
 macro_rules! side_table {
     (
         saved { $($sm:ident: $sv:ty),* $(,)? }
+        // A missing lie-up key invokes the old wound rule. A present nil means up.
+        saved_latch { lying_up: $latch:ty }
         session { $($m:ident: $v:ty),* $(,)? }
     ) => {
+        side_table!(@table { $($sm: $sv,)* } { lying_up: $latch, $($m: $v,)* });
+    };
+    (@table { $($sm:ident: $sv:ty,)* } { $($m:ident: $v:ty,)* }) => {
         /// Each kind's bit in [`Kinds`].
         #[allow(non_camel_case_types, dead_code)]
         #[derive(Clone, Copy)]
@@ -386,6 +391,8 @@ macro_rules! side_table {
         /// By field name (SAVE-FORMAT): a row added under `saved` reads an older save as none.
         #[derive(Clone, Debug, Default, Serialize, Deserialize)]
         pub(crate) struct SavedSides {
+            #[serde(default, deserialize_with = "read_lying_up")]
+            pub(crate) lying_up: Option<Option<On>>,
             $(pub(crate) $sm: Option<$sv>,)*
         }
 
@@ -519,11 +526,12 @@ macro_rules! side_table {
 
             /// Body `id`'s saved entries.
             pub(crate) fn saved_of(&self, id: u64) -> SavedSides {
-                SavedSides { $($sm: self.$sm.get(&id).cloned(),)* }
+                SavedSides { lying_up: Some(self.lying_up.get(&id).copied()), $($sm: self.$sm.get(&id).cloned(),)* }
             }
 
             /// A loaded body's saved entries (a load builds its components from the projection).
             pub(crate) fn put_saved(&mut self, id: u64, s: SavedSides) {
+                if let Some(on) = s.lying_up.flatten() { self.lying_up.map.insert(id, on); }
                 $(if let Some(v) = s.$sm { self.$sm.map.insert(id, v); })*
             }
 
@@ -608,13 +616,13 @@ side_table! {
         nest_trips: crate::NestTrip,
         nest_flights: u64,
         forced_own: crate::side::On,
-        lying_up: crate::side::On,
         kickers_seen: Vec<crate::Track>,
         flushes: crate::flush::Flush,
         host_quests: u64,
         pit_escape: u64,
         hatch_quests: crate::side::On,
     }
+    saved_latch { lying_up: crate::side::On }
     session {
         // Teacher labels, a cache only a brain's tail reads, a loaded brain's memory until
         // its controller takes it, and the hunters' route fields (rebuilt on demand).
@@ -632,6 +640,11 @@ side_table! {
 /// bytes (nil) and such a kind would load absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct On;
+
+/// Serde calls this only for a present key, including a saved nil (the hound was up).
+fn read_lying_up<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<On>>, D::Error> {
+    Option::<On>::deserialize(d).map(Some)
+}
 
 impl Serialize for On {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {

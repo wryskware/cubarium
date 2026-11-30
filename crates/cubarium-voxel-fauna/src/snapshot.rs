@@ -389,7 +389,10 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
             // (its entities spawn from them); the stocks' float dust cleared first.
             let mut rows = Vec::with_capacity(env.bodies.len());
             let mut table = crate::side::SideTable::default();
-            for (a, sides) in env.bodies {
+            for (a, mut sides) in env.bodies {
+                if sides.lying_up.is_none() {
+                    crate::pack::tactics::seed_lying_up(&core.config, &a, &mut sides);
+                }
                 table.put_saved(a.id, sides);
                 rows.push(a);
             }
@@ -427,7 +430,6 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
     }
-    fauna.lane(crate::pack::tactics::seed_lying_up);
     // LOAD-EQUAL: the hatchlings' quests are saved, their readout is not (it counts since the
     // load): the quests in flight at the load set out within it, so the readout's books still
     // balance (set out = hosted + gave up + grew + still seeking).
