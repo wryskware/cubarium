@@ -505,6 +505,12 @@ impl Sleep {
         }
     }
 
+    /// SIM-SCOPE (a diagnostic): columns marked so far this substep as having given or taken
+    /// water across a face that counts.
+    pub fn marked(&self) -> u64 {
+        self.gave.iter().zip(&self.took).filter(|(g, t)| **g != 0 || **t != 0).count() as u64
+    }
+
     /// The exchange's view for this substep, after [`Sleep::check`]; its outputs cleared.
     pub fn pass(&mut self) -> SleepPass<'_> {
         clear_bytes(&mut self.woke);
