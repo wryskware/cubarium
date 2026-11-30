@@ -429,6 +429,19 @@ impl ColChunk<'_> {
         self.marks.put(self.first + j, self.marks.span(low as usize, high as usize));
     }
 
+    /// Credit a GPU infiltration receipt to the top layer of its run. The
+    /// infiltration table names global slots. Each worker owns whole columns.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn infiltrate(&mut self, geo: &Geo, mats: &Materials, col: usize, run: usize, volume: f64) -> f64 {
+        let r = run - self.base;
+        let got = geo.add_raw(mats, &mut self.slots[r], 0, volume);
+        if got > 0.0 {
+            geo.mark(mats, &mut self.slots[r]);
+            self.mark_layer(geo, col - self.first, r, 0);
+        }
+        got
+    }
+
     /// How many columns the chunk holds.
     #[inline]
     pub(crate) fn columns(&self) -> usize {

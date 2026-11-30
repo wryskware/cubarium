@@ -266,7 +266,7 @@ impl GpuLeg {
                     q: std::mem::take(&mut tick.q),
                     speed: tick.speed,
                 };
-                cubarium_voxel::voxel_spot!("gpu.settle", { bridge::finish_columns(w, pending, &self.infil, out, columns.as_deref()) });
+                cubarium_voxel::voxel_spot!("gpu.settle", { bridge::finish_columns_on(w, pending, &self.infil, out, columns.as_deref(), threads) });
                 if let Some(view) = checkpoint {
                     bridge::defer_pipe_state(w, tick.speed, move || {
                         bytemuck::cast_slice::<u8, [f32; 2]>(&view).iter()
