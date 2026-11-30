@@ -593,3 +593,28 @@ fn bodies_forced_to_their_own_step_load_forced_and_step_as_never_saved() {
         assert!(save(&lw, &lf, &la) == save(&w, &f, &a), "{t} ticks after the load the world differs from the world never saved");
     }
 }
+
+/// **A decoded plant layer names the blooms the layer never saved names, before any step**
+/// (the animals read the blooms on the first tick after a load; an unindexed cover names
+/// every flower face its own bloom). Seeds 5 and 41, ring, saved at ticks 41 and 43: every
+/// face in its flower phase has the same bloom on the decoded layer as on the running one,
+/// and the running one has a bloom of several faces (so the check can fail).
+#[test]
+fn a_decoded_plant_layer_names_the_blooms_of_the_layer_never_saved() {
+    for seed in [5u64, 41] {
+        let (mut w, mut f, mut a) = populated(seed, Topology::Ring);
+        for t in 1..=43 {
+            tick(&mut w, &mut f, &mut a, 1);
+            if t < 41 || t == 42 {
+                continue;
+            }
+            let decoded = cubarium_voxel_flora::snapshot::decode_in_world(&cubarium_voxel_flora::snapshot::encode(&f), &w).expect("plants load");
+            let (run, back) = (f.view().cover, decoded.view().cover);
+            let faces: Vec<_> = run.flower_phase_in_slots().map(|(_, x)| x.face).collect();
+            assert!(faces.iter().any(|&x| run.bloom_of(x) != x), "fixture {seed}, tick {t}: a bloom of several faces");
+            for x in faces {
+                assert_eq!(back.bloom_of(x), run.bloom_of(x), "seed {seed}, tick {t}: face {x:?}'s bloom after a decode");
+            }
+        }
+    }
+}
