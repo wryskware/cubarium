@@ -844,7 +844,7 @@ impl LiveGrid {
             let (x, z) = ((col % width as usize) as i64, (col / width as usize) as u32);
             match fv.stands_near(x, z, c.width, c.depth) {
                 Some(s) => {
-                    for &si in s {
+                    for si in s {
                         marks[si as usize / 64] |= 1 << (si % 64);
                     }
                 }

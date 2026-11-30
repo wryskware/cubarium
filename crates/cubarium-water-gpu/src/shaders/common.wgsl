@@ -76,7 +76,7 @@ struct Params {
     substeps: u32,
     io_room: u32,      // per entry: room units this tick
     io_got: u32,       // per entry: got units this tick
-    _pad: u32,
+    io_q_dirty: u32, // per column: remaining checkpoints to update; zero offset disables
 }
 
 const ONE: u32 = 1073741824u;

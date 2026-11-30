@@ -29,6 +29,7 @@ pub mod mesher;
 pub mod models;
 pub mod palette;
 pub mod renderer;
+pub mod save_list;
 pub mod world_save;
 
 use cubarium_observatory::Command;
@@ -100,6 +101,7 @@ mod teardown {
         cubarium::sink::gpu::voxel::warm::stop();
         crate::world_save::stop();
         crate::autosave::stop();
+        crate::save_list::stop();
         if s + r > 0 {
             eprintln!("cubarium: stopped {s} session(s) and {r} renderer(s) still running at unload");
         }
@@ -278,6 +280,26 @@ impl CubariumSession {
     #[func]
     fn autosave(&self) -> GString {
         error_string(world_save::request(self.session.stopper()))
+    }
+
+    /// `query("saves", {dir})` without the wait: the slots under `dir` are read on a thread
+    /// of their own. Returns a ticket at once; take the listing with `take_saves`.
+    #[func]
+    fn saves_send(&self, dir: GString) -> i64 {
+        save_list::send(PathBuf::from(dir.to_string()), save_list::listing) as i64
+    }
+
+    /// The listing for a `saves_send` ticket, never waiting: `{"state": "pending"}` while it is
+    /// read, then once `{"state": "ready", "reply": [...]}` (the slots as `query("saves")` gives
+    /// them); `{"state": "lost"}` for a ticket not known here (taken, or forgotten untaken).
+    #[func]
+    fn take_saves(&self, ticket: i64) -> Variant {
+        let out = match save_list::take(u64::try_from(ticket).unwrap_or(0)) {
+            save_list::Taken::Pending => serde_json::json!({ "state": "pending" }),
+            save_list::Taken::Ready(reply) => serde_json::json!({ "state": "ready", "reply": reply }),
+            save_list::Taken::Unknown => serde_json::json!({ "state": "lost" }),
+        };
+        to_variant(&out)
     }
 
     #[func]

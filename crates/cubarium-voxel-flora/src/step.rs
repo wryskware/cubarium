@@ -372,7 +372,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = act.ground_par(&flora.ground, threads);
+    let mine_ground = act.ground(&flora.ground);
     // Every entry of its own slice may move (decomposition, the film, its stands' growth on
     // their own sites, all of them passes over the slice); the rest are marked as written.
     flora.ground_moves.clear();
@@ -1264,7 +1264,7 @@ fn light_per_stand(
         let mut near = vec![false; stands.len()];
         let cols = mine.iter().map(|&i| stands[i as usize].site).chain(film.iter().copied());
         for site in cols {
-            for &j in crowns.near_column(stands.len(), w, d, site.x, site.z)? {
+            for j in crowns.near_column(stands.len(), w, d, i64::from(site.x), site.z)? {
                 near[j as usize] = true;
             }
         }
@@ -6353,6 +6353,7 @@ mod tests {
         let read: Vec<Stand> = flora.stands.clone();
         let mut edits = crate::spread::StandEdits::new(&Active::all(), &flora.stands);
         let mut epochs = 0;
+        let mut birth_id = flora.ledger.births;
         for round in 0..24 {
             let n = flora.stands.len();
             let gone: Vec<usize> = (0..n).filter(|_| rng.unit() < 0.04).collect();
@@ -6365,6 +6366,10 @@ mod tests {
             }
             edits.reread(grown);
             let back: Vec<Stand> = removed.into_iter().filter(|_| rng.unit() < 0.6).map(|mut s| {
+                birth_id += 1;
+                s.id = birth_id;
+                // Some recruits change the occupied face in the same column.
+                if birth_id % 2 == 0 { s.site.y ^= 1; }
                 s.wood *= 0.8;
                 s
             }).collect();
@@ -7227,7 +7232,7 @@ mod torus_tests {
                     let (nx, nz) = a.config().wrap().col(x + 4, i64::from(z) + 3).unwrap();
                     let near = |flora: &Flora, x, z| {
                         let v = flora.view();
-                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().iter().map(|&i| flora.stands[i as usize].id).collect();
+                        let mut ids: Vec<_> = v.stands_near(x, z, 9, 7).unwrap().map(|i| flora.stands[i as usize].id).collect();
                         ids.sort_unstable();
                         ids
                     };

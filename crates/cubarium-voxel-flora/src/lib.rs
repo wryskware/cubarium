@@ -107,6 +107,9 @@ mod fragment_index_tests;
 mod seeds;
 /// Per-column stand lookups and touched-face settling (`flora.column_index`).
 mod columns;
+mod reach;
+#[cfg(test)]
+mod reach_indep_tests;
 pub use seeds::{AttemptTrace, Attempts};
 pub mod snapshot;
 /// Per-key arrays saved as maps by name (SAVE-FORMAT).
@@ -5116,7 +5119,7 @@ impl<'a> FloraView<'a> {
     /// consumer that also reads the ground or the cover checks those are the ones it last read.
     pub fn touched_since(&self, cursor: TouchCursor) -> Option<TouchedSince<'a>> {
         let c = self.crowns;
-        if c.generation == 0 || c.stands_at != self.stands.as_ptr() as usize || c.crowns.len() != self.stands.len() {
+        if c.generation == 0 || c.stands_at != self.stands.as_ptr() as usize || c.reach.len() != self.stands.len() {
             return None;
         }
         c.touched.since(cursor)
@@ -5208,6 +5211,7 @@ pub const CROWN_LAYERS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crown {
     site: Site,
+    place: FaceLayer,
     species: Species,
     /// The key: the wood and voxel size this was computed for, as bits.
     wood_bits: u64,
@@ -5255,6 +5259,7 @@ impl Crown {
             .unwrap_or(0);
         Crown {
             site: stand.site,
+            place: stand.place,
             species: stand.species,
             wood_bits: stand.wood.to_bits(),
             voxel_bits: voxel_m.to_bits(),
@@ -5345,22 +5350,18 @@ impl Crown {
 /// items 2 and 4).
 ///
 /// Derived, never saved, refreshed with the crowns: an entry is recomputed when its stand
-/// no longer [`matches`](Crown::matches) it, and the index rebuilt when a stand is added
-/// or removed or a crown's site or widest span moves. The index needs the world's width
+/// no longer [`matches`](Crown::matches) it. Births, deaths and span changes edit the
+/// corresponding column footprints. The index needs the world's width
 /// and depth, so loaders use [`snapshot::decode_in_world`] to build it immediately.
 /// A worldless decode leaves it absent; [`FloraView::stands_near`] says so, and the caller scans.
 #[derive(Clone, Debug, Default)]
 pub struct CrownCache {
-    crowns: Vec<Crown>,
+    reach: reach::Reach,
     wrap_z: bool,
     /// The index's world, and the stand count it was built for.
     width: u32,
     depth: u32,
     indexed: Option<usize>,
-    /// Per column `z * width + x`, its first entry in `near`; `plane + 1` entries.
-    col_start: Vec<u32>,
-    /// Stand indices, ascending within each column.
-    near: Vec<u32>,
     /// [`CrownCache::generation`]: 0 until the first refresh.
     generation: u64,
     /// **The change list** (FAUNA-MAPS M2, [`Touched`]): what consumers' takes and deposits
@@ -5371,12 +5372,10 @@ pub struct CrownCache {
     stands_at: usize,
     /// [`CrownCache::spread_epoch`].
     spread_epoch: u64,
-    /// PLANT-SPREAD D: the reach index's last list, kept for the next splice patch to fill.
-    near_spare: Vec<u32>,
 }
 
 /// The columns of crown `c`'s box in the reach index (`site ± max_disc_span` in wrapped `x`
-/// and in `z`), as `z * width + x`: what [`CrownCache::build_index`] files it under.
+/// and in `z`), as `z * width + x`: the index of each column containing it.
 fn crown_columns(c: &Crown, wrap: cubarium_voxel::Wrap, f: &mut dyn FnMut(usize)) {
     let (w, d) = (i64::from(wrap.width), i64::from(wrap.depth));
     if w == 0 || d == 0 {
@@ -5411,254 +5410,87 @@ impl CrownCache {
 
     /// No crowns and no index, for a view built by hand: every reader computes.
     pub fn none() -> &'static CrownCache {
-        static NONE: CrownCache = CrownCache {
-            crowns: Vec::new(),
-            wrap_z: false,
-            width: 0,
-            depth: 0,
-            indexed: None,
-            col_start: Vec::new(),
-            near: Vec::new(),
-            generation: 0,
-            touched: Touched::NONE,
-            stands_at: 0,
-            spread_epoch: 0,
-            near_spare: Vec::new(),
-        };
+        static NONE: std::sync::LazyLock<CrownCache> = std::sync::LazyLock::new(|| CrownCache {
+            touched: Touched::NONE, ..CrownCache::default()
+        });
         &NONE
     }
 
-    /// Bring the entries up to `stands`, reusing every entry that still matches and
-    /// computing the rest (both lists are sorted by `(site, place)`, so an insertion or a removal in
-    /// the middle moves no other entry out of reach), and rebuild the reach index for a
-    /// world of `dims` if anything it records moved. `dims` is `None` where no world is in
-    /// hand; reuse the previously indexed dimensions when known.
+    /// Refresh without an edit log. Reuse the last world dimensions when a command
+    /// has no world in hand. A worldless decode starts without an index.
     fn refresh(&mut self, config: &FloraConfig, stands: &[Stand], dims: Option<cubarium_voxel::Wrap>) {
         self.generation = CROWN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         // Whatever moved the stands, the change list cannot say: it begins afresh here.
         self.touched.restart();
         self.stands_at = stands.as_ptr() as usize;
-        let voxel_bits = config.voxel_m.to_bits();
-        let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
-        let mut moved = self.crowns.len() != stands.len();
-        if moved || !self.crowns.iter().zip(stands).all(|(c, s)| current(c, s)) {
-            let old = std::mem::take(&mut self.crowns);
-            let mut k = 0;
-            self.crowns.reserve(stands.len());
-            for (i, stand) in stands.iter().enumerate() {
-                // Both lists in `(site, place)` order: a face's fungus finds its own entry.
-                let key = config.stand_key(stand);
-                while k < old.len() && (old[k].site, config.face_layer(old[k].species)) < key {
-                    k += 1;
-                }
-                let crown = match old.get(k) {
-                    Some(c) if current(c, stand) => *c,
-                    _ => Crown::of(config, stand, config.voxel_m),
-                };
-                // The index records each stand's site and widest span, by position.
-                moved |= old
-                    .get(i)
-                    .is_none_or(|o| o.site != crown.site || o.max_disc_span != crown.max_disc_span);
-                self.crowns.push(crown);
-            }
+        let previous = self.wrap();
+        let wrap = dims.or(previous);
+        if wrap != previous || self.indexed.is_none() {
+            self.reach = reach::Reach::build(config, stands, wrap);
+        } else {
+            self.reach.refresh(config, stands, wrap);
         }
-        let dims = dims.or_else(|| self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z }));
-        match dims {
-            None => self.indexed = None,
-            Some(wrap) => {
-                if moved || self.indexed != Some(stands.len()) || (self.width, self.depth, self.wrap_z) != (wrap.width, wrap.depth, wrap.wrap_z) {
-                    self.build_index(wrap);
-                }
-            }
+        if let Some(w) = wrap {
+            (self.width, self.depth, self.wrap_z) = (w.width, w.depth, w.wrap_z);
         }
+        self.indexed = wrap.map(|_| stands.len());
     }
 
-    /// The stands whose crown box covers column `(x, z)` of a world `width × depth`, ascending,
-    /// when the index is current for a list of `n` stands in that world ([`FloraView::stands_near`]).
-    pub(crate) fn near_column(&self, n: usize, width: u32, depth: u32, x: u32, z: u32) -> Option<&[u32]> {
-        if self.indexed != Some(n) || (self.width, self.depth) != (width, depth) || x >= width || z >= depth {
+    fn wrap(&self) -> Option<cubarium_voxel::Wrap> {
+        self.indexed.map(|_| cubarium_voxel::Wrap { width: self.width, depth: self.depth, wrap_z: self.wrap_z })
+    }
+
+    /// Resolve stable slots to ascending dense stand indices on the frozen view.
+    fn near_column(&self, n: usize, width: u32, depth: u32, x: i64, z: u32) -> Option<impl ExactSizeIterator<Item = u32> + '_> {
+        if self.indexed != Some(n) || (self.width, self.depth) != (width, depth) {
             return None;
         }
-        let col = z as usize * width as usize + x as usize;
-        Some(&self.near[self.col_start[col] as usize..self.col_start[col + 1] as usize])
+        let col = ((0..i64::from(width)).contains(&x) && z < depth)
+            .then(|| z as usize * width as usize + x as usize);
+        Some(self.reach.column(col))
     }
 
-    /// **Bring the crowns up by splices** (PLANT-SPREAD C): `stands` is the list this cache
-    /// last described edited by `splices` ([`Splices`]), every entry outside its replaced
-    /// runs the same stand. The replaced runs' crowns are computed (reused where a stand
-    /// kept its key and wood), the rest moved; the reach index re-lists only the columns the
-    /// old or new runs' boxes cover and shifts the rest. The generation is kept, and the
-    /// change list closes an epoch with the splices instead of beginning afresh. `false`
-    /// when the cache did not describe the list `splices` starts from (then it refreshed whole).
+    /// Apply the edits backwards so each old start is still a rank in the directory.
+    /// The dense splice published to the other consumers is the original one.
     fn refresh_spliced(&mut self, config: &FloraConfig, stands: &[Stand], splices: &Splices, wrap: cubarium_voxel::Wrap, ground_all: bool) -> bool {
-        let voxel_bits = config.voxel_m.to_bits();
-        let fits = self.generation != 0
-            && self.crowns.len() == splices.from_len as usize
-            && stands.len() == splices.to_len as usize
-            && self.indexed == Some(self.crowns.len())
-            && (self.width, self.depth, self.wrap_z) == (wrap.width, wrap.depth, wrap.wrap_z)
-            && self.crowns.first().is_none_or(|c| c.voxel_bits == voxel_bits);
-        if !fits {
+        if self.generation == 0 || self.indexed != Some(splices.from_len as usize)
+            || stands.len() != splices.to_len as usize || self.wrap() != Some(wrap)
+        {
             self.refresh(config, stands, Some(wrap));
             return false;
         }
         self.stands_at = stands.as_ptr() as usize;
-        let current = |c: &Crown, s: &Stand| c.matches(s) && c.voxel_bits == voxel_bits;
-        // PLANT-SPREAD D: in place. The replaced runs' old crowns are handed over aside, so the
-        // columns their boxes covered are gathered as they go; every kept crown moves once.
-        let mut dirty: Vec<u32> = Vec::new();
-        if let Some(filler) = self.crowns.first().copied().or_else(|| stands.first().map(|s| Crown::of(config, s, config.voxel_m))) {
-            let mut crowns = std::mem::take(&mut self.crowns);
-            splices.apply_in_place(&mut crowns, filler, |old, new, out| {
-                for c in old {
-                    crown_columns(c, wrap, &mut |col| dirty.push(col as u32));
-                }
-                let mut k = 0;
-                for (slot, stand) in out.iter_mut().zip(&stands[new]) {
-                    let key = config.stand_key(stand);
-                    while k < old.len() && (old[k].site, config.face_layer(old[k].species)) < key {
-                        k += 1;
-                    }
-                    *slot = match old.get(k) {
-                        Some(c) if current(c, stand) => *c,
-                        _ => Crown::of(config, stand, config.voxel_m),
-                    };
-                }
-            });
-            self.crowns = crowns;
+        for s in splices.list().iter().rev() {
+            self.reach.replace(config, s.old, s.old_len, &stands[s.new_range()], Some(wrap));
         }
-        debug_assert!(self.crowns.iter().zip(stands).all(|(c, s)| current(c, s)), "a kept stand is the same stand");
-        crate::spread::work(|w| w.crowns_moved += self.crowns.len() as u64);
-        self.patch_index(dirty, splices, wrap);
+        self.indexed = Some(stands.len());
+        crate::spread::work(|w| w.reach_patches += 1);
         self.touched.epoch(splices.clone(), ground_all);
         self.spread_epoch += 1;
         #[cfg(feature = "profile")]
         if cubarium_voxel::profile::oracle::on() {
             let mut whole = CrownCache::default();
             whole.refresh(config, stands, Some(wrap));
-            let same = whole.crowns == self.crowns && whole.col_start == self.col_start && whole.near == self.near;
-            cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::CrownsSplice, same);
+            cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::CrownsSplice, self.diff(&whole, stands).is_none());
         }
         true
     }
 
-    /// The reach index after `splices` (module note above), `dirty` holding the columns the
-    /// replaced runs' old boxes covered. PLANT-SPREAD D: the stretches of clean columns between
-    /// two dirty ones are copied in one go (their entries shifted, their starts moved by one
-    /// difference) into the spare list, which then swaps in; only the dirty columns merge.
-    fn patch_index(&mut self, mut dirty: Vec<u32>, splices: &Splices, wrap: cubarium_voxel::Wrap) {
-        let plane = wrap.width as usize * wrap.depth as usize;
-        // The new runs' stands per column, ascending in each (pushed in stand order, sorted
-        // stably by column), and every column a new run's box covers.
-        let mut fresh: Vec<(u32, u32)> = Vec::new();
-        for s in splices.list() {
-            for i in s.new_range() {
-                crown_columns(&self.crowns[i], wrap, &mut |col| {
-                    dirty.push(col as u32);
-                    fresh.push((col as u32, i as u32));
-                });
+    fn diff(&self, whole: &Self, stands: &[Stand]) -> Option<String> {
+        if self.wrap() != whole.wrap() || self.indexed != whole.indexed || self.reach.len() != whole.reach.len() {
+            return Some("reach index dimensions or stand count differ".into());
+        }
+        for (i, s) in stands.iter().enumerate() {
+            if self.reach.crown(i, s.site.x) != whole.reach.crown(i, s.site.x) {
+                return Some(format!("crown {i} differs"));
             }
         }
-        dirty.sort_unstable();
-        dirty.dedup();
-        fresh.sort_by_key(|p| p.0);
-        let map = splices.dense();
-        let mut near = std::mem::take(&mut self.near_spare);
-        near.clear();
-        near.reserve(self.near.len() + fresh.len());
-        let old = &self.near;
-        let starts = &mut self.col_start;
-        let (mut col, mut f) = (0usize, 0usize);
-        for d in dirty.iter().map(|&d| d as usize).chain(std::iter::once(plane)) {
-            // The clean stretch [col, d): its entries are kept stands (a replaced one's box
-            // made its columns dirty), shifted.
-            if d > col {
-                let (a, b) = (starts[col] as usize, starts[d] as usize);
-                let delta = near.len() as i64 - a as i64;
-                near.extend(old[a..b].iter().map(|&i| map[i as usize]));
-                if delta != 0 {
-                    for s in &mut starts[col..d] {
-                        *s = (i64::from(*s) + delta) as u32;
-                    }
-                }
+        for i in 0..self.width as usize * self.depth as usize {
+            if self.reach.column(Some(i)).ne(whole.reach.column(Some(i))) {
+                return Some(format!("reach index differs at column {i}"));
             }
-            if d == plane {
-                break;
-            }
-            // Dirty column d: its kept entries and the new runs' merged, ascending.
-            let (a, b) = (starts[d] as usize, starts[d + 1] as usize);
-            starts[d] = near.len() as u32;
-            let mut kept = old[a..b].iter().map(|&i| map[i as usize]).filter(|&i| i != u32::MAX).peekable();
-            let from = f;
-            while f < fresh.len() && fresh[f].0 as usize == d {
-                f += 1;
-            }
-            let mut new = fresh[from..f].iter().map(|p| p.1).peekable();
-            loop {
-                let take_kept = match (kept.peek(), new.peek()) {
-                    (Some(a), Some(b)) => a < b,
-                    (Some(_), None) => true,
-                    (None, Some(_)) => false,
-                    (None, None) => break,
-                };
-                near.push(if take_kept { kept.next() } else { new.next() }.expect("peeked"));
-            }
-            col = d + 1;
         }
-        starts[plane] = near.len() as u32;
-        debug_assert!(near.iter().all(|&i| i != u32::MAX), "a clean column lists only kept stands");
-        crate::spread::work(|w| {
-            w.reach_patches += 1;
-            w.reach_patch_entries += near.len() as u64;
-            w.reach_patch_map += map.len() as u64;
-        });
-        self.near_spare = std::mem::replace(&mut self.near, near);
-        self.indexed = Some(self.crowns.len());
-    }
-
-    /// Every stand's box of columns, `site ± max_disc_span` in wrapped `x` and in `z`.
-    fn build_index(&mut self, wrap: cubarium_voxel::Wrap) {
-        let (width, depth) = (wrap.width, wrap.depth);
-        let (w, d) = (i64::from(width), i64::from(depth));
-        let plane = width as usize * depth as usize;
-        // A column list per stand: its box's distinct columns.
-        let each = |c: &Crown, f: &mut dyn FnMut(usize)| {
-            if w == 0 || d == 0 {
-                return;
-            }
-            let span = c.max_disc_span.clamp(0, w.max(d));
-            let region = cubarium_voxel::Region {
-                x: wrap.x_span(c.site.x, span as u32),
-                y: (0, 0),
-                z: wrap.z_span(c.site.z, span as u32),
-            };
-            region.for_each_col(|x, z| f(z as usize * width as usize + x as usize));
-        };
-        let mut count = vec![0u32; plane + 1];
-        for c in &self.crowns {
-            each(c, &mut |col| count[col + 1] += 1);
-        }
-        for k in 0..plane {
-            count[k + 1] += count[k];
-        }
-        let mut fill = count.clone();
-        let mut near = vec![0u32; count[plane] as usize];
-        for (i, c) in self.crowns.iter().enumerate() {
-            each(c, &mut |col| {
-                near[fill[col] as usize] = i as u32;
-                fill[col] += 1;
-            });
-        }
-        crate::spread::work(|w| {
-            w.reach_builds += 1;
-            w.reach_build_entries += near.len() as u64;
-        });
-        self.width = width;
-        self.depth = depth;
-        self.wrap_z = wrap.wrap_z;
-        self.col_start = count;
-        self.near = near;
-        self.indexed = Some(self.crowns.len());
+        None
     }
 }
 
@@ -5774,7 +5606,7 @@ impl<'a> FloraView<'a> {
         if i >= self.stands.len() {
             return None;
         }
-        let crown = self.crowns.crowns.get(i)?;
+        let crown = self.crowns.reach.crown(i, stand.site.x)?;
         (crown.matches(stand) && crown.voxel_bits == self.config.voxel_m.to_bits())
             .then_some(crown)
     }
@@ -5785,17 +5617,8 @@ impl<'a> FloraView<'a> {
     /// holds no current index for that world, and the caller has to scan every stand. A
     /// column off the strip (`x` outside `0..width`, `z` past the end) has none.
     #[inline]
-    pub fn stands_near(&self, x: i64, z: u32, width: u32, depth: u32) -> Option<&'a [u32]> {
-        let cache = self.crowns;
-        if cache.indexed != Some(self.stands.len()) || (cache.width, cache.depth) != (width, depth) {
-            return None;
-        }
-        if !(0..i64::from(width)).contains(&x) || z >= depth {
-            return Some(&[]);
-        }
-        let col = z as usize * width as usize + x as usize;
-        let (a, b) = (cache.col_start[col] as usize, cache.col_start[col + 1] as usize);
-        Some(&cache.near[a..b])
+    pub fn stands_near(&self, x: i64, z: u32, width: u32, depth: u32) -> Option<impl ExactSizeIterator<Item = u32> + 'a + use<'a>> {
+        self.crowns.near_column(self.stands.len(), width, depth, x, z)
     }
 
     /// [`SpeciesConfig::crown_voxels`] of `stand`'s wood at the view's voxel size, read
@@ -6636,20 +6459,27 @@ impl Flora {
     pub fn crowns_rebuild_diff(&self, world: &World) -> Option<String> {
         let mut whole = CrownCache::default();
         whole.refresh(&self.config, &self.stands, Some(world.config().wrap()));
-        let (a, b) = (&self.crowns, &whole);
-        if a.crowns.len() != b.crowns.len() {
-            return Some(format!("{} crowns, a rebuild has {}", a.crowns.len(), b.crowns.len()));
+        self.crowns.diff(&whole, &self.stands)
+    }
+
+    /// Test plumbing (REACH-INDEX-TESTS): rebuild the crowns' reach index whole, every crown
+    /// in the slot of its dense index, keeping the rest of the cache (its generation and change
+    /// list). `None` when the index is not current for the stand list (left alone), else
+    /// whether its slots were already dense.
+    #[doc(hidden)]
+    pub fn rebuild_reach_whole(&mut self) -> Option<bool> {
+        if self.crowns.indexed != Some(self.stands.len()) {
+            return None;
         }
-        if let Some(i) = (0..a.crowns.len()).find(|&i| a.crowns[i] != b.crowns[i]) {
-            return Some(format!("crown {i}: {:?} against {:?}", a.crowns[i], b.crowns[i]));
-        }
-        if a.indexed != b.indexed || a.col_start != b.col_start || a.near != b.near {
-            let col = (0..a.col_start.len().min(b.col_start.len()).saturating_sub(1)).find(|&c| {
-                a.near.get(a.col_start[c] as usize..a.col_start[c + 1] as usize) != b.near.get(b.col_start[c] as usize..b.col_start[c + 1] as usize)
-            });
-            return Some(format!("reach index differs (indexed {:?} against {:?}; first column {col:?})", a.indexed, b.indexed));
-        }
-        None
+        let dense = self.crowns.reach.slots_dense();
+        self.crowns.reach = reach::Reach::build(&self.config, &self.stands, self.crowns.wrap());
+        Some(dense)
+    }
+
+    /// Test plumbing (REACH-INDEX-TESTS): whether the reach index's slots are dense now.
+    #[doc(hidden)]
+    pub fn reach_slots_dense(&self) -> bool {
+        self.crowns.reach.slots_dense()
     }
 
     /// **The change list** (FAUNA-MAPS M2, [`Touched`]): the stands, ground entries and vine
@@ -6695,8 +6525,9 @@ impl Flora {
         }
         // Config changes can alter geometry without changing the stand or voxel size.
         // Invalidate the crowns, retaining the known world dimensions for the rebuild.
-        self.crowns.crowns.clear();
-        self.refresh_crowns(None);
+        let wrap = self.crowns.wrap();
+        self.crowns.indexed = None;
+        self.crowns.refresh(&self.config, &self.stands, wrap);
         Ok(())
     }
 
@@ -8156,10 +7987,7 @@ impl cubarium_voxel::memory::HeapBytes for Ground {
 /// Retained allocation capacities; observation only.
 impl cubarium_voxel::memory::HeapBytes for CrownCache {
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
-        use cubarium_voxel::memory::child;
-        r.vec(&child(p, "crowns"), &self.crowns);
-        r.vec(&child(p, "col_start"), &self.col_start);
-        r.vec(&child(p, "near"), &self.near);
+        self.reach.heap_bytes(r, p);
     }
 }
 

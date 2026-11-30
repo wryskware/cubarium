@@ -271,30 +271,29 @@ impl StandColumns {
         self.repair(stands, &mut xs);
     }
 
-    /// **The stands in the rows `runs[x / tile]` of every slab `x`**, ascending (PLANT-SPREAD
-    /// G: a slice of tiles, `spread::SliceMap::z_runs`): what a pass keeping the stands whose
-    /// column lies in those rows finds, read off the index.
-    pub(crate) fn members(&self, tile: u32, runs: &[Vec<(u32, u32)>]) -> Vec<u32> {
+    /// The stands in slice `k` of a tile map, in the dense list's order.
+    pub(crate) fn members(&self, map: &crate::spread::SliceMap, k: u32) -> Vec<u32> {
         let mut out = Vec::new();
         let mut row = Vec::new();
-        for x in 0..self.width {
-            let Some(r) = runs.get((x / tile.max(1)) as usize).filter(|r| !r.is_empty()) else { continue };
-            let s = &self.slabs[x as usize];
-            row.clear();
-            for &(z0, z1) in r {
-                let (z0, z1) = (z0.min(self.depth) as usize, z1.min(self.depth) as usize);
-                row.extend_from_slice(&s.ent[s.col[z0] as usize..s.col[z1] as usize]);
+        for (xs, runs) in map.z_runs(k) {
+            for x in xs {
+                let s = &self.slabs[x as usize];
+                row.clear();
+                for run in runs {
+                    let (lo, hi) = (s.col[run.z0 as usize], s.col[run.z1 as usize]);
+                    row.extend_from_slice(&s.ent[lo as usize..hi as usize]);
+                }
+                row.sort_unstable();
+                let base = self.start[x as usize];
+                out.extend(row.iter().map(|&k| base + k));
             }
-            row.sort_unstable();
-            let base = self.start[x as usize];
-            out.extend(row.iter().map(|&k| base + k));
         }
         out
     }
 
     /// Whether this index is the one `stands` builds (tests and debug builds' checks; not
-    /// counted in [`crate::spread::SpreadWork`]). Compiled in release too: `debug_assert!`
-    /// type-checks its condition there.
+    /// counted in [`crate::spread::SpreadWork`]). Compiled in every profile: a release build
+    /// still type-checks the `debug_assert!`s in `step.rs` that call it, and does not run them.
     pub(crate) fn is_fresh(&self, stands: &[Stand]) -> bool {
         let before = crate::spread::take_spread_work();
         let fresh = StandColumns::build(stands, self.width, self.depth).is_some_and(|f| f.start == self.start && f.slabs == self.slabs);
@@ -528,7 +527,7 @@ mod tests {
                 for k in 0..slices {
                     let act = crate::spread::Active::slice(map.clone(), k);
                     let want: Vec<u32> = (0..list.len()).filter(|&i| act.has(list[i].site)).map(|i| i as u32).collect();
-                    assert_eq!(cols.members(tile, &map.z_runs(k)), want, "seed {seed} round {round} slice {k}");
+                    assert_eq!(cols.members(&map, k), want, "seed {seed} round {round} slice {k}");
                     assert_eq!(act.stands_indexed(&list, Some(&cols), 2), want);
                 }
             }

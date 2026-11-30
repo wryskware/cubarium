@@ -666,3 +666,9 @@ mod traced {
         rig.no_errors();
     }
 }
+
+// STEP4-MEASURE-TESTS: the timing-only terrain sun with the plant pass on, and the plant
+// pass's parts the bench reads.
+#[cfg(feature = "rtx")]
+#[path = "step4_terrain_sun.rs"]
+mod step4_terrain_sun;
