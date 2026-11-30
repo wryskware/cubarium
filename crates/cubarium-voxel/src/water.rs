@@ -4317,7 +4317,9 @@ mod unread_tests {
             }
             compare_column_step(&mut active, &mut plane, threads);
             for _ in 0..gap {
-                assert_eq!(compare_column_step(&mut active, &mut plane, threads), 0);
+                // The remote film and its four neighbours can remain selected.
+                assert!(compare_column_step(&mut active, &mut plane, threads) <= 5);
+                assert_eq!(active.free[active.config.index(0, 2, 0)], 0.0);
             }
             for w in [&mut active, &mut plane] {
                 w.apply(Command::AddWater { x: 0, y: 2, z: 0, volume_m3: 0.875 });
