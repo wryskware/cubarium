@@ -18,7 +18,7 @@
 use std::time::Duration;
 use wgpu::util::DeviceExt;
 
-const COMMON: &str = include_str!("../src/shaders/common.wgsl");
+const COMMON: &str = include_str!("../../src/shaders/common.wgsl");
 
 fn gpu_tests() -> bool {
     let on = std::env::var("CUBARIUM_WATER_GPU_TESTS").ok().as_deref() == Some("1");

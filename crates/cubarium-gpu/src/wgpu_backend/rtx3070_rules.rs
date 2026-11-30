@@ -1,6 +1,6 @@
 //! The RTX 3070's shader rules (NVIDIA 615.78), checked on the CPU with naga; nothing reaches
 //! a device. Shared by `single_exit_tests.rs` (every module the app builds in this crate) and
-//! `cubarium-water-gpu/tests/rtx3070_rules.rs` (the GPU water's module) through `#[path]`, so
+//! `cubarium-water-gpu/tests/it/rtx3070_rules.rs` (the GPU water's module) through `#[path]`, so
 //! it uses naga alone.
 //!
 //! 1. CORE-3070 round 7 (5590ca75): the driver crashed compiling a pipeline whose entry point

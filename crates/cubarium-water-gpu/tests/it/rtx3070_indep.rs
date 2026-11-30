@@ -2,7 +2,7 @@
 //! the originals (`rtx3070_originals.wgsl`, verbatim from `git show 2c08d9001^`) gave, run on
 //! the CPU by the renderer tests' naga IR evaluator on the shipped module's text. CPU only.
 
-#[path = "../../cubarium-gpu/tests/it/rtx3070_eval.rs"]
+#[path = "../../../cubarium-gpu/tests/it/rtx3070_eval.rs"]
 mod eval;
 
 use eval::{Eval, Rng, V, vu, with_originals};
