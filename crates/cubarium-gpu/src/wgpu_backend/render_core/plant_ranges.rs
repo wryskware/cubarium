@@ -151,14 +151,18 @@ impl ShapeLib {
         if let Some((b, n)) = run { *pages.entry(b).or_default() += n; }
     }
 
+    // The complete per-side input to row_keys. Position, orientation and fill
+    // can move or thin cells, but cannot add any colour row to the model.
+    fn row_side(r: &GpuInstance, previous: bool) -> (u32, u8, u32) {
+        if previous { (r.prev_shape, (r.look >> 8) as u8, r.prev_accent) }
+        else { (r.shape, r.look as u8, r.accent) }
+    }
+
     /// Possible table references for this shape/appearance, including previous
     /// rows during fades. Fill and clipping can only remove references.
     fn row_keys(&self, r: &GpuInstance, previous: bool, keys: &mut BTreeSet<u32>) {
-        let (id, look, accent) = if previous {
-            (r.prev_shape, r.look >> 8, r.prev_accent)
-        } else {
-            (r.shape, r.look, r.accent)
-        };
+        let (id, look, accent) = Self::row_side(r, previous);
+        let look = u32::from(look);
         let Some(&head) = self.heads.get(id as usize) else { return };
         let layout = self.keys;
         let bands = layout.bands.max(1);
@@ -239,6 +243,15 @@ impl PlantRanges {
         }
     }
 
+    pub(super) fn same_row_inputs(old: &GpuInstance, new: &GpuInstance) -> bool {
+        let inputs = |r: &GpuInstance| (
+            r.id, (r.bits >> SPECIES_SHIFT) & 255,
+            (r.bits & BIT_LEAVING == 0).then(|| ShapeLib::row_side(r, false)),
+            (!settled(r)).then(|| ShapeLib::row_side(r, true)),
+        );
+        old.alive() && new.alive() && inputs(old) == inputs(new)
+    }
+
     pub fn refresh_rows(&mut self, lib: &ShapeLib, r: &GpuInstance, capture: bool, captured: bool) {
         let Some(stand) = self.stands.get_mut(&r.slot) else { return };
         let stand = Arc::make_mut(stand);
@@ -247,7 +260,9 @@ impl PlantRanges {
         if captured && capture { stand.orphan_keys.extend(&old); }
         stand.row_keys.clone_from(&stand.orphan_keys);
         if r.bits & BIT_LEAVING == 0 { lib.row_keys(r, false, &mut stand.row_keys); }
-        if !settled(r) { lib.row_keys(r, true, &mut stand.row_keys); }
+        if !settled(r) && (r.bits & BIT_LEAVING != 0 || ShapeLib::row_side(r, true) != ShapeLib::row_side(r, false)) {
+            lib.row_keys(r, true, &mut stand.row_keys);
+        }
         for key in old.difference(&stand.row_keys) {
             if let Some(users) = self.users_of_row.get_mut(key) {
                 users.remove(&r.slot);
@@ -422,6 +437,22 @@ mod cow_tests {
     use super::*;
 
     const DIMS: (u32, u32, u32) = (64, 32, 64);
+
+    #[test]
+    fn colour_row_inputs_survive_a_move_but_track_both_sides_of_a_fade() {
+        let mut old = stand(5, 3);
+        old.prev_shape = old.shape + 1;
+        old.bits &= !BIT_SETTLED;
+        let mut next = old;
+        next.anchor = pack_anchor(18, 5, 3);
+        next.fill[0] = 3;
+        assert!(PlantRanges::same_row_inputs(&old, &next));
+        next.look ^= 1 << 8;
+        assert!(!PlantRanges::same_row_inputs(&old, &next));
+        next = old;
+        next.bits |= BIT_LEAVING;
+        assert!(!PlantRanges::same_row_inputs(&old, &next));
+    }
 
     fn lib() -> ShapeLib {
         let keys = KeyLayout { materials: 4, bands: 2, wilt_levels: 1, warm: 0, lip_material: 0 };

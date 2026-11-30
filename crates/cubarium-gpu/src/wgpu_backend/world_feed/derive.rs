@@ -227,6 +227,31 @@ pub(super) struct Deriver {
     /// `None` where the device lacks `R8Uint` storage ([`roof_storage_ok`]).
     roof: Option<wgpu::ComputePipeline>,
     roof_params: wgpu::Buffer,
+    /// The hierarchy's and the roof's bind groups, kept while what they bind is the same
+    /// (behind a lock: both record through `&WorldFeed`).
+    groups: std::sync::Mutex<DeriveGroups>,
+}
+
+/// PRESENTER-QUIET: the derived planes' bind groups, each with the resources it binds that the
+/// [`Deriver`] does not own for life (its `list_params` and `roof_params` are made once in
+/// [`Deriver::new`] and never replaced). A group is rebuilt when any keyed resource is another
+/// one, never left pointing at a replaced one.
+#[derive(Default)]
+struct DeriveGroups {
+    /// "feed bricks" ×2: (volume → `l1`) and (`l1` → `l2`).
+    levels: Option<(LevelsKey, [wgpu::BindGroup; 2])>,
+    /// "feed bricks list": the compose's own list (0) and any other caller's list (1), so a
+    /// frame that runs both keeps both.
+    lists: [Option<(wgpu::Buffer, wgpu::BindGroup)>; 2],
+    /// "feed roof": the terrain lane, the dirty sets and the roof texture.
+    roof: Option<([wgpu::Buffer; 2], wgpu::Texture, wgpu::BindGroup)>,
+}
+
+#[derive(PartialEq)]
+struct LevelsKey {
+    volume: wgpu::Texture,
+    l1: wgpu::TextureView,
+    l2: wgpu::TextureView,
 }
 
 fn entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
@@ -318,6 +343,7 @@ impl Deriver {
             roof_layout,
             roof,
             roof_params: uniform("feed roof params", 32),
+            groups: Default::default(),
         })
     }
 }
@@ -355,35 +381,44 @@ impl WorldFeed {
         );
         let dv = &self.deriver;
         upload.bytes(encoder, &dv.list_params, 0, bytemuck::cast_slice(&[self.bricks(), u32::from(whole), 0, 0]))?;
-        let volume = view(volume);
-        let group = |layout, a: &wgpu::TextureView, b: &wgpu::TextureView| {
-            gpu.bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("feed bricks"),
-                layout,
+        let mut groups = dv.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = LevelsKey { volume: volume.clone(), l1: l1.clone(), l2: l2.clone() };
+        if groups.levels.as_ref().is_none_or(|(k, _)| *k != key) {
+            let volume = view(volume);
+            let group = |layout, a: &wgpu::TextureView, b: &wgpu::TextureView| {
+                gpu.bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("feed bricks"),
+                    layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b) },
+                    ],
+                })
+            };
+            groups.levels = Some((key, [group(&dv.build1, &volume, l1), group(&dv.build2, l1, l2)]));
+        }
+        let slot = usize::from(work != self.composed());
+        if groups.lists[slot].as_ref().is_none_or(|(b, _)| b != work) {
+            let list = gpu.bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("feed bricks list"),
+                layout: &dv.list_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b) },
+                    wgpu::BindGroupEntry { binding: 0, resource: work.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: dv.list_params.as_entire_binding() },
                 ],
-            })
-        };
-        let g1 = group(&dv.build1, &volume, l1);
-        let g2 = group(&dv.build2, l1, l2);
-        let list = gpu.bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("feed bricks list"),
-            layout: &dv.list_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: work.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: dv.list_params.as_entire_binding() },
-            ],
-        });
+            });
+            groups.lists[slot] = Some((work.clone(), list));
+        }
+        let Some((_, [g1, g2])) = groups.levels.as_ref() else { unreachable!("made above") };
+        let Some((_, list)) = groups.lists[slot].as_ref() else { unreachable!("made above") };
         let n = count.unwrap_or(self.bricks());
         let x = n.min(self.max_groups);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("feed bricks"),
             timestamp_writes: None,
         });
-        pass.set_bind_group(3, &list, &[]);
-        for (pipeline, index, group) in [(&dv.level1_list, 0, &g1), (&dv.level2_list, 1, &g2)] {
+        pass.set_bind_group(3, list, &[]);
+        for (pipeline, index, group) in [(&dv.level1_list, 0, g1), (&dv.level2_list, 1, g2)] {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(index, group, &[]);
             if whole || count.is_some() {
@@ -422,23 +457,29 @@ impl WorldFeed {
         let (bw, bh, bd) = brick_dims(w, h, d);
         let params = [w, h, d, bw, bh, bd, self.dirty_words(), u32::from(whole)];
         upload.bytes(encoder, &dv.roof_params, 0, bytemuck::cast_slice(&params))?;
-        let roof = view(roof);
-        let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("feed roof"),
-            layout: &dv.roof_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: dv.roof_params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: self.terrain.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: self.dirty.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&roof) },
-            ],
-        });
+        let mut groups = dv.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lanes = [self.terrain.clone(), self.dirty.clone()];
+        if groups.roof.as_ref().is_none_or(|(l, t, _)| *l != lanes || t != roof) {
+            let view = view(roof);
+            let group = gpu.bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("feed roof"),
+                layout: &dv.roof_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: dv.roof_params.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: self.terrain.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.dirty.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
+                ],
+            });
+            groups.roof = Some((lanes, roof.clone(), group));
+        }
+        let Some((_, _, group)) = groups.roof.as_ref() else { unreachable!("made above") };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("feed roof"),
             timestamp_writes: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(bw, bd, 1);
         Ok(())
     }
