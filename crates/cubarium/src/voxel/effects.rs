@@ -141,11 +141,13 @@ enum Identity {
     Event,
     Trail(u64, cubarium_voxel_fauna::larva::LarvaHost),
 }
+use std::sync::Arc;
+
 #[derive(Clone)]
 struct Held {
     emitter: Emitter,
     identity: Identity,
-    points: Vec<[f32; 3]>,
+    points: Arc<[[f32; 3]]>,
     wanted: bool,
     /// A puff that follows its biter's mouth: the mouth at the last two ticks it was seen.
     track: Option<colony::Track>,
@@ -185,7 +187,7 @@ pub struct Effects {
     generation: u64,
     next_emitter: u64,
     next_path: u32,
-    held: Vec<Held>,
+    held: Arc<Vec<Held>>,
     emitters: Vec<Emitter>,
     /// Trail routes by (colony, host), rebuilt only when their ends move.
     routes: colony::Routes,
@@ -202,6 +204,26 @@ impl Default for Effects {
     }
 }
 impl Effects {
+    /// Frame inputs shared with the presenter. Route lookup and frame scratch stay local.
+    pub(crate) fn presenter_copy(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            fade_s: self.fade_s,
+            config_s: self.config_s,
+            last_tick: self.last_tick,
+            world: self.world,
+            generation: self.generation,
+            next_emitter: self.next_emitter,
+            next_path: self.next_path,
+            held: self.held.clone(),
+            emitters: Vec::new(),
+            routes: Default::default(),
+            offset_ticks: self.offset_ticks,
+            #[cfg(test)]
+            grounds_calls: 0,
+        }
+    }
+
     pub fn new(config: ParticleConfig, fade_s: f32) -> Self {
         Self {
             config,
@@ -212,7 +234,7 @@ impl Effects {
             generation: 0,
             next_emitter: 0,
             next_path: 0,
-            held: Vec::new(),
+            held: Arc::default(),
             emitters: Vec::new(),
             routes: colony::Routes::default(),
             offset_ticks: 0,
@@ -235,7 +257,7 @@ impl Effects {
             || self.world != world_id
             || self.last_tick.is_some_and(|t| fauna.tick < t)
         {
-            self.held.clear();
+            self.held = Arc::default();
             self.emitters.clear();
             self.routes = colony::Routes::default();
             self.last_tick = None;
@@ -251,8 +273,8 @@ impl Effects {
         let previous = self.last_tick;
         let now = fauna.tick as f64 / f64::from(TICK_HZ);
         let fades = self.fades();
-        self.held.retain(|h| !expired(&h.emitter, now, fades));
-        for h in &mut self.held {
+        Arc::make_mut(&mut self.held).retain(|h| !expired(&h.emitter, now, fades));
+        for h in Arc::make_mut(&mut self.held) {
             h.wanted = false;
         }
         if self.config.on {
@@ -283,7 +305,7 @@ impl Effects {
     /// Stop the births, at `at` or earlier if already stopped, of every held emitter its
     /// kind's switch (or the trail's ground) no longer wants.
     fn stop_unwanted(&mut self, at: f64) {
-        for h in &mut self.held {
+        for h in Arc::make_mut(&mut self.held) {
             let enabled = self.config.on
                 && match h.identity {
                     Identity::Event => match h.emitter.kind {
@@ -304,13 +326,12 @@ impl Effects {
         &mut self,
         mut emitter: Emitter,
         identity: Identity,
-        points: Vec<[f32; 3]>,
+        points: Arc<[[f32; 3]]>,
         track: Option<colony::Track>,
         shown_s: f64,
     ) {
         if identity != Identity::Event {
-            if let Some(h) = self
-                .held
+            if let Some(h) = Arc::make_mut(&mut self.held)
                 .iter_mut()
                 .find(|h| h.identity == identity && h.emitter.stop_s.is_none())
             {
@@ -322,7 +343,7 @@ impl Effects {
                     && a.size_vox == b.size_vox
                     && a.tone == b.tone
                     && a.schedule == b.schedule
-                    && h.points == points
+                    && (Arc::ptr_eq(&h.points, &points) || h.points == points)
                 {
                     h.wanted = true;
                     return;
@@ -342,7 +363,7 @@ impl Effects {
             emitter.path = Some(PathId(self.next_path));
             self.next_path += 1;
         }
-        self.held.push(Held {
+        Arc::make_mut(&mut self.held).push(Held {
             emitter,
             identity,
             points,
@@ -375,7 +396,7 @@ impl Effects {
         self.emitters.clear();
         let mut paths = Vec::new();
         let fades = self.fades();
-        for h in &self.held {
+        for h in self.held.iter() {
             if expired(&h.emitter, now, fades) {
                 continue;
             }
@@ -385,7 +406,7 @@ impl Effects {
                 emitter.anchor = track.at(now);
             }
             if let Some(id) = emitter.path {
-                paths.push((id, h.points.as_slice()));
+                paths.push((id, h.points.as_ref()));
             }
             self.emitters.push(emitter);
         }

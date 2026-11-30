@@ -5862,6 +5862,12 @@ impl<'a> FloraView<'a> {
         &self.stands[on_site(self.stands, site)]
     }
 
+    /// Locate a stand by identity, using a caller's last known site when current.
+    pub fn stand_by_id_near(&self, id: u64, hint: Option<Site>) -> Option<&'a Stand> {
+        hint.and_then(|site| self.stands_on(site).iter().find(|s| s.id == id))
+            .or_else(|| self.stands.iter().find(|s| s.id == id))
+    }
+
     pub fn ground_at(&self, site: Site) -> Option<&'a Ground> {
         self.ground
             .binary_search_by_key(&site, |g| g.site)

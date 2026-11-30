@@ -7,6 +7,7 @@
 //! (art/gen/runs/colony-fx-2026-10-21/mp4/): trails C (amber sparks), puff A (cyan shimmer) and
 //! swarm C (amber knot), the swarm "to match the color of the worker trails".
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::{Effects, Identity};
 use cubarium_gpu::particles::{Class, Emitter, EmitterId, Kind, Schedule};
@@ -17,7 +18,7 @@ use cubarium_voxel_fauna::{
     colony::{self, ColonyEvent},
     larva::LarvaHost,
 };
-use cubarium_voxel_flora::{FloraView, Site};
+use cubarium_voxel_flora::{FloraView, Site, Stand};
 use serde::{Deserialize, Serialize};
 
 /// The colony kinds' presenter values (`[particles.colony]`). Presentation only. The tones pick
@@ -115,9 +116,8 @@ fn host(host: LarvaHost, fauna: FaunaView<'_>, flora: FloraView<'_>) -> Option<[
 }
 /// A host's crown, voxels of height: the lowest and highest of its foliage-bearing layers' bands
 /// (`larva::crown_band`'s rule); `None` for a vine or a crownless stand.
-fn crown(host: LarvaHost, flora: FloraView<'_>, voxel_m: f64) -> Option<(f32, f32)> {
-    let LarvaHost::Stand(id) = host else { return None };
-    let s = flora.stands.iter().find(|s| s.id == id)?;
+fn crown(stand: Option<&Stand>, flora: FloraView<'_>, voxel_m: f64) -> Option<(f32, f32)> {
+    let s = stand?;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for l in flora.layers(s) {
         if l.stock > 0.0 {
@@ -131,7 +131,8 @@ fn crown(host: LarvaHost, flora: FloraView<'_>, voxel_m: f64) -> Option<(f32, f3
 /// column at mid-crown, a vine's root face.
 fn nest_of(h: LarvaHost, fauna: FaunaView<'_>, flora: FloraView<'_>, voxel_m: f64) -> Option<[f32; 3]> {
     let mut p = host(h, fauna, flora)?;
-    if let Some((lo, hi)) = crown(h, flora, voxel_m) {
+    let stand = stand_at_host(h, fauna.larvae.host(h).map(|host| host.site), flora);
+    if let Some((lo, hi)) = crown(stand, flora, voxel_m) {
         p[1] = 0.5 * (lo + hi);
     }
     Some(p)
@@ -203,7 +204,7 @@ impl Track {
 /// ground stretch in voxels of arc length.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Route {
-    pub points: Vec<[f32; 3]>,
+    pub points: Arc<[[f32; 3]]>,
     pub ground: (f32, f32),
 }
 
@@ -224,10 +225,16 @@ pub(super) struct Trunk {
     pub radius: f32,
 }
 
+fn stand_at_host<'a>(host: LarvaHost, hint: Option<Site>, flora: FloraView<'a>) -> Option<&'a Stand> {
+    match host {
+        LarvaHost::Stand(id) => flora.stand_by_id_near(id, hint),
+        LarvaHost::Vine(_) => None,
+    }
+}
+
 /// A stand's trunk radius, voxels: its widest trunk layer's; 0 for a vine or a stand without one.
-fn trunk_radius(host: LarvaHost, flora: FloraView<'_>) -> f32 {
-    let LarvaHost::Stand(id) = host else { return 0.0 };
-    let Some(s) = flora.stands.iter().find(|s| s.id == id) else { return 0.0 };
+fn trunk_radius(stand: Option<&Stand>, flora: FloraView<'_>) -> f32 {
+    let Some(s) = stand else { return 0.0 };
     flora
         .profile_layers(s)
         .iter()
@@ -394,7 +401,7 @@ pub(super) fn observe(
     let c = fx.config.colony.clone();
     let event_fade = f64::from(fx.config.event_fade_s.max(0.0));
     // Following puffs: the biter's mouth this tick.
-    for h in &mut fx.held {
+    for h in Arc::make_mut(&mut fx.held) {
         if let Some(t) = &mut h.track {
             if let Some(a) = fauna.animal(t.biter) {
                 t.saw(mouth(fauna, a, v, width), now);
@@ -416,7 +423,7 @@ pub(super) fn observe(
                 if !(life > 0.0) || c.puff_count == 0 {
                     continue;
                 }
-                let Some(animal) = fauna.animals.iter().find(|a| a.id == biter) else {
+                let Some(animal) = fauna.animal(biter) else {
                     continue;
                 };
                 // Events have ids, not historical poses. Capture the first observed mouth
@@ -455,7 +462,7 @@ pub(super) fn observe(
         // expires; stop_s still means births stop, never that living particles vanish.
         emitter.stop_s = Some(end - event_fade.min(life * 0.5));
         let shown = emitter.start_s;
-        fx.admit_tracked(emitter, Identity::Event, Vec::new(), track, shown);
+        fx.admit_tracked(emitter, Identity::Event, Arc::default(), track, shown);
     }
     if !fx.config.trail {
         return;
@@ -471,14 +478,16 @@ pub(super) fn observe(
             continue;
         }
         let nest = fauna.animal(ground.colony).map_or_else(|| site(ground.nest), |a| at_pose(a, v, width));
-        let home_crown = crown(ground.home, flora, v);
+        let home_stand = stand_at_host(ground.home, Some(ground.nest), flora);
+        let home_crown = crown(home_stand, flora, v);
         let home = match ground.home {
-            LarvaHost::Stand(_) => Some(Trunk { x: nest[0], z: nest[2], ground_y: site(ground.nest)[1], top_y: nest[1], radius: trunk_radius(ground.home, flora) }),
+            LarvaHost::Stand(_) => Some(Trunk { x: nest[0], z: nest[2], ground_y: site(ground.nest)[1], top_y: nest[1], radius: trunk_radius(home_stand, flora) }),
             LarvaHost::Vine(_) => None,
         };
         for hunted in &ground.hosts {
             let share = hunted.kills_per_h.max(0.0) / total;
             let same_tree = hunted.host == ground.home;
+            let stand = if same_tree { home_stand } else { stand_at_host(hunted.host, Some(hunted.site), flora) };
             let base = site(hunted.site);
             let (ground_y, top_y) = if same_tree {
                 match home_crown {
@@ -486,9 +495,9 @@ pub(super) fn observe(
                     None => continue,
                 }
             } else {
-                (base[1], crown(hunted.host, flora, v).map_or(base[1], |(lo, hi)| 0.5 * (lo + hi)))
+                (base[1], crown(stand, flora, v).map_or(base[1], |(lo, hi)| 0.5 * (lo + hi)))
             };
-            let target = Trunk { x: base[0], z: base[2], ground_y, top_y, radius: trunk_radius(hunted.host, flora) };
+            let target = Trunk { x: base[0], z: base[2], ground_y, top_y, radius: trunk_radius(stand, flora) };
             let key: RouteKey = [
                 (nest[0] * 4.0) as i32,
                 (nest[1] * 4.0) as i32,
