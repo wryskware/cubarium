@@ -4928,6 +4928,7 @@ impl Fauna {
         let mut core = self.edit_core();
         let census = core.larva_laying.get_or_insert_with(Default::default);
         census.held_by.clear();
+        census.fed_first_by.clear();
         std::mem::take(&mut census.sample)
     }
 
