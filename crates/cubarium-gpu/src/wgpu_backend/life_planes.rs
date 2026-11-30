@@ -344,6 +344,10 @@ mod crown_clear_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "render_core/presenter_cpu_clears_independent.rs"]
+mod presenter_cpu_clears;
+
 /// A frame clock as a key that sorts as the clock does (`f32::total_cmp`).
 fn clock_key(t: f32) -> u32 {
     let b = t.to_bits();
