@@ -49,13 +49,21 @@ fn in_lake(c: &Config, x: u32, z: u32) -> bool {
 /// The lake's surface row and the fill of its top cell.
 const TOP: u32 = 4;
 
-/// A walled lake whose every column stands at `TOP + top_fill`:
-/// - row 0 bedrock (`World::empty`); under the lake row 1 is rock, except the **pan**
+/// A walled lake whose every column stands at `TOP + top_fill` (`top_fill` up to 2: row
+/// `TOP` full and row `TOP + 1` holding the rest):
+/// - row 0 bedrock (`World::empty`); under the lake row 1 is bedrock (no infiltration, so
+///   the lake can sleep whole), except the **pan**
 ///   (`x` 1..=4: soil rows 1..=3, pores filled, so its water is one partial cell on soil) and
 ///   the **hole** (`x` 8..=9: air at row 1, so the stack is a row deeper);
-/// - rock walls (rows 1..=`TOP`) on the lake's rim; the dry **shelf** (`x` from
+/// - rock walls (rows 1..=`TOP + 1`) on the lake's rim, so a surface up to `TOP + 2` stays in; the dry **shelf** (`x` from
 ///   `width - 8`: soil rows 1..=3) beyond the east wall.
 fn basin(c: Config, top_fill: f64) -> World {
+    basin_on(c, top_fill, Material::Bedrock)
+}
+
+/// [`basin`] with the main lake floor (row 1) of `floor`: rock infiltrates and drains, so
+/// the lake's bottom rows are written every substep.
+fn basin_on(c: Config, top_fill: f64, floor: Material) -> World {
     assert!(c.width >= 20 && c.depth >= 4 && c.height > TOP + 2);
     let mut w = World::empty(c.clone());
     let set = |w: &mut World, x: u32, y: u32, z: u32, material: Material| {
@@ -67,12 +75,12 @@ fn basin(c: Config, top_fill: f64) -> World {
                 if x <= 4 {
                     for y in 1..TOP { set(&mut w, x, y, z, Material::Soil); }
                 } else if !(8..=9).contains(&x) {
-                    set(&mut w, x, 1, z, Material::Rock);
+                    set(&mut w, x, 1, z, floor);
                 }
             } else if x >= c.width - 8 {
                 for y in 1..TOP { set(&mut w, x, y, z, Material::Soil); }
             } else {
-                for y in 1..=TOP { set(&mut w, x, y, z, Material::Rock); }
+                for y in 1..=TOP + 1 { set(&mut w, x, y, z, Material::Rock); }
             }
         }
     }
@@ -90,13 +98,14 @@ fn basin(c: Config, top_fill: f64) -> World {
             if !in_lake(&c, x, z) {
                 continue;
             }
-            for y in 1..=TOP {
+            // Every row below the surface `TOP + top_fill` full, the surface row partial.
+            for y in 1..=TOP + 1 {
                 let i = c.index(i64::from(x), y, z);
-                if w.material[i].is_solid() {
+                let fill = (top_fill - (f64::from(y) - f64::from(TOP))).clamp(0.0, 1.0);
+                if w.material[i].is_solid() || fill == 0.0 {
                     continue;
                 }
-                let fill = if y == TOP { top_fill } else { 1.0 };
-                w.apply(Command::AddWater { x: i64::from(x), y, z, volume_m3: fill });
+                w.apply(Command::AddWater { x: i64::from(x), y, z, volume_m3: if y < TOP { 1.0 } else { fill } });
             }
         }
     }
@@ -219,8 +228,13 @@ impl Twin {
     /// The scenario reached sleepers and the marks skipped reads there.
     fn assert_exercised(&self, min_sleepy_ticks: u32) {
         let s = self.fast.water_sleep_stats();
+        eprintln!(
+            "evidence: {} ({} threads): {}/{} ticks began with sleepers; asleep column-substeps {} of {} wet, sleeps {}, wakes {}, pooled {}; fill reads tracked {} vs full {}",
+            self.name, self.threads, self.sleepy_ticks, self.ticks, s.asleep, s.wet, s.sleeps, s.wakes, s.pooled,
+            self.fast_reads, self.full_reads
+        );
         assert!(
-            self.sleepy_ticks >= min_sleepy_ticks && s.sleeps > 0 && s.wakes > 0,
+            self.sleepy_ticks >= min_sleepy_ticks && s.sleeps > 0 && s.wakes + s.pooled > 0,
             "{} ({} threads): not exercised: {} ticks of {} began with sleepers, stats {s:?}",
             self.name,
             self.threads,
@@ -238,10 +252,6 @@ impl Twin {
             );
         }
     }
-}
-
-fn col(w: &World, x: u32, z: u32) -> usize {
-    z as usize * w.config.width as usize + x as usize
 }
 
 fn add(w: &mut World, x: u32, y: u32, z: u32, v: f64) {
@@ -346,61 +356,71 @@ fn terrain_edits_at_a_sleeping_pool_match_a_full_read() {
     // A dig under a sleeping pool (its floor opens), a dig beside it (its wall opens), a
     // fill placed in it (displacement), a roof over it, and a solid-to-solid swap under the
     // pan (rock for saturated soil: no flip in the solidity record).
-    for threads in THREADS {
-        let mut t = Twin::new(&lake(), threads, "terrain");
-        let steps: [(&str, fn(&mut World)); 5] = [
-            ("dig under", |w| put(w, 14, 1, 6, Material::Air)),
-            ("dig beside", |w| put(w, 22 + 1, TOP, 9, Material::Air)),
-            ("fill placed in", |w| put(w, 17, 3, 11, Material::Rock)),
-            ("roof over", |w| put(w, 6, TOP + 2, 3, Material::Rock)),
-            ("soil to rock under the pan", |w| put(w, 3, 3, 12, Material::Rock)),
-        ];
-        t.ticks(6);
-        for (name, edit) in steps {
-            assert!(t.asleep() > 0, "{name}: the lake must be asleep");
-            t.name = format!("terrain: {name}");
+    let edits: [(&str, fn(&mut World)); 5] = [
+        ("dig under", |w| put(w, 14, 1, 6, Material::Air)),
+        ("dig beside", |w| put(w, 22 + 1, TOP, 9, Material::Air)),
+        ("fill placed in", |w| put(w, 17, 3, 11, Material::Rock)),
+        ("roof over", |w| put(w, 6, TOP + 2, 3, Material::Rock)),
+        ("soil to rock under the pan", |w| put(w, 3, 3, 12, Material::Rock)),
+    ];
+    // Each edit on its own sleeping lake: a wave from one edit can keep the whole lake
+    // awake longer than a test should run.
+    for (name, edit) in edits {
+        for threads in THREADS {
+            let mut t = Twin::new(&lake(), threads, &format!("terrain: {name}"));
+            t.ticks(6);
+            let asleep = t.asleep();
+            assert!(asleep > 0, "{name}: the lake must be asleep");
             t.both(edit);
-            t.ticks(7);
+            t.check("after the edit");
+            t.ticks(10);
+            eprintln!("evidence: terrain {name} ({threads} threads): {asleep} columns asleep at the edit");
+            t.assert_exercised(6);
         }
-        t.assert_exercised(25);
     }
 }
 
 // ---------------------------------------------------------------- the surface row
 
-/// One column of a sleeping lake written across its surface row and back, each write by
-/// `AddWater`/`RemoveWater` with exact binary fractions: the cached top row and its sum
-/// below must be dropped whenever the write is not to that row alone.
+/// Sleeping columns written across their surface row and back, each case on its own
+/// sleeping lake, each write by `AddWater`/`RemoveWater` with exact binary fractions, on a
+/// stack over the floor, a stack a row deeper (the hole) and one over soil (the pan): a
+/// cached top row and the sum below it may be kept only for a write to that row alone.
 #[test]
 fn surface_row_crossings_match_a_full_read() {
-    // Lake tops: half full; one unit of room in 2^20 (partial, by a hair); one in 2^42
-    // (full by `is_full`, though not 1.0).
-    let tops = [0.5, 1.0 - 2f64.powi(-20), 1.0 - 2f64.powi(-42)];
-    for top in tops {
+    let hair = 2f64.powi(-20);
+    type Write = Box<dyn Fn(&mut World, u32, u32)>;
+    let cases: Vec<(&str, f64, Write)> = vec![
+        ("partial top to exactly the row boundary", 1.0 - hair, Box::new(move |w, x, z| add(w, x, TOP, z, hair))),
+        ("partial top past the boundary", 1.0 - hair,
+            Box::new(move |w, x, z| { add(w, x, TOP, z, hair); add(w, x, TOP + 1, z, hair); })),
+        ("full top, the row above from empty", 1.0, Box::new(move |w, x, z| add(w, x, TOP + 1, z, hair))),
+        ("full top, down across the boundary", 1.0, Box::new(move |w, x, z| remove(w, x, TOP, z, hair))),
+        ("just above, the row above to empty", 1.0 + hair, Box::new(move |w, x, z| remove(w, x, TOP + 1, z, 1.0))),
+        ("just above, down past the boundary", 1.0 + hair,
+            Box::new(move |w, x, z| { remove(w, x, TOP + 1, z, 1.0); remove(w, x, TOP, z, hair); })),
+        ("full by is_full but not 1.0, topped up", 1.0 - 2f64.powi(-42), Box::new(move |w, x, z| add(w, x, TOP, z, 2f64.powi(-43)))),
+        ("full by is_full but not 1.0, drawn", 1.0 - 2f64.powi(-42), Box::new(move |w, x, z| remove(w, x, TOP, z, 2f64.powi(-30)))),
+        ("a write and its exact reversal", 0.5,
+            Box::new(move |w, x, z| { add(w, x, TOP, z, 2f64.powi(-24)); remove(w, x, TOP, z, 2f64.powi(-24)); })),
+        ("a lower row only", 0.5, Box::new(move |w, x, z| remove(w, x, TOP - 1, z, 2f64.powi(-30)))),
+        ("a sub-eps write", 0.5, Box::new(move |w, x, z| add(w, x, TOP, z, 2f64.powi(-24)))),
+        ("the column to empty", 0.5, Box::new(move |w, x, z| { for y in 1..=TOP + 1 { remove(w, x, y, z, 1.0); } })),
+    ];
+    for (name, top, write) in &cases {
         for threads in THREADS {
-            let base = basin(config(32, 16, 8, Topology::Ring), top);
-            let mut t = Twin::new(&base, threads, &format!("surface row, top {top}"));
+            let base = basin(config(32, 16, 8, Topology::Ring), *top);
+            let mut t = Twin::new(&base, threads, &format!("surface row: {name}"));
             t.ticks(6);
-            let room = 1.0 - top;
-            let (x, z) = (12, 7);
-            let steps: Vec<(&str, Box<dyn Fn(&mut World)>)> = vec![
-                ("to exactly the row boundary", Box::new(move |w| add(w, x, TOP, z, room))),
-                ("across the boundary up", Box::new(move |w| { add(w, x, TOP, z, room); add(w, x, TOP + 1, z, 2f64.powi(-20)); })),
-                ("back down to the boundary", Box::new(move |w| remove(w, x, TOP + 1, z, 1.0))),
-                ("across the boundary down", Box::new(move |w| remove(w, x, TOP, z, 2f64.powi(-20)))),
-                ("a write and its exact reversal", Box::new(move |w| { add(w, x, TOP, z, 2f64.powi(-24)); remove(w, x, TOP, z, 2f64.powi(-24)); })),
-                ("a lower row only", Box::new(move |w| remove(w, x, TOP - 1, z, 2f64.powi(-30)))),
-                ("the column to empty", Box::new(move |w| { for y in 1..=TOP + 1 { remove(w, x, y, z, 1.0); } })),
-                ("from empty", Box::new(move |w| add(w, x, 2, z, 2f64.powi(-20)))),
-                ("a sub-eps write", Box::new(move |w| add(w, x + 1, TOP + 1, z, 2f64.powi(-24)))),
-            ];
-            for (name, write) in steps {
-                t.name = format!("surface row, top {top}: {name}");
-                t.both(|w| write(w));
-                t.check("after the write");
-                t.ticks(6);
+            // A stack over the floor, the hole's deeper one, the pan's over soil.
+            let targets = [(12, 7), (8, 4), (2, 10)];
+            for (x, z) in targets {
+                assert!(t.fast.water_column_asleep((z * 32 + x) as usize), "{name}: ({x}, {z}) must be asleep");
             }
-            t.assert_exercised(30);
+            t.both(|w| { for (x, z) in targets { write(w, x, z); } });
+            t.check("after the write");
+            t.ticks(8);
+            t.assert_exercised(6);
         }
     }
 }
@@ -449,6 +469,8 @@ fn a_writer_in_one_substep_only_matches_a_full_read() {
                         // scattered on the CPU, on three sleeping columns.
                         add(w, x, TOP, 3, 2f64.powi(-24));
                         remove(w, x, TOP, 7, 2f64.powi(-12));
+                        // Past the pool's wake: this member must wake in this substep.
+                        remove(w, x, TOP, 13, 0.25);
                         let i = w.config.index(i64::from(x), TOP, 11);
                         gpu::Fills::Cells(vec![[i as u32, gpu::ONE / 2 + 4096]]).scatter(w, threads);
                     }
@@ -472,6 +494,8 @@ fn gpu_receipts_and_upload_snaps_match_a_full_read() {
             let mut all: Vec<u32> = w.free.iter().map(|&f| gpu::units(f)).collect();
             let i = w.config.index(10, TOP, 10);
             all[i] += 1024;
+            // A second member moved past the pool's wake.
+            all[w.config.index(15, TOP, 4)] -= gpu::ONE / 4;
             gpu::Fills::All(all).scatter(w, threads);
         });
         t.check("after the receipt");
@@ -639,7 +663,9 @@ impl Rng {
 fn random_writer_schedules_match_a_full_read() {
     for seed in 0..6u64 {
         let threads = THREADS[seed as usize % 3];
-        let mut t = Twin::new(&lake(), threads, &format!("seed {seed}"));
+        let floor = if seed % 2 == 0 { Material::Bedrock } else { Material::Rock };
+        let base = basin_on(config(32, 16, 8, Topology::Ring), 0.5, floor);
+        let mut t = Twin::new(&base, threads, &format!("seed {seed}"));
         t.ticks(5);
         let mut rng = Rng(seed);
         for tick in 0..36 {
@@ -683,3 +709,4 @@ fn random_writer_schedules_match_a_full_read() {
         t.assert_exercised(5);
     }
 }
+
