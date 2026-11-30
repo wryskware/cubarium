@@ -401,10 +401,13 @@ pub(super) fn observe(
     let c = fx.config.colony.clone();
     let event_fade = f64::from(fx.config.event_fade_s.max(0.0));
     // Following puffs: the biter's mouth this tick.
-    for h in Arc::make_mut(&mut fx.held) {
-        if let Some(t) = &mut h.track {
+    for i in 0..fx.held.len() {
+        if let Some(mut t) = fx.held[i].track {
             if let Some(a) = fauna.animal(t.biter) {
                 t.saw(mouth(fauna, a, v, width), now);
+                if Some(t) != fx.held[i].track {
+                    Arc::make_mut(&mut fx.held)[i].track = Some(t);
+                }
             }
         }
     }

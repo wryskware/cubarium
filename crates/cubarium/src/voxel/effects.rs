@@ -188,6 +188,7 @@ pub struct Effects {
     next_emitter: u64,
     next_path: u32,
     held: Arc<Vec<Held>>,
+    wanted: Vec<bool>,
     emitters: Vec<Emitter>,
     /// Trail routes by (colony, host), rebuilt only when their ends move.
     routes: colony::Routes,
@@ -216,6 +217,7 @@ impl Effects {
             next_emitter: self.next_emitter,
             next_path: self.next_path,
             held: self.held.clone(),
+            wanted: Vec::new(),
             emitters: Vec::new(),
             routes: Default::default(),
             offset_ticks: self.offset_ticks,
@@ -235,6 +237,7 @@ impl Effects {
             next_emitter: 0,
             next_path: 0,
             held: Arc::default(),
+            wanted: Vec::new(),
             emitters: Vec::new(),
             routes: colony::Routes::default(),
             offset_ticks: 0,
@@ -273,12 +276,18 @@ impl Effects {
         let previous = self.last_tick;
         let now = fauna.tick as f64 / f64::from(TICK_HZ);
         let fades = self.fades();
-        Arc::make_mut(&mut self.held).retain(|h| !expired(&h.emitter, now, fades));
-        for h in Arc::make_mut(&mut self.held) {
-            h.wanted = false;
+        if self.held.iter().any(|h| expired(&h.emitter, now, fades)) {
+            Arc::make_mut(&mut self.held).retain(|h| !expired(&h.emitter, now, fades));
         }
+        self.wanted.clear();
+        self.wanted.resize(self.held.len(), false);
         if self.config.on {
             colony::observe(self, world, flora, fauna, previous);
+        }
+        for (i, &wanted) in self.wanted.iter().enumerate() {
+            if self.held[i].wanted != wanted {
+                Arc::make_mut(&mut self.held)[i].wanted = wanted;
+            }
         }
         self.stop_unwanted(now.max(self.config_s));
         self.last_tick = Some(fauna.tick);
@@ -305,7 +314,8 @@ impl Effects {
     /// Stop the births, at `at` or earlier if already stopped, of every held emitter its
     /// kind's switch (or the trail's ground) no longer wants.
     fn stop_unwanted(&mut self, at: f64) {
-        for h in Arc::make_mut(&mut self.held) {
+        for i in 0..self.held.len() {
+            let h = &self.held[i];
             let enabled = self.config.on
                 && match h.identity {
                     Identity::Event => match h.emitter.kind {
@@ -315,8 +325,8 @@ impl Effects {
                     },
                     Identity::Trail(..) => self.config.trail && h.wanted,
                 };
-            if !enabled {
-                h.emitter.stop_s = Some(h.emitter.stop_s.map_or(at, |s| s.min(at)));
+            if !enabled && h.emitter.stop_s.is_none_or(|s| at < s) {
+                Arc::make_mut(&mut self.held)[i].emitter.stop_s = Some(at);
             }
         }
     }
@@ -331,10 +341,9 @@ impl Effects {
         shown_s: f64,
     ) {
         if identity != Identity::Event {
-            if let Some(h) = Arc::make_mut(&mut self.held)
-                .iter_mut()
-                .find(|h| h.identity == identity && h.emitter.stop_s.is_none())
+            if let Some(i) = self.held.iter().position(|h| h.identity == identity && h.emitter.stop_s.is_none())
             {
+                let h = &self.held[i];
                 let (a, b) = (&h.emitter, &emitter);
                 if a.anchor == b.anchor
                     && a.to == b.to
@@ -345,12 +354,12 @@ impl Effects {
                     && a.schedule == b.schedule
                     && (Arc::ptr_eq(&h.points, &points) || h.points == points)
                 {
-                    h.wanted = true;
+                    self.wanted[i] = true;
                     return;
                 }
                 // A path's points never change under one id. Stop the old stream and
                 // allocate a fresh emitter/path; the renderer retains retiring geometry.
-                h.emitter.stop_s = Some(shown_s);
+                Arc::make_mut(&mut self.held)[i].emitter.stop_s = Some(shown_s);
             }
         }
         // Deny new records at the memory bound. The renderer owns fading/budget retirement.
@@ -363,6 +372,7 @@ impl Effects {
             emitter.path = Some(PathId(self.next_path));
             self.next_path += 1;
         }
+        self.wanted.push(true);
         Arc::make_mut(&mut self.held).push(Held {
             emitter,
             identity,

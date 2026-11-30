@@ -164,10 +164,7 @@ fn fx_feed_generation_and_rewind_clear_cursors_and_history() {
     let mut fv = a.view();
     fv.tick = 10; // same tick in a different world still resets
     fx.observe(&w.view(), f.view(), fv, Some(2));
-    let mut presenter = fx.presenter_copy();
-    assert!(Arc::ptr_eq(&fx.held, &presenter.held));
-    assert!(Arc::ptr_eq(&fx.held[0].points, &points));
-    let frame = presenter.frame(0.5);
+    let frame = fx.frame(0.5);
     let packet = frame.packet();
     assert_ne!(packet.generation, generation);
     assert!(packet.emitters.is_empty());
@@ -354,7 +351,10 @@ fn fx_feed_trail_ids_paths_relative_bounds_and_cold_start() {
     assert_eq!(initial[0].id, next[0].id);
     assert_eq!(next[0].path, Some(path_id));
     assert_eq!(fx.held[0].points, points);
-    let frame = fx.frame(0.5);
+    let mut presenter = fx.presenter_copy();
+    assert!(Arc::ptr_eq(&fx.held, &presenter.held));
+    assert!(Arc::ptr_eq(&fx.held[0].points, &points));
+    let frame = presenter.frame(0.5);
     let packet = frame.packet();
     assert_eq!(packet.paths, &[(path_id, points.as_ref())]);
     // Omit a vanished territory only after the timestamped ecological fade.
