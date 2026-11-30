@@ -160,3 +160,77 @@ fn the_sims_load_path_steps_as_the_sim_never_saved() {
     }
     assert!(fails.is_empty(), "{} loads differ from the sim never saved:\n{}", fails.len(), fails.join("\n"));
 }
+
+/// The controller turns by its chemical receptor's signal. The held action in the
+/// animal save then exposes a different reading even when a teacher would ignore it.
+struct CueReader(usize);
+
+impl cubarium_voxel_fauna::Controller for CueReader {
+    fn drive(&mut self, observation: &[f64]) -> cubarium_voxel_fauna::Response {
+        cubarium_voxel_fauna::Response::Bounded(cubarium_voxel_fauna::Actions {
+            turn: observation[self.0], ..cubarium_voxel_fauna::Actions::REST
+        })
+    }
+
+    fn reset(&mut self) {}
+}
+
+fn cue_load(founder: Founder, module: &str) {
+    use cubarium_voxel_flora::{Command, Species};
+    let mut serial = Vec::new();
+    for threads in [1, 2, 8] {
+        let world = flat_world(16);
+        let flora = Flora::new(FloraConfig { film_seed_per_m2: 1.0, film_graze_refuge: 0.0, ..FloraConfig::default() });
+        let mut fauna = Fauna::new(FaunaConfig::default());
+        let site = Site { x: 8, y: TOP, z: 6 };
+        assert!(fauna.apply(&world, FaunaCommand::IntroduceFounder {
+            x: 8, z: 6, founder, stores: StartingStores::HUNGRY, heading_rad: 0.0,
+        }));
+        let id = fauna.view().animals[0].id;
+        let offset = fauna.config().manifest(founder).modules.iter().find(|m| m.name == module).unwrap().offset;
+        cubarium_voxel_sim::habitat::reinstall_heuristics(&mut fauna);
+        let config = SimConfig { threads, overlap: true, water_every: 1 };
+        let mut kept = Sim::ambient(world, flora, fauna, config);
+        assert!(kept.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
+        for _ in 0..4 {
+            kept.step();
+        }
+        kept.with_layers_mut(|world, flora, _| match founder {
+            Founder::Blind => assert!(flora.deposit(site, Deposit { kind: DepositKind::Litter, organic: 1.0, mineral: 0.01, energy: 2.0 })),
+            Founder::Capgnawer => {
+                let wood = flora.config().species(Species::Glowcap).wood_max;
+                assert!(flora.apply(world, Command::Seed { x: 8, z: 6, species: Species::Glowcap, wood }));
+            }
+            Founder::RippleSnail => {
+                world.apply(WorldCommand::AddWater { x: 8, y: TOP + 1, z: 6, volume_m3: world.config().voxel_volume() });
+                assert!(flora.seed_film(world) > 0);
+                assert!(flora.view().edible_film_at(site) > 0.0);
+            }
+            _ => unreachable!(),
+        });
+        let b = bytes(&kept);
+        let (w, f, a) = saved::decode(&b.0, &b.1, &b.2, &[]).unwrap();
+        let mut loaded = Sim::ambient(w, f, a, config);
+        assert!(loaded.fauna_mut().set_controller(id, Box::new(CueReader(offset))));
+        for t in 5..=25 {
+            kept.step();
+            loaded.step();
+            let want = bytes(&kept);
+            assert!(bytes(&loaded) == want, "{module} bytes differ at tick {t} after save at 4, {threads} threads");
+            if threads == 1 {
+                serial.push(want);
+            } else {
+                assert!(serial[t - 5] == want, "{module} differs across threads at {t}");
+            }
+        }
+    }
+}
+
+#[test]
+fn load_equal_detritus_reader() { cue_load(Founder::Blind, "Chem(detritus)"); }
+
+#[test]
+fn load_equal_fungal_reader() { cue_load(Founder::Capgnawer, "Chem(fungal)"); }
+
+#[test]
+fn load_equal_film_reader() { cue_load(Founder::RippleSnail, "Chem(film)"); }

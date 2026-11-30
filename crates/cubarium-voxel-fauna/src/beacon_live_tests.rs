@@ -554,3 +554,21 @@ fn a_beacon_build_split_over_the_pool_is_the_serial_build() {
         }
     }
 }
+
+#[test]
+fn load_equal_bloom_list_after_withdrawals() {
+    let (mut world, mut flora, faces, caps, flowers) = scene(23);
+    let mut rng = Rng(23);
+    let mut fauna = crate::Fauna::new(FaunaConfig::default());
+    let full = fauna.config.scent.nectar_full;
+    for tick in 0..2 * STEP_EVERY {
+        withdraw(&mut rng, &mut flora, &faces, &caps, &flowers);
+        world.step();
+        flora.step_clocked(&mut world, 1);
+        fauna.beacons.refresh(&world.view(), &flora.view(), full);
+        let (w, f) = crate::reflex_test_support::reload(&world, &flora);
+        let mut loaded = crate::Fauna::load_in_world(&fauna.save(), &w).unwrap();
+        loaded.beacons.refresh(&w.view(), &f.view(), full);
+        assert_same(&fauna.beacons, &loaded.beacons, &mut rng, &format!("load at {tick}"));
+    }
+}
