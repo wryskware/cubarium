@@ -118,6 +118,22 @@ var<private> RC_EMIT: vec3<f32>;
 var<private> RC_SUN: f32;
 // FAR-512: the sun queries this invocation's `rcLit`s made (the passes' work counters).
 var<private> RC_SUNS: u32;
+// FIX-R4: a sun already cast for point `RC_GIVEN_AT` leaving open cell `RC_GIVEN_CELL`
+// (`rcGiveSun`): the next `rcLit` that asks that same ray takes it instead of casting it
+// again, once. `RC_SUNS_TAKEN` counts the suns so taken (the passes' work counters).
+var<private> RC_GIVEN: bool;
+var<private> RC_GIVEN_SUN: f32;
+var<private> RC_GIVEN_AT: vec3<f32>;
+var<private> RC_GIVEN_CELL: vec3<i32>;
+var<private> RC_SUNS_TAKEN: u32;
+
+// FIX-R4: hand the next `rcLit` the sun `rcSun(p, cell)` gave (a caller that has cast it).
+fn rcGiveSun(p: vec3<f32>, cell: vec3<i32>, sun: f32) {
+    RC_GIVEN = true;
+    RC_GIVEN_SUN = sun;
+    RC_GIVEN_AT = p;
+    RC_GIVEN_CELL = cell;
+}
 // WATER-FAR: cell steps `rcFirst` took (the water passes' counters read it for their mirrors).
 var<private> RC_STEPS: u32;
 
@@ -657,8 +673,15 @@ fn rcLit(base: vec3<f32>, c: vec3<i32>, n: vec3<i32>, f: RcFace, canopy: f32) ->
     let ndl = max(dot(nf, u.sunK.xyz), 0.0);
     var sun = 0.0;
     if (ndl > 0.0 && u.sunK.y > 0.0) {
-        sun = rcSun(f.pc, o);
-        RC_SUNS += 1u;
+        // FIX-R4: a sun handed in for this very ray (`rcGiveSun`) is taken, not cast again.
+        if (RC_GIVEN && all(f.pc == RC_GIVEN_AT) && all(o == RC_GIVEN_CELL)) {
+            sun = RC_GIVEN_SUN;
+            RC_GIVEN = false;
+            RC_SUNS_TAKEN += 1u;
+        } else {
+            sun = rcSun(f.pc, o);
+            RC_SUNS += 1u;
+        }
     }
     if (RC_SUN < 0.0) { RC_SUN = sun; }
     let local = glowAt(f.pc + nf * 0.5);
