@@ -448,6 +448,10 @@ struct Arm {
     /// collapses the seed buckets): the from-scratch arm.
     fresh: bool,
     twin: bool,
+    /// Ground exposed in the air, waiting for its slice's step to prune it.
+    air: Vec<Site>,
+    /// Air sites seen pruned, and the same-slab inserts made after them.
+    refilled: usize,
 }
 
 /// A tile's dealt slice under the arm's current spread map, if it has one that fits.
@@ -505,6 +509,19 @@ fn events(a: &mut Arm, c: u64, e: u32) {
     let (w, d) = (a.world.config().width, a.world.config().depth);
     // The slice due this tick: slices before it stepped this clock, slices after it not yet.
     let now = current_map(a).and_then(|(l, _)| crate::spread::due(c, e, l.slices));
+    // An air site its slice's step pruned: at once one new site in the same x slab, so the
+    // slab's count is what it was before the prune and only the prune's mark tells the
+    // carried runs that its members moved.
+    let pruned: Vec<Site> = a.air.iter().copied().filter(|s| a.flora.ground.binary_search_by_key(s, |g| g.site).is_err()).collect();
+    for p in pruned {
+        a.air.retain(|s| *s != p);
+        let inn = (0..d).map(|z| site(p.x, 2, z)).chain((0..d).map(|z| site(p.x, 4, z)))
+            .find(|s| a.flora.ground.binary_search_by_key(s, |g| g.site).is_err());
+        if let Some(s) = inn {
+            a.flora.expose(&[s]);
+            a.refilled += 1;
+        }
+    }
     // Seeds arriving every few ticks at varied sites (varied phases and slices).
     if c % 5 == 2 {
         let s = site((c as u32 * 7) % w, 2, (c as u32 * 3) % d);
@@ -527,7 +544,9 @@ fn events(a: &mut Arm, c: u64, e: u32) {
         if let Some(&out) = waiting.last() {
             a.flora.excavate(out);
             // Unsupported (in the air): the slice's own step prunes it.
-            a.flora.expose(&[site((out.x + w / 2) % w, 5, out.z)]);
+            let air = site((out.x + w / 2) % w, 5, out.z);
+            a.flora.expose(&[air]);
+            a.air.push(air);
         }
     };
     match c {
@@ -626,7 +645,7 @@ fn fixture(width: u32, depth: u32, topology: Topology) -> (Flora, World) {
 fn carried_against_fresh(width: u32, depth: u32, topology: Topology) {
     const E: u32 = 20;
     let (flora, world) = fixture(width, depth, topology);
-    let arm = |threads, fresh| Arm { flora: flora.clone(), world: world.clone(), threads, fresh, twin: false };
+    let arm = |threads, fresh| Arm { flora: flora.clone(), world: world.clone(), threads, fresh, twin: false, air: Vec::new(), refilled: 0 };
     let mut arms = vec![arm(1, false), arm(1, true), arm(2, false), arm(8, false)];
     let what = format!("{width}x{depth} {topology:?}");
     for c in 1..=240u64 {
@@ -654,6 +673,7 @@ fn carried_against_fresh(width: u32, depth: u32, topology: Topology) {
             }
         }
     }
+    assert!(arms[0].refilled >= 1, "fixture: air sites were pruned by their slices and refilled ({}, {:?} waiting)", arms[0].refilled, arms[0].air);
     let one = &arms[0].flora;
     let l = &one.view().ledger;
     assert!(l.clonal_births[TURF.index()] >= 3, "fixture: runners were born ({})", l.clonal_births[TURF.index()]);
