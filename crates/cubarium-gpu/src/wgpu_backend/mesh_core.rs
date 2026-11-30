@@ -3621,6 +3621,10 @@ mod dig_path_tests;
 #[cfg(test)]
 mod laps_tests;
 
+// TERRAIN-GROUPS-TESTS: the sample-group word kept from `shade` (CPU model, the shader's bits).
+#[cfg(test)]
+mod group_word_tests;
+
 impl MeshCore {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
     pub fn cpu_heap_bytes(&self, path: &str, visit: &mut crate::memory::Visitor<'_>) {
