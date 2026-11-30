@@ -129,8 +129,6 @@ pub struct Bodies<'w, 's> {
     brains: Query<'w, 's, (&'static AnimalId, &'static mut Brain)>,
 }
 
-/// One body's output of a parallel pass ([`Bodies::each_body`]): pushed in order, tagged with
-/// the body's id and a sequence number, so the serial apply reads them by `(id, sequence)`.
 /// **One body's emissions into a parallel pass's queue** (TICK-TAIL-2): its rules run into a
 /// buffer of their own and the buffer joins this thread's queue after, so no rule runs while
 /// the queue's thread-local borrow is held. A rule may hand work to the compute pool
@@ -147,6 +145,8 @@ fn emit_into<T: Send>(parts: &bevy_utils::Parallel<Vec<(u64, u32, T)>>, id: u64,
     }
 }
 
+/// One body's output of a parallel pass ([`Bodies::each_body`]): pushed in order, tagged with
+/// the body's id and a sequence number, so the serial apply reads them by `(id, sequence)`.
 pub(crate) struct Emit<'a, T> {
     id: u64,
     seq: u32,
