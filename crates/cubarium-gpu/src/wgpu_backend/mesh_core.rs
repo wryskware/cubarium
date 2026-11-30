@@ -420,7 +420,8 @@ struct Attached {
     jobs: ExtraJobs,
     out_group: wgpu::BindGroup,
     extra_group: wgpu::BindGroup,
-    motion_group: wgpu::BindGroup,
+    /// VRAM: `None` while the core draws no motion ([`CoreTargets::motion`]).
+    motion_group: Option<wgpu::BindGroup>,
 }
 
 /// FAR-512: the split extra pass's jobs (`mesh_shade.wgsl` `extraPlan` / `extraJob`): the
@@ -521,7 +522,8 @@ struct Groups<'a> {
     depth: &'a wgpu::TextureView,
     out_group: &'a wgpu::BindGroup,
     extra_group: &'a wgpu::BindGroup,
-    motion_group: &'a wgpu::BindGroup,
+    /// VRAM: the motion pass runs only with a group (the core asked for the motion).
+    motion_group: Option<&'a wgpu::BindGroup>,
     list: &'a wgpu::Buffer,
     jobs: &'a ExtraJobs,
 }
@@ -533,7 +535,8 @@ pub struct CoreTargets<'a> {
     pub centre: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub surface: &'a wgpu::TextureView,
-    pub motion: &'a wgpu::TextureView,
+    /// VRAM: `None` while nothing asks for the motion: its pass does not run.
+    pub motion: Option<&'a wgpu::TextureView>,
     pub final_: &'a wgpu::TextureView,
     /// Which allocation of the core's targets these are (it grows each time they are made
     /// anew): the mesh rebinds whenever it differs from what it last bound, however many
@@ -712,6 +715,9 @@ pub struct MeshCore {
     counts: super::work_count::WorkCounter,
     /// FAR-512: the laps the last frame drew, the terrain's and the stamped cells'.
     pub(crate) last_laps: (u32, u32),
+    /// VRAM: the motion passes recorded into the core's targets (none while the core draws no
+    /// motion).
+    pub(crate) motion_passes: u64,
     /// FAR-512: the extra pass split into its plan, its jobs and itself (on by default).
     split_extra: bool,
     /// FIX-R4: a debug switch, the capped extra pass casting a probed texel's sun again in
@@ -1877,6 +1883,7 @@ impl MeshCore {
             traced_water: false,
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
+            motion_passes: 0,
             split_extra: true,
             recast_probes: false,
             timing: super::timing::Timing::default(),
@@ -3136,14 +3143,14 @@ impl MeshCore {
         }
         // FAR-512: the extra pass's own time (stamp 5; the motion's is 5 to 3).
         stamp(encoder, 5);
-        {
+        if let Some(motion_group) = g.motion_group {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("mesh motion"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipes.motion);
             pass.set_bind_group(1, cam_group, &[]);
-            pass.set_bind_group(2, g.motion_group, &[]);
+            pass.set_bind_group(2, motion_group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         }
         stamp(encoder, 3);
@@ -3238,7 +3245,7 @@ impl MeshCore {
             depth: &t.depth.view,
             out_group: &t.out_group,
             extra_group: &t.extra_group,
-            motion_group: &t.motion_group,
+            motion_group: Some(&t.motion_group),
             list: &t.list,
             jobs: &t.jobs,
         };
@@ -3311,11 +3318,12 @@ impl MeshCore {
             depth: &a.depth.view,
             out_group: &a.out_group,
             extra_group: &a.extra_group,
-            motion_group: &a.motion_group,
+            motion_group: a.motion_group.as_ref(),
             list: &a.list,
             jobs: &a.jobs,
         };
         self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
+        self.motion_passes += u64::from(groups.motion_group.is_some());
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
         Ok(prep.draws)
     }
@@ -3366,10 +3374,10 @@ impl MeshCore {
         ];
         extra.extend(jobs.bindings());
         let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[ms], &extra);
-        let motion_group = group(gpu, "mesh motion", &self.pipes.motion_layout, &[
-            (3, wgpu::BindingResource::TextureView(out.motion)),
+        let motion_group = out.motion.map(|motion| group(gpu, "mesh motion", &self.pipes.motion_layout, &[
+            (3, wgpu::BindingResource::TextureView(motion)),
             (9, wgpu::BindingResource::TextureView(out.depth)),
-        ]);
+        ]));
         Attached {
             size,
             samples,
@@ -3467,7 +3475,7 @@ impl MeshCore {
             water: None,
             depth: &t.depth_out.view,
             surface: &t.surface.view,
-            motion: &t.motion.view,
+            motion: Some(&t.motion.view),
             // The mesh study draws no sky passes (RC-SKY's `shown`).
             shown: None,
         })
