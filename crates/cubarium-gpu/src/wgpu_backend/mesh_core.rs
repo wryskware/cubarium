@@ -33,6 +33,7 @@ pub mod mesher;
 pub mod rtx;
 pub mod water;
 mod list_probe;
+mod job_room;
 // MESH-EXTRA-2D-TESTS: msDispatchGrow's laws (rows of 4096, the old 1-D grid below one).
 #[cfg(test)]
 mod list_grow_tests;
@@ -427,9 +428,12 @@ struct Attached {
 /// FAR-512: the split extra pass's jobs (`mesh_shade.wgsl` `extraPlan` / `extraJob`): the
 /// head (the job pass's indirect arguments and the count) and the jobs (then their colours and
 /// classes) in one buffer, and each listed pixel's first job. Room for 1.5 jobs a pixel (a
-/// pixel whose jobs find none shades them in `extra`, as before).
+/// pixel whose jobs find none shades them in `extra`, as before); VRAM: in the core's targets,
+/// as many as the frames ask for ([`job_room`]).
 struct ExtraJobs {
     jobs: wgpu::Buffer,
+    /// The jobs `jobs` has room for.
+    room: u64,
     base: wgpu::Buffer,
     /// WATER-FAR: the floors under the water the extra pass lends the water layer
     /// (`msFloors`: the counters' count, then each entry's samples' colours; WATER-FAR-2: room
@@ -465,9 +469,18 @@ fn floor_storage_bytes(px: u64, samples: u32, limit: u64, traced_water: bool) ->
     if traced_water { (floor_bytes(px, samples, limit), 4 * px.max(1)) } else { (32, 4) }
 }
 
-fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_water: bool) -> ExtraJobs {
+/// The jobs' buffer: their head and room for `room` jobs.
+fn job_buffer(gpu: &Gpu, room: u64) -> wgpu::Buffer {
+    gpu.buffer(&wgpu::BufferDescriptor {
+        label: Some("mesh extra jobs"),
+        size: 16 + 16 * room,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_water: bool, room: u64) -> ExtraJobs {
     let px = u64::from(size.0) * u64::from(size.1);
-    let room = (px * 3).div_ceil(2).max(64);
     let (floors, floor_at) = floor_storage_bytes(px, samples, floor_limit(gpu, room_cap), traced_water);
     let buffer = |label: &str, bytes: u64, extra: wgpu::BufferUsages| {
         gpu.buffer(&wgpu::BufferDescriptor {
@@ -478,7 +491,8 @@ fn extra_jobs(gpu: &Gpu, size: (u32, u32), samples: u32, room_cap: u64, traced_w
         })
     };
     ExtraJobs {
-        jobs: buffer("mesh extra jobs", 16 + 16 * room, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
+        jobs: job_buffer(gpu, room),
+        room,
         base: buffer("mesh extra job bases", 4 * px.max(1), wgpu::BufferUsages::COPY_DST),
         floors: buffer("mesh floors under water", floors, wgpu::BufferUsages::COPY_DST),
         floor_at: buffer("mesh floor entries", floor_at, wgpu::BufferUsages::COPY_DST),
@@ -718,6 +732,12 @@ pub struct MeshCore {
     /// VRAM: the motion passes recorded into the core's targets (none while the core draws no
     /// motion).
     pub(crate) motion_passes: u64,
+    /// VRAM: the extra pass's job room in the core's targets, from the jobs frames asked for
+    /// (read back as they are submitted), and its least size ([`job_room::FLOOR_JOBS`]; a
+    /// test's smaller one).
+    job_room: job_room::Room,
+    job_counts: job_room::Counts,
+    job_floor: u64,
     /// FAR-512: the extra pass split into its plan, its jobs and itself (on by default).
     split_extra: bool,
     /// FIX-R4: a debug switch, the capped extra pass casting a probed texel's sun again in
@@ -1884,6 +1904,9 @@ impl MeshCore {
             counts: super::work_count::WorkCounter::new(gpu, "mesh work counters"),
             last_laps: (0, 0),
             motion_passes: 0,
+            job_room: job_room::Room::new(),
+            job_counts: job_room::Counts::new(gpu),
+            job_floor: job_room::FLOOR_JOBS,
             split_extra: true,
             recast_probes: false,
             timing: super::timing::Timing::default(),
@@ -2847,7 +2870,8 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water);
+        let px = u64::from(size.0) * u64::from(size.1);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, job_room::cap(px));
         let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
             (4, list.as_entire_binding()),
             (5, tv(&final_)),
@@ -3306,9 +3330,24 @@ impl MeshCore {
     ) -> Result<u32> {
         samples_offered(gpu, samples, self.sample_offer)?;
         let prep = self.prepare(gpu, view, samples, true, glyphs)?;
+        let px = u64::from(size.0) * u64::from(size.1);
+        // VRAM: the job room follows what the last frame read back asked for.
+        if let Some(want) = self.job_counts.take(gpu) {
+            self.job_room.asked(u64::from(want), px, self.job_floor);
+        }
         if self.attached.as_ref().is_none_or(|a| a.size != size || a.samples != samples || a.generation != out.generation) {
             self.attaches += 1;
             self.attached = Some(self.attach(gpu, size, samples, &out));
+        }
+        let room = self.job_room.for_picture(px, self.job_floor);
+        if self.split_extra && self.attached.as_ref().is_some_and(|a| a.jobs.room != room) {
+            // Only the jobs' buffer and the extra pass's group are made again (the water's
+            // floors, lent through the same struct, are kept, so it need not rebind).
+            let mut a = self.attached.take().unwrap();
+            a.jobs.jobs = job_buffer(gpu, room);
+            a.jobs.room = room;
+            a.extra_group = self.extra_group(gpu, samples, &out, &a.vis, &a.list, &a.keys, &a.jobs);
+            self.attached = Some(a);
         }
         let a = self.attached.as_ref().unwrap();
         let head: Vec<u8> = [0u32, 0, 1, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -3325,6 +3364,9 @@ impl MeshCore {
         self.last_laps = (self.cull.out.laps.len() as u32, self.cull.out.glyph_laps.len() as u32);
         self.motion_passes += u64::from(groups.motion_group.is_some());
         self.encode(gpu, encoder, &prep, samples, true, size, world, cam_group, groups, stamp);
+        if self.split_extra {
+            self.job_counts.read(encoder, &a.jobs.jobs);
+        }
         Ok(prep.draws)
     }
 
@@ -3363,17 +3405,9 @@ impl MeshCore {
             (11, keys.as_entire_binding()),
             (14, self.counts.binding()),
         ]);
-        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water);
-        let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
-            (4, list.as_entire_binding()),
-            (5, wgpu::BindingResource::TextureView(out.final_)),
-            (6, wgpu::BindingResource::TextureView(out.centre)),
-            (8, wgpu::BindingResource::TextureView(&vis.view)),
-            (11, keys.as_entire_binding()),
-            (14, self.counts.binding()),
-        ];
-        extra.extend(jobs.bindings());
-        let extra_group = group(gpu, "mesh extra", &self.pipes.extra_layouts[ms], &extra);
+        let px = u64::from(size.0) * u64::from(size.1);
+        let jobs = extra_jobs(gpu, size, samples, self.floor_room_cap, self.traced_water, self.job_room.for_picture(px, self.job_floor));
+        let extra_group = self.extra_group(gpu, samples, out, &vis, &list, &keys, &jobs);
         let motion_group = out.motion.map(|motion| group(gpu, "mesh motion", &self.pipes.motion_layout, &[
             (3, wgpu::BindingResource::TextureView(motion)),
             (9, wgpu::BindingResource::TextureView(out.depth)),
@@ -3392,6 +3426,49 @@ impl MeshCore {
             extra_group,
             motion_group,
         }
+    }
+
+    /// The extra pass's group over the core's targets `out`.
+    #[allow(clippy::too_many_arguments)]
+    fn extra_group(
+        &self,
+        gpu: &Gpu,
+        samples: u32,
+        out: &CoreTargets<'_>,
+        vis: &Image,
+        list: &wgpu::Buffer,
+        keys: &wgpu::Buffer,
+        jobs: &ExtraJobs,
+    ) -> wgpu::BindGroup {
+        let mut extra: Vec<(u32, wgpu::BindingResource<'_>)> = vec![
+            (4, list.as_entire_binding()),
+            (5, wgpu::BindingResource::TextureView(out.final_)),
+            (6, wgpu::BindingResource::TextureView(out.centre)),
+            (8, wgpu::BindingResource::TextureView(&vis.view)),
+            (11, keys.as_entire_binding()),
+            (14, self.counts.binding()),
+        ];
+        extra.extend(jobs.bindings());
+        group(gpu, "mesh extra", &self.pipes.extra_layouts[usize::from(samples > 1)], &extra)
+    }
+
+    /// VRAM: start the job room afresh at `floor` jobs, its least (tests).
+    #[cfg(test)]
+    pub(crate) fn restart_job_room(&mut self, floor: u64) {
+        self.job_floor = floor;
+        self.job_room = job_room::Room::starting(floor);
+    }
+
+    /// VRAM: the job room the core's targets hold (tests).
+    #[cfg(test)]
+    pub(crate) fn job_room_held(&self) -> Option<u64> {
+        self.attached.as_ref().map(|a| a.jobs.room)
+    }
+
+    /// VRAM: the job-count read-backs taken so far (tests).
+    #[cfg(test)]
+    pub(crate) fn job_reads(&self) -> u64 {
+        self.job_counts.taken
     }
 
     /// The extra pass's pixel list and the main texels' keys, for a picture of `size`.
