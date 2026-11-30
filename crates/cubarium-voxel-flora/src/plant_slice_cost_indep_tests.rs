@@ -608,7 +608,8 @@ fn fixture(width: u32, depth: u32, topology: Topology) -> (Flora, World) {
         s.seed_attrition_per_s = 0.002;
     }
     c.step_every = E;
-    c.plant_slices = 20;
+    // An authored count above the clock length still steps one slice per tick, including after load.
+    c.plant_slices = E + 1;
     c.plant_slice_tile = 2;
     c.groundcover_field = false;
     c.seed_check_s = 9.0 * DT;

@@ -71,9 +71,11 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view
     }
     // ECS-S8a: the frozen point the births read the bodies from (the clutches' fates, the
     // parents' decisions): the bodies as the act, the kicks, the hits and grooming left them.
-    bodies.to_frozen(fauna);
-    timed!(BirthClutch, clutch_fate(&mut bodies.apply(fauna), view, flora));
-    timed!(BirthShore, shore_eggs(&mut bodies.apply(fauna), view, flora));
+    cubarium_voxel::voxel_spot!("births.frozen", { bodies.to_frozen(fauna) });
+    cubarium_voxel::voxel_spot!("births.clutch_shore", {
+        timed!(BirthClutch, clutch_fate(&mut bodies.apply(fauna), view, flora));
+        timed!(BirthShore, shore_eggs(&mut bodies.apply(fauna), view, flora));
+    });
     let parents = bodies.roster().len();
     // NEST-INDEX: in the parents' loop the newborns wait in `newborns`; a laying only
     // appends a clutch.
@@ -81,10 +83,10 @@ pub(super) fn reproduce(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>, view
     // FAUNA-PAR, ECS-S5: every parent's eligibility clock and then its site query, one body
     // at a time in the component pass ([`decide_parents`]: each reads and writes its own
     // body only), then the gestations and layings in body order.
-    let pre = decide_parents(fauna, bodies, view, flora);
+    let pre = cubarium_voxel::voxel_spot!("births.decide", { decide_parents(fauna, bodies, view, flora) });
     debug_assert_eq!(pre.len(), parents);
     // ECS-S8a: the applies in a lane, on the components; a newborn is a pending spawn.
-    bodies.lane(fauna, |fauna| apply_births(fauna, view, flora, dusk, parents, &pre));
+    cubarium_voxel::voxel_spot!("births.apply", { bodies.lane(fauna, |fauna| apply_births(fauna, view, flora, dusk, parents, &pre)) });
 }
 
 /// [`reproduce`]'s serial applies, in a lane (ECS-S8a): the gestations and layings in body
@@ -95,6 +97,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
     let year = view.year();
     debug_assert_eq!(fauna.animals.len(), parents, "the lane's bodies are the frozen roster's");
+    cubarium_voxel::voxel_seq!(spots, "births.parents");
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
@@ -110,6 +113,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
         }
     }
     fauna.nest.close();
+    cubarium_voxel::voxel_seq_next!(spots, "births.after_parents");
     timed!(BirthHatch, hatch(fauna, view, &mut newborns));
     // LARVA: the larva field's deaths, growth and emergence; emerged adults are born here.
     timed!(BirthLarva, crate::larva::step_field(fauna, view, flora, &mut newborns));
@@ -893,7 +897,7 @@ pub(super) fn decide_parents(fauna: &mut FaunaCore, bodies: &mut Bodies<'_, '_>,
         }
     }
     let threads = fauna.pool_threads.max(1);
-    let made = bodies.each_body(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, LaySite>| {
+    let made = bodies.each_body_balanced(fauna, threads, |fz, a, out: &mut crate::ecs::Emit<'_, LaySite>| {
         let sc = body::effective_config(&fz.config, a);
         let rule = sc.reproduction;
         timed!(BirthEligibility, eligibility_tick(a, &sc, &rule));

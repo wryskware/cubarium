@@ -565,6 +565,35 @@ fn saving_mid_quest_loads_the_same_parcel_still_on_its_quest() {
     balanced(&loaded);
 }
 
+/// Colony defaults share the fauna replacement path. An over-cap fuel store makes its
+/// application (and the untouched path when the knob was set) observable on a live body.
+#[test]
+fn moved_colony_upkeep_applies_the_live_config_and_keeps_the_hatch_quest() {
+    use cubarium_voxel::registry::{Range, Registry, Row};
+    let row = Row::new("fauna.colony.worker_death_per_s", "1/s", Range::any(), "").retired(&[0.25]);
+    let table = Registry::new("fauna", vec![row], vec![], vec![]);
+    for (saved, expected) in [(0.25, 0.5), (0.125, 0.125)] {
+        let mut config = knobs();
+        config.colony.worker_death_per_s = saved;
+        let (world, mut plants, mut fauna) = scene(config);
+        let id = quest(&mut fauna, &world, &mut plants, EGG, 71);
+        let cap = fauna.config().founder(Founder::Lanternjaw).core.fuel_cap * fauna.animal_by_id(id).unwrap().body;
+        fauna.body_mut(id).fuel = cap + 1.0;
+        let mut defaults = fauna.config().clone();
+        defaults.colony.worker_death_per_s = 0.5;
+        let loaded = crate::snapshot::decode_over(&fauna.save(), &defaults, &table).unwrap();
+        assert_eq!(loaded.config().colony.worker_death_per_s, expected);
+        let fuel = loaded.animal_by_id(id).unwrap().fuel;
+        if saved == expected {
+            assert_eq!(fuel, cap + 1.0);
+        } else {
+            assert!((fuel - cap).abs() < 1e-12);
+        }
+        assert!(loaded.side().hatch_quests.contains_key(&id));
+        assert_eq!((loaded.hatch_seekers(), loaded.hatch_quests().set_out), (1, 1));
+    }
+}
+
 fn field<'a>(v: &'a mut ciborium::Value, name: &str) -> &'a mut ciborium::Value {
     v.as_map_mut()
         .unwrap()

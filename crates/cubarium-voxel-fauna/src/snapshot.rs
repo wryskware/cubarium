@@ -368,9 +368,19 @@ pub(crate) fn encode_with_exts(fauna: &(impl crate::live::AsSee + ?Sized), exts:
 }
 
 pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
+    decode_over(bytes, &FaunaConfig::default(), crate::registry::registry())
+}
+
+/// Load fauna and its colony config against a given set of current and retired defaults.
+pub(crate) fn decode_over(
+    bytes: &[u8],
+    defaults: &FaunaConfig,
+    registry: &cubarium_voxel::registry::Registry,
+) -> anyhow::Result<Fauna> {
     use cubarium_voxel::statecodec::{Head, head};
     let decoded = cubarium_voxel::savefile::decompress(bytes)?;
     let bytes = decoded.as_ref();
+    let mut moved_to = None;
     let mut fauna = match head(bytes) {
         Some(Head::Named(SCHEMA)) => {
             let (env, rest): (EnvelopeIn, &[u8]) = cubarium_voxel::statecodec::decode_prefix(bytes).with_context(|| {
@@ -380,9 +390,18 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
                 )
             })?;
             let (config, ignored) =
-                cubarium_voxel::savedoc::from_doc_renamed(&env.config, &FaunaConfig::default(), RENAMED_KNOBS)
+                cubarium_voxel::savedoc::from_doc_renamed(&env.config, defaults, RENAMED_KNOBS)
                     .context("the voxel fauna snapshot's config")?;
             cubarium_voxel::savedoc::note_ignored("voxel fauna", &ignored);
+            // SAVE-DEFAULTS: a knob at a retired default takes its current one, applied below
+            // as a live change (`Fauna::replace_config`) once the layer stands as saved.
+            let (current, moved) =
+                cubarium_voxel::savedoc::take_new_defaults(config.clone(), defaults, registry)
+                    .context("the voxel fauna snapshot's config")?;
+            cubarium_voxel::savedoc::note_moved("voxel fauna", &moved);
+            if !moved.is_empty() {
+                moved_to = Some(current);
+            }
             let mut core = env.fauna;
             core.config = std::sync::Arc::new(config);
             // ECS-S8b: the bodies and their side state into the roster before the layer is made
@@ -429,6 +448,11 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Fauna> {
     }
     if let Err(e) = validate(&fauna) {
         bail!("invalid voxel fauna snapshot — {e}");
+    }
+    if let Some(current) = moved_to {
+        if let Err(e) = fauna.replace_config(current) {
+            bail!("invalid voxel fauna snapshot at its new defaults — {e}");
+        }
     }
     // LOAD-EQUAL: the hatchlings' quests are saved, their readout is not (it counts since the
     // load): the quests in flight at the load set out within it, so the readout's books still

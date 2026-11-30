@@ -430,6 +430,31 @@ fn a_veilhound_wounded_between_the_lie_up_thresholds_loads_as_it_was() {
     }
 }
 
+/// A founder's changed mass scale must reach the living body through replace_config.
+#[test]
+fn moved_fauna_mass_rescales_the_body_and_keeps_saved_lie_up() {
+    use cubarium_voxel::registry::{Range, Registry, Row};
+    let (_, _, mut fauna) = populated(5, Topology::Ring);
+    let founder = Founder::Chorister;
+    let ix = founder.index();
+    let id = fauna.animals().iter().find(|a| a.founder == Some(founder)).unwrap().id;
+    fauna.side_mut(|t| { t.lying_up.insert(id, crate::side::On); });
+    let mut defaults = fauna.config().clone();
+    defaults.founders[ix].mass_scale = 6.0;
+    let path = format!("fauna.founders.{ix}.mass_scale");
+    let table = Registry::new("fauna", vec![Row::new(path, "-", Range::positive(), "").retired(&[3.0])], vec![], vec![]);
+    for (saved, expected) in [(3.0, 6.0), (4.0, 4.0)] {
+        let mut config = fauna.config().clone();
+        config.founders[ix].mass_scale = saved;
+        fauna.replace_config(config).unwrap();
+        let body = fauna.animal_by_id(id).unwrap().body;
+        let loaded = crate::snapshot::decode_over(&fauna.save(), &defaults, &table).unwrap();
+        assert_eq!(loaded.config().founders[ix].mass_scale, expected);
+        assert_eq!(loaded.animal_by_id(id).unwrap().body, body * (expected / saved));
+        assert!(loaded.lying_up(id));
+    }
+}
+
 /// A file from before lie-up was saved has no key. Give two adults the same wound,
 /// removing just one's key so the same load exercises both the legacy rule and saved nil.
 #[test]

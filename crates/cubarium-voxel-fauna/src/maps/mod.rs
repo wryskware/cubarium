@@ -89,6 +89,8 @@ pub(crate) enum ClockOracle {
     BeaconsPatch,
     /// A flower fan's bloom test by block, against the scan of every bloom.
     BloomHit,
+    /// FAUNA-FLOOR: the stage's kept bloom list against a whole read.
+    BloomsPatch,
     /// A frozen nectar smell's lures from the stage's [`crate::light::BodyLights`], against the
     /// roster's.
     NectarLures,
@@ -116,6 +118,7 @@ pub(crate) fn clock_book(row: ClockOracle, same: bool) {
             ClockOracle::GridPatch => Check::GridPatch,
             ClockOracle::BeaconsPatch => Check::BeaconsPatch,
             ClockOracle::BloomHit => Check::BloomHit,
+            ClockOracle::BloomsPatch => Check::BloomsPatch,
             ClockOracle::NectarLures => Check::NectarLures,
             ClockOracle::BeaconsSplice => Check::BeaconsSplice,
             ClockOracle::ForageSplice => Check::ForageSplice,

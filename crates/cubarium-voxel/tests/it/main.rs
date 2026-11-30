@@ -21,6 +21,7 @@ mod registry_world;
 mod registry_spec_catches;
 mod rb_journal_indep;
 mod rb_journal_state;
+mod save_defaults_indep;
 mod sky_reach_frames;
 mod slow_water_clock;
 mod statecodec_indep;

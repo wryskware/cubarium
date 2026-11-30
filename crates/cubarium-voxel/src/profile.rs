@@ -380,6 +380,15 @@ pub enum Count {
     ActGroundEntries,
     SeedSitesDue,
     SeedSitesRefiled,
+    /// FAUNA-FLOOR: stands whose bloom entry the controller stage read (every stand for a
+    /// whole read; the replaced runs and the listed stands for a kept list brought up).
+    BloomStandsRead,
+    /// FAUNA-FLOOR: flower heads in the stage's bloom list.
+    BloomHeads,
+    /// FAUNA-FLOOR: times the bloom list's blocks were cut.
+    BloomBlockCuts,
+    /// FAUNA-FLOOR: whole-roster gathers a lane that only set bodies aside did not need.
+    FaunaGathersSpared,
     GridStandRows,
     GridStandChanged,
     GridStandShift,
@@ -402,7 +411,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 61] = [
+    pub const ALL: [Count; 65] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -449,6 +458,10 @@ impl Count {
         Count::ActGroundEntries,
         Count::SeedSitesDue,
         Count::SeedSitesRefiled,
+        Count::BloomStandsRead,
+        Count::BloomHeads,
+        Count::BloomBlockCuts,
+        Count::FaunaGathersSpared,
         Count::GridStandRows,
         Count::GridStandChanged,
         Count::GridStandShift,
@@ -519,6 +532,10 @@ impl Count {
             Count::ActGroundEntries => "plant.act_ground: entries selected",
             Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
             Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
+            Count::BloomStandsRead => "blooms: stands read for the stage's list",
+            Count::BloomHeads => "blooms: heads in the stage's list",
+            Count::BloomBlockCuts => "blooms: block index cuts",
+            Count::FaunaGathersSpared => "animal bodies: whole-roster gathers spared (set-aside lanes)",
             Count::GridStandRows => "grid splice: replacement stand records read",
             Count::GridStandChanged => "grid splice: changed stand keys or stocks",
             Count::GridStandShift => "grid splice: other stand records shifted",
@@ -1021,6 +1038,9 @@ pub mod oracle {
         GridPatch => "grid_patch",
         BeaconsPatch => "beacons_patch",
         BloomHit => "bloom_hit",
+        // FAUNA-FLOOR: the stage's bloom list kept and brought up by the change list, against
+        // a whole read.
+        BloomsPatch => "blooms_patch",
         NectarLures => "nectar_lures",
         // FAUNA-MAPS-3: a lineage's wade mask kept between water reads (M3, approximate by
         // design: up to `route_water_every_s` plus a tick a lineage old) against a fresh read

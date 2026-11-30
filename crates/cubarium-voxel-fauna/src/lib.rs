@@ -5616,6 +5616,11 @@ pub struct FaunaCore {
     pub(crate) beacons: light::Beacons,
     #[serde(skip)]
     pub(crate) light_bodies: light::BodyLights,
+    /// FAUNA-FLOOR: the flower heads the flyers' fans read, kept from the last controller
+    /// stage and brought up by the plant layer's change list ([`flight::BloomCache`]). Not
+    /// saved: the first stage after a load or a copy reads the layer whole.
+    #[serde(skip)]
+    pub(crate) blooms: flight::BloomCache,
     /// The faces holding a usable carcass (carrion under a carcass record) and the tick the
     /// list was read from the plant layer (HUNTER-MEAL's meal step). Not saved.
     #[serde(skip)]
@@ -7401,6 +7406,7 @@ impl FaunaCore {
             scent: scent::ScentField::default(),
             beacons: light::Beacons::default(),
             light_bodies: light::BodyLights::default(),
+            blooms: flight::BloomCache::default(),
             carcass_sites: (None, Vec::new()),
             packs: Vec::new(),
             next_pack: 0,

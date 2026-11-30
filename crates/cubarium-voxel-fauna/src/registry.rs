@@ -1356,3 +1356,24 @@ fn species_rules(at: &str, sc: &SpeciesConfig, larva: bool) -> Result<(), String
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod save_defaults_tests {
+    /// SAVE-DEFAULTS' guard on a default changing: the animal layer's code defaults are the
+    /// values `design/parameters.md` shows (`Registry::defaults_moved_since`); a failure asks
+    /// whether saves holding the old value should follow (`Row::retired`).
+    #[test]
+    fn the_animal_defaults_are_the_ones_the_parameter_dump_shows() {
+        let md = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/parameters.md")).unwrap();
+        let moved = super::registry().defaults_moved_since(&crate::FaunaConfig::default(), &md).unwrap();
+        assert!(moved.is_empty(), "{}", moved.join("\n"));
+    }
+
+    /// A knob with retired defaults is not rescaled with the voxel.
+    #[test]
+    fn no_animal_knob_with_retired_defaults_is_rescaled() {
+        for row in super::registry().rows().iter().filter(|r| r.has_retired_defaults()) {
+            assert_eq!(row.scale, cubarium_voxel::registry::Scale::None, "`{}`", row.path);
+        }
+    }
+}
