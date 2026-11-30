@@ -78,11 +78,9 @@ fn planted(tile: u32) -> (Flora, World) {
     (flora, world)
 }
 
-/// **A 20-slice world loading at 40 skips no stand's time and steps none twice.** Run 20
-/// slices for two clocks and 17 ticks, save, load at the new default, run three clocks more.
-/// From the second clock on, every step a stand takes covers exactly the ticks since its own
-/// last step (a skipped stand would cover too few, a twice-stepped one too many, its first
-/// step at 40 included), and after the first clock at 40 its steps are one clock apart.
+/// Run 20 slices for two clocks and 17 ticks, save, load at 40, and run three more clocks.
+/// Every visit spans the time since that stand's last visit, including the first on its new
+/// schedule. Visits on the new schedule are one clock apart.
 #[test]
 fn a_twenty_slice_world_loading_at_forty_steps_every_stand_once_for_its_own_time() {
     for tile in [2, 0] {

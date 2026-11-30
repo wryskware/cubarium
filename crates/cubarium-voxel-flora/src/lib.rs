@@ -6621,8 +6621,9 @@ impl Flora {
     /// **The per-slice clock under a new slice map** ([`spread::carry_since`]): when the
     /// config just replaced (`old`) spread the step over other slices or tiles than the new
     /// one, each new slice's count of ticks since it last stepped is carried from the old
-    /// slices its columns belonged to, so a 20-slice layer loading at 40 skips no stand and
-    /// steps none twice. Left to the clock (which reseeds every slice from the stalest) when
+    /// slices its columns belonged to. A 20-to-40 load accounts for each elapsed tick once.
+    /// A stand can be visited again later in the clock that contains the load.
+    /// Left to the clock (which reseeds every slice from the stalest) when
     /// either side steps whole, the layer has not stepped spread since it was made or loaded,
     /// or the world's size is not known yet (no crowns indexed against a world).
     fn carry_slice_clock(&mut self, old: &FloraConfig) {

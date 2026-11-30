@@ -829,7 +829,7 @@ impl FloraConfig {
 /// of `new`, world ticks since its columns last stepped, from `old_since` counted on `old`'s
 /// slices. A new slice whose columns all come from one old slice takes that slice's count,
 /// exactly: so a refinement (20 slices to 40, in bands or in dealt tiles, where each new slice
-/// is half of an old one) skips no stand's time and steps none twice. A new slice that
+/// is half of an old one) gives each stand exactly its elapsed time. A new slice that
 /// gathers columns from several old slices takes the largest of their counts (no stand's time
 /// is skipped; the stands of the fresher slices get that difference again on its first step);
 /// a new slice with no column at all, the stalest count.
