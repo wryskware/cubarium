@@ -166,9 +166,12 @@ pub(crate) fn controllers(
         .any(|&i| uses_cone(i) && animals[i].founder.is_some_and(|f| v2_cone[f.index()]));
     // Every flyer reads the same pre-action flowers. Build their heads once per stage,
     // only while a controller consumes its fan, and lend them to the parallel readers.
+    // FAUNA-FLOOR: kept from the last stage and brought up by the plants' change list
+    // (`flight::BloomCache`): the list a whole read would give.
+    let mut kept_blooms = std::mem::take(&mut fauna.blooms);
     let blooms = due.iter().any(|&i| full_observation[i] && animals[i].founder
         .is_some_and(|f| fauna.config.founder(f).flight.is_some()))
-        .then(|| cubarium_voxel::voxel_spot!("windows.blooms", { crate::flight::Blooms::bucketed(view, &fv, fauna.config.maps.bloom_block_m) }));
+        .then(|| cubarium_voxel::voxel_spot!("windows.blooms", { kept_blooms.refresh(view, &fv, fauna.config.maps.bloom_block_m) }));
     let mut held = senses.as_deref_mut().and_then(|s| s.take_cone());
     // The predation occupancy is read only while a hunter is in the world.
     let hunters_here = animals
@@ -209,7 +212,7 @@ pub(crate) fn controllers(
         &wants_tail,
         clock,
         &v2_cone,
-        &blooms,
+        blooms,
         hunters_here,
         predation_occupancy,
         cone_occupancy,
@@ -220,4 +223,5 @@ pub(crate) fn controllers(
         s.return_cone(held);
     }
     fauna.grid_scratch = live;
+    fauna.blooms = kept_blooms;
 }
