@@ -18,14 +18,14 @@ use cubarium_voxel::{Command as WorldCommand, Config as VoxelConfig, Material, W
 use cubarium_voxel_flora::{Face, FaceDir, Flora, FloraConfig, SpurPhase, VineSeed};
 
 #[derive(Default, Debug)]
-struct Stats {
-    seen: usize,
-    clear: usize,
-    blocked_vine: usize,
-    equal_distance: usize,
+pub(super) struct Stats {
+    pub(super) seen: usize,
+    pub(super) clear: usize,
+    pub(super) blocked_vine: usize,
+    pub(super) equal_distance: usize,
     merged_into_vine: Vec<u64>,
-    merged_clear: usize,
-    merged_blocked: usize,
+    pub(super) merged_clear: usize,
+    pub(super) merged_blocked: usize,
 }
 
 const V: f64 = 0.25;
@@ -161,7 +161,7 @@ fn the_fruit_offers_are_mains_with_lines_blocked_larvae_merged_and_ties() {
 
 /// Main's (d24fd30e2) `fruit_offers_from`, verbatim but for its name and the `stats` counters.
 #[allow(clippy::too_many_arguments)]
-fn main_fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool, ix: Option<&crate::maps::forage::ForageIndex>, stats: &mut Stats) -> Option<Vec<Offer>> {
+pub(super) fn main_fruit_offers_from(fauna: &crate::live::See<'_>, i: usize, view: &VoxelView<'_>, fv: &FloraView<'_>, range: f64, patches: bool, ix: Option<&crate::maps::forage::ForageIndex>, stats: &mut Stats) -> Option<Vec<Offer>> {
     use crate::crave::Fare;
     use crate::maps::forage::Kind;
     let a = fauna.animals[i];
