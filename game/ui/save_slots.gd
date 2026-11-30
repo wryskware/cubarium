@@ -145,13 +145,16 @@ func say(text: String) -> void:
 	_status.text = text
 
 
+## Each frame while shown: one read of the shell's state (busy, has_world) for every row,
+## not one per row.
 func _update_busy() -> void:
 	var busy: String = shell.busy()
+	var has_world: bool = busy == "" and not _rows.is_empty() and shell.has_world()
 	_save_new.disabled = busy != ""
 	for name in _rows:
 		var r = _rows[name]
 		r["load"].disabled = busy != "" or not r["loadable"]
-		r["overwrite"].disabled = busy != "" or not shell.has_world() or shell.saves.is_autosave(name)
+		r["overwrite"].disabled = busy != "" or not has_world or shell.saves.is_autosave(name)
 		r["rename"].disabled = busy != ""
 		r["delete"].disabled = busy != ""
 

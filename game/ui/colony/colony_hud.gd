@@ -143,6 +143,21 @@ var card_mark: NeonMark
 var card_dots: Control
 var card_cancel: BaseButton
 var card_id := -1
+## Frame work done only on change (APP-UI-FRAME): the shown camera this frame (_camera_key),
+## what the overlay was last drawn from, and what the order marks were last placed from.
+var _frame_camera: Variant = null
+var _unknown_camera := 0
+var _overlay_key: Array = []
+var _overlay_reply = null
+var _overlay_live := false
+var _drones_out := false
+var _marks_key: Array = []
+var _marks_reply = null
+## Overlay redraws asked for (tests count them).
+var overlay_redraws := 0
+## The order (and priority levels) the card's words were last written from (_place_card).
+var _card_order := {}
+var _card_knobs := {}
 var tip: Control
 var tip_label: Label
 var hint_box: Control
@@ -599,16 +614,21 @@ func _process(delta: float) -> void:
 	else:
 		_take_colony()
 	_poll_edits()
+	_slide(delta)
+	if _hint_left > 0.0:
+		_hint_left -= delta
+		hint_box.visible = _hint_left > 0.0
+	# Behind the menu or a page (the shell hides the HUD) the reads above go on (the Colonists
+	# page shows this log) but nothing is placed or drawn: the first frame shown again does it.
+	if not is_visible_in_tree():
+		return
+	# Read once a frame: the overlay and the order marks follow it.
+	_frame_camera = _camera_key()
 	if plan_open():
 		# The plan view's frames stand in for the HUD's; the log keeps its entries.
-		_slide(delta)
 		_sync_hud_frames()
-		if _hint_left > 0.0:
-			_hint_left -= delta
-			hint_box.visible = _hint_left > 0.0
-		overlay.queue_redraw()
+		_redraw_overlay()
 		return
-	_slide(delta)
 	_layout()
 	_place_marks()
 	_update_hover()
@@ -616,10 +636,41 @@ func _process(delta: float) -> void:
 	if _log_scroll_frames > 0:
 		_log_scroll_frames -= 1
 		log_scroll.scroll_vertical = int(log_scroll.get_v_scroll_bar().max_value)
-	if _hint_left > 0.0:
-		_hint_left -= delta
-		hint_box.visible = _hint_left > 0.0
-	overlay.queue_redraw()
+	_redraw_overlay()
+
+
+## The overlay is drawn again when what it shows can have changed: while the brush is armed,
+## painting or has strokes in flight, while a drone flies (its dot moves with the clock), when
+## the shown camera, the HUD's place on screen or the colony read moved, and once more after
+## any of those, to clear what it drew. A frame with none of them keeps the last drawing.
+func _redraw_overlay() -> void:
+	var new_reply := not is_same(reply, _overlay_reply)
+	if new_reply:
+		_overlay_reply = reply
+		_drones_out = false
+		for d in reply.get("designations", []):
+			var nd = d.get("not_delivered") if d is Dictionary else null
+			if nd is Dictionary and str(nd.get("reason", "")) == "en_route":
+				_drones_out = true
+				break
+	var live: bool = brush.armed or not brush.in_flight.is_empty() \
+		or brush.state in [Brush.State.PAINTING, Brush.State.ASKING] or _drones_out
+	var key := [_frame_camera, get_global_transform_with_canvas(), voxel_m]
+	if live or _overlay_live or new_reply or key != _overlay_key:
+		overlay.queue_redraw()
+		overlay_redraws += 1
+	_overlay_live = live
+	_overlay_key = key
+
+
+## What the newest frame was drawn from (WorldView.shown_camera_key), or a value never seen
+## before when the view can't say, so that whatever follows the camera is redone every frame.
+func _camera_key() -> Variant:
+	var k = view.shown_camera_key() if view != null and view.has_method("shown_camera_key") else null
+	if k == null:
+		_unknown_camera += 1
+		return ["unknown", _unknown_camera]
+	return k
 
 
 func _draw_overlay() -> void:
@@ -919,8 +970,12 @@ func _layout() -> void:
 		_fill_rows()
 	var m: Array = TABLE_MARGINS if full else RAIL_MARGINS
 	var margin: MarginContainer = rail.get_node("Margin")
+	# Only when the margins change (rail <-> table): every override call is a theme change on
+	# the rail's frame, its layout and its redraw.
 	for i in 4:
-		margin.add_theme_constant_override(["margin_left", "margin_top", "margin_right", "margin_bottom"][i], m[i])
+		var side: StringName = [&"margin_left", &"margin_top", &"margin_right", &"margin_bottom"][i]
+		if not margin.has_theme_constant_override(side) or margin.get_theme_constant(side) != m[i]:
+			margin.add_theme_constant_override(side, m[i])
 	var t := smoothstep(0.0, 1.0, _rail_t)
 	var w := roundf(lerpf(RAIL_W, TABLE_W, t))
 	var top := clock.position.y + clock.size.y + RAIL_TOP_GAP
@@ -1239,18 +1294,30 @@ func _sync_marks() -> void:
 		l.reset_size()
 
 
-## Each mark where its order or colonist is now.
+## Each mark where its order or colonist is now. An order's mark sits at a fixed place in the world: it moves only when the shown camera,
+## the HUD's place on screen or the colony read (its orders, their marks) does. A colonist's
+## moves with the colonist, so it is placed every frame.
 func _place_marks() -> void:
+	var key := [_frame_camera, get_global_transform_with_canvas(), voxel_m]
+	var orders_moved: bool = _frame_camera == null or key != _marks_key or not is_same(reply, _marks_reply)
+	_marks_key = key
+	_marks_reply = reply
 	var orders := {}
-	for d in reply.get("designations", []):
-		orders["d%d" % int(d["id"])] = d
+	if orders_moved:
+		for d in reply.get("designations", []):
+			orders["d%d" % int(d["id"])] = d
 	for k in _glyphs:
 		var l: Label = _glyphs[k]
 		var p := Vector2(-1, -1)
 		if k.begins_with("d"):
-			var d: Dictionary = orders.get(k, {})
-			if d.get("at") is Array:
-				p = _metres_local(d["at"])
+			if orders_moved:
+				var d: Dictionary = orders.get(k, {})
+				if d.get("at") is Array:
+					p = _metres_local(d["at"])
+			else:
+				# Where it was put last: only its highlight can change.
+				(l.get_node("Glyph") as NeonMark).highlighted = hovered.get("key", "") == k or (k == "d%d" % pinned)
+				continue
 		else:
 			var q: Vector2 = view.animal_screen(int(k.substr(1))) if view != null else Vector2(-1, -1)
 			if q.x >= 0.0:
@@ -1320,13 +1387,22 @@ func _place_card() -> void:
 	if d.is_empty():
 		card.visible = false
 		card_id = -1
+		_card_order = {}
 		return
 	var at := card.position
 	if id != card_id or not card.visible:
 		var l: Label = _glyphs.get("d%d" % id)
 		at = l.position + Vector2(0, l.size.y + 24) if l != null else pointer
 	card_id = id
-	_fill_card(d)
+	# The card's words follow its order and the priority levels alone: written again only when
+	# either is a new one (a new read, another order), not every frame it shows. Its dots are
+	# set every frame, as before: a clicked dot shows the order's priority until the edit lands.
+	if not (is_same(d, _card_order) and is_same(orders_knobs, _card_knobs)):
+		_card_order = d
+		_card_knobs = orders_knobs
+		_fill_card(d)
+	else:
+		_fill_card_dots(d)
 	card.reset_size()
 	var card_size := card.get_combined_minimum_size()
 	var spot := _off_frames(at, card, tip)
@@ -1347,6 +1423,10 @@ func _fill_card(d: Dictionary) -> void:
 	card_mark.visible = card_mark.kind != NeonMark.Kind.NONE
 	var mark_width: float = card_mark.get_combined_minimum_size().x + card_mark.get_parent().get_theme_constant("separation")
 	card_state.custom_minimum_size.x = CARD_STATE_W - mark_width if card_mark.visible else CARD_STATE_W
+	_fill_card_dots(d)
+
+
+func _fill_card_dots(d: Dictionary) -> void:
 	card_dots.set("levels", int(orders_knobs.get("levels", 5)))
 	card_dots.set("index", int(d.get("priority", orders_knobs.get("normal", 3))) - 1)
 
