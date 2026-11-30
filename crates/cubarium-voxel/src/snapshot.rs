@@ -872,3 +872,7 @@ mod tests {
         assert!(format!("{err:#}").contains("do not match"), "{err:#}");
     }
 }
+
+#[cfg(test)]
+#[path = "world_save_indep_tests.rs"]
+mod world_save_indep_tests;
