@@ -552,6 +552,12 @@ struct Runtime {
     flower_phase_slots: std::sync::OnceLock<std::collections::BTreeSet<u32>>,
     /// Face → slot in `Cover::faces`.
     index: FxHashMap<Face, u32>,
+    /// FIRST-TICK: face → slot for the reads of a layer not yet indexed (after a load, until
+    /// the plants' first step builds `index`): built on the first such read, so that a face
+    /// lookup is not a scan of every face (the animals' first tick after a load reads tens of
+    /// thousands of faces before the plants step). It answers what the scan answered (a face
+    /// is in one slot); dropped when `index` is built. Read only while `built` is false.
+    lookup: std::sync::OnceLock<FxHashMap<Face, u32>>,
     /// POLLINATION-2: the blooms, slot for slot ([`Cover::bloom_of`]).
     blooms: crate::bloom::BloomTree,
     extra: Vec<FaceExtra>,
@@ -607,6 +613,11 @@ impl PartialEq for Cover {
     }
 }
 
+/// FIRST-TICK-TESTS: a test switch, off: when on, an unindexed layer's face lookups scan
+/// every face as they did before FIRST-TICK (the old path the face map must answer).
+#[doc(hidden)]
+pub static FORCE_FACE_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The side of a cell of [`Cover::wall_covered_in_cell`], in columns (a cache shape, not a knob).
 pub const WALL_CELL: u32 = 8;
 
@@ -626,11 +637,26 @@ impl Cover {
 
     /// The covered face at `face`, if any vine owns it.
     pub fn face(&self, face: Face) -> Option<&CoveredFace> {
-        if self.rt.built {
-            self.rt.index.get(&face).map(|&s| &self.faces[s as usize])
-        } else {
-            self.faces.iter().find(|c| c.face == face)
-        }
+        self.slot_any(face).map(|s| &self.faces[s])
+    }
+
+    /// FIRST-TICK tests: whether the layer is indexed, and the address of the unindexed
+    /// layer's face map when one is held (the same address after many reads: built once).
+    #[cfg(test)]
+    pub(crate) fn lookup_state(&self) -> (bool, Option<usize>) {
+        (self.rt.built, self.rt.lookup.get().map(|m| m as *const _ as usize))
+    }
+
+    /// The face → slot map of a layer not yet indexed ([`Runtime::lookup`]).
+    fn unbuilt_lookup(&self) -> &FxHashMap<Face, u32> {
+        self.rt.lookup.get_or_init(|| {
+            let mut m = FxHashMap::with_capacity_and_hasher(self.faces.len(), Default::default());
+            for (s, c) in self.faces.iter().enumerate() {
+                // The scan's answer is the first slot holding the face.
+                m.entry(c.face).or_insert(s as u32);
+            }
+            m
+        })
     }
 
     /// **The flowers** (the beacon export, S3 of the senses pass): every covered face in
@@ -697,8 +723,10 @@ impl Cover {
     fn slot_any(&self, face: Face) -> Option<usize> {
         if self.rt.built {
             self.rt.index.get(&face).map(|&s| s as usize)
-        } else {
+        } else if FORCE_FACE_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
             self.faces.iter().position(|c| c.face == face)
+        } else {
+            self.unbuilt_lookup().get(&face).map(|&s| s as usize)
         }
     }
 
@@ -875,6 +903,7 @@ impl Cover {
         let faces: Vec<Face> = self.faces.iter().map(|c| c.face).collect();
         self.rt.blooms.rebuild(blooms, &faces);
         let rt = &mut self.rt;
+        rt.lookup.take();
         rt.index.clear();
         rt.index.reserve(self.faces.len());
         rt.extra.clear();
@@ -920,6 +949,7 @@ impl Cover {
         if let Some(flowers) = self.rt.flower_phase_slots.get_mut() {
             if cf.spur == SpurPhase::Flower { flowers.insert(slot); }
         }
+        self.rt.lookup.take();
         self.rt.index.insert(cf.face, slot);
         self.faces.push(cf);
         let faces = &self.faces;
@@ -990,6 +1020,7 @@ impl Cover {
             self.rt.listed.push(slot as u32);
             self.rt.listed.push(last as u32);
         }
+        self.rt.lookup.take();
         let cf = self.faces.swap_remove(slot);
         self.rt.extra.swap_remove(slot);
         self.rt.index.remove(&cf.face);

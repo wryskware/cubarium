@@ -1,0 +1,48 @@
+# Merge checks
+
+After a merge to main, one command submits every check for the merged commit to labd:
+
+    scripts/merge-checks/submit.py <sha>
+
+It prints each job's name and id and returns at once; wait on the ids with `lab wait` (one
+waiter for the batch). `--dry-run` writes the specs without submitting; `--only suite,ws`
+submits a subset; `--render yes|no` forces the GPU jobs on or off; `--base REF` compares with
+another commit than `<sha>^1` when deciding them. Specs and the Godot job's outputs land in
+`runs/merge-checks/<label>/` of the main checkout (label `mc-<sha8>`, or `--name`).
+
+| job | what it covers | where it runs | expected |
+|---|---|---|---|
+| `-suite` | every workspace crate's lib, bin and integration tests (`--workspace`, so a new crate is in without an edit) except `cubarium-gpu`, `cubarium-water-gpu` and `cubarium-godot`, and except the device-opening tests (the `gpu` group's filter in `.config/nextest.toml`, negated) | CPU; desktop or eidolon (labd places it) | ~10-20 min |
+| `-ws` | `cargo check --workspace --all-targets` (examples, benches and tests type-check) | CPU; either host | ~5 min |
+| `-rtx` | `cargo check -p cubarium-gpu -p cubarium --features cubarium/rtx --all-targets` | CPU; either host | ~5 min |
+| `-release` | `cargo check --workspace --release --lib --bins --examples`: type-checks with `debug_assertions` off, so a `#[cfg(debug_assertions)]` item that release code still names (inside `debug_assert!`) fails, as do release-only warnings | CPU; either host | ~10 min cold |
+| `-godot` | the app's extension built at the commit in a dedicated worktree (CPU prebuild), then `game/tests/shell_test.gd`, `game/tests/quit_test.gd --at running`, and `cargo nextest run -p cubarium-godot --lib` against the same debug build (`godot-shell.sh`) | desktop, RTX 5090 lane, shared (4 GB) | ~15-25 min |
+| `-render` | the `gpu` group of `cubarium-gpu` and `cubarium` (renderer and app device tests), pinned to the commit | desktop, RTX 5090 lane, shared (4 GB); only when a renderer path changed | ~20-30 min |
+| `-water` | all of `cubarium-water-gpu`, its device tests switched on (`CUBARIUM_WATER_GPU_TESTS=1`) | desktop, RTX 5090 lane, shared (4 GB); only when a water path changed | ~5-10 min |
+
+The renderer paths are the app and renderer crates, `cubarium-session`, `cubarium-water-gpu`,
+`cubarium-voxel` (the world they draw from), `.config/nextest.toml` and the Cargo files; the
+water paths are `cubarium-water-gpu`, `cubarium-voxel`, `cubarium-rules` and the same config
+files (`RENDER_PATHS`, `WATER_PATHS` in `submit.py`).
+
+## Why release is a check and not a build
+
+`cargo check --release` runs the whole type check with release's cfg (no `debug_assertions`),
+which is where the release-only breakage has come from (2026-11-29: a test-or-debug method
+called in a `debug_assert!`, which release still type-checks). A release build adds code
+generation and linking, which this workspace does not break on its own, at many times the cost.
+
+## Device tests
+
+A test that opens a device belongs to the `gpu` group in `.config/nextest.toml` (by where it
+lives: the device crates, `sink::gpu::`, or a cubarium test module named `gpu_*`). The CPU
+suite runs everything outside it; the render job runs it on the 5090. A device test put
+elsewhere would open a device from the CPU suite: give its module a `gpu_` name.
+
+## Not covered
+
+- The GDScript tests other than `shell_test` and `quit_test` (`game/tests/*.gd`): run by hand.
+- `cubarium-water-gpu`'s CPU-only tests run only in the `-water` job, so only when a water path
+  changed.
+- Release *builds* and links (see above), the Windows cross build, and EC2/aarch64 builds.
+- Studies, benches and timing: none of these is a timing check.
