@@ -6775,6 +6775,10 @@ mod pipes_testpass_tests;
 #[path = "lake_sleep_testpass_tests.rs"]
 mod lake_sleep_testpass_tests;
 
+#[cfg(test)]
+#[path = "water_columns_indep_tests.rs"]
+mod water_columns_indep_tests;
+
 /// Retained allocation capacities; observation only.
 impl crate::memory::HeapBytes for PipeFlow {
     fn heap_bytes(&self, r: &mut crate::memory::Report, p: &str) {
