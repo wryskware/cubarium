@@ -224,6 +224,13 @@ impl BeaconGrid {
             && fresh.levels.iter().zip(&self.levels).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| bits(x) == bits(y)))
     }
 
+    /// Test plumbing (BEACON-PATCH independent tests): each level's node grid size, the nodes,
+    /// and each cell's entries, as they stand.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> (&[(usize, usize)], &[Vec<Agg>], &[Vec<u32>]) {
+        (&self.dims, &self.levels, &self.cells)
+    }
+
     fn root(&self) -> Option<(usize, usize)> {
         let l = self.levels.len() - 1;
         (self.levels[l][0].count > 0).then_some((l, 0))
