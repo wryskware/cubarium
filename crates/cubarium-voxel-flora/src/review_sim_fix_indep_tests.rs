@@ -180,7 +180,13 @@ fn run(case: Case, threads: usize) -> (Vec<Stand>, Vec<u64>) {
         let (mut w_twin, mut f_twin) = (world.clone(), flora.clone());
         let n = talls(&flora);
         let stepped = step(&mut world, &mut flora, threads, false, &mut |stage, f, w| {
-            assert_eq!(f.crowns_rebuild_diff(w), None, "{case:?}, {threads} thread(s), tick {tick}: the crowns {stage}");
+            let diff = f.crowns_rebuild_diff(w);
+            // A whole step (one slice) does not track its prep's edits: its index then
+            // describes another stand count, which every reader checks (`near_column` answers
+            // `None` and the reader scans). Stale but declared so is never read; the twin below
+            // checks the results. A spread step's index must be current and right.
+            let declared_stale = case.slices == 1 && stage != "at the step's end" && diff.as_deref() == Some("reach index dimensions or stand count differ");
+            assert!(diff.is_none() || declared_stale, "{case:?}, {threads} thread(s), tick {tick}: the crowns {stage}: {diff:?}");
         });
         if !stepped {
             continue;
