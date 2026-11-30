@@ -4330,6 +4330,31 @@ mod unread_tests {
         }
     }
 
+    #[test]
+    fn internal_pipe_steps_extend_the_wet_front_and_retire_a_dry_face() {
+        let mut w = World::empty(Config {
+            width: 67, depth: 8, height: 6, voxel_m: 1.0, topology: crate::Topology::Torus,
+            closed_water_budget: false, initial_aquifer_head_m: 0.0,
+            film_retention_rock_m: 0.0, film_retention_soil_m: 0.0, film_hold_m: 0.0,
+            free_flow_deadband: 0.0,
+            pipes: crate::Pipes { enabled: true, cfl: 0.0001, max_steps: 4, ..Default::default() },
+            water_sleep: crate::WaterSleep { enabled: true, ..Default::default() },
+            ..Config::default()
+        });
+        for z in 0..8 {
+            for x in 0..67 { w.apply(Command::SetMaterial { x, y: 0, z, material: Material::Bedrock }); }
+        }
+        w.apply(Command::AddWater { x: 0, y: 1, z: 0, volume_m3: 1.0 });
+        w.pipe_flow.ensure(67 * 8);
+        w.pipe_flow.x[32] = 1.0; // Loaded momentum in an otherwise dry region.
+        let mut reference = w.clone();
+        reference.force_water_plane(true);
+        compare_column_step(&mut w, &mut reference, 2);
+        assert_eq!(w.pipe_flow.x[32], 0.0);
+        assert!(w.free[w.config.index(65, 1, 0)] > 0.0, "second neighbour across the seam");
+        for _ in 0..3 { compare_column_step(&mut w, &mut reference, 2); }
+    }
+
     fn compare_writer(initial: &World, threads: usize, name: &str, write: impl Fn(&mut World)) {
         let (mut fast, mut reference) = (initial.clone(), initial.clone());
         reference.force_water_written(true);
