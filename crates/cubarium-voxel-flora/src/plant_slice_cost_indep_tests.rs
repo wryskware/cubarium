@@ -545,8 +545,11 @@ fn events(a: &mut Arm, c: u64, e: u32) {
         63 => a.flora = crate::snapshot::decode_in_world(&crate::snapshot::encode(&a.flora), &a.world).expect("the save loads"),
         75 => set_slices(a, 7, 2),
         86 if a.twin => {
-            let s = a.flora.stands[0].site;
-            a.flora.excavate(s);
+            // The clone's own edits: a stand dug out and seeds only it receives.
+            if let Some(s) = a.flora.stands.last().map(|s| s.site) {
+                a.flora.excavate(s);
+            }
+            deposit(&mut a.flora, site(w - 1, 2, d - 1), PAD, 0.5);
         }
         95 => {
             // A death that empties a tile: every ground entry and stand in columns 0..2 x 0..2.
@@ -603,7 +606,10 @@ fn fixture(width: u32, depth: u32, topology: Topology) -> (Flora, World) {
         }
     }
     for x in (2..width).step_by(5) {
-        plant(&mut flora, &world, site(x, 2, (x + 1) % depth), PAD);
+        let s = site(x, 2, (x + 1) % depth);
+        if flora.stands_at(s).is_empty() {
+            plant(&mut flora, &world, s, PAD);
+        }
     }
     (flora, world)
 }
