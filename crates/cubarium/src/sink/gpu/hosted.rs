@@ -2682,7 +2682,8 @@ fn pack_main(shared: &Arc<Shared>) {
         let Some(snap) = held.as_mut() else { continue };
         retry = match shared.pack_snapshot(snap, &mut solid) {
             Packed::Done | Packed::Stale => {
-                if let Some(s) = held.take() {
+                if let Some(mut s) = held.take() {
+                    s.release_scene();
                     shared.lane.done(s);
                 }
                 None
@@ -3678,9 +3679,9 @@ impl LiveHook {
             snap.drop_feed();
         }
         if self.fed {
-            // RF-SWITCH 4b: the scene alone (terrain shared, flora and fauna copied) and the
+            // RF-SWITCH 4b: the scene alone (shared buffers and journalled flora) and the
             // producer's records: no water, pore or soil copy.
-            self.copier.fill_scene(&view, flora.view(), fauna.view(), &mut self.feed, &mut snap);
+            self.copier.fill_live_scene(&view, flora, fauna, &mut self.feed, &mut snap);
         } else {
             self.copier.fill(&view, flora.view(), fauna.view(), &mut snap);
             self.copier.fill_feed(&view, &mut self.feed, &mut snap);

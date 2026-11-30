@@ -285,8 +285,7 @@ impl Bodies<'_, '_> {
     fn gather(&mut self) {
         #[cfg(feature = "profile")]
         cubarium_voxel::profile::add(cubarium_voxel::profile::Count::FaunaGathers, 1);
-        let rows = self.roster.sync_rows();
-        rows.clear();
+        let rows = self.roster.clear_rows();
         for &(_, e) in &self.index.0 {
             if let Ok((_, body, listed, _)) = self.query.get(e)
                 && listed.0

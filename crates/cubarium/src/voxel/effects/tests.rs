@@ -351,9 +351,12 @@ fn fx_feed_trail_ids_paths_relative_bounds_and_cold_start() {
     assert_eq!(initial[0].id, next[0].id);
     assert_eq!(next[0].path, Some(path_id));
     assert_eq!(fx.held[0].points, points);
-    let frame = fx.frame(0.5);
+    let mut presenter = fx.presenter_copy();
+    assert!(Arc::ptr_eq(&fx.held, &presenter.held));
+    assert!(Arc::ptr_eq(&fx.held[0].points, &points));
+    let frame = presenter.frame(0.5);
     let packet = frame.packet();
-    assert_eq!(packet.paths, &[(path_id, points.as_slice())]);
+    assert_eq!(packet.paths, &[(path_id, points.as_ref())]);
     // Omit a vanished territory only after the timestamped ecological fade.
     observe(&mut fx, &w, &f, &Fauna::new(FaunaConfig::default()), 3, &[]);
     let stop = fx.held[0].emitter.stop_s.unwrap();

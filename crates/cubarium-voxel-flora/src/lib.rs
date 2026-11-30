@@ -132,6 +132,8 @@ mod plant_spread_indep_tests;
 #[cfg(test)]
 mod plant_slices_indep_tests;
 #[cfg(test)]
+mod plant_slice_cost_indep_tests;
+#[cfg(test)]
 mod first_tick_lookup_tests;
 #[cfg(test)]
 mod first_tick_lookup_indep_tests;
@@ -5701,6 +5703,12 @@ impl<'a> FloraView<'a> {
         &self.stands[on_site(self.stands, site)]
     }
 
+    /// Locate a stand by identity, using a caller's last known site when current.
+    pub fn stand_by_id_near(&self, id: u64, hint: Option<Site>) -> Option<&'a Stand> {
+        hint.and_then(|site| self.stands_on(site).iter().find(|s| s.id == id))
+            .or_else(|| self.stands.iter().find(|s| s.id == id))
+    }
+
     pub fn ground_at(&self, site: Site) -> Option<&'a Ground> {
         self.ground
             .binary_search_by_key(&site, |g| g.site)
@@ -6255,7 +6263,7 @@ pub struct Flora {
     ground: Vec<Ground>,
     ledger: FloraLedger,
     /// The latticevines and their covered faces ([`cover`]).
-    cover: Cover,
+    cover: cubarium_voxel::shared::Shared<Cover>,
     /// Sky visibility per site, sorted by site: pure terrain geometry, so it is dropped
     /// whole when the world's `terrain_version` moves and refilled lazily. A `Vec` with
     /// a binary search, never a `HashMap`: this layer iterates nothing unordered. Saved
@@ -6276,7 +6284,7 @@ pub struct Flora {
     /// of the check period, so a tick visits only the sites due on it. Derived from
     /// `ground` and rebuilt from it whenever it is missing, so it is not saved.
     #[serde(skip)]
-    pub(crate) bank_wheel: Vec<Vec<Site>>,
+    pub(crate) bank_wheel: Vec<spread::SeedBucket>,
     /// Whether it was raining at the last seed-bank phase: the tick it stops is the
     /// shower's end, when every bank is tested at once.
     #[serde(default)]
@@ -6298,7 +6306,7 @@ pub struct Flora {
     /// **Burrs** riding animals' coats ([`Flora::carry_burrs`]), in pickup order: this
     /// layer's material in transit, saved with it.
     #[serde(default)]
-    pub(crate) burrs: Vec<Burr>,
+    pub(crate) burrs: cubarium_voxel::shared::Shared<Vec<Burr>>,
     /// Every carrier's place at the last burr pass, sorted by id.
     #[serde(default)]
     pub(crate) burr_marks: Vec<CarrierMark>,
@@ -6322,6 +6330,9 @@ pub struct Flora {
     /// PLANT-SPREAD: the slices' map for the world last stepped. Derived, not saved.
     #[serde(skip)]
     pub(crate) spread_map: Option<spread::SliceMap>,
+    /// Ground runs in slab-relative order. A removal marks its x slab before the next read.
+    #[serde(skip)]
+    ground_slices: spread::GroundSlices,
     /// PLANT-SPREAD C: a spread step's edits of the stand list while it runs
     /// ([`spread::StandEdits`]); `None` between steps and on a whole step. Not saved.
     #[serde(skip)]
@@ -6414,6 +6425,7 @@ impl Flora {
         }
         ground.sort_unstable_by_key(|g| g.site);
         self.ground = ground;
+        self.ground_slices = Default::default();
     }
 
     fn unchecked(config: FloraConfig) -> Flora {
@@ -6423,7 +6435,7 @@ impl Flora {
             stands: Vec::new(),
             ground: Vec::new(),
             ledger: FloraLedger::default(),
-            cover: Cover::default(),
+            cover: Default::default(),
             sky: Vec::new(),
             sky_version: None,
             sky_world: None,
@@ -6433,13 +6445,14 @@ impl Flora {
             attempts: None,
             crowns: CrownCache::default(),
             drink: step::DrinkSlot::default(),
-            burrs: Vec::new(),
+            burrs: Default::default(),
             burr_marks: Vec::new(),
             death_log: Vec::new(),
             since_step: 0,
             slice_since: Vec::new(),
             shower_end: None,
             spread_map: None,
+            ground_slices: Default::default(),
             spread_edits: None,
             ground_moves: Vec::new(),
             column_scratch: None,
@@ -6550,8 +6563,17 @@ impl Flora {
         &self.deliveries
     }
 
-    /// [`Flora::deliveries`], taken rather than borrowed, for a caller that wants to keep
-    /// them past the next tick.
+    /// The current cover held for an asynchronous reader.
+    pub fn shared_cover(&self) -> std::sync::Arc<Cover> {
+        self.cover.snapshot()
+    }
+
+    /// The carried burrs held for an asynchronous reader.
+    pub fn shared_burrs(&self) -> std::sync::Arc<Vec<Burr>> {
+        self.burrs.snapshot()
+    }
+
+    /// Take this tick’s delivery receipts so the caller can keep them past the next tick.
     pub fn take_deliveries(&mut self) -> Vec<DeliveryReceipt> {
         std::mem::take(&mut self.deliveries)
     }
@@ -7001,45 +7023,69 @@ impl Flora {
     /// same distance test picks the same faces as [`Flora::fragment_litter_scan`], which a
     /// radius too wide for the box (half the world or more, or not finite) still uses.
     pub fn fragment_litter_world(&mut self, world: &VoxelView<'_>, site: Site) {
+        match self.litter_fragment_reach(world, site) {
+            Some(reach) => self.fragment_litter_at(&reach),
+            None => self.fragment_litter_scan(world, site),
+        }
+    }
+
+    /// The faces [`Flora::fragment_litter_world`] marks for a meal at `site`, read only: their
+    /// indices in the ground as it stands, ascending. `None` where it walks every face instead
+    /// (a radius of half the world or more, or not finite, or a site off the world's columns).
+    /// ACT-TAILS: a shredder's meal finds them in the act's parallel pass; the indices hold
+    /// while the ground gains and loses no entry.
+    pub fn litter_fragment_reach(&self, world: &VoxelView<'_>, site: Site) -> Option<Vec<u32>> {
         let radius = self.config.litter_fragment_radius_m / world.config.voxel_m;
         let wrap = world.config.wrap();
         let reach = radius.abs();
         if !(reach < f64::from(wrap.width.min(wrap.depth)) / 2.0)
             || wrap.col(i64::from(site.x), i64::from(site.z)) != Some((site.x, site.z))
         {
-            self.fragment_litter_scan(world, site);
-            return;
+            return None;
         }
         // Every face with an integer offset within `reach` on each axis lies in the box. The
         // box is narrowed in the sorted ground axis by axis, `x` run, then column, then row.
         let r = reach.floor() as i64;
         let width = f64::from(wrap.width);
         let r2 = radius * radius;
-        let duration = self.config.litter_fragment_duration_s;
         let (sx, sy, sz) = (i64::from(site.x), i64::from(site.y), i64::from(site.z));
         let xs = axis_runs(sx, r, wrap.width, true);
         let zs = axis_runs(sz, r, wrap.depth, wrap.wrap_z);
         let (y0, y1) = ((sy - r).max(0) as u32, u32::try_from(sy + r).unwrap_or(u32::MAX));
+        let mut out = Vec::new();
         for &(x0, x1) in xs.iter().flatten() {
             let band = site_run(&self.ground, Site { x: x0, y: 0, z: 0 }, Site { x: x1, y: u32::MAX, z: u32::MAX });
-            let band = &mut self.ground[band];
             for x in x0..=x1 {
-                let column = site_run(band, Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
-                let column = &mut band[column];
+                let column = site_run(&self.ground[band.clone()], Site { x, y: y0, z: 0 }, Site { x, y: y1, z: u32::MAX });
+                let column = band.start + column.start..band.start + column.end;
                 for y in y0..=y1 {
                     for &(z0, z1) in zs.iter().flatten() {
-                        let row = site_run(column, Site { x, y, z: z0 }, Site { x, y, z: z1 });
-                        for ground in &mut column[row] {
-                            let dx = (f64::from(ground.site.x) - f64::from(site.x)).abs();
+                        let row = site_run(&self.ground[column.clone()], Site { x, y, z: z0 }, Site { x, y, z: z1 });
+                        for k in column.start + row.start..column.start + row.end {
+                            let g = self.ground[k].site;
+                            let dx = (f64::from(g.x) - f64::from(site.x)).abs();
                             let dx = dx.min(width - dx);
-                            let dy = f64::from(ground.site.y) - f64::from(site.y);
-                            let dz = wrap.dz(sz, i64::from(ground.site.z)) as f64;
+                            let dy = f64::from(g.y) - f64::from(site.y);
+                            let dz = wrap.dz(sz, i64::from(g.z)) as f64;
                             if dx * dx + dy * dy + dz * dz <= r2 {
-                                ground.fragmented_s = duration;
+                                out.push(k as u32);
                             }
                         }
                     }
                 }
+            }
+        }
+        out.sort_unstable();
+        Some(out)
+    }
+
+    /// Mark the faces `reach` names ([`Flora::litter_fragment_reach`] on this ground) fragmented
+    /// for the configured time.
+    pub fn fragment_litter_at(&mut self, reach: &[u32]) {
+        let duration = self.config.litter_fragment_duration_s;
+        for &k in reach {
+            if let Some(g) = self.ground.get_mut(k as usize) {
+                g.fragmented_s = duration;
             }
         }
     }
@@ -7966,12 +8012,14 @@ impl cubarium_voxel::memory::HeapBytes for Flora {
         r.vec(&child(p, "stands"), &self.stands);
         r.vec(&child(p, "sky"), &self.sky);
         r.vec(&child(p, "deliveries"), &self.deliveries);
-        r.vec(&child(p, "burrs"), &self.burrs);
+        self.burrs.heap_bytes(r, &child(p, "burrs"));
         r.vec(&child(p, "burr_marks"), &self.burr_marks);
         r.vec(&child(p, "death_log"), &self.death_log);
         self.config.heap_bytes(r, &child(p, "config"));
         self.ground.heap_bytes(r, &child(p, "ground"));
         self.cover.heap_bytes(r, &child(p, "cover"));
+        self.spread_map.heap_bytes(r, &child(p, "spread_map"));
+        self.ground_slices.heap_bytes(r, &child(p, "ground_slices"));
         self.bank_wheel.heap_bytes(r, &child(p, "bank_wheel"));
         self.attempts.heap_bytes(r, &child(p, "attempts"));
         self.crowns.heap_bytes(r, &child(p, "crowns"));

@@ -45,7 +45,7 @@ use crate::{Animal, FaunaCore};
 /// ([`Roster::sync_rows`], [`Roster::side_sync`]).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct Roster {
-    rows: Vec<Animal>,
+    rows: std::sync::Arc<Vec<Animal>>,
     side: SideTable,
     /// The ids a lane wrote side state for with no entity to hold it (a pending spawn's, or a
     /// gone body's), for the barrier's prune.
@@ -55,13 +55,28 @@ pub struct Roster {
 impl Roster {
     /// A frozen view of `rows` (id order) and their side state.
     pub(crate) fn of(rows: Vec<Animal>, side: SideTable) -> Roster {
-        Roster { rows, side, homeless: Vec::new() }
+        Roster { rows: rows.into(), side, homeless: Vec::new() }
     }
 
     /// The rows, to write: **the sync points only** (`crate::ecs`'s gathers), a decode, and the
     /// circadian bail lane's one-row refresh.
     pub(crate) fn sync_rows(&mut self) -> &mut Vec<Animal> {
-        &mut self.rows
+        std::sync::Arc::make_mut(&mut self.rows)
+    }
+
+    /// A gather replaces every row. When a reader holds the old roster, start empty.
+    pub(crate) fn clear_rows(&mut self) -> &mut Vec<Animal> {
+        if std::sync::Arc::get_mut(&mut self.rows).is_none() {
+            self.rows = std::sync::Arc::new(Vec::with_capacity(self.rows.len()));
+        }
+        let rows = self.sync_rows();
+        rows.clear();
+        rows
+    }
+
+    /// The frozen body rows held for an asynchronous reader.
+    pub fn shared_animals(&self) -> std::sync::Arc<Vec<Animal>> {
+        self.rows.clone()
     }
 
     /// The side projection, read.
@@ -899,7 +914,7 @@ impl crate::Fauna {
     book_writes!();
 }
 
-crate::memory::owner!(Roster { vectors [rows, homeless] maps [] fields [side] });
+crate::memory::owner!(Roster { vectors [homeless] maps [] fields [rows, side] });
 impl<T: cubarium_voxel::memory::HeapBytes> cubarium_voxel::memory::HeapBytes for Books<T> {
     const HAS_HEAP: bool = T::HAS_HEAP;
     fn heap_bytes(&self, r: &mut cubarium_voxel::memory::Report, p: &str) {
