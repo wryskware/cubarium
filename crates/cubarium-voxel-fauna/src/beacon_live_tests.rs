@@ -43,7 +43,7 @@ impl Rng {
 /// bloomcrowns and lanternberries in flower and glowcaps with caps scattered over it; the
 /// plant layer on a clock of `STEP_EVERY` ticks. `(world, flora, vine faces, glowcap sites,
 /// flowering stand sites)`.
-fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
+pub(super) fn scene(seed: u64) -> (World, Flora, Vec<Face>, Vec<Site>, Vec<Site>) {
     scene_on(seed, cubarium_voxel::Topology::Ring)
 }
 

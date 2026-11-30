@@ -2320,6 +2320,9 @@ pub(crate) fn drawn_to_lure_of(p: Option<&crate::Percept>) -> bool {
 #[path = "beacon_live_tests.rs"]
 mod beacon_live_tests;
 #[cfg(test)]
+#[path = "first_tick_indep_tests.rs"]
+mod first_tick_indep_tests;
+#[cfg(test)]
 #[path = "fm2_light_tests.rs"]
 pub(crate) mod fm2_tests;
 
