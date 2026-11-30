@@ -143,6 +143,10 @@ mod review_sim_fix_tests;
 mod plant_threads_tests;
 #[cfg(test)]
 mod review_sim_fix_indep_tests;
+#[cfg(test)]
+mod plant_threads_worlds;
+#[cfg(test)]
+mod plant_threads_indep_tests;
 
 use cubarium_voxel::{Material, VoxelView, World};
 use serde::{Deserialize, Serialize};
