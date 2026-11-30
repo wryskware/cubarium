@@ -418,3 +418,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "lend_indep_tests.rs"]
+mod indep_tests;
