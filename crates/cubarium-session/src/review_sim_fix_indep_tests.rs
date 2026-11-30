@@ -170,7 +170,7 @@ fn on_a_running_session_publications_between_the_fetch_and_the_registration_walk
     let session = Arc::new(running_session());
     session.set_watch_config(WatchConfig { sample_period_s: 1e-3, ..WatchConfig::default() }).unwrap();
     let mut decided = false;
-    for attempt in 0..5 {
+    for attempt in 0..40 {
         let key = format!("pantry-{attempt}");
         assert!(!session.shared.plants_wanted.load(Ordering::SeqCst), "fixture: no watch before attempt {attempt}");
         let caller = {
@@ -178,7 +178,13 @@ fn on_a_running_session_publications_between_the_fetch_and_the_registration_walk
             let key = key.clone();
             std::thread::spawn(move || session.watch_store(&key, bounds(4.0), "pantry"))
         };
-        until(&session, "the caller's fetch is counted", 20, |s| fetching(&s.shared) > 0 || caller.is_finished());
+        // A tight spin (bounded): the fetch's round trip is short, and the test must hold the
+        // hub before the caller takes it back to register.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fetching(&session.shared) == 0 && !caller.is_finished() {
+            assert!(Instant::now() < deadline, "the caller's fetch was never counted");
+            std::hint::spin_loop();
+        }
         let h = session.shared.hub.lock().unwrap();
         if session.shared.plants_wanted.load(Ordering::SeqCst) {
             // The caller registered before the test held the lock: nothing was tested.
