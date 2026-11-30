@@ -398,6 +398,20 @@ fn closed_rain_rounds_and_refunds_are_the_rule_at_every_thread_count() {
     }
 }
 
+#[test]
+fn gpu_rain_reserves_for_columns_with_room_under_the_sky() {
+    let mut w = world(5, 2, 4);
+    lay(&mut w, 1, Col::Capped);
+    lay(&mut w, 2, Col::Packed);
+    lay(&mut w, 3, Col::Stack(2, 0.5));
+    lay(&mut w, 4, Col::Roof(2));
+    w.atmosphere_m3 = 20.0;
+    w.sky_capture = Some(gpu::SkyCapture::default());
+    let rate = rate_for(&w, 0.5);
+    deliver_sky_on(&mut w, rate, 0.0, 1);
+    assert_eq!(w.sky_capture.unwrap().reserved_m3, 8.0 * 0.5);
+}
+
 /// With no rain cell anywhere — every column roofed at the ceiling, or packed with water to
 /// it — nothing is reserved and nothing moves.
 #[test]
