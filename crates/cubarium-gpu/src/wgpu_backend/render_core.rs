@@ -27,7 +27,9 @@
 //! weather and the bloom over the core's outputs, as [`SkyLook`] says.
 //!
 //! Temporal antialiasing is not on (it ghosts moving animals); `outputs().motion` and the
-//! final colour are its hook.
+//! final colour are its hook. VRAM: nothing reads the motion today, so it is drawn only while
+//! something asks for it ([`RenderCore::set_motion`]); otherwise its image is one texel and
+//! the mesh's motion pass does not run.
 #![forbid(unsafe_code)]
 
 pub mod camera;
@@ -555,8 +557,9 @@ pub struct CoreOutputs<'a> {
     /// the light its emitter texel sends the bloom (sRGB, pack4x8unorm; through the water in
     /// front of it) and the wet flag (the high byte).
     pub surface: &'a wgpu::TextureView,
-    /// rg32float: where the surface was last frame minus where it is, pixels.
-    pub motion: &'a wgpu::TextureView,
+    /// rg32float: where the surface was last frame minus where it is, pixels; `None` unless
+    /// asked for ([`RenderCore::set_motion`]).
+    pub motion: Option<&'a wgpu::TextureView>,
     /// rgba16float, linear: the picture after the sky passes (sky, weather, bloom), when on.
     pub shown: Option<&'a wgpu::TextureView>,
 }
@@ -583,7 +586,10 @@ struct Targets {
     final_: Image,
     depth: Image,
     surface: Image,
+    /// VRAM: the picture's size while [`RenderCore::set_motion`] asks for it, else one texel
+    /// (the ray primary's group still binds an image; its writes past it are skipped).
     motion: Image,
+    motion_on: bool,
     srgb: Image,
     ray: Option<RayTargets>,
     primary_group: wgpu::BindGroup,
@@ -654,6 +660,8 @@ pub struct RenderCore {
     timing: super::timing::Timing,
     brick_timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
+    /// VRAM: the motion drawn ([`Self::set_motion`]); off, nothing reads it.
+    motion: bool,
     sky: sky::CoreSky,
     sky_look: SkyLook,
     torus_haze_start_worlds: f32,
@@ -1470,6 +1478,7 @@ impl RenderCore {
             timing: super::timing::Timing::default(),
             brick_timing: super::timing::Timing::default(),
             prev_view_proj: None,
+            motion: false,
             sky,
             sky_look: SkyLook::default(),
             particles,
@@ -2388,6 +2397,21 @@ impl RenderCore {
         self.water_weather = Default::default();
     }
 
+    /// VRAM: draw the motion output (`outputs().motion`) from the next frame (off by
+    /// default: no pass reads it, and at 3840x2160 it is 64 MiB and the mesh's motion pass).
+    /// A change makes the targets anew at the next frame.
+    pub fn set_motion(&mut self, on: bool) {
+        if on != self.motion {
+            self.motion = on;
+            self.release_targets();
+        }
+    }
+
+    /// Whether the motion output is drawn ([`Self::set_motion`]).
+    pub fn motion(&self) -> bool {
+        self.motion
+    }
+
     /// Forget last frame's view: the next frame's motion is zero.
     pub fn reset_history(&mut self) {
         self.prev_view_proj = None;
@@ -2441,7 +2465,7 @@ impl RenderCore {
 
     /// Whether the targets were made anew.
     fn ensure_targets(&mut self, gpu: &Gpu, size: (u32, u32)) -> bool {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.motion_on == self.motion) {
             return false;
         }
         // FREE-CAM-OOM: the old size's images go before the new size's are made.
@@ -2461,7 +2485,8 @@ impl RenderCore {
         let life = image(gpu, "core life layer", s, d2, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
         let depth = image(gpu, "core depth", s, d2, F::R32Float, rw);
         let surface = image(gpu, "core surface", s, d2, F::Rgba32Uint, rw);
-        let motion = image(gpu, "core motion", s, d2, F::Rg32Float, rw);
+        // VRAM: the motion at the picture's size only while asked for.
+        let motion = image(gpu, "core motion", if self.motion { s } else { (1, 1, 1) }, d2, F::Rg32Float, rw);
         let srgb = image(gpu, "core srgb", s, d2, F::Rgba8UnormSrgb, U::RENDER_ATTACHMENT | U::COPY_SRC);
         fn tv(i: &Image) -> wgpu::BindingResource<'_> {
             wgpu::BindingResource::TextureView(&i.view)
@@ -2489,6 +2514,7 @@ impl RenderCore {
             depth,
             surface,
             motion,
+            motion_on: self.motion,
             srgb,
             ray: None,
             primary_group,
@@ -2550,7 +2576,7 @@ impl RenderCore {
             water: self.drew_water.then_some(&t.water.view),
             depth: &t.depth.view,
             surface: &t.final_surface(self.drew_water).view,
-            motion: &t.motion.view,
+            motion: t.motion_on.then_some(&t.motion.view),
             shown: if self.drew_plan {
                 self.plan_pass.as_ref()?.targets.as_ref().map(|p| &p.shown.view)
             } else { self
@@ -2737,7 +2763,7 @@ impl RenderCore {
                 centre: &t.colour.view,
                 depth: &t.depth.view,
                 surface: &t.surface.view,
-                motion: &t.motion.view,
+                motion: t.motion_on.then_some(&t.motion.view),
                 final_: &t.final_.view,
                 generation: t.generation,
             };

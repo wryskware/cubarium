@@ -324,9 +324,9 @@ fn vine_leaf(fv: &FloraView<'_>) -> BTreeMap<VineId, f64> {
 }
 
 /// A host's leaf, foliage units: a stand's edible foliage, a vine's leafy leaf.
-fn host_leaf(fv: &FloraView<'_>, vines: &BTreeMap<VineId, f64>, host: LarvaHost) -> f64 {
+fn host_leaf(fv: &FloraView<'_>, vines: &BTreeMap<VineId, f64>, host: LarvaHost, site: Option<Site>) -> f64 {
     match host {
-        LarvaHost::Stand(id) => fv.stands.iter().find(|s| s.id == id).map_or(0.0, |s| fv.edible_foliage(s)),
+        LarvaHost::Stand(id) => fv.stand_by_id_near(id, site).map_or(0.0, |s| fv.edible_foliage(s)),
         LarvaHost::Vine(id) => vines.get(&id).copied().unwrap_or(0.0),
     }
 }
@@ -544,7 +544,7 @@ fn hunt_core<'b, I: Iterator<Item = &'b Animal>>(
             out.push(hunt);
             continue;
         }
-        let la = host_leaf(fv, &vines, home) * t.leaf_m2_per_foliage.max(0.0);
+        let la = host_leaf(fv, &vines, home, Some(a.site)) * t.leaf_m2_per_foliage.max(0.0);
         let focus = if a.colony.focus.is_finite() { a.colony.focus.clamp(0.0, 1.0) } else { 0.0 };
         let reach: Vec<(LarvaHost, Site, f64, f64)> = match a.colony.focus_host {
             Some(subject) if focus > 0.0 => {
@@ -1251,7 +1251,7 @@ pub(crate) fn step(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, flora:
         // The top-up: sap from its vaulttree's reserve, fruit off its vine's faces.
         let la = {
             let fv = flora.view();
-            host_leaf(&fv, &vines, home) * t.leaf_m2_per_foliage.max(0.0)
+            host_leaf(&fv, &vines, home, None) * t.leaf_m2_per_foliage.max(0.0)
         };
         let want = t.sap_workers_per_m2.max(0.0) * la * t.worker_death_per_s.max(0.0) * wo * dt;
         let mut topped = 0.0;

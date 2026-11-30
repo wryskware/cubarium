@@ -41,7 +41,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use cubarium_gpu::voxel::{PART_ANIMAL_INTERIM, PART_NONE, VoxelStaging};
 use cubarium_voxel::VoxelView;
 use cubarium_voxel_fauna::FaunaView;
-use cubarium_voxel_flora::{FaceLayer, FloraView, MAX_FOLIAGE_LAYERS, Species, Stand};
+use cubarium_voxel_flora::{FaceLayer, FloraView, MAX_FOLIAGE_LAYERS, Site, Species, Stand};
 
 use crate::present::srgb_linear;
 use crate::voxel::animal::Animals;
@@ -1004,6 +1004,7 @@ pub struct Encoder {
     marks: FxHashMap<u32, (u32, Option<u8>)>,
     /// Last version's carcass cells and tile vine cells (texture order).
     carcass_cells: Vec<u32>,
+    carcass_sites: std::collections::BTreeSet<Site>,
     /// Whether the receiver holds the shadow's marks (false: the next list is whole).
     marks_valid: bool,
     vine_cells: FxHashMap<u32, vine::VineCell>,
@@ -1029,6 +1030,9 @@ pub struct Encoder {
     ease: Option<GlowEase>,
     vine_fades: VineFades,
     ease_fill: FxHashMap<u32, f32>,
+    glow_packet: Option<Arc<MarkGlow>>,
+    glow_cover: std::sync::Weak<cubarium_voxel_flora::Cover>,
+    cover_empty: bool,
     /// RF-SWITCH 4b: the last mark walk's laps ([`Encoded::mark_laps`]).
     mark_laps: [f64; MARK_LAPS],
     /// Versions encoded; the last tick; the clock's epoch for the film's `Instant`s.
@@ -1085,6 +1089,7 @@ impl Encoder {
             style_overflow: 0,
             marks: FxHashMap::default(),
             carcass_cells: Vec::new(),
+            carcass_sites: Default::default(),
             marks_valid: false,
             vine_cells: FxHashMap::default(),
             vine_key: None,
@@ -1100,6 +1105,9 @@ impl Encoder {
             ease: emission.then(|| GlowEase::new(Ease::of(&cfg.light))),
             vine_fades: VineFades::new(if lit { cfg.light.colour_fade_s } else { 0.0 }),
             ease_fill: FxHashMap::default(),
+            glow_packet: None,
+            glow_cover: Default::default(),
+            cover_empty: false,
             mark_laps: [0.0; MARK_LAPS],
             version: 0,
             last_tick: None,
@@ -1122,6 +1130,7 @@ impl Encoder {
     /// The latticevine as the tile layer (textures on) rather than plain mark cells. Takes
     /// effect at the next [`Encoder::whole`].
     pub fn set_vine_tiles(&mut self, on: bool) {
+        self.glow_packet = None;
         self.tiles = on;
         self.vine_mirror.clear();
         self.fresh_stands();
@@ -1231,6 +1240,7 @@ impl Encoder {
 
     /// Forget everything the receiver holds: the next version is drawn whole.
     fn forget(&mut self) {
+        self.glow_packet = None;
         self.material.reset();
         self.fresh_stands();
         self.palette.reset();
@@ -1263,7 +1273,7 @@ impl Encoder {
         self.material.fill(view, &mut material);
         // A live view has no description: the next snapshot's is read whole too.
         self.reader.forget();
-        self.encode_lists(view, flora, fauna, material, fields, now, None, None)
+        self.encode_lists(view, flora, fauna, material, fields, now, None, None, None)
     }
 
     /// **One version from a snapshot** (§1.2): the material and field records the session
@@ -1304,7 +1314,7 @@ impl Encoder {
             FloraSince::Changes(c) => Some(c),
         };
         let tag = tag.map(|t| if changes.is_some() { t } else { FloraTag { base: None, ..t } });
-        self.encode_lists(&view, flora, fauna, material, fields, now, changes, tag)
+        self.encode_lists(&view, flora, fauna, material, fields, now, changes, tag, snap.shared_cover())
     }
 
     /// STEP3-ENCODE tests: one version from a live view as [`Encoder::encode`] makes it, but
@@ -1314,7 +1324,7 @@ impl Encoder {
     pub(crate) fn encode_since(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, now: f64, since: Option<&StandChanges>) -> Encoded {
         let mut material = Lane::default();
         self.material.fill(view, &mut material);
-        self.encode_lists(view, flora, fauna, material, FieldDelta::default(), now, since, None)
+        self.encode_lists(view, flora, fauna, material, FieldDelta::default(), now, since, None, None)
     }
 
     /// [`Encoder::whole`] from a snapshot: material whole from its terrain; its field
@@ -1349,6 +1359,7 @@ impl Encoder {
         now: f64,
         since: Option<&StandChanges>,
         tag: Option<FloraTag>,
+        cover: Option<&Arc<cubarium_voxel_flora::Cover>>,
     ) -> Encoded {
         self.version += 1;
         let tick = view.tick;
@@ -1369,7 +1380,7 @@ impl Encoder {
             lap = t;
         };
         out.flora = tag;
-        self.encode_marks(view, flora, fauna, &out.material, now, &mut out.marks);
+        self.encode_marks(view, flora, fauna, &out.material, now, since.filter(|c| self.sparse && !c.ground_all).map(|c| c.ground.as_slice()), &mut out.marks);
         next(0);
         out.mark_laps = self.mark_laps;
         if self.palette_sent != Some(self.palette.version()) {
@@ -1384,7 +1395,29 @@ impl Encoder {
         out.shapes.extend_from_slice(&self.shapes.shapes[self.sent_shapes..]);
         self.sent_shapes = self.shapes.shapes.len();
         if self.lit {
-            out.glow = Some(Arc::new(self.mark_glow(view, flora, now)));
+            let empty = flora.cover.face_count() == 0;
+            let same_cover = (empty && self.cover_empty) || cover.is_some_and(|cover| {
+                self.glow_cover.ptr_eq(&Arc::downgrade(cover))
+            });
+            // Stock-only nectar edits need not change a tile byte. An immutable cover
+            // identity includes those edits as well as flower arrivals and departures.
+            let quiet = self.sparse && same_cover && since.is_some() && !out.marks.whole
+                && self.glow_packet.as_ref().is_some_and(|g| {
+                    g.vines.same_ramps(&self.vine_fades)
+                        && (out.marks.is_empty() || (g.steady.is_empty() && self.carcass_cells.is_empty()))
+                })
+                && self.ease.as_ref().is_none_or(|ease| self.stands.dirty().iter().all(|&g| {
+                    let (x, y, z) = self.stands.xyz(g);
+                    let cell = VoxelStaging::index(view.config.width, view.config.height, x, y, z) as u32;
+                    !ease.targeted(cell) && self.stands.emission(self.stands.at_index(g)).is_none()
+                }))
+                && self.ease.as_mut().is_none_or(|ease| ease.advance_unchanged(now));
+            if !quiet {
+                self.glow_packet = Some(Arc::new(self.mark_glow(view, flora, now)));
+            }
+            self.glow_cover = cover.map(Arc::downgrade).unwrap_or_default();
+            self.cover_empty = empty;
+            out.glow = self.glow_packet.clone();
         }
         next(2);
         out.laps = laps;
@@ -1393,7 +1426,7 @@ impl Encoder {
 
     // --- marks ---------------------------------------------------------------------------
 
-    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, out: &mut MarkList) {
+    fn encode_marks(&mut self, view: &VoxelView<'_>, flora: FloraView<'_>, fauna: FaunaView<'_>, material: &Lane, now: f64, sites: Option<&[Site]>, out: &mut MarkList) {
         let c = view.config;
         let (w, h, d) = (c.width, c.height, c.depth);
         // The terrain the mark pass stamps against moved where the material records say.
@@ -1419,9 +1452,24 @@ impl Encoder {
         // The vine swaps on the frame clock: a jump clears them, ended ramps go.
         self.vine_fades.begin(now);
         self.vine_fades.retire(now, |_| {});
-        self.stands.rebuild_with(view, flora, &self.lib);
+        self.stands.rebuild_marks(view, flora, sites);
         self.animals.rebuild(view, None);
-        self.animals.stamp_carcasses(view, &flora, fauna.config);
+        if let Some(sites) = sites.filter(|_| self.marks_valid && !material.whole) {
+            for &site in sites {
+                if flora.ground_at(site).is_some_and(|g| g.carcass.is_some()) {
+                    self.carcass_sites.insert(site);
+                } else {
+                    self.carcass_sites.remove(&site);
+                }
+            }
+        } else {
+            self.carcass_sites.clear();
+            self.carcass_sites.extend(flora.ground.iter().filter(|g| g.carcass.is_some()).map(|g| g.site));
+        }
+        // Site order matters where two bodies overlap. Re-drape the current bodies even
+        // for terrain or physiology changes with no ground journal entry.
+        self.animals.stamp_carcass_sites(view, flora.config, fauna.config,
+            self.carcass_sites.iter().filter_map(|&site| flora.ground_at(site)));
         lap(0);
         let index = |x: u32, y: u32, z: u32| VoxelStaging::index(w, h, x, y, z) as u32;
         // The cells to compose again: everything on a fresh shadow, else what moved.
