@@ -366,10 +366,15 @@ pub enum Count {
     SleepMarkedByPipes,
     /// SIM-SCOPE: columns marked as moving after the local exchange too.
     SleepMarkedAll,
+    ActGroundProbes,
+    ActGroundRuns,
+    ActGroundEntries,
+    SeedSitesDue,
+    SeedSitesRefiled,
 }
 
 impl Count {
-    pub const ALL: [Count; 37] = [
+    pub const ALL: [Count; 42] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -407,6 +412,11 @@ impl Count {
         Count::GridStandsRelaid,
         Count::SleepMarkedByPipes,
         Count::SleepMarkedAll,
+        Count::ActGroundProbes,
+        Count::ActGroundRuns,
+        Count::ActGroundEntries,
+        Count::SeedSitesDue,
+        Count::SeedSitesRefiled,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -453,6 +463,11 @@ impl Count {
             Count::GridStandsRelaid => "occupancy grid: stands read for the re-lay",
             Count::SleepMarkedByPipes => "sleep: columns the pipes marked moving",
             Count::SleepMarkedAll => "sleep: columns marked moving, pipes and exchange",
+            Count::ActGroundProbes => "plant.act_ground: ground entries probed",
+            Count::ActGroundRuns => "plant.act_ground: nonempty runs",
+            Count::ActGroundEntries => "plant.act_ground: entries selected",
+            Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
+            Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
         }
     }
 }

@@ -372,7 +372,17 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
     // snapshot is taken before the tick and the deposit happened before that. Sites this
     // tick removes are simply never looked up again.
     // A spread step (PLANT-SPREAD) decomposes only its own slice's ground, found once.
-    let mine_ground = cubarium_voxel::voxel_spot!("plant.act_ground", { flora.ground_slices.members(&act, &flora.ground) });
+    let mine_ground = cubarium_voxel::voxel_spot!("plant.act_ground", {
+        let (entries, _probes, _runs) = flora.ground_slices.select(&act, &flora.ground);
+        #[cfg(feature = "profile")]
+        {
+            use cubarium_voxel::profile::{Count, add};
+            add(Count::ActGroundProbes, _probes);
+            add(Count::ActGroundRuns, _runs as u64);
+            add(Count::ActGroundEntries, entries.len() as u64);
+        }
+        entries
+    });
     cubarium_voxel::voxel_seq!(spots, "plant.pre_lists");
     // Every entry of its own slice may move (decomposition, the film, its stands' growth on
     // their own sites, all of them passes over the slice); the rest are marked as written.

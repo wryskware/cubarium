@@ -491,7 +491,7 @@ impl GroundRuns {
         }
     }
 
-    fn members(&self, k: u32) -> Vec<u32> {
+    fn members(&self, k: u32) -> (Vec<u32>, usize) {
         let mut out = Vec::new();
         let mut run_count = 0;
         for &x in &self.xs[k as usize] {
@@ -509,11 +509,7 @@ impl GroundRuns {
             }
             run_count += runs.len();
         }
-        work(|w| {
-            w.ground_runs += run_count as u64;
-            w.ground_selected += out.len() as u64;
-        });
-        out
+        (out, run_count)
     }
 }
 
@@ -538,20 +534,41 @@ impl GroundSlices {
         }
     }
 
-    pub(crate) fn members(&mut self, act: &Active, ground: &[Ground]) -> Vec<u32> {
-        let Some(map) = act.map().filter(|m| m.tile != 0) else {
-            return act.sorted(ground.len(), |i| ground[i].site);
-        };
-        // Active clones its map from the layer; rebuilding the map also changes
-        // this token (tile dimensions, layout or slice count).
-        if !self.0.as_ref().is_some_and(|i| Arc::ptr_eq(&i.map.cols, &map.cols)) {
-            self.0 = Some(Box::new(GroundRuns::new(map)));
-        }
-        let index = self.0.as_mut().unwrap();
+    /// Dense indices in site order, the probes to find them, and the nonempty runs read.
+    pub(crate) fn select(&mut self, act: &Active, ground: &[Ground]) -> (Vec<u32>, u64, usize) {
         let mut probes = 0;
-        index.sync(1, 0..index.counts.len() / 2, ground, &mut probes);
-        work(|w| w.ground_scanned += probes);
-        index.members(act.index())
+        let (indices, runs) = match act.map() {
+            None => ((0..ground.len() as u32).collect(), usize::from(!ground.is_empty())),
+            Some(map) if map.tile == 0 => {
+                let (lo, hi) = map.band(act.index());
+                let mut start = |x| ground.partition_point(|g| {
+                    probes += 1;
+                    g.site.x < x
+                }) as u32;
+                let range = start(lo)..start(hi);
+                let runs = usize::from(!range.is_empty());
+                (range.collect(), runs)
+            }
+            Some(map) => {
+                // A different layout, wrap or slice count makes a new column table.
+                if !self.0.as_ref().is_some_and(|i| Arc::ptr_eq(&i.map.cols, &map.cols)) {
+                    self.0 = Some(Box::new(GroundRuns::new(map)));
+                }
+                let index = self.0.as_mut().unwrap();
+                index.sync(1, 0..index.counts.len() / 2, ground, &mut probes);
+                index.members(act.index())
+            }
+        };
+        work(|w| {
+            w.ground_scanned += probes;
+            w.ground_runs += runs as u64;
+            w.ground_selected += indices.len() as u64;
+        });
+        (indices, probes, runs)
+    }
+
+    pub(crate) fn members(&mut self, act: &Active, ground: &[Ground]) -> Vec<u32> {
+        self.select(act, ground).0
     }
 }
 
@@ -597,6 +614,8 @@ impl SeedBucket {
         let Some(map) = act.map() else { return pending };
         if pending.is_empty() { return pending; }
         let mut sites = rustc_hash::FxHashMap::<_, Vec<_>>::default();
+        #[cfg(feature = "profile")]
+        cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SeedSitesRefiled, pending.len() as u64);
         for site in pending {
             sites.entry(map.slice_of(site.x, site.z)).or_default().push(site);
         }

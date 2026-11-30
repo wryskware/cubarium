@@ -408,6 +408,8 @@ fn seed_bank_at_with(
     // the wheel here, and its arm with it: an arm is a seed's, and a seed landing later
     // must win its own draw.
     let mut due_sites = bank_wheel[slot].take_due(act);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SeedSitesDue, due_sites.len() as u64);
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
