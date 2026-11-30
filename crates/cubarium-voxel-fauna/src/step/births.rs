@@ -97,6 +97,8 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
     let year = view.year();
     debug_assert_eq!(fauna.animals.len(), parents, "the lane's bodies are the frozen roster's");
+    // ECO-BW-2: the crown hosts laid on so far this tick, in body order ([`lay`]).
+    let mut laid_on: Vec<crate::larva::LarvaHost> = Vec::new();
     cubarium_voxel::voxel_seq!(spots, "births.parents");
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
@@ -109,7 +111,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
-            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule, pre[i])),
+            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule, pre[i], &mut laid_on)),
         }
     }
     fauna.nest.close();
@@ -835,7 +837,7 @@ pub(super) fn lay_held(fauna: &mut crate::live::Cx<'_>, i: usize, sc: &SpeciesCo
 }
 
 /// FAUNA-PAR: what [`lay`] asks of the plants and the layer about where a clutch goes, before
-/// it writes anything: a larva lineage's goal ([`larva_goal`]), a vine nester's egg site
+/// it writes anything: a larva lineage's goal ([`larva_goal_aimed`]), a vine nester's egg site
 /// ([`vine_egg_site`]). Neither reads anything another parent's laying writes (a larva
 /// clutch goes into the larva field, not the clutches a crowd counts).
 #[derive(Clone, Copy, Debug)]
@@ -864,7 +866,9 @@ pub(super) fn lay_query(fauna: &(impl crate::live::AsSee + ?Sized), i: usize, me
     let mut o = crate::own::Own::frozen(*fauna, i);
     *o.me = *me;
     let got = if phys.larva.is_some() {
-        LaySite::Larva(larva_goal(&mut o, i, view, flora))
+        // ECO-BW-2: the hosts her flights gave up, as her nest reflex reads them.
+        let shunned = shunned_now(crate::own::side_get!(o, walk_shun), o.tick);
+        LaySite::Larva(larva_goal_aimed(&mut o, i, view, flora, &shunned).map(|(g, _)| g))
     } else if phys.egg_site == crate::EggSite::Vine {
         LaySite::Vine(vine_egg_site(&mut o, i, view, flora, sc.body_min))
     } else {
@@ -948,6 +952,7 @@ pub(super) fn lay(
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
     pre: Option<LaySite>,
+    laid_on: &mut Vec<crate::larva::LarvaHost>,
 ) {
     let seed = view.config.seed;
     end_nest_trip(fauna, i, view, flora, rule);
@@ -994,9 +999,25 @@ pub(super) fn lay(
     // LARVA: a larva lineage's clutch goes into the larva field, on the host it is at (the
     // vine face it touches or the vaulttree crown it is in); with none here it keeps it.
     let larva_at = if fauna.config.founder(lineage).larva.is_some() && !rule.dormant {
+        // ECO-BW-2: the hosts her flights gave up, as her nest reflex reads them, so the crown
+        // a shun sent her to is laid on when she is at it.
+        let shunned = shunned_now(fauna.side.walk_shun.get(&fauna.animals[i].id), fauna.tick);
         let goal = match pre {
             Some(LaySite::Larva(g)) => g,
-            _ => larva_goal(fauna, i, view, flora),
+            _ => larva_goal_aimed(fauna, i, view, flora, &shunned).map(|(g, _)| g),
+        };
+        // ECO-BW-2: **a laying is a claim on its crown**, resolved here in body order (this
+        // lane). The site query read the frozen field, so layers who reached one unused crown
+        // together each read it as hers and all laid there, two unused crowns in reach left
+        // empty. On a crown an earlier layer laid on this tick she chooses again on the live
+        // field, which holds that clutch: the first lays; the others take the next best crown
+        // in their search, flying to it from the next tick's frozen view. With every crown in
+        // reach as loaded she still lays where she is (no cap).
+        let goal = match goal {
+            Some(LarvaGoal::Here(at)) if matches!(at.key, crate::larva::LarvaHost::Stand(_)) && laid_on.contains(&at.key) => {
+                larva_goal_aimed(fauna, i, view, flora, &shunned).map(|(g, _)| g)
+            }
+            g => g,
         };
         match goal {
             Some(LarvaGoal::Here(at)) => Some(at),
@@ -1150,6 +1171,7 @@ pub(super) fn lay(
             }
         }
         crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
+        laid_on.push(at.key);
         fauna.ledger_mut().eggs_laid += u64::from(eggs);
     } else if rule.dormant {
         // One clutch per egg, each with its own dormancy; the last egg takes the
@@ -1252,7 +1274,7 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
     // (the walk's shun list, `teachers.press_shun_s`'s for a pressed walk).
     let shunned: Vec<u64> = {
         let now = fauna.tick;
-        crate::own::side!(fauna, walk_shun).get().map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
+        shunned_now(crate::own::side!(fauna, walk_shun).get(), now)
     };
     // LARVA: to the host its clutch's draw names (else the other kind), and hold there.
     let (t, goal_key) = if phys.larva.is_some() {
@@ -1262,7 +1284,27 @@ pub(super) fn nest_reflex_own(fauna: &mut crate::own::Own<'_>, view: &VoxelView<
                 claim!(fauna, move |f: &mut crate::live::Cx<'_>| f.ledger_mut().nest_holds_by_founder[founder.index()] += 1);
                 return Some((Actions { forward: 0.0, turn: 0.0, feed: 0.0 }, 0.0));
             }
-            Some((LarvaGoal::Fly(t), key)) => (t, key),
+            Some((LarvaGoal::Fly(t), key)) => {
+                // ECO-BW (Wrysk 2026-11-30: "let starving bellwings feed before taking a laying
+                // trip"): starving (her emergency latch on) and not full of eggs, she sets out
+                // for no host; her own steering, which feeds her or searches for food, goes on,
+                // the flight's clock stops, and the flight waits until the latch clears or she is
+                // full of eggs ("full of eggs and about to burst": she may lay before eating).
+                // A host she is at she still lays on (above).
+                if let Some(table) = phys.larva
+                    && crate::larva::feeds_first(&table, &a, &sc)
+                {
+                    not_flying(fauna);
+                    let id = fauna.id;
+                    claim!(fauna, move |f: &mut crate::live::Cx<'_>| {
+                        if let Some(c) = &mut f.larva_laying {
+                            c.sample.fed_first += u64::from(c.fed_first_by.insert(id));
+                        }
+                    });
+                    return None;
+                }
+                (t, key)
+            }
             None => {
                 not_flying(fauna);
                 return None;
@@ -1346,6 +1388,14 @@ pub(crate) fn nest_face_key(view: &VoxelView<'_>, face: cubarium_voxel_flora::Fa
     (1 << 63) | (1 << 62) | (1 << 61) | ((view.config.index(i64::from(face.x), face.y, face.z) as u64) << 3) | dir
 }
 
+/// **The nest goals a body still shuns at `now`** (STILL-REST-4): the keys of its walk shun
+/// list (`side.walk_shun`, its own entry) not yet expired. The nest reflex, the parents' site
+/// query and the laying read it alike (ECO-BW-2), so the host a shun sends a layer to is the
+/// host she lays on when she reaches it.
+pub(crate) fn shunned_now(list: Option<&Vec<(u64, u64)>>, now: u64) -> Vec<u64> {
+    list.map_or(Vec::new(), |l| l.iter().filter(|&&(_, u)| now < u).map(|&(k, _)| k).collect())
+}
+
 /// **The shun key of a larva flight's crown host** (STILL-REST-4): stand `id` in a range of
 /// its own.
 pub(crate) fn nest_stand_key(id: u64) -> u64 {
@@ -1421,6 +1471,7 @@ pub(crate) enum LarvaGoal {
 /// now"): with none in range the clutch is held. At it (a leafy vine face within its
 /// mouth's reach, or within `lay_reach_m` of a crown's disc and band) it lays there.
 /// `None`: no host in range.
+#[cfg(test)]
 pub(crate) fn larva_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: usize, view: &VoxelView<'_>, flora: &Flora) -> Option<LarvaGoal> {
     larva_goal_aimed(fauna, i, view, flora, &[]).map(|(g, _)| g)
 }
@@ -1467,7 +1518,7 @@ pub(super) fn larva_vine_goal<L: crate::own::Layer + ?Sized>(fauna: &mut L, i: u
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn larva_stand_goal(
-    _fauna: &(impl crate::live::AsSee + ?Sized),
+    fauna: &(impl crate::live::AsSee + ?Sized),
     a: &Animal,
     view: &VoxelView<'_>,
     flora: &Flora,
@@ -1476,76 +1527,119 @@ pub(super) fn larva_stand_goal(
     t: &crate::larva::Larva,
     shunned: &[u64],
 ) -> Option<(LarvaGoal, Option<u64>)> {
-    let _fauna = &_fauna.see();
+    let fauna = &fauna.see();
     let a = *a;
     let fv = flora.view();
     let v = view.config.voxel_m;
     let ring = view.config.wrap_m();
     let reach = flight.nest_search_m.max(0.0);
     let h = phys.body_at(a.body).height_m;
-    // (distance, stand, crown low, crown high, crown radius): the nearest host, the first of
-    // the nearest in the stands' order.
-    #[allow(clippy::too_many_arguments)]
-    fn pick<'s>(
-        stands: impl Iterator<Item = &'s cubarium_voxel_flora::Stand>,
-        fv: &cubarium_voxel_flora::FloraView<'_>,
-        (px, pz): (f64, f64),
-        v: f64,
-        ring: impl Into<cubarium_voxel::WrapM> + Copy,
-        reach: f64,
-        band_max_m: f64,
-        skip: &dyn Fn(u64) -> bool,
-    ) -> Option<(f64, &'s cubarium_voxel_flora::Stand, f64, f64, f64)> {
-        let ring = ring.into();
-        let mut best: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)> = None;
-        for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1 && !skip(s.id)) {
-            let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
-            let (dx, dz) = ring.delta((px, pz), (sx, sz));
-            let d = dx.hypot(dz);
-            if d > reach || best.is_some_and(|b| d >= b.0) {
-                continue;
-            }
-            let Some((low, high)) = crate::larva::laying_crown_band(fv, s, v, band_max_m) else { continue };
-            let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
-            best = Some((d, s, low, high, radius));
-        }
-        best
-    }
+    // ECO-BW: with `lay_least_loaded` she reads each crown's load in her search (its larvae,
+    // eggs included, per unit of its edible leaf); without it every crown reads 0 and the
+    // nearest wins, the rule before.
+    let larvae: Option<&crate::larva::LarvaField> = t.lay_least_loaded.then_some(&fauna.larvae);
     let at = (a.pose.x, a.pose.z);
     // FAUNA-GROW: only the stands in the x band the reach spans (`crate::near`), in their
     // order; every stand outside it lies past the reach.
     debug_assert!(crate::near::x_sorted(fv.stands), "the flora view's stands in site order");
     let [r0, r1] = crate::near::stands_in_x_band(view, fv.stands, a.pose.x, reach);
     let none = |_: u64| false;
-    let best = pick(fv.stands[r0.clone()].iter().chain(fv.stands[r1.clone()].iter()), &fv, at, v, ring, reach, flight.band_max_m, &none);
+    let best = pick(fv.stands[r0.clone()].iter().chain(fv.stands[r1.clone()].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
     #[cfg(feature = "profile")]
     if cubarium_voxel::profile::oracle::on() {
-        let key = |b: Option<(f64, &cubarium_voxel_flora::Stand, f64, f64, f64)>| {
-            b.map(|(d, s, l, h, r)| (d.to_bits(), s.id, l.to_bits(), h.to_bits(), r.to_bits()))
-        };
-        let scan = pick(fv.stands.iter(), &fv, at, v, ring, reach, flight.band_max_m, &none);
+        let key = |b: Option<Picked<'_>>| b.map(|p| (p.load.to_bits(), p.d.to_bits(), p.stand.id, p.low.to_bits(), p.high.to_bits(), p.radius.to_bits()));
+        let scan = pick(fv.stands.iter(), &fv, larvae, at, v, ring, reach, flight.band_max_m, &none);
         cubarium_voxel::profile::oracle::book(cubarium_voxel::profile::oracle::Check::LarvaStand, key(scan) == key(best));
     }
-    let (d, s, low, high, radius) = best?;
+    let best = best?;
     let r = t.lay_reach_m.max(0.0);
     let y = a.pose.y_m;
-    if d <= radius + r && y + h >= low - r && y <= high + r {
-        return Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }), None));
+    // At a crown: within `lay_reach_m` of its disc and its band.
+    let here = |p: &Picked<'_>| p.d <= p.radius + r && y + h >= p.low - r && y <= p.high + r;
+    let lay_here = |s: &cubarium_voxel_flora::Stand| Some((LarvaGoal::Here(LarvaAt { key: crate::larva::LarvaHost::Stand(s.id), site: s.site, anchor: None }), None));
+    if here(&best) {
+        return lay_here(best.stand);
     }
     // STILL-REST-4: a crown whose flight it gave up is passed over while shunned, for the
-    // nearest other (it lays on one it is at all the same).
+    // next best other (it lays on one it is at all the same).
     let shun = |id: u64| shunned.contains(&nest_stand_key(id));
-    let (s, low) = if shun(s.id) {
-        let (_, s, low, _, _) = pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, at, v, ring, reach, flight.band_max_m, &shun)?;
-        (s, low)
+    let goal = if shun(best.stand.id) {
+        pick(fv.stands[r0].iter().chain(fv.stands[r1].iter()), &fv, larvae, at, v, ring, reach, flight.band_max_m, &shun)?
     } else {
-        (s, low)
+        best
     };
+    // ECO-BW-2: at the crown the shun sends her to, she lays there. Judged only against the
+    // best crown before the shun, a layer in her next best (a loaded crown, an unused one
+    // shunned) hovered at its trunk and laid nothing until she gave the flight up.
+    if here(&goal) {
+        return lay_here(goal.stand);
+    }
+    let (s, low) = (goal.stand, goal.low);
     let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
     let ground = crate::surface_m(s.site.y, v);
     let ty = low.min(ground + flight.band_max_m - h).max(ground);
     let (dx, dz) = ring.delta((a.pose.x, a.pose.z), (sx, sz));
     Some((LarvaGoal::Fly(crate::Pose { x: sx, z: sz, y_m: ty, heading_rad: dx.atan2(dz) }), Some(nest_stand_key(s.id))))
+}
+
+/// A larva layer's crown choice ([`pick`]).
+#[derive(Clone, Copy)]
+struct Picked<'s> {
+    /// Larvae per unit of edible leaf ([`crate::larva::crown_load`]); 0 for every crown when
+    /// she does not read loads.
+    load: f64,
+    /// Level metres from her to the trunk.
+    d: f64,
+    stand: &'s cubarium_voxel_flora::Stand,
+    /// The crown's laying band and its radius.
+    low: f64,
+    high: f64,
+    radius: f64,
+}
+
+/// **Which crown a larva layer takes** (LARVA §3, ECO-BW): of the leafy crowns within `reach`
+/// whose band fits under her ceiling and that `skip` does not pass over, the least loaded
+/// (with `larvae`; every crown 0 without), then the nearest of those, then the first in the
+/// stands' order. Every comparison reads the frozen field and the flora view only, so the
+/// choice is the same at any thread count.
+#[allow(clippy::too_many_arguments)]
+fn pick<'s>(
+    stands: impl Iterator<Item = &'s cubarium_voxel_flora::Stand>,
+    fv: &cubarium_voxel_flora::FloraView<'_>,
+    larvae: Option<&crate::larva::LarvaField>,
+    (px, pz): (f64, f64),
+    v: f64,
+    ring: impl Into<cubarium_voxel::WrapM> + Copy,
+    reach: f64,
+    band_max_m: f64,
+    skip: &dyn Fn(u64) -> bool,
+) -> Option<Picked<'s>> {
+    let ring = ring.into();
+    let mut best: Option<Picked<'s>> = None;
+    for s in stands.filter(|s| s.species == crate::larva::STAND_HOST && s.profile_stage >= 1 && !skip(s.id)) {
+        let (sx, sz) = ((f64::from(s.site.x) + 0.5) * v, (f64::from(s.site.z) + 0.5) * v);
+        let (dx, dz) = ring.delta((px, pz), (sx, sz));
+        let d = dx.hypot(dz);
+        if d > reach {
+            continue;
+        }
+        let load = match larvae {
+            Some(field) => match crate::larva::crown_load(fv, field, s) {
+                Some(l) => l,
+                None => continue,
+            },
+            None => 0.0,
+        };
+        // Strictly better only: an equal load and distance keeps the first in the stands'
+        // order.
+        if best.is_some_and(|b| load > b.load || (load == b.load && d >= b.d)) {
+            continue;
+        }
+        let Some((low, high)) = crate::larva::laying_crown_band(fv, s, v, band_max_m) else { continue };
+        let radius = fv.config.species(s.species).crown_radius_m_at(s.wood);
+        best = Some(Picked { load, d, stand: s, low, high, radius });
+    }
+    best
 }
 
 /// How many of the nearest covered wall faces [`nest_reflex`] tries as a nest.
