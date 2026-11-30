@@ -17,6 +17,10 @@ var _thread: Thread = null
 ## Results of jobs run on the app's thread (a thread that would not start), for the next take.
 var _done: Array = []
 var _next_id := 0
+## Jobs whose results have been taken, by where they ran: on a background thread, or on the
+## app's thread (a thread that would not start, or `finish`). For the tests' counts.
+var ran_off_thread := 0
+var ran_on_app_thread := 0
 
 
 ## Freed with work left: it is done before this goes. (A RefCounted script being freed cannot
@@ -53,7 +57,16 @@ func take() -> Array:
 		out.append_array(_thread.wait_to_finish())
 		_thread = null
 	_start()
-	return out
+	return _counted(out)
+
+
+func _counted(results: Array) -> Array:
+	for r in results:
+		if r["thread"] == OS.get_main_thread_id():
+			ran_on_app_thread += 1
+		else:
+			ran_off_thread += 1
+	return results
 
 
 ## Wait for the running batch and run what is queued here: every job submitted is done.
@@ -67,7 +80,7 @@ func finish() -> Array:
 	var rest := _queue
 	_queue = []
 	out.append_array(run_all(rest))
-	return out
+	return _counted(out)
 
 
 func _start() -> void:
