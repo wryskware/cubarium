@@ -12,6 +12,8 @@
 //! ```
 //! `serial=N` adds N ticks on one thread after the counted window (a tick's whole work on one
 //! thread, phase by phase). `slice_work=1` prints ground and seed membership work per tick.
+//! `save_out=DIR` writes the whole world there after the counted window (before `bio` and
+//! `serial`), for comparing two builds' worlds file by file.
 
 #![recursion_limit = "256"]
 
@@ -489,6 +491,10 @@ fn main() -> Result<()> {
     plant_counts(&sim);
     animal_counts(&sim, &mut BTreeMap::new(), true);
     window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" }, slice_work);
+    if let Some(dir) = arg(&args, "save_out") {
+        cubarium_session::store::save_whole(std::path::Path::new(&dir), sim.world(), sim.flora(), sim.fauna())?;
+        println!("saved the world at tick {} to {dir}", sim.world().tick());
+    }
     water_counts(&sim);
     awake_classes(&sim);
     // `bio=N`: the plants and animals alone (the frozen-water schedule: no water leg at all),
@@ -506,9 +512,6 @@ fn main() -> Result<()> {
     if serial > 0 {
         sim.set_threads(1);
         window(&mut sim, serial, raining, "one thread", slice_work);
-    }
-    if let Some(dir) = arg(&args, "save_out") {
-        cubarium_session::store::save_whole(&PathBuf::from(dir), sim.world(), sim.flora(), sim.fauna())?;
     }
     Ok(())
 }

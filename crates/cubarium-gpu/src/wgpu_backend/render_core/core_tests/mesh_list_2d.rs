@@ -143,6 +143,9 @@ fn a_4k_list_past_the_old_limit_is_processed_once_an_entry() {
         let planned = n.shaded - n.fallback;
 
         core.set_split_extra(true);
+        // VRAM: the job room follows the jobs the last split frame asked for (read back as it
+        // was submitted): one frame first, so the counted frame has room for every job.
+        counted(&rig, &mut core, &scene, &view);
         let (split, s, heads) = counted(&rig, &mut core, &scene, &view);
         eprintln!("{at}, split: job head {:?}, jobs {}; unsplit shades within the cap {planned}", heads[1], s.jobs);
         same_picture(&split, &one, &at);
