@@ -5197,13 +5197,14 @@ pub(crate) fn mesh_frame_inputs(
     }
     // DIG-PATH (D5): queued, never waited on; the frame's submission orders the writes.
     let remesh = core.sync_meshes_queued(gpu, renderer, cells)?;
+    // WARM-KEY: the pipelines of the mode this look traces in (the app's warmed ahead; another
+    // mode's compiled off the frame path when first asked).
     #[cfg(feature = "rtx")]
-    if look.sun.hardware()
-        && !core.hardware_sun_ready()
-        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines())
+    if let Some(mode) = core.hardware_sun_missing(&look)
+        && let Some(p) = warm::hardware_sun_for(gpu, core.mesh_pipelines(), mode)
     {
         core.set_hardware_sun(gpu, p)?;
-        eprintln!("cubarium free camera: the sun is traced in hardware from now on");
+        eprintln!("cubarium free camera: the sun is traced in hardware from now on ({mode:?}, once its structures are made)");
     }
     Ok(remesh)
 }

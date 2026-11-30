@@ -15,6 +15,10 @@ use cubarium_voxel::config::Topology;
 #[path = "rf_switch_independent.rs"]
 mod independent;
 
+// WARM-KEY-TESTS: the warm-up with the feed off (here because `NO_FEED` is the host's).
+#[path = "warm_key_unfed_independent.rs"]
+mod warm_key_unfed;
+
 /// A hosted renderer on a small lit presentation config of its own.
 fn host(name: &str) -> Hosted {
     host_lit(name, "")
