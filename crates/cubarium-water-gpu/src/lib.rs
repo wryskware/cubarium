@@ -1542,7 +1542,7 @@ impl GpuWater {
             }
         }
         t.scatter_ms = t_scatter.elapsed().as_secs_f64() * 1e3;
-        self.estimate = (n + n / 4 + 4096).clamp(1 << 16, self.opts.cap);
+        self.estimate = n.saturating_add(n / 4).saturating_add(4096).max(1 << 16).min(self.opts.cap);
         t.live_dispatches = t.dispatches;
         if self.opts.phases.pipes {
             let planned = self.rules.substeps * self.opts.recorded;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SIM-BENCH runner, on the execution host (labd runs it; scripts/sim-bench/README.md).
 
-    run.py INPUTS OUT
+    run.py INPUTS OUT [build|smoke|arms]
 
 INPUTS (staged by submit.py): bench/{plan.json, run.py, reduce.py, run-study.py, gpu_water_probe.rs},
 src/src-<sha12>.tar.gz per commit, save/ (the World 5 fixture with SHA256SUMS).
@@ -11,7 +11,7 @@ src/src-<sha12>.tar.gz per commit, save/ (the World 5 fixture with SHA256SUMS).
    own probe lacks `tick_ms` (recorded in manifest.json), and builds it in release into one shared
    CARGO_TARGET_DIR (registry crates built once; each commit's own crates built from its own tree).
 3. Runs the arms in plan order, one at a time, each through run-study.py --slot 0 (one L3 group),
-   with the water on the CPU, from its commit's tree. JSONL in OUT/arms/<arm>.jsonl.
+   with the plan's water backend, from its commit's tree. JSONL in OUT/arms/<arm>.jsonl.
 4. reduce.py writes OUT/table.txt, table.tsv, phases.tsv; then OUT/SIM_BENCH_DONE.
 Any failure writes OUT/SIM_BENCH_FAILED with the reason and exits 1. Work trees are deleted at the end.
 """
@@ -27,6 +27,8 @@ import subprocess
 import sys
 import time
 
+from reduce import check_gpu_summary, summary
+
 PROBE_PATH = Path("crates/cubarium/examples/gpu_water_probe.rs")
 SET_CAPABILITY = 'const BENCH_PROBE_SET_V1: &str = "overrides";'
 
@@ -35,10 +37,11 @@ def supports_sets(source):
     return '"tick_ms"' in source and SET_CAPABILITY in source
 
 
-def arm_command(run_study, binary, save, arm, probe):
+def arm_command(run_study, binary, save, arm, probe, water="cpu"):
+    switch = "on" if water == "gpu" else "off"
     return [
-        "python3", str(run_study), "--slot", "0", "--", "env", "CUBARIUM_WATER_GPU=off",
-        str(binary), f"save={save}", f"arm={arm['name']}", "backend=cpu", f"rain={arm['rain']}",
+        "python3", str(run_study), "--slot", "0", "--", "env", f"CUBARIUM_WATER_GPU={switch}",
+        str(binary), f"save={save}", f"arm={arm['name']}", f"backend={water}", f"rain={arm['rain']}",
         *(f"{key}={value}" for key, value in probe.items()),
         *(f"set={assignment}" for assignment in arm.get("sets", [])),
     ]
@@ -84,7 +87,9 @@ def main():
     (out / "arms").mkdir(exist_ok=True)
     bench = inputs / "bench"
     plan = json.loads((bench / "plan.json").read_text())
-    work = inputs.parent / "work"
+    phase = sys.argv[3] if len(sys.argv) > 3 else "all"
+    gpu = plan.get("water", "cpu") == "gpu"
+    work = Path(plan["work"]) if gpu else inputs.parent / "work"
     fail = out / "SIM_BENCH_FAILED"
 
     def die(reason):
@@ -92,9 +97,19 @@ def main():
         print(f"sim-bench: FAILED: {reason}", file=sys.stderr)
         sys.exit(1)
 
+    if phase not in (("build", "smoke", "arms") if gpu else ("all",)):
+        die(f"unexpected phase {phase}")
+    if gpu and phase != "build" and (os.environ.get("CUBARIUM_GPU") != "5090"
+                                      or os.environ.get("MESA_VK_DEVICE_SELECT") != "10de:2b85!"):
+        die("the job service did not select the RTX 5090")
+
     save = inputs / "save"
     try:
         sums = check_save(save)
+        if phase in ("smoke", "arms"):
+            manifest = json.loads((out / "manifest.json").read_text())
+            if sums != manifest["fixture_sha256"]:
+                die("fixture changed since the prebuild")
     except (OSError, RuntimeError, ValueError) as e:
         die(f"fixture check: {e}")
 
@@ -111,11 +126,66 @@ def main():
     }
     (out / "host.json").write_text(json.dumps(host, indent=1) + "\n")
 
+    if phase in ("all", "build"):
+        build_probes(inputs, out, bench, work, plan, host, sums, die)
+        if phase == "build":
+            return
+
+    # Run the arms, one at a time, each on one L3 group.
+    p = plan["probe"]
+    records = []
+    arms = plan["arms"]
+    if phase == "smoke":
+        arms = [dict(name=f"smoke_{sha[:12]}", commit=sha, rain="steady") for sha in plan["commits"]]
+        p = dict(p, warm_ticks=1, ticks=2, window=2)
+    for arm in arms:
+        short = arm["commit"][:12]
+        binary = work / "bin" / short / "gpu_water_probe"
+        argv = arm_command(run_study, binary, save, arm, p, plan.get("water", "cpu"))
+        argv[0] = sys.executable
+        (out / "arms" / f"{arm['name']}.cmd").write_text(shlex.join(argv) + "\n")
+        before, t = loadavg(), time.monotonic()
+        with open(out / "arms" / f"{arm['name']}.jsonl", "w") as so, open(out / "arms" / f"{arm['name']}.err", "w") as se:
+            r = subprocess.run(argv, cwd=work / f"src-{short}", stdout=so, stderr=se)
+        rec = dict(arm, rc=r.returncode, wall_s=round(time.monotonic() - t, 1), loadavg_before=before,
+                   loadavg_after=loadavg())
+        records.append(rec)
+        (out / "arms.json").write_text(json.dumps(records, indent=1) + "\n")
+        print(f"sim-bench: arm {arm['name']} rc {r.returncode} in {rec['wall_s']} s", flush=True)
+        if r.returncode:
+            die(f"arm {arm['name']}: rc {r.returncode} (arms/{arm['name']}.err)")
+
+        if gpu:
+            try:
+                path = out / "arms" / f"{arm['name']}.jsonl"
+                _, _, end, _ = summary(path)
+                check_gpu_summary(path, end, p["ticks"])
+            except ValueError as e:
+                die(str(e))
+    if phase == "smoke":
+        return
+
+    try:
+        if check_save(save) != sums:
+            die("fixture checksums changed during the arms")
+    except (OSError, RuntimeError, ValueError) as e:
+        die(f"fixture changed during the run: {e}")
+    host["loadavg_end"] = loadavg()
+    (out / "host.json").write_text(json.dumps(host, indent=1) + "\n")
+    r = subprocess.run([sys.executable, str(bench / "reduce.py"), str(out)])
+    if r.returncode:
+        die(f"reduce: rc {r.returncode}")
+    shutil.rmtree(work, ignore_errors=True)
+    (out / "SIM_BENCH_DONE").write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
+
+
+def build_probes(inputs, out, bench, work, plan, host, sums, die):
     # Build every commit.
     target = Path(os.environ.get("SIM_BENCH_TARGET", work / "target"))
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-    env.setdefault("CARGO_BUILD_JOBS", str(plan.get("build_jobs", 12)))
-    bins, trees, overlay = {}, {}, {}
+    if plan.get("water", "cpu") == "cpu":
+        env.setdefault("CARGO_BUILD_JOBS", str(plan.get("build_jobs", 12)))
+    overlay = {}
     edited_commits = {arm["commit"] for arm in plan["arms"] if arm.get("sets")}
     for sha in plan["commits"]:
         short = sha[:12]
@@ -129,6 +199,8 @@ def main():
         probe = tree / PROBE_PATH
         source = probe.read_text() if probe.exists() else ""
         own = '"tick_ms"' in source
+        if plan.get("water") == "gpu" and not own:
+            die(f"prepare {short}: GPU timing requires the commit's own probe")
         if sha in edited_commits and not supports_sets(source):
             die(f"prepare {short}: the commit's probe does not support set= overrides")
         if not own:
@@ -143,42 +215,10 @@ def main():
         dest = work / "bin" / short
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target / "release" / "examples" / "gpu_water_probe", dest / "gpu_water_probe")
-        bins[sha], trees[sha] = dest / "gpu_water_probe", tree
         print(f"sim-bench: built {short} in {time.monotonic() - t:.0f} s (probe overlaid: {not own})", flush=True)
 
     manifest = dict(plan, overlay=overlay, fixture_sha256=sums, host=host["host"])
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-
-    # Run the arms, one at a time, each on one L3 group.
-    p = plan["probe"]
-    records = []
-    for arm in plan["arms"]:
-        sha = arm["commit"]
-        argv = arm_command(run_study, bins[sha], save, arm, p)
-        argv[0] = sys.executable
-        (out / "arms" / f"{arm['name']}.cmd").write_text(shlex.join(argv) + "\n")
-        before, t = loadavg(), time.monotonic()
-        with open(out / "arms" / f"{arm['name']}.jsonl", "w") as so, open(out / "arms" / f"{arm['name']}.err", "w") as se:
-            r = subprocess.run(argv, cwd=trees[sha], stdout=so, stderr=se)
-        rec = dict(arm, rc=r.returncode, wall_s=round(time.monotonic() - t, 1), loadavg_before=before,
-                   loadavg_after=loadavg())
-        records.append(rec)
-        (out / "arms.json").write_text(json.dumps(records, indent=1) + "\n")
-        print(f"sim-bench: arm {arm['name']} rc {r.returncode} in {rec['wall_s']} s", flush=True)
-        if r.returncode:
-            die(f"arm {arm['name']}: rc {r.returncode} (arms/{arm['name']}.err)")
-
-    try:
-        check_save(save)
-    except (OSError, RuntimeError, ValueError) as e:
-        die(f"fixture changed during the run: {e}")
-    host["loadavg_end"] = loadavg()
-    (out / "host.json").write_text(json.dumps(host, indent=1) + "\n")
-    r = subprocess.run([sys.executable, str(bench / "reduce.py"), str(out)])
-    if r.returncode:
-        die(f"reduce: rc {r.returncode}")
-    shutil.rmtree(work, ignore_errors=True)
-    (out / "SIM_BENCH_DONE").write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
 
 
 if __name__ == "__main__":

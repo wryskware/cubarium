@@ -234,6 +234,17 @@ fn water_lean_every_thread_count_leaves_one_world() {
     }
 }
 
+#[test]
+fn small_delta_caps_preserve_the_world_across_ticks() {
+    if device().is_none() { return; }
+    let (expected, _) = run(reservoir, edits, 3, 1, None);
+    for cap in [0, 31] {
+        let (save, ticks) = run(reservoir, edits, 3, 2, Some(cap));
+        assert!(ticks.iter().all(|t| t.full_refresh));
+        assert!(save == expected, "delta capacity {cap}");
+    }
+}
+
 /// 272 × 256 columns (69,632) of soil over bedrock under the downpour: rain lands on every
 /// column and soaks in, so a tick writes a cell a column, more than the smallest delta list
 /// the device lays out (65,536) holds.
