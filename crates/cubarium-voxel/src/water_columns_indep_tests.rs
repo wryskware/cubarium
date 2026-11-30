@@ -577,3 +577,306 @@ fn closed_budget_downpour_ticks_agree_across_threads() {
         assert!(*bytes == saves[0].1, "{threads} threads: the saved world differs from 1 thread's after 50 ticks");
     }
 }
+
+// ------------------------------------------- GPU-LEG-TESTS: the GPU route's CPU bookkeeping
+//
+// The oracles below are written from the old code's meaning (main before GPU-LEG), not from
+// the new code: the rain plan's count is the number of old landing cells ([`rain_cell`], the
+// `sky_cell_at` contract above, cross-checked against the CPU route's own `sky_cell_bands`);
+// settling the GPU's infiltration receipts is the serial walk over columns in ascending order,
+// each receipt into its run's top layer through `Soil::add` (which marks the journal from the
+// run's own column), what the bucket refused back to the cell over it, past a full cell to
+// the nearest void.
+
+/// The closed budget's reservation on the GPU route for an event of `cells` a column, with
+/// `vapour` aloft, `cloud` in the cloud store and `own` of the cloud's own rain: what the
+/// capture reserved, what the stores lost, and what [`deliver_sky_on`] says fell.
+fn gpu_reserved(base: &World, cells: f64, vapour: f64, cloud: f64, own: f64) -> (f64, f64, Fell) {
+    let mut w = base.clone();
+    begin(&mut w);
+    w.atmosphere_m3 = vapour;
+    w.cloud_m3 = cloud;
+    w.sky_capture = Some(gpu::SkyCapture::default());
+    let rate = rate_for(&w, cells);
+    let free = w.free.to_vec();
+    let fell = deliver_sky_on(&mut w, rate, own, 1);
+    assert!(w.free.iter().zip(&free).all(|(a, b)| a.to_bits() == b.to_bits()), "the GPU route's plan placed water on the CPU");
+    let lost = (vapour - w.atmosphere_m3) + (cloud - w.cloud_m3);
+    (w.sky_capture.take().expect("the capture stays").reserved_m3, lost, fell)
+}
+
+/// What the doc's rule reserves for `n` rain cells: the cloud's own rain out of the cloud,
+/// the event's out of what cloud is left, then the vapour.
+fn rule_reserved(w: &World, n: usize, cells: f64, vapour: f64, cloud: f64, own: f64) -> f64 {
+    let per_column = rate_for(w, cells) * DT * w.config.cell_area();
+    let own = own.min(cloud);
+    let event = per_column * n as f64;
+    let event_cloud = event.min(cloud - own);
+    let event_vapour = (event - event_cloud).min(vapour);
+    own + event_cloud + event_vapour
+}
+
+fn close(a: f64, b: f64) -> bool {
+    // Relative 1e-12: far below one column's share (1/n of the total for n < 1e6).
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-300)
+}
+
+/// a897c94e5 counts air ceilings with room instead of building the landing lists. On every
+/// shape (roofs at the ceiling, columns packed to it, brim-full stacks under a dry ceiling,
+/// films, near-full cells, the plane's first and last columns, band and mask-word borders),
+/// with plenty of vapour, too little, and a cloud, the reservation is the doc's rule over the
+/// old landing cells, the stores lose exactly it, and the cloud's rate is spread over them.
+#[test]
+fn gpu_leg_rain_plan_reserves_for_exactly_the_old_landing_cells() {
+    let mut shapes: Vec<World> = SHAPES.iter().map(|&(w, d, h)| laid(w, d, h)).collect();
+    // Every column dry (a target in every column) and every column roofed (none).
+    shapes.push(world(65, 3, 4));
+    let mut capped = world(65, 3, 4);
+    for col in 0..65 * 3 {
+        lay(&mut capped, col, Col::Capped);
+    }
+    shapes.push(capped);
+    for base in &mut shapes {
+        begin(base);
+        let n = rain_cells(base).len();
+        let p = plane(base);
+        let cpu: usize = sky_cell_bands(base, 1).iter().map(Vec::len).sum();
+        assert_eq!(cpu, n, "oracle: the CPU route's landing lists are the column walk ({p} columns)");
+        let demand = rate_for(base, 0.5) * DT * base.config.cell_area() * n as f64;
+        for (vapour, cloud, own) in [(1.0e9, 0.0, 0.0), (0.37 * demand, 0.0, 0.0), (1.0e9, 0.25 * demand, 0.1 * demand)] {
+            let what = format!("{p} columns, {n} rain cells, vapour {vapour:e}, cloud {cloud:e}");
+            let (reserved, lost, fell) = gpu_reserved(base, 0.5, vapour, cloud, own);
+            if n == 0 {
+                assert_eq!(fell, Fell::default(), "{what}: no rain cell, nothing falls");
+                assert_eq!(reserved, 0.0, "{what}: nothing reserved");
+                assert_eq!(lost, 0.0, "{what}: the stores untouched");
+                continue;
+            }
+            let want = rule_reserved(base, n, 0.5, vapour, cloud, own);
+            assert!(close(reserved, want), "{what}: reserved {reserved:e}, the old landing cells give {want:e}");
+            // The stores' loss is a difference of large numbers: allow their last bits.
+            let slack = 4.0 * f64::EPSILON * (vapour + cloud);
+            assert!((lost - want).abs() <= slack + 1e-12 * want, "{what}: the stores lost {lost:e} for a reservation of {want:e}");
+            if own > 0.0 {
+                let rate = own / (DT * n as f64 * base.config.cell_area());
+                assert!(close(fell.cloud_m_per_s, rate), "{what}: the cloud's rate {:e}, want {rate:e}", fell.cloud_m_per_s);
+            }
+        }
+    }
+}
+
+/// One infiltration entry as the table's builder defines it: column, the soil run under the
+/// cell, and that cell's row.
+fn entries_of(w: &World) -> Vec<(usize, usize, usize)> {
+    let p = plane(w);
+    let h = w.config.height as usize;
+    let mut out = Vec::new();
+    for col in 0..p {
+        for r in w.soil.col_range(w.soil.soil_col(col)) {
+            let run = w.soil.run(r);
+            let y = usize::from(run.hi) + 1;
+            if w.config.materials.permeability_per_s(run.material) <= 0.0 || y >= h || w.material[y * p + col].is_solid() {
+                continue;
+            }
+            out.push((col, r, y));
+        }
+    }
+    out
+}
+
+/// What a settlement leaves: the save, the soil's and the free water's journal marks.
+#[derive(Debug, PartialEq)]
+struct Settled {
+    save: Vec<u8>,
+    soil_marks: Vec<(u32, u32, u32)>,
+    free_marks: Vec<(u32, u32, u32)>,
+}
+
+fn marks_since(j: &crate::water_journal::WaterJournal, key: (u64, u64)) -> Vec<(u32, u32, u32)> {
+    let mut v: Vec<_> = j.changes_since(key).expect("the journal keeps its key").iter().collect();
+    v.sort_unstable();
+    v
+}
+
+/// The package's route: `finish_columns_on` with `columns` on `threads`.
+fn settle_new(base: &World, table: &gpu::Infiltration, got: &[u32], columns: Option<&[u32]>, threads: usize) -> Settled {
+    let mut w = base.clone();
+    let (_plan, pending) = gpu::begin(&mut w);
+    let keys = (w.soil.journal().key(), w.free.journal().key());
+    let out = gpu::Outcome { got: got.to_vec(), ..gpu::Outcome::default() };
+    gpu::finish_columns_on(&mut w, pending, table, out, columns, threads);
+    Settled { save: w.save(), soil_marks: marks_since(w.soil.journal(), keys.0), free_marks: marks_since(w.free.journal(), keys.1) }
+}
+
+/// The old meaning, serially: the tick's end with no receipt, then every receipt in column
+/// order through `Soil::add`, the refusal back to the cell, past it to the nearest void.
+/// Also returns how many refunds spilled and whether a spill reached another worker's chunk
+/// (`BUCKET_GRAIN` columns), so the fixtures can show they exercise it.
+fn settle_reference(base: &World, entries: &[(usize, usize, usize)], got: &[u32]) -> (Settled, usize, bool) {
+    let mut w = base.clone();
+    let (_plan, pending) = gpu::begin(&mut w);
+    let keys = (w.soil.journal().key(), w.free.journal().key());
+    let table = gpu::infiltration(&mut w.clone());
+    gpu::finish_columns_on(&mut w, pending, &table, gpu::Outcome::default(), None, 1);
+    let p = plane(&w);
+    let unit = voxel(&w) / f64::from(gpu::ONE);
+    let mats = w.config.materials;
+    let (mut spills, mut crossed) = (0, false);
+    for (e, &(col, run, y)) in entries.iter().enumerate() {
+        if got[e] == 0 {
+            continue;
+        }
+        let v = f64::from(got[e]) * unit;
+        let back = v - w.soil.add(&mats, run, 0, v);
+        if back > 0.0 {
+            let i = y * p + col;
+            let put = add_free(&mut w, i, back);
+            if back - put > 0.0 {
+                spills += 1;
+                let before = w.free.to_vec();
+                spill_to_nearest_void(&mut w, i, back - put);
+                crossed |= (0..before.len()).any(|j| before[j] != w.free[j] && (j % p) / BUCKET_GRAIN != col / BUCKET_GRAIN);
+            }
+        }
+    }
+    let s = Settled { save: w.save(), soil_marks: marks_since(w.soil.journal(), keys.0), free_marks: marks_since(w.free.journal(), keys.1) };
+    (s, spills, crossed)
+}
+
+/// 32 × 17 columns (544: the pool's floor is 512, so three workers' chunks of 256 columns,
+/// the borders between rows z = 7 / 8 and z = 15 / 16), 10 rows. Soil at rows 1..=2 except
+/// bare columns; a second soil run at rows 5..=6 over every seventh column; a block of
+/// columns across the first chunk border holding brim-full water at rows 3 and 4 (refunds
+/// spill, and spill again); every ninth column's top soil layer already full (the whole
+/// receipt comes back).
+fn spill_world() -> World {
+    let (width, depth) = (32u32, 17u32);
+    let mut w = World::empty(Config {
+        width,
+        depth,
+        height: 10,
+        voxel_m: 1.0,
+        seed: 3,
+        film_retention_rock_m: 0.0,
+        film_retention_soil_m: 0.0,
+        film_hold_m: 0.0,
+        rain_m_per_s: 0.0,
+        evaporation_m_per_s: 0.0,
+        closed_water_budget: false,
+        initial_aquifer_head_m: 0.0,
+        spring_k_m2_per_s: 0.0,
+        reentry_m3_per_s: 0.0,
+        lake_drain_m2_per_s: 0.0,
+        outlet_m3_per_s: 0.0,
+        ..Config::default()
+    });
+    for z in 0..depth {
+        for x in 0..i64::from(width) {
+            let k = x as u32 + z * width;
+            if k % 13 == 6 {
+                continue;
+            }
+            for y in 1..=2 {
+                w.apply(Command::SetMaterial { x, y, z, material: Material::Soil });
+            }
+            if k % 7 == 3 {
+                for y in 5..=6 {
+                    w.apply(Command::SetMaterial { x, y, z, material: Material::Soil });
+                }
+            }
+        }
+    }
+    for z in 6..=9 {
+        for x in 4..28i64 {
+            // One dry cell inside the block: many refunds spill into the same column.
+            if (x, z) == (16, 8) {
+                continue;
+            }
+            for y in [3, 4] {
+                if !w.material[(y as usize * (width * depth) as usize) + (z * width) as usize + x as usize].is_solid() {
+                    w.apply(Command::AddWater { x, y, z, volume_m3: 1.0 });
+                }
+            }
+        }
+    }
+    begin(&mut w);
+    let mats = w.config.materials;
+    for (col, run, _) in entries_of(&w) {
+        if col % 9 == 4 {
+            w.soil.add(&mats, run, 0, 1.0e6);
+        }
+    }
+    begin(&mut w);
+    w
+}
+
+/// 8d435f2a0 and 56c8e6ab1: dense receipts settled by disjoint column chunks on the pool,
+/// refunds replayed afterwards, the journal marked from the receipt's column. Against the
+/// serial old meaning, at 1, 2 and 8 threads, every column or the listed ones: the same
+/// saved bytes (mirror, soil, ledger) and the same journal bricks, with refunds that spill
+/// across a worker border, spill chains through brim-full cells, many spills into one dry
+/// cell, a column whose cell takes a neighbour's spill before its own refund, full buckets.
+#[test]
+fn gpu_leg_dense_receipts_settle_as_the_serial_walk_at_every_thread_count() {
+    let mut base = spill_world();
+    let table = gpu::infiltration(&mut base);
+    let entries = entries_of(&base);
+    assert_eq!(table.rows, entries.iter().map(|&(_, _, y)| y as u32).collect::<Vec<_>>(), "oracle: the entries are the table's");
+    let p = plane(&base);
+    let mut got = vec![0u32; entries.len()];
+    for (e, g) in got.iter_mut().enumerate() {
+        let (col, _, _) = entries[e];
+        let z = col / 32;
+        *g = match mix(e) % 5 {
+            0 => 0,
+            1 => 1 + (mix(e + 7) % u64::from(gpu::ONE / 8)) as u32,
+            // Around the first chunk border: two to three cells, far past any bucket.
+            _ if (6..=9).contains(&z) => 2 * gpu::ONE + (mix(e + 3) % u64::from(gpu::ONE)) as u32,
+            _ => gpu::ONE / 2 + (mix(e + 5) % u64::from(gpu::ONE)) as u32,
+        };
+    }
+    let (want, spills, crossed) = settle_reference(&base, &entries, &got);
+    assert!(spills > 20, "fixture: refunds must spill past full cells ({spills})");
+    assert!(crossed, "fixture: a spill must reach another worker's chunk");
+    assert!(!want.soil_marks.is_empty(), "fixture: the soil journal is on and marked");
+    let before = base.pore_m3() + base.free.iter().sum::<f64>();
+    let after_ref = World::load(&want.save).expect("the reference's save loads");
+    let gained = after_ref.pore_m3() + after_ref.free.iter().sum::<f64>() - before;
+    let given = got.iter().map(|&g| f64::from(g)).sum::<f64>() * voxel(&base) / f64::from(gpu::ONE);
+    assert!((gained - given).abs() < 1e-9 * given, "oracle: the reference keeps {given} m3, gained {gained}");
+    let all: Vec<u32> = (0..p as u32).collect();
+    for threads in [1, 2, 8] {
+        let new = settle_new(&base, &table, &got, None, threads);
+        assert!(new.save == want.save, "{threads} threads, every column: the saved world left the serial walk");
+        assert_eq!(new.soil_marks, want.soil_marks, "{threads} threads, every column: the soil journal");
+        assert_eq!(new.free_marks, want.free_marks, "{threads} threads, every column: the free water's journal");
+        let listed = settle_new(&base, &table, &got, Some(&all), threads);
+        assert!(listed == want, "{threads} threads, every column listed: left the serial walk");
+    }
+}
+
+/// 56c8e6ab1, sparse: receipts in a few columns, each in its own journal brick (x 2, 13, 26
+/// and a second-run column), settled by the list or by every column: the soil journal marks
+/// exactly the bricks the old reverse lookup marked, and nothing else differs.
+#[test]
+fn gpu_leg_sparse_receipts_mark_the_journal_of_their_own_column() {
+    let mut base = spill_world();
+    let table = gpu::infiltration(&mut base);
+    let entries = entries_of(&base);
+    let picked: Vec<usize> = [2 * 32 + 2, 3 * 32 + 13, 12 * 32 + 26, 15 * 32 + 30, 16 * 32 + 31]
+        .into_iter()
+        .filter(|&c| entries.iter().any(|&(col, _, _)| col == c) && c % 9 != 4)
+        .collect();
+    assert!(picked.len() >= 4, "fixture: receipt columns {picked:?}");
+    assert!(entries.iter().any(|&(c, _, y)| picked.contains(&c) && y > 3), "fixture: a second soil run among them");
+    let got: Vec<u32> = entries.iter().map(|&(c, _, _)| if picked.contains(&c) { gpu::ONE / 16 } else { 0 }).collect();
+    let (want, _, _) = settle_reference(&base, &entries, &got);
+    let bricks: std::collections::BTreeSet<_> = want.soil_marks.iter().map(|&(x, _, z)| (x, z)).collect();
+    assert!(bricks.len() >= 4, "fixture: the receipts mark separate bricks ({bricks:?})");
+    let list: Vec<u32> = picked.iter().map(|&c| c as u32).collect();
+    for (what, cols, threads) in [("listed", Some(&list[..]), 1), ("every column", None, 1), ("every column, pooled", None, 8)] {
+        let new = settle_new(&base, &table, &got, cols, threads);
+        assert_eq!(new.soil_marks, want.soil_marks, "{what}: the soil journal");
+        assert!(new == want, "{what}: left the serial walk");
+    }
+}
