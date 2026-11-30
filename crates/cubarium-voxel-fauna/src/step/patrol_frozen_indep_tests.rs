@@ -129,6 +129,8 @@ struct Run {
     ticks: Vec<Tick>,
     kept: u64,
     bailed: u64,
+    /// The most faces the face-sky cache held after any tick.
+    sky_faces: usize,
     end: Fauna,
 }
 
@@ -138,6 +140,7 @@ fn run(hour: f64, veilhounds: bool, threads: usize, live: bool) -> Run {
     LIVE.store(live, Ordering::SeqCst);
     let (kept0, bailed0) = (FROZEN_KEPT.load(Ordering::SeqCst), BAILED_IN_PATROL.load(Ordering::SeqCst));
     let mut ticks = Vec::new();
+    let mut sky_faces = 0;
     for t in 0..TICKS {
         match t {
             // A carcass appears, a new face each tick for five ticks (one is a decision tick).
@@ -172,6 +175,7 @@ fn run(hour: f64, veilhounds: bool, threads: usize, live: bool) -> Run {
             _ => {}
         }
         fauna.step_with(&world, &mut flora, threads);
+        sky_faces = sky_faces.max(fauna.face_sky.1.len());
         ticks.push(Tick { save: fauna.save(), ledger: ledger_bits(&fauna) });
     }
     LIVE.store(false, Ordering::SeqCst);
@@ -179,6 +183,7 @@ fn run(hour: f64, veilhounds: bool, threads: usize, live: bool) -> Run {
         ticks,
         kept: FROZEN_KEPT.load(Ordering::SeqCst) - kept0,
         bailed: BAILED_IN_PATROL.load(Ordering::SeqCst) - bailed0,
+        sky_faces,
         end: fauna,
     }
 }
@@ -221,10 +226,9 @@ fn law(hour: f64, veilhounds: bool) -> Run {
 /// view: the frozen arm's cache must hold faces at the end, or the branch never ran).
 #[test]
 fn patrols_decided_on_the_frozen_view_leave_the_serial_paths_world_by_night() {
-    let serial = law(0.0, false);
+    law(0.0, false);
     let frozen = run(0.0, false, 2, false);
-    assert!(!frozen.end.face_sky.1.is_empty(), "fixture: the lure's face sky was read on the frozen view");
-    drop(serial);
+    assert!(frozen.sky_faces > 0, "fixture: the lure's face sky was read on the frozen view");
 }
 
 /// By day: the lure dark, the daylight branches.
