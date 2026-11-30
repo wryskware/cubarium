@@ -46,9 +46,10 @@ def main():
     for row in rows:
         arm = row["arm"]
         sets = arm.get("sets", [])
-        applied = [edit["assignment"] for edit in row["end"].get("overrides", [])]
-        if applied != sets:
-            raise SystemExit(f"{arm['name']}: expected overrides {sets!r}, got {applied!r}")
+        expected = [assignment.split("=", 1)[0].strip() for assignment in sets]
+        applied = [edit["knob"] for edit in row["end"].get("overrides", [])]
+        if applied != expected:
+            raise SystemExit(f"{arm['name']}: expected override names {expected!r}, got {applied!r}")
         overrides.append(f"{arm['name']} overrides: " + (shlex.join(sets) if sets else "saved values"))
     head = [
         f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "

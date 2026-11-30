@@ -6,8 +6,8 @@
         [--save DIR] [--threads 8] [--warm 400] [--ticks 1200] [--window 200] [--rain dry,steady]
 
 Prepares, under <main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/prep/: a `git archive` of
-each commit (labd's source exclusions), this tree's bench scripts and gpu_water_probe.rs (put into a
-commit whose own probe lacks tick_ms), run-study.py and the fixture; writes spec.json beside it and
+each commit (labd's source exclusions), the bench scripts and legacy probe (put into a commit whose
+own probe lacks tick_ms), run-study.py and the fixture; writes spec.json beside it and
 `lab submit`s it. Arms per condition: base, each tip, base again (the base twice shows the noise).
 The job runs on eidolon (named: labd has no CPU "quiet host" need; see README), owns all its threads.
 """
@@ -58,7 +58,7 @@ def main():
     ap.add_argument("--rain", default="dry,steady", help="conditions: dry (rain held off), steady (a downpour)")
     ap.add_argument("--host", default="eidolon")
     ap.add_argument("--out", help="default <main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>")
-    ap.add_argument("--no-submit", action="store_true", help="prepare and write spec.json only")
+    ap.add_argument("--no-submit", action="store_true", help="prepare, write spec.json and print planned arms")
     a = ap.parse_args()
 
     base = git("rev-parse", "--verify", f"{a.base}^{{commit}}")
