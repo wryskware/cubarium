@@ -273,16 +273,7 @@ impl Params {
                 t.rows().len()
             ));
             for row in t.rows() {
-                let values: Vec<&str> = dump
-                    .iter()
-                    .filter(|l| l.row.path == row.path)
-                    .map(|l| l.value.as_str())
-                    .collect();
-                let value = match values.len() {
-                    0 => "(absent)".to_string(),
-                    1..=6 => values.join(", "),
-                    n => format!("{} … ({n} values)", values[..4].join(", ")),
-                };
+                let value = cubarium_voxel::registry::dump_cell(&dump, row);
                 let search = match row.search {
                     Some((lo, hi)) => format!("{lo}–{hi}{}", if row.log { " log" } else { "" }),
                     None if row.evolve => "yes".into(),

@@ -2382,6 +2382,23 @@ impl World {
         self.water_sleep.state.reset();
     }
 
+    /// Whether [`World::set_loaded_knob`] admits the world knob `name` (`world.<field>...`):
+    /// the fields read by the running water solver. A knob with retired defaults
+    /// ([`crate::registry::Row::retired`]) must be one of these, so that a save loading at
+    /// its new default is a change a loaded world can take (the load builds the solver's
+    /// sleep cache afresh, as [`World::set_loaded_knob`] resets it).
+    pub fn loaded_knob_admitted(name: &str) -> bool {
+        matches!(
+            name.split('.').nth(1),
+            Some("water_sleep" | "pipes" | "water_substeps" | "slow_water_every"
+                | "free_transfer_cap" | "free_flow_deadband" | "film_retention_rock_m"
+                | "film_retention_soil_m" | "film_hold_m" | "standing_support_fill"
+                | "rain_m_per_s" | "evaporation_m_per_s" | "outlet_m3_per_s"
+                | "outlet_weir_per_tick" | "spring_k_m2_per_s" | "reentry_m3_per_s"
+                | "reentry_floor_head_m" | "lake_drain_m2_per_s")
+        )
+    }
+
     /// Change a registered parameter on a loaded world. Only fields read by the running
     /// water solver are admitted here. Geometry, soil layout, stores, and weather state
     /// were built under the saved config and would need their own replacement procedure.
@@ -2394,16 +2411,7 @@ impl World {
         if registry.row_for(name).is_none() {
             return Err(format!("unknown parameter `{name}`"));
         }
-        let field = name.split('.').nth(1);
-        if !matches!(
-            field,
-            Some("water_sleep" | "pipes" | "water_substeps" | "slow_water_every"
-                | "free_transfer_cap" | "free_flow_deadband" | "film_retention_rock_m"
-                | "film_retention_soil_m" | "film_hold_m" | "standing_support_fill"
-                | "rain_m_per_s" | "evaporation_m_per_s" | "outlet_m3_per_s"
-                | "outlet_weir_per_tick" | "spring_k_m2_per_s" | "reentry_m3_per_s"
-                | "reentry_floor_head_m" | "lake_drain_m2_per_s")
-        ) {
+        if !World::loaded_knob_admitted(name) {
             return Err(format!("`{name}` cannot be changed on a loaded world"));
         }
         let mut config = self.config.clone();

@@ -259,6 +259,11 @@ pub struct Row {
     pub provenance: &'static str,
     /// One line on what it is.
     pub what: &'static str,
+    /// **Defaults this knob used to have** (SAVE-DEFAULTS, Wrysk 2026-11-30: "yes existing
+    /// saves take new defaults"): a saved config whose value here is one of these loads with
+    /// the knob's current default ([`crate::savedoc::take_new_defaults`]); any other saved
+    /// value is kept. Empty for most rows. See [`Row::retired`].
+    pub retired: &'static [f64],
 }
 
 impl Row {
@@ -278,6 +283,7 @@ impl Row {
             grade: "-",
             provenance: "placeholder",
             what,
+            retired: &[],
         }
     }
     /// Marked for evolution over `[lo, hi]`.
@@ -313,6 +319,20 @@ impl Row {
     }
     pub fn prov(mut self, provenance: &'static str) -> Row {
         self.provenance = provenance;
+        self
+    }
+    /// **Retire old defaults**: when a knob's default changes and saves holding the old one
+    /// should follow, list the old value here (one entry per past default; keep them listed
+    /// for as long as saves made under them should load). A saved value equal to one of them
+    /// loads as the current default, logged once per load; any other saved value is the
+    /// author's or the user's and is kept. A value the user set to exactly a retired default
+    /// is indistinguishable from an untouched one and moves too (the owner accepted that).
+    /// A retired value equal to the current default changes nothing. Only saves follow: a
+    /// map file or a config TOML that names the value keeps it. Declare it only on a knob a
+    /// loaded layer can take changed (the world's: [`crate::World::loaded_knob_admitted`]),
+    /// and not on a voxel-scaled row (its saved value is rescaled, so it would not match).
+    pub fn retired(mut self, old_defaults: &'static [f64]) -> Row {
+        self.retired = old_defaults;
         self
     }
     /// The same row under `prefix` (`"fauna.founders.*.core"` + `"maintenance_per_s"`).
@@ -843,6 +863,59 @@ impl Registry {
             _ => return Err(unknown(path)),
         }
         Ok(())
+    }
+}
+
+/// The value cell `design/parameters.md` shows for `row`, from a [`Registry::dump`]: its
+/// values joined, the first four of more than six, `(absent)` for none.
+pub fn dump_cell(lines: &[DumpLine], row: &Row) -> String {
+    let values: Vec<&str> = lines.iter().filter(|l| l.row.path == row.path).map(|l| l.value.as_str()).collect();
+    match values.len() {
+        0 => "(absent)".to_string(),
+        1..=6 => values.join(", "),
+        n => format!("{} … ({n} values)", values[..4].join(", ")),
+    }
+}
+
+impl Registry {
+    /// **Defaults that moved since `design/parameters.md` was generated** (SAVE-DEFAULTS'
+    /// guard): one line per row whose value cell in `markdown` (the generated dump) differs
+    /// from `cfg`'s (the code defaults). A row the dump lacks (a new knob) is not listed.
+    /// Retuning a default stays one regeneration away; the line asks whether saves holding
+    /// the old value should follow ([`Row::retired`]), so a default change cannot reach a
+    /// merge without that question showing up.
+    pub fn defaults_moved_since<T: Serialize>(&self, cfg: &T, markdown: &str) -> Result<Vec<String>, String> {
+        let lines = self.dump(cfg)?;
+        let prefix = format!("| `{}.", self.root);
+        let shown: std::collections::HashMap<&str, &str> = markdown
+            .lines()
+            .filter(|l| l.starts_with(&prefix))
+            .filter_map(|l| {
+                let mut cells = l.split(" | ");
+                let path = cells.next()?.strip_prefix("| `")?.strip_suffix('`')?;
+                Some((path, cells.next()?))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for row in &self.rows {
+            let Some(&was) = shown.get(row.path.as_str()) else { continue };
+            let now = dump_cell(&lines, row);
+            if was == now {
+                continue;
+            }
+            let retired = was.parse::<f64>().is_ok_and(|x| row.retired.contains(&x));
+            out.push(format!(
+                "`{}`: design/parameters.md shows {was}, the code's default is now {now}: {} then regenerate the dump \
+                 (cargo run -p cubarium-voxel-sim --example params -- --write design/parameters.md)",
+                row.path,
+                if retired {
+                    "saves holding the old value follow (it is a retired default);".to_string()
+                } else {
+                    format!("if saves holding {was} should take the new default, add `.retired(&[{was}])` to its row;")
+                }
+            ));
+        }
+        Ok(out)
     }
 }
 

@@ -21,6 +21,16 @@
 //! taken whole has no base to fill a missing field from; the struct's own `#[serde(default)]`
 //! does it there.
 //!
+//! **Existing saves take new defaults** (SAVE-DEFAULTS, Wrysk 2026-11-30: "yes existing saves
+//! take new defaults"): a save stores its whole config, so a knob the save never touched holds
+//! the default it had when the save was written. A knob whose default changed lists the old
+//! value on its registry row ([`crate::registry::Row::retired`]); a layer's decode then reads
+//! a saved value equal to a retired default as the knob's current default
+//! ([`take_new_defaults`], one log line per knob moved, [`note_moved`]). Any other saved value
+//! is kept. A value someone set to exactly a retired default cannot be told from an untouched
+//! one: it moves too. Map files and config TOMLs never come through here: what they name is
+//! their author's choice and is kept.
+//!
 //! The document is CBOR (`ciborium`): self-describing like JSON, but it holds what a config
 //! holds and JSON and TOML do not — an infinite float (a plant layer's open-ended
 //! `height_m_max`), a `None` (TOML has no null, so it would come back as its default) and a
@@ -109,6 +119,122 @@ pub fn note_ignored(layer: &str, ignored: &[String]) {
         names.push_str(&format!(", … ({} in all)", ignored.len()));
     }
     eprintln!("{layer} save: ignoring knob(s) this build does not know: {names}");
+}
+
+/// A knob a load moved from a retired default to its current one ([`take_new_defaults`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    /// Its path, root first, elements by name where they have one.
+    pub path: String,
+    /// The value the save held (a retired default).
+    pub old: f64,
+    /// The current default it loads with.
+    pub new: f64,
+}
+
+/// **A save's config with its retired defaults replaced by the current ones** (SAVE-DEFAULTS):
+/// every numeric knob of `cfg` whose value is one of its row's
+/// [`retired`](crate::registry::Row::retired) defaults, and differs from `base`'s value at the
+/// same path, takes `base`'s value; the knobs moved are returned in tree order.
+///
+/// - `cfg` is the config a layer's decode read from its save ([`from_doc`] and kin); `base`
+///   the defaults it read it over (the code defaults at the save's cell size, a lineage's own
+///   default per element), so "current default" means the same base a missing knob takes.
+/// - **Only saves come through here.** A save's config is the CBOR document inside a layer's
+///   snapshot; a map file's (`map.json`) and a config TOML's are read by other loaders and
+///   keep what they name. A save written by this build holds no retired value that differs
+///   from its default, so it reads back unchanged.
+/// - **A knob set to exactly a retired default is indistinguishable from an untouched one**
+///   and moves too: the owner accepted that ("yes existing saves take new defaults").
+/// - A retired value equal to the current default, a path `base` lacks (an array of another
+///   length, an enum in another variant, a `None`), and a knob with no row are left alone.
+/// - The caller applies a non-empty result the way a live change of the knob is applied
+///   (the flora's and fauna's `replace_config`; a world's knobs are restricted to the ones a
+///   loaded world takes, [`crate::World::loaded_knob_admitted`]).
+pub fn take_new_defaults<T: Serialize + DeserializeOwned>(
+    cfg: T,
+    base: &T,
+    registry: &crate::registry::Registry,
+) -> Result<(T, Vec<Moved>)> {
+    if registry.rows().iter().all(|r| r.retired.is_empty()) {
+        return Ok((cfg, Vec::new()));
+    }
+    let mut tree = Value::serialized(&cfg).context("serializing the saved config")?;
+    let base = Value::serialized(base).context("serializing the default config")?;
+    let mut moved = Vec::new();
+    retire_in(&mut tree, Some(&base), registry.root().to_string(), registry, &mut moved);
+    if moved.is_empty() {
+        return Ok((cfg, moved));
+    }
+    let cfg = tree
+        .deserialized::<T>()
+        .map_err(|e| anyhow::anyhow!("the saved config with its new defaults does not read: {e}"))?;
+    Ok((cfg, moved))
+}
+
+fn retire_in(
+    v: &mut Value,
+    base: Option<&Value>,
+    path: String,
+    registry: &crate::registry::Registry,
+    moved: &mut Vec<Moved>,
+) {
+    if registry.is_opaque(&path) {
+        return;
+    }
+    let number = |v: &Value| match v {
+        Value::Float(x) => Some(*x),
+        Value::Integer(i) => Some(i128::from(*i) as f64),
+        _ => None,
+    };
+    match v {
+        Value::Map(m) => {
+            for (k, child) in m.iter_mut() {
+                let b = match base {
+                    Some(Value::Map(bm)) => bm.iter().find(|(bk, _)| bk == k).map(|(_, bv)| bv),
+                    _ => None,
+                };
+                retire_in(child, b, format!("{path}.{}", key_name(k)), registry, moved);
+            }
+        }
+        Value::Array(a) => {
+            for (i, child) in a.iter_mut().enumerate() {
+                let b = match base {
+                    Some(Value::Array(ba)) => ba.get(i),
+                    _ => None,
+                };
+                retire_in(child, b, format!("{path}.{i}"), registry, moved);
+            }
+        }
+        _ => {
+            let (Some(old), Some(b)) = (number(v), base) else { return };
+            let Some(new) = number(b) else { return };
+            if old == new {
+                return;
+            }
+            let Some(row) = registry.row_for(&path) else { return };
+            if row.retired.contains(&old) {
+                *v = b.clone();
+                moved.push(Moved { path: registry.display(&path), old, new });
+            }
+        }
+    }
+}
+
+/// One line per knob [`take_new_defaults`] moved: its path, the saved value and the default
+/// it loads with.
+pub fn moved_lines(layer: &str, moved: &[Moved]) -> Vec<String> {
+    moved
+        .iter()
+        .map(|m| format!("{layer} save: {} {} -> {} (a retired default takes the current one)", m.path, m.old, m.new))
+        .collect()
+}
+
+/// [`moved_lines`] on stderr: once per load, beside [`note_ignored`].
+pub fn note_moved(layer: &str, moved: &[Moved]) {
+    for line in moved_lines(layer, moved) {
+        eprintln!("{line}");
+    }
 }
 
 /// **Every knob a save could lack** (the test of "a knob the save lacks takes its default"):
@@ -434,6 +560,115 @@ mod tests {
     #[test]
     fn every_knob_of_a_test_config_can_be_missing() {
         assert!(knobs_a_save_cannot_lack(&New::default()).is_empty());
+    }
+
+    /// SAVE-DEFAULTS, from the rule: "a save whose value for a knob is a default that knob
+    /// used to have loads with the knob's current default; a value that was never a default
+    /// is kept." A toy layer whose `rate` default moved 0.25 -> 0.5 (retired 0.25), whose
+    /// `inner.a` lists a retired value equal to its current default 1.0, and whose
+    /// `lineages.*.a` retired 11.0 (lineage 0's old default; lineage 1's default is 30).
+    mod retired {
+        use super::*;
+        use crate::registry::{Range, Registry, Row};
+
+        fn table() -> Registry {
+            let row = |p: &str| Row::new(p.to_string(), "-", Range::any(), "a toy knob");
+            Registry::new(
+                "toy",
+                vec![
+                    row("toy.rate").retired(&[0.25]),
+                    row("toy.inner.a").retired(&[1.0]),
+                    row("toy.lineages.*.a").retired(&[11.0]),
+                    row("toy.seed").retired(&[7.0]),
+                ],
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+
+        fn load(saved: &New) -> (New, Vec<Moved>) {
+            let base = New::default();
+            let (cfg, _) = from_doc::<New>(&to_doc(saved), &base).expect("reads");
+            take_new_defaults(cfg, &base, &table()).expect("retires")
+        }
+
+        #[test]
+        fn a_retired_default_loads_as_the_current_one_and_another_value_is_kept() {
+            let saved = New { rate: 0.25, cap: 0.25, ..New::default() };
+            let (cfg, moved) = load(&saved);
+            assert_eq!(cfg.rate, 0.5, "the retired 0.25 takes the current default");
+            assert_eq!(cfg.cap, 0.25, "a knob with no retired value keeps 0.25");
+            assert_eq!(moved, vec![Moved { path: "toy.rate".into(), old: 0.25, new: 0.5 }]);
+
+            let (cfg, moved) = load(&New { rate: 0.3, ..New::default() });
+            assert_eq!(cfg.rate, 0.3, "a value that was never a default is kept");
+            assert!(moved.is_empty());
+        }
+
+        /// Per element, against that element's own default: lineage 0 at its retired 11 moves
+        /// to 10; lineage 1 saved at 11 (its default is 30, so 11 is retired by the row) moves
+        /// to 30 — a wildcard row's retired values hold for every element.
+        #[test]
+        fn each_element_takes_its_own_current_default() {
+            let mut saved = New::default();
+            saved.lineages[0].a = 11.0;
+            saved.lineages[1].a = 31.0;
+            let (cfg, moved) = load(&saved);
+            assert_eq!(cfg.lineages[0].a, 10.0);
+            assert_eq!(cfg.lineages[1].a, 31.0, "31 was never retired: kept");
+            assert_eq!(moved, vec![Moved { path: "toy.lineages.0.a".into(), old: 11.0, new: 10.0 }]);
+        }
+
+        #[test]
+        fn a_retired_value_equal_to_the_current_default_changes_nothing() {
+            let saved = New { inner: Inner { a: 1.0, b: 5.0 }, ..New::default() };
+            let (cfg, moved) = load(&saved);
+            assert_eq!(cfg, saved);
+            assert!(moved.is_empty());
+        }
+
+        /// An integer knob compares by value: a saved seed 7 (retired) takes the default 1.
+        #[test]
+        fn an_integer_knob_moves_too() {
+            let (cfg, moved) = load(&New { seed: 7, ..New::default() });
+            assert_eq!(cfg.seed, 1);
+            assert_eq!(moved, vec![Moved { path: "toy.seed".into(), old: 7.0, new: 1.0 }]);
+        }
+
+        #[test]
+        fn a_missing_knob_takes_the_default() {
+            // `Old` has no `added` or `inner.b`; its `rate` 0.25 and lineage 0's 11 are retired.
+            let base = New::default();
+            let (cfg, _) = from_doc::<New>(&to_doc(&old()), &base).expect("reads");
+            let (cfg, moved) = take_new_defaults(cfg, &base, &table()).expect("retires");
+            assert_eq!((cfg.added, cfg.inner.b), (base.added, base.inner.b));
+            assert_eq!((cfg.rate, cfg.lineages[0].a), (0.5, 10.0));
+            let paths: Vec<&str> = moved.iter().map(|m| m.path.as_str()).collect();
+            assert_eq!(paths, ["toy.rate", "toy.lineages.0.a"]);
+        }
+
+        /// A save written by this build holds the current defaults: it reads back unchanged,
+        /// and so does one after a load moved a knob.
+        #[test]
+        fn a_round_trip_is_unchanged() {
+            let (once, moved) = load(&New { rate: 0.25, ..New::default() });
+            assert_eq!(moved.len(), 1);
+            let (twice, moved) = load(&once);
+            assert_eq!(twice, once);
+            assert!(moved.is_empty());
+            let (fresh, moved) = load(&New::default());
+            assert_eq!(fresh, New::default());
+            assert!(moved.is_empty());
+        }
+
+        #[test]
+        fn the_log_names_each_knob_with_old_and_new() {
+            let (_, moved) = load(&New { rate: 0.25, seed: 7, ..New::default() });
+            let lines = moved_lines("toy", &moved);
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].starts_with("toy save: toy.rate 0.25 -> 0.5"), "{}", lines[0]);
+            assert!(lines[1].starts_with("toy save: toy.seed 7 -> 1"), "{}", lines[1]);
+        }
     }
 
     #[test]

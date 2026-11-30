@@ -824,6 +824,28 @@ impl FloraConfig {
     }
 }
 
+/// **The slice clock across a change of slices** (SAVE-DEFAULTS: a save loading at a new
+/// `plant_slices`, or any live [`crate::Flora::replace_config`] that moves the map): per slice
+/// of `new`, world ticks since its columns last stepped, from `old_since` counted on `old`'s
+/// slices. A new slice whose columns all come from one old slice takes that slice's count,
+/// exactly: so a refinement (20 slices to 40, in bands or in dealt tiles, where each new slice
+/// is half of an old one) skips no stand's time and steps none twice. A new slice that
+/// gathers columns from several old slices takes the largest of their counts (no stand's time
+/// is skipped; the stands of the fresher slices get that difference again on its first step);
+/// a new slice with no column at all, the stalest count.
+pub(crate) fn carry_since(old: &SliceMap, old_since: &[u32], new: &SliceMap) -> Vec<u32> {
+    let stalest = old_since.iter().copied().max().unwrap_or(0);
+    let mut out: Vec<Option<u32>> = vec![None; new.count() as usize];
+    for x in 0..new.width {
+        for z in 0..new.depth {
+            let c = old_since.get(old.slice_of(x, z) as usize).copied().unwrap_or(stalest);
+            let j = &mut out[new.slice_of(x, z) as usize];
+            *j = Some(j.map_or(c, |n| n.max(c)));
+        }
+    }
+    out.into_iter().map(|n| n.unwrap_or(stalest)).collect()
+}
+
 /// The slice due on world tick `world_tick`, if any: slice `k` steps on the ticks with
 /// `tick mod step_every = ⌊k · step_every / slices⌋`, so with one slice the whole step
 /// keeps today's tick (a multiple of `step_every`).
