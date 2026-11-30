@@ -157,65 +157,49 @@ fn a_second_fetch_in_flight_keeps_the_sites_after_the_first_ends_and_its_watch_g
 }
 
 /// **The real threads: a publication made while a store watch's caller is between its fetch
-/// and its registration walks the plants.** The test holds the hub lock once the caller is
-/// counted in flight, so the caller (and the ingest thread) wait at the lock while the loop
-/// keeps stepping and publishing on its own thread. The loop must walk the plants for at
-/// least one publication after the fetch's own (which walks them anyway): with no watch yet
-/// registered, only the count of the fetch in flight asks for it. Then the caller registers,
-/// the count is back at zero, the hub turns fresh and the watch is sampled by publications
-/// after its registration. A caller that beat the test to the lock makes the attempt
-/// inconclusive; it is retried with a new key (bounded).
+/// and its registration walks the plants.** The test holds the session's test gate, so the
+/// caller stops after its fetch is answered and before it registers, still counted in flight,
+/// while the loop keeps stepping and publishing on its own thread. The loop must walk the
+/// plants for at least one publication after the fetch's own (which walks them anyway): with
+/// no watch yet registered, only the count of the fetch in flight asks for it. Then the gate
+/// opens, the caller registers, the count is back at zero, the hub turns fresh and the watch
+/// is sampled by publications after its registration.
+///
+/// (The first version raced the caller for the hub lock and retried 40 times; on a loaded
+/// host it lost every time and failed with nothing tested. The gate removes the race.)
 #[test]
 fn on_a_running_session_publications_between_the_fetch_and_the_registration_walk_the_plants() {
     let session = Arc::new(running_session());
     session.set_watch_config(WatchConfig { sample_period_s: 1e-3, ..WatchConfig::default() }).unwrap();
-    let mut decided = false;
-    for attempt in 0..40 {
-        let key = format!("pantry-{attempt}");
-        assert!(!session.shared.plants_wanted.load(Ordering::SeqCst), "fixture: no watch before attempt {attempt}");
-        let caller = {
-            let session = session.clone();
-            let key = key.clone();
-            std::thread::spawn(move || session.watch_store(&key, bounds(4.0), "pantry"))
-        };
-        // A tight spin (bounded): the fetch's round trip is short, and the test must hold the
-        // hub before the caller takes it back to register.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while fetching(&session.shared) == 0 && !caller.is_finished() {
-            assert!(Instant::now() < deadline, "the caller's fetch was never counted");
-            std::hint::spin_loop();
-        }
-        let h = session.shared.hub.lock().unwrap();
-        if session.shared.plants_wanted.load(Ordering::SeqCst) {
-            // The caller registered before the test held the lock: nothing was tested.
-            drop(h);
-            caller.join().unwrap().unwrap();
-            session.unwatch_store(&key).unwrap();
-            continue;
-        }
-        let w0 = walks(&session);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while walks(&session) < w0 + 2 {
-            assert!(
-                Instant::now() < deadline,
-                "with a fetch in flight ({} counted) and no watch, the loop's publications stopped walking the plants after {} walk(s)",
-                fetching(&session.shared),
-                walks(&session) - w0
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert!(fetching(&session.shared) > 0, "the caller is still in flight while the test holds the hub");
-        drop(h);
-        caller.join().unwrap().expect("the store watch registers");
-        assert_eq!(fetching(&session.shared), 0, "the fetch is no longer counted");
-        let w1 = walks(&session);
-        until(&session, "two more walks after the registration", 30, |s| walks(s) >= w1 + 2);
-        until(&session, "the hub's sites are fresh", 30, |s| s.shared.hub.lock().unwrap().watches.plants_fresh());
-        assert!(session.shared.plants_wanted.load(Ordering::SeqCst), "the store watch is held");
-        decided = true;
-        break;
+    assert!(!session.shared.plants_wanted.load(Ordering::SeqCst), "fixture: no watch yet");
+    let gate = session.shared.before_register.lock().unwrap();
+    let caller = {
+        let session = session.clone();
+        std::thread::spawn(move || session.watch_store("pantry", bounds(4.0), "pantry"))
+    };
+    until(&session, "the caller's fetch is counted", 20, |s| fetching(&s.shared) > 0 || caller.is_finished());
+    assert!(!caller.is_finished(), "the caller returned without waiting at the gate: the hub's sites were fresh with no watch");
+    // From here the caller can only be before its fetch's answer or waiting at the gate.
+    let w0 = walks(&session);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while walks(&session) < w0 + 2 {
+        assert!(
+            Instant::now() < deadline,
+            "with a fetch in flight ({} counted) and no watch, the loop's publications stopped walking the plants after {} walk(s)",
+            fetching(&session.shared),
+            walks(&session) - w0
+        );
+        std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(decided, "every attempt's caller beat the test to the hub lock");
+    assert!(fetching(&session.shared) > 0, "the caller is still in flight while the test holds the gate");
+    assert!(!session.shared.plants_wanted.load(Ordering::SeqCst), "no watch is registered while the gate is held");
+    drop(gate);
+    caller.join().unwrap().expect("the store watch registers");
+    assert_eq!(fetching(&session.shared), 0, "the fetch is no longer counted");
+    let w1 = walks(&session);
+    until(&session, "two more walks after the registration", 30, |s| walks(s) >= w1 + 2);
+    until(&session, "the hub's sites are fresh", 30, |s| s.shared.hub.lock().unwrap().watches.plants_fresh());
+    assert!(session.shared.plants_wanted.load(Ordering::SeqCst), "the store watch is held");
 }
 
 /// The count is back at zero however a fetch ends: answered by a loop that has stopped
