@@ -10,7 +10,7 @@ fn colony_notices(reset_between: bool) -> Vec<Notice> {
     session.set_watch_config(config()).unwrap();
     let (tx, rx) = mpsc::channel();
     let here = || vec![animal(1, "Loftstrider", [0.5, 0.5, 0.5])];
-    tx.send(ToReader::Publication(Box::new(at(0.0, here())), Vec::new()))
+    tx.send(ToReader::Publication(Box::new(at(0.0, here())), Some(Vec::new())))
         .unwrap();
     drop(tx);
     ingest_main(rx, &session.shared, 8);
@@ -22,7 +22,7 @@ fn colony_notices(reset_between: bool) -> Vec<Notice> {
     let (tx, rx) = mpsc::channel();
     let mut t = MIN;
     while t <= 3.0 * HOUR {
-        tx.send(ToReader::Publication(Box::new(at(t, here())), Vec::new()))
+        tx.send(ToReader::Publication(Box::new(at(t, here())), Some(Vec::new())))
             .unwrap();
         t += MIN;
     }
@@ -44,7 +44,7 @@ fn colony_notices(reset_between: bool) -> Vec<Notice> {
     while t <= 6.0 * HOUR {
         tx.send(ToReader::Publication(
             Box::new(at(t, Vec::new())),
-            Vec::new(),
+            Some(Vec::new()),
         ))
         .unwrap();
         t += MIN;

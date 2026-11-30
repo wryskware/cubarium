@@ -244,6 +244,17 @@ enum ToSim {
     MapWater(Box<map_water::WaterInstall>),
     /// Map editor 2: one `map_edit` op for the dispatcher (`Loop::map_edit`).
     MapEdit(Value, Sender<Result<Value, String>>),
+    /// TICK-TAILS: a publication now, with the plant sites, for a watch registered while the
+    /// hub held none fresh ([`Session::fresh_plants`]).
+    Plants(Sender<Result<PlantsReply, String>>),
+}
+
+/// [`ToSim::Plants`]'s reply: the publication the loop made for it, with its plant sites, and
+/// the world's generation.
+struct PlantsReply {
+    generation: u64,
+    snapshot: Snapshot,
+    plants: Vec<crate::watch::PlantSite>,
 }
 
 /// `query("jobs_at", …)`'s arguments: the pick's cell, its animal, and (PICK-STAND) its
@@ -308,7 +319,9 @@ enum ToReader {
     /// The first feed after a view subscription began on a running world: every chunk and
     /// the frame, replacing whatever the hub held, so the next take is a full view.
     Subscribed { generation: u64, chunk_dims: [u32; 3], chunks: Vec<ChunkData>, frame: Option<Arc<Frame>> },
-    Publication(Box<Snapshot>, Vec<crate::watch::PlantSite>),
+    /// A snapshot, with the plant sites when something watched as it was made (TICK-TAILS:
+    /// `None` when nothing did, so the loop did not walk the plants).
+    Publication(Box<Snapshot>, Option<Vec<crate::watch::PlantSite>>),
     /// The field guide's table from the running world's config ([`crate::guide`]): after a
     /// reset, and again after a console line (which may change the config).
     Guide(Box<Value>),
@@ -370,6 +383,12 @@ impl Hub {
 struct Shared {
     editor: Arc<Mutex<Editor>>,
     hub: Mutex<Hub>,
+    /// TICK-TAILS: whether the hub's watch book holds a watch ([`crate::watch::WatchBook::wanted`]):
+    /// a publication walks the plants for their sites only then.
+    plants_wanted: Arc<AtomicBool>,
+    /// Publications that walked the plants (tests: the walk is skipped while nothing watches).
+    #[cfg(test)]
+    plant_walks: AtomicU64,
     /// The run's label and last error: their own lock, so [`Session::status`] never waits
     /// on a reader holding the hub.
     text: Mutex<(String, Option<String>)>,
@@ -592,9 +611,13 @@ impl Session {
         #[cfg(test)]
         let accept = options.accept;
         let editor = Arc::new(Mutex::new(Editor::default()));
+        let hub = Hub::new();
         let shared = Arc::new(Shared {
             editor: editor.clone(),
-            hub: Mutex::new(Hub::new()),
+            plants_wanted: hub.watches.wanted(),
+            #[cfg(test)]
+            plant_walks: AtomicU64::new(0),
+            hub: Mutex::new(hub),
             text: Mutex::new((String::new(), None)),
             running: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -1352,14 +1375,33 @@ impl Session {
         bounds: crate::watch::PatchBox,
         label: &str,
     ) -> Result<(), String> {
-        let mut h = self
-            .shared
-            .hub
-            .lock()
-            .map_err(|_| "the session hub is poisoned")?;
-        let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+        {
+            let mut h = self
+                .shared
+                .hub
+                .lock()
+                .map_err(|_| "the session hub is poisoned")?;
+            let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+            if h.watches.plants_fresh() {
+                return h.watches.register(format!("store:{key}"), bounds, label.into(), true, &snap);
+            }
+        }
+        let fresh = self.fresh_plants()?;
+        let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
+        if h.generation != fresh.generation {
+            return Err("the world changed; ask again".into());
+        }
         h.watches
-            .register(format!("store:{key}"), bounds, label.into(), true, &snap)
+            .register_with(format!("store:{key}"), bounds, label.into(), true, &fresh.snapshot, Some(&fresh.plants))
+    }
+
+    /// TICK-TAILS: a publication made now with its plant sites, for a watch registered while
+    /// the hub holds none fresh (no publication walks the plants while nothing watches). At
+    /// the loop's next command point, like `colony`; waits up to five seconds without a hub lock.
+    fn fresh_plants(&self) -> Result<PlantsReply, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(ToSim::Plants(tx));
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the plant sites read did not finish in time".to_string())?
     }
 
     pub fn unwatch_store(&self, key: &str) -> Result<(), String> {
@@ -1411,9 +1453,19 @@ impl Session {
                     .map_err(|_| format!("the {what} query did not finish in time"))?;
             }
             "patch" => {
+                {
+                    let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
+                    let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
+                    if h.watches.plants_fresh() {
+                        return h.watches.patch(args, &snap);
+                    }
+                }
+                let fresh = self.fresh_plants()?;
                 let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
-                let snap = h.snapshot.clone().ok_or("nothing has been published yet")?;
-                return h.watches.patch(args, &snap);
+                if h.generation != fresh.generation {
+                    return Err("the world changed; ask again".into());
+                }
+                return h.watches.patch_with(args, &fresh.snapshot, &fresh.plants);
             }
             "species" => return Ok(crate::species_table()),
             "presets" => return Ok(crate::params::preset_table()),
@@ -1762,6 +1814,7 @@ impl ToSim {
             ToSim::EditorSnapshot(..) => "an editor snapshot",
             ToSim::MapWater(..) => "a map water install",
             ToSim::MapEdit(..) => "a map edit",
+            ToSim::Plants(..) => "a plant sites read",
         }
     }
 }
@@ -2037,22 +2090,42 @@ impl Loop {
     }
 
     fn publish(&mut self, force: bool) {
-        let Some(r) = self.run.as_mut() else { return };
+        self.publish_keeping(force, false);
+    }
+
+    /// [`Loop::publish`]; with `keep`, the plant sites are walked whatever watches, and the
+    /// snapshot and sites sent are handed back too (a new watch's first sample, [`ToSim::Plants`]).
+    /// TICK-TAILS: otherwise the plants are walked only while the hub's watch book holds a
+    /// watch ([`Shared::plants_wanted`]): no one else reads the sites.
+    fn publish_keeping(&mut self, force: bool, keep: bool) -> Option<PlantsReply> {
+        let Some(r) = self.run.as_mut() else { return None };
         if force {
             r.observer.request();
         }
         let now = Instant::now();
-        if r.observer.due(r.sim.world().tick(), now, r.console.paused) {
-            let controls = Controls { speed: r.console.speed, paused: r.console.paused, min_speed: MIN_SPEED, max_speed: MAX_SPEED };
-            let (world, flora, fauna) = r.sim.layers();
-            let p = r.observer.publish(world, flora, fauna, controls, now);
-            // The observer's events are taken tick by tick for the feed, which files them
-            // into the life book; what a publication still carries (the bodies standing
-            // when the record began) goes the same way, with the next feed.
-            r.events.extend(p.events);
-            let plants = crate::watch::plant_sites(flora, world.config().voxel_m);
-            let _ = self.out.send(ToReader::Publication(Box::new(p.snapshot), plants));
+        if !r.observer.due(r.sim.world().tick(), now, r.console.paused) {
+            return None;
         }
+        let controls = Controls { speed: r.console.speed, paused: r.console.paused, min_speed: MIN_SPEED, max_speed: MAX_SPEED };
+        let (world, flora, fauna) = r.sim.layers();
+        let p = r.observer.publish(world, flora, fauna, controls, now);
+        // The observer's events are taken tick by tick for the feed, which files them
+        // into the life book; what a publication still carries (the bodies standing
+        // when the record began) goes the same way, with the next feed.
+        r.events.extend(p.events);
+        let plants = (keep || self.shared.plants_wanted.load(Ordering::SeqCst))
+            .then(|| crate::watch::plant_sites(flora, world.config().voxel_m));
+        #[cfg(test)]
+        if plants.is_some() {
+            self.shared.plant_walks.fetch_add(1, Ordering::SeqCst);
+        }
+        let kept = keep.then(|| PlantsReply {
+            generation: self.generation,
+            snapshot: p.snapshot.clone(),
+            plants: plants.clone().unwrap_or_default(),
+        });
+        let _ = self.out.send(ToReader::Publication(Box::new(p.snapshot), plants));
+        kept
     }
 
     fn store_status(&self) {
@@ -2131,6 +2204,13 @@ impl Loop {
             }
             ToSim::MapWater(install) => self.install_water(*install),
             ToSim::MapEdit(cmd, reply) => self.map_edit_reply(&cmd, reply),
+            ToSim::Plants(reply) => {
+                let out = match self.run.is_some() {
+                    false => Err("no world is running".to_string()),
+                    true => self.publish_keeping(true, true).ok_or_else(|| "the publication was not made".to_string()),
+                };
+                let _ = reply.send(out);
+            }
             ToSim::ColonyQuery(id, reply) => {
                 let out = self
                     .run
@@ -2485,7 +2565,7 @@ fn ingest_main(rx: Receiver<ToReader>, shared: &Shared, max_events: usize) {
             ToReader::Vitals(m) => h.vitals.push(*m),
             ToReader::Guide(g) => h.guide = Some(*g),
             ToReader::Publication(s, plants) => {
-                for text in h.watches.publish(&s, plants) {
+                for text in h.watches.publish_sites(&s, plants) {
                     h.notices.push_back(Notice::say("colony", text));
                     while h.notices.len() > 256 {
                         h.notices.pop_front();
@@ -3970,7 +4050,7 @@ mod watch_session_tests {
         };
         deliver(
             &session,
-            vec![ToReader::Publication(Box::new(snap.clone()), plants(12.0))],
+            vec![ToReader::Publication(Box::new(snap.clone()), Some(plants(12.0)))],
         );
         let bounds = PatchBox {
             min: [0.0; 3],
@@ -3989,7 +4069,7 @@ mod watch_session_tests {
             snap.clock.sim_elapsed_s = t as f64;
             deliver(
                 &session,
-                vec![ToReader::Publication(Box::new(snap.clone()), plants(1.0))],
+                vec![ToReader::Publication(Box::new(snap.clone()), Some(plants(1.0)))],
             );
         }
         let q = session.query("patch", &args).unwrap();
@@ -4008,7 +4088,7 @@ mod watch_session_tests {
         assert!(session.query("patch", &args).is_err());
         deliver(
             &session,
-            vec![ToReader::Publication(Box::new(snap), plants(6.0))],
+            vec![ToReader::Publication(Box::new(snap), Some(plants(6.0)))],
         );
         let q = session.query("patch", &args).unwrap();
         assert_eq!(q["samples"], 1);
