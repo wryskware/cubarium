@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1]
-//!     [oracle=1] [force_written=1]
+//!     [oracle=1] [force_written=1] [set=KNOB=VALUE ...]
 //! ```
 //! `oracle=1` turns the patch oracles on for the whole run (each patched structure checked
 //! against its rebuild where it is patched; slow) and prints their checks and disagreements at
@@ -21,6 +21,8 @@
 //! `force_written=1` checks every sleeping column against its stored fills.
 
 #![recursion_limit = "256"]
+
+mod bench_knobs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -473,12 +475,9 @@ fn main() -> Result<()> {
     cubarium_voxel::set_thread_override(threads);
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
-    let prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
-    let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
-    create::set_water_every(&mut sim, exec.water_every);
-    create::open_closed_outlet(&mut sim);
+    let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
     {
-        let mut s = sim.world().config().water_sleep;
+        let mut s = prepared.world.config().water_sleep;
         s.enabled = true;
         // `still_head=X` (cells) and `still_speed=X` (m/s): the sleeping water's stillness
         // tolerances, for counting what a wider one would put to sleep.
@@ -488,8 +487,12 @@ fn main() -> Result<()> {
         if let Some(v) = arg(&args, "still_speed") {
             s.still_speed_m_per_s = v.parse().expect("still_speed");
         }
-        sim.world_mut().set_water_sleep(s);
+        prepared.world.set_water_sleep(s);
     }
+    bench_knobs::apply(&mut prepared, &args)?;
+    let mut sim = create::ready_sim(prepared.world, prepared.flora, prepared.fauna, exec.sim_config());
+    create::set_water_every(&mut sim, exec.water_every);
+    create::open_closed_outlet(&mut sim);
     sim.world_mut().force_water_written(get("force_written", 0) != 0);
     sim.world_mut().set_water_backend(WaterBackend::Cpu);
     let c = sim.world().config().clone();
@@ -532,7 +535,12 @@ fn main() -> Result<()> {
     if oracle {
         for &c in profile::oracle::Check::ALL {
             let [n, d] = profile::oracle::read(c);
-            if n > 0 {
+            if n > 0 && c == profile::oracle::Check::WaterChoice {
+                // Not an oracle: M5's rule against the one it replaced (ORACLE-CHECK).
+                let [pairs, gap, old_only, new_only] = profile::oracle::water_walk_gap();
+                println!("compare {:<23} checks {n:>7}  differed {d} (M5's water by walk against the old straight-line pick; \
+                    old minus new steps {gap} over {pairs} pairs, old only {old_only}, new only {new_only})", c.name());
+            } else if n > 0 {
                 println!("oracle {:<24} checks {n:>7}  disagreed {d}", c.name());
             }
         }

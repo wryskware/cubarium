@@ -2382,6 +2382,44 @@ impl World {
         self.water_sleep.state.reset();
     }
 
+    /// Change a registered parameter on a loaded world. Only fields read by the running
+    /// water solver are admitted here. Geometry, soil layout, stores, and weather state
+    /// were built under the saved config and would need their own replacement procedure.
+    pub fn set_loaded_knob(
+        &mut self,
+        name: &str,
+        value: crate::registry::toml::Value,
+    ) -> Result<(crate::registry::toml::Value, crate::registry::toml::Value), String> {
+        let registry = crate::registry::world();
+        if registry.row_for(name).is_none() {
+            return Err(format!("unknown parameter `{name}`"));
+        }
+        let field = name.split('.').nth(1);
+        if !matches!(
+            field,
+            Some("water_sleep" | "pipes" | "water_substeps" | "slow_water_every"
+                | "free_transfer_cap" | "free_flow_deadband" | "film_retention_rock_m"
+                | "film_retention_soil_m" | "film_hold_m" | "standing_support_fill"
+                | "rain_m_per_s" | "evaporation_m_per_s" | "outlet_m3_per_s"
+                | "outlet_weir_per_tick" | "spring_k_m2_per_s" | "reentry_m3_per_s"
+                | "reentry_floor_head_m" | "lake_drain_m2_per_s")
+        ) {
+            return Err(format!("`{name}` cannot be changed on a loaded world"));
+        }
+        let mut config = self.config.clone();
+        // These immutable fields can be any u64. TOML only represents signed integers.
+        config.seed = 0;
+        config.noise_seed = 0;
+        let old = registry.get(&config, name)?;
+        registry.set(&mut config, name, value).map_err(|e| format!("`{name}`: {e}"))?;
+        let new = registry.get(&config, name)?;
+        config.seed = self.config.seed;
+        config.noise_seed = self.config.noise_seed;
+        self.config = config;
+        self.water_sleep.state.reset();
+        Ok((old, new))
+    }
+
     /// GPU-WATER-D: which backend steps the water's substeps (`Config::water_backend`) on a
     /// built world. A numerics switch like the sleep's: the state is the same either way.
     pub fn set_water_backend(&mut self, backend: crate::WaterBackend) {

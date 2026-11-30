@@ -484,3 +484,144 @@ fn a_still_face_moves_water_and_wakes_nobody_until_the_wake_factor() {
     }
 }
 
+const VOXEL_M: f64 = 0.125;
+const LAKE_DEPTH: f64 = 0.125; // 15.625 mm
+const STILL_HEAD_ARMS: [f64; 2] = [1e-4, 4e-4];
+
+fn slow_lake(still_head: f64, enabled: bool, intake: f64, width: u32) -> World {
+    let mut c = cfg(width, 6, 1, WaterSleep {
+        enabled,
+        still_head_cells: still_head,
+        ..lake_sleep(POOL)
+    });
+    c.voxel_m = VOXEL_M;
+    c.film_retention_rock_m = 0.0;
+    c.film_retention_soil_m = 0.0;
+    c.film_hold_m = 0.0;
+    c.free_flow_deadband = 1e-4;
+    c.pipes.stop_m2_per_s = 1e-6;
+    c.spring_k_m2_per_s = 0.0;
+    c.aquifer_porosity = 0.35;
+    c.lake_drain_m2_per_s = intake;
+    c.outlet_m3_per_s = 0.0;
+    let mut w = World::empty(c);
+    w.set_water_backend(crate::WaterBackend::Cpu);
+    wall(&mut w, 0, 0);
+    wall(&mut w, 3, 0);
+    rock(&mut w, 1, 0, 1..=1);
+    rock(&mut w, 2, 0, 1..=1);
+    w
+}
+
+fn fill_slow_lake(w: &mut World, x: i64, y: u32, fills: f64) {
+    let volume_m3 = fills * w.config.voxel_volume();
+    let got = w.apply(Command::AddWater { x, y, z: 0, volume_m3 });
+    assert_eq!(got, volume_m3);
+}
+
+#[test]
+fn a_slow_floor_drain_empties_a_sleeping_lake_on_time() {
+    const INTAKE: f64 = 3e-4; // m²/s, one small grate spanning the two floor cells
+    let run = |still_head, enabled| {
+        let mut w = slow_lake(still_head, enabled, INTAKE, 4);
+        for x in 1..=2 {
+            fill_slow_lake(&mut w, x, 2, LAKE_DEPTH);
+        }
+        if enabled {
+            settle_asleep(&mut w, &strip(1, 2), 64);
+        }
+        w.lake_drain = vec![(1, 2, 0), (2, 2, 0)];
+        let area = 2.0 * w.config.cell_area();
+        let depth = LAKE_DEPTH * VOXEL_M;
+        let max_table = w.config.aquifer_head_m(w.aquifer_m3 + area * depth);
+        let min_flow = INTAKE * (2.0 * VOXEL_M - max_table);
+        // A wake step is WAKE * still_head / LAKE_DEPTH of the starting depth. Allow
+        // enough whole ticks to drain that fraction at the minimum flow (floor head
+        // against a table holding all the drained water).
+        let allowed_ticks = (WAKE * still_head / LAKE_DEPTH * area * depth / (min_flow * crate::DT)).ceil() as usize;
+        for tick in 1usize..=300 {
+            step(&mut w, 1);
+            residual_ok(&w, "slow floor drain");
+            if free_total(&w) == 0.0 {
+                return (tick, allowed_ticks);
+            }
+        }
+        panic!("still head {still_head}: after 300 ticks the lake holds {} cells", free_total(&w));
+    };
+    for still_head in STILL_HEAD_ARMS {
+        let (awake_ticks, _) = run(still_head, false);
+        let (asleep_ticks, allowed_ticks) = run(still_head, true);
+        println!("still head {still_head}: drained in {asleep_ticks} ticks asleep and {awake_ticks} awake, allowance {allowed_ticks} ticks");
+        assert!(asleep_ticks.abs_diff(awake_ticks) <= allowed_ticks);
+    }
+}
+
+#[test]
+fn a_slow_inflow_and_matching_draw_hold_the_lake_level() {
+    const RATE: f64 = 1.0 / 32768.0; // cells per tick, about 0.0038 mm per column per tick
+    for still_head in STILL_HEAD_ARMS {
+        let mut w = slow_lake(still_head, true, 0.0, 4);
+        for x in 1..=2 {
+            fill_slow_lake(&mut w, x, 2, LAKE_DEPTH);
+        }
+        settle_asleep(&mut w, &strip(1, 2), 64);
+        let volume = RATE * w.config.voxel_volume();
+        let source = w.config.index(1, 2, 0);
+        let sink = w.config.index(2, 2, 0);
+        let mut max_error = 0.0f64;
+        for _ in 0..1024 {
+            assert_eq!(super::add_free(&mut w, source, volume), volume);
+            assert_eq!(super::take_free(&mut w, sink, volume), volume);
+            step(&mut w, 1);
+            for x in 1..=2 {
+                let error = (column(&w, x, 0) - LAKE_DEPTH).abs();
+                assert!(error <= WAKE * still_head, "still head {still_head}, column {x}, error {error} cells");
+                max_error = max_error.max(error);
+            }
+            residual_ok(&w, "balanced slow inflow and drain");
+        }
+        println!("still head {still_head}: maximum level error {} mm in 1024 ticks", max_error * VOXEL_M * 1000.0);
+    }
+}
+
+#[test]
+fn a_slow_seep_crosses_a_sill_after_the_wake_head_is_reached() {
+    const FEED: f64 = 1.0 / 16384.0; // cells per tick, exactly representable
+    for still_head in STILL_HEAD_ARMS {
+        let mut w = slow_lake(still_head, true, 0.0, 6);
+        rock(&mut w, 2, 0, 2..=2); // the sill is flush with the full cell to its left
+        wall(&mut w, 5, 0);
+        rock(&mut w, 4, 0, 1..=1);
+        fill_slow_lake(&mut w, 1, 2, 1.0);
+        fill_slow_lake(&mut w, 4, 2, 1.0 / 16.0); // isolated reservoir feeding the seep
+        settle_asleep(&mut w, &[(1, 0)], 64);
+        let total = free_total(&w);
+        let reservoir = w.config.index(4, 2, 0);
+        let intake = w.config.index(1, 3, 0);
+        let volume = FEED * w.config.voxel_volume();
+        let first_wake = (WAKE * still_head / FEED).floor() as usize + 1;
+        let mut crossed = None;
+        for tick in 1..=first_wake + 1 {
+            assert_eq!(super::take_free(&mut w, reservoir, volume), volume);
+            assert_eq!(super::add_free(&mut w, intake, volume), volume);
+            assert_eq!(free_total(&w), total);
+            for _ in 0..w.config.water_substeps {
+                substep(&mut w);
+                assert_eq!(free_total(&w), total, "still head {still_head}, tick {tick}");
+                if column(&w, 2, 0) > 0.0 {
+                    crossed.get_or_insert(tick);
+                }
+            }
+            if tick < first_wake {
+                assert!(asleep(&w, 1, 0));
+                assert_eq!(column(&w, 2, 0), 0.0);
+            } else if tick == first_wake {
+                assert!(!asleep(&w, 1, 0), "the seep crossed the wake head without waking");
+            }
+        }
+        let crossed = crossed.expect("water never crossed the sill");
+        assert!((first_wake..=first_wake + 1).contains(&crossed));
+        println!("still head {still_head}: woke on tick {first_wake} at {} mm, crossed on tick {crossed}, mass exact", first_wake as f64 * FEED * VOXEL_M * 1000.0);
+    }
+}
+

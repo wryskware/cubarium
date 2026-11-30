@@ -89,6 +89,11 @@ mod traced {
     use crate::wgpu_backend::mesh_core::rtx::RtxPipelines;
     use crate::wgpu_backend::render_core::MESH_4X;
 
+    // WARM-KEY-TESTS: the lazy modes and the spread first build (`hw_sun/traced/`).
+    mod warm_key_independent;
+    // WARM-KEY-FIX: a set handed in or grown while the structures stand is taken again.
+    mod warm_key_fix;
+
     /// The floor with what stops the sun, each case of `mrStops` and `mrRun` (RTX-APP):
     /// - a canopy of crown cells whose hash lets some sun through (pore 0.5: a pass share of
     ///   8/15), over the floor, so its shadow is the per-cell hash's;
@@ -247,6 +252,54 @@ mod traced {
         let bad: Vec<_> = rows.iter().filter(|(_, d)| *d > 10).collect();
         assert!(bad.is_empty(), "views where the plant march differs from the march at over 10 pixels: {bad:?} (all {rows:?})");
         assert!(lost >= 50, "fixture: with no stop geometry the full query loses the plants' shadows at only {lost} pixels");
+        rig.no_errors();
+    }
+
+    /// WARM-KEY: **the first build of the structures is spread over frames, and the sun is
+    /// marched until they are whole.** The same core builds them once all at once (budget 0:
+    /// the reference picture and the count of terrain BLASes), then, its structures dropped,
+    /// again at one terrain quad a frame: each frame makes at most one terrain BLAS, the chunks
+    /// left fall every frame, no frame traces until none is left, the frames' BLASes add up to
+    /// the whole build's, and the frame that finishes traces the whole build's picture (within
+    /// the 10 pixels the march's comparisons allow); the frames before draw the march's.
+    /// Rejects a first build made in one frame, a sun traced against half-built structures (a
+    /// TLAS missing chunks: their shadows gone), and a build that never finishes.
+    #[test]
+    fn the_first_build_is_spread_over_frames_and_the_sun_marches_until_it_is_whole() {
+        let scene = stoppers();
+        let Some((rig, mut core)) = traced_rig(&scene) else { return };
+        let (_, view) = &views()[0];
+        core.set_hardware_sun_first_build(0);
+        let whole_pic = mesh_shot(&rig, &mut core, &scene, view, mesh(SunPath::Hardware));
+        let whole = core.hardware_sun_build().expect("a build");
+        assert!(core.hardware_sun_drawn() && whole.pending == 0, "budget 0: whole in one frame ({whole:?})");
+        assert!(whole.blas >= 2, "the fixture: at least two chunks with terrain ({whole:?})");
+        let march_pic = mesh_shot(&rig, &mut core, &scene, view, mesh(SunPath::March));
+
+        core.reset_hardware_sun();
+        core.set_hardware_sun_first_build(1);
+        let (mut made, mut left, mut frames) = (0, usize::MAX, 0);
+        loop {
+            let pic = mesh_shot(&rig, &mut core, &scene, view, mesh(SunPath::Hardware));
+            let b = core.hardware_sun_build().expect("a build");
+            frames += 1;
+            assert!(frames <= whole.blas + 8, "the first build does not end ({b:?})");
+            assert!(b.blas <= 1, "frame {frames}: {} terrain BLASes at one quad a frame", b.blas);
+            assert!(b.pending < left, "frame {frames}: the chunks left did not fall ({} after {left})", b.pending);
+            made += b.blas;
+            left = b.pending;
+            if left > 0 {
+                assert!(!core.hardware_sun_drawn(), "frame {frames}: traced against half-built structures ({left} chunks left)");
+                assert!(differing(&pic, &march_pic) <= 10, "frame {frames}: not the march's picture while building");
+            } else {
+                assert!(core.hardware_sun_drawn(), "the frame that finished did not trace");
+                assert!(differing(&pic, &whole_pic) <= 10, "the finished structures' picture is not the whole build's");
+                break;
+            }
+        }
+        eprintln!("first build at one quad a frame: {frames} frames, {made} terrain BLASes (all at once: 1 frame, {})", whole.blas);
+        assert!(frames >= 2, "the build was not spread ({frames} frame)");
+        assert_eq!(made, whole.blas, "the frames' terrain BLASes against the whole build's");
         rig.no_errors();
     }
 

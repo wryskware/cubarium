@@ -1020,8 +1020,13 @@ pub mod oracle {
         // the whole comparison.
         VineSlices => "vine_slices",
         GroundListed => "ground_listed",
-        // M5: old routed straight-line choice versus the nearest water by walk.
+        // M5: old routed straight-line choice versus the nearest water by walk. Not a patch
+        // oracle: a comparison of two rules, so it differs wherever M5 chose a nearer water
+        // by walk (by design; `water_walk_gap` has the steps).
         WaterChoice => "water_choice",
+        // ORACLE-CHECK: the water field's walk (M5) against a search from the snail alone,
+        // over the field's own facts.
+        WaterWalk => "water_walk",
     }
 
     impl Check {
