@@ -2428,13 +2428,11 @@ mod beacon_patch_tests;
 #[path = "beacon_patch_indep_tests.rs"]
 mod beacon_patch_indep_tests;
 #[cfg(test)]
-<<<<<<< HEAD
 #[path = "patch_follow_beacon_indep_tests.rs"]
 mod patch_follow_beacon_indep_tests;
-=======
+#[cfg(test)]
 #[path = "load_equal_indep_tests.rs"]
 mod load_equal_indep_tests;
->>>>>>> main
 #[cfg(test)]
 #[path = "fm2_light_tests.rs"]
 pub(crate) mod fm2_tests;
