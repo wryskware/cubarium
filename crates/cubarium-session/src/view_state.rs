@@ -32,15 +32,13 @@ pub struct FilmMark {
 
 /// Every film site's floor mark, in site order ([`FilmMark`]).
 pub fn film_marks(flora: FloraView<'_>) -> Vec<FilmMark> {
-    let c = flora.config;
-    let capacity = c.film_capacity_per_m2 * c.voxel_m * c.voxel_m;
-    flora
-        .film_sites()
-        .map(|(site, film)| FilmMark {
-            site,
-            strength: if capacity > 0.0 { (film / capacity).clamp(0.0, 1.0) as f32 } else { 1.0 },
-        })
-        .collect()
+    flora.film_sites().map(|(site, film)| FilmMark { site, strength: film_strength(film, flora.config) }).collect()
+}
+
+/// The drawn target of a positive film stock.
+pub fn film_strength(film: f64, config: &cubarium_voxel_flora::FloraConfig) -> f32 {
+    let capacity = config.film_capacity_per_m2 * config.voxel_m * config.voxel_m;
+    if capacity > 0.0 { (film / capacity).clamp(0.0, 1.0) as f32 } else { 1.0 }
 }
 
 /// Stock and capacity for each model foliage index, including whole-stand fallback

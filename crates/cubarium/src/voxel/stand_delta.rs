@@ -25,7 +25,8 @@
 //! style indices are equal — kept across rebuilds.
 
 use cubarium_voxel_flora::Site;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
 use crate::sink::gpu::pack_timer::lap;
 
@@ -242,6 +243,9 @@ pub(crate) struct Inc {
     ground: Vec<(Site, [u8; 4])>,
     /// Each film mark's site and level last rebuild.
     film: Vec<(Site, u8)>,
+    film_moving: FxHashSet<Site>,
+    seed_expiries: BTreeSet<(u64, Site)>,
+    ground_tick: u64,
     pub(crate) reset: bool,
     started: bool,
     /// DIG-512: where the terrain's solidity moved since the last rebuild
@@ -430,12 +434,13 @@ fn reaches(lib: &ModelLibrary) -> Vec<Option<Reach>> {
 }
 
 /// One change-only rebuild.
-pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>) {
+pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, lib: Option<&ModelLibrary>, sites: Option<&[Site]>) {
     let mut inc = s.inc.take().expect("an incremental rebuild");
     inc.dirty.clear();
     inc.changed.clear();
     // A rebuild from nothing restamps everything anyway.
     let touch = inc.touch.take().filter(|_| !inc.reset && inc.started);
+    let sites = sites.filter(|_| inc.started && !inc.reset && flora.tick >= inc.ground_tick);
     if inc.reset || !inc.started {
         // From nothing: every cell stamped so far is dirty, every claimant goes.
         for &i in &s.stamped {
@@ -477,7 +482,12 @@ pub(super) fn rebuild(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>
         stands(s, view, flora, lib, touch.as_ref());
     }
     lap!("stand keys");
-    marks(s, view, flora, touch.as_ref());
+    if let Some(sites) = sites {
+        marks_at_sites(s, view, flora, touch.as_ref(), sites);
+    } else {
+        marks(s, view, flora, touch.as_ref());
+    }
+    s.inc.as_mut().unwrap().ground_tick = flora.tick;
     lap!("marks");
     if s.vine_cells {
         vines(s, view, flora);
@@ -776,14 +786,104 @@ fn mark(
     }
 }
 
+fn ground_change(s: &mut Stands, view: &VoxelView<'_>, site: Site, was: [u8; 4], now: [u8; 4], force: bool) {
+    let passes: [(usize, u64, StyleId, fn() -> Style, fn(u16) -> Part); 3] = [
+        (0, LOGS, StyleId::Log, log_style, Part::Log),
+        (1, LITTER, StyleId::Litter, litter_style, Part::Litter),
+        (2, CARRION, StyleId::Carrion, carrion_style, Part::Carrion),
+    ];
+    for (k, pass, id, style, part) in passes {
+        if was[k] != now[k] || (force && now[k] != 0) {
+            mark(s, view, pass, site, (now[k] != 0).then(|| (id, style())), part);
+        }
+    }
+    if was[3] != now[3] || (force && now[3] != 0) {
+        let style = now[3]
+            .checked_sub(1)
+            .and_then(|i| Species::ALL.get(usize::from(i)))
+            .map(|&sp| (StyleId::Seed(sp.index() as u8), seed_style(sp)));
+        mark(s, view, SEEDS, site, style, Part::Sprout);
+    }
+}
+
+fn seed_expiry(g: &cubarium_voxel_flora::Ground, marks: [u8; 4], flora: FloraView<'_>) -> Option<u64> {
+    let (species, at) = g.last_landing?;
+    if marks[3] != species.index() as u8 + 1 { return None }
+    let recent = (flora.config.seed_mark_recent_s * f64::from(cubarium_voxel::TICK_HZ)).round() as u64;
+    at.checked_add(recent)?.checked_add(1).filter(|&when| when > flora.tick)
+}
+
+fn patch_site<T: Copy>(list: &mut Vec<(Site, T)>, site: Site, value: Option<T>) -> Option<T> {
+    match (list.binary_search_by_key(&site, |p| p.0), value) {
+        (Ok(i), Some(v)) => Some(std::mem::replace(&mut list[i].1, v)),
+        (Ok(i), None) => Some(list.remove(i).1),
+        (Err(i), Some(v)) => { list.insert(i, (site, v)); None }
+        (Err(_), None) => None,
+    }
+}
+
+fn marks_at_sites(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>, changed: &[Site]) {
+    let k = s.film_step();
+    let mut sites = changed.to_vec();
+    while let Some(&(at, site)) = inc(s).seed_expiries.first() {
+        if at > flora.tick { break }
+        inc(s).seed_expiries.pop_first();
+        sites.push(site);
+    }
+    sites.extend(inc(s).film_moving.iter().copied());
+    if let Some(t) = touch {
+        sites.extend(t.cells.iter().filter_map(|&(x, y, z)| Some(Site { x, y: y.checked_sub(1)?, z })));
+    }
+    sites.sort_unstable();
+    sites.dedup();
+    crate::sink::gpu::pack_timer::count!("#mark sites", sites.len());
+    for site in sites {
+        let g = flora.ground_at(site);
+        let now = g.map(|g| cubarium_session::view_state::ground_marks(g, flora.tick, flora.config));
+        let was = patch_site(&mut inc(s).ground, site, now).unwrap_or_default();
+        let now = now.unwrap_or_default();
+        let force = touch.is_some_and(|t| t.over(s.width, site));
+        if let Some(at) = g.and_then(|g| seed_expiry(g, now, flora)) {
+            inc(s).seed_expiries.insert((at, site));
+        }
+        if was != now || force {
+            ground_change(s, view, site, was, now, force);
+        }
+        let target = g.filter(|g| g.film > 0.0).map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
+        let old = s.film_drawn.binary_search_by_key(&site, |p| p.0).ok().map(|i| s.film_drawn[i].1);
+        let from = old.unwrap_or_default();
+        let drawn = match target {
+            Some(t) if k >= 1.0 => Some(t),
+            Some(t) => Some(from + (t - from) * k),
+            None => Some(from * (1.0 - k)).filter(|d| d * FILM_LEVELS >= 0.5),
+        };
+        if drawn != target { inc(s).film_moving.insert(site); } else { inc(s).film_moving.remove(&site); }
+        if old != drawn { patch_site(&mut s.film_drawn, site, drawn); }
+        let level = drawn.map(film_level);
+        if old.map(film_level) != level || (force && level.is_some()) {
+            patch_site(&mut inc(s).film, site, level);
+            film_change(s, view, site, level);
+        }
+    }
+}
+
+fn film_change(s: &mut Stands, view: &VoxelView<'_>, site: Site, level: Option<u8>) {
+    let style = level.map(|l| (StyleId::Film(l), film_style(f32::from(l) / FILM_LEVELS)));
+    mark(s, view, FILM, site, style, Part::Film);
+}
+
 fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Option<&Touch>) {
     // Logs, litter, carrion and seed marks: each ground site's state against last
     // rebuild's, both in site order.
     let width = s.width;
     let old = std::mem::take(&mut inc(s).ground);
     let mut new: Vec<(Site, [u8; 4])> = Vec::with_capacity(flora.ground.len());
+    inc(s).seed_expiries.clear();
+    crate::sink::gpu::pack_timer::count!("#mark sites", flora.ground.len());
     for g in flora.ground {
-        new.push((g.site, cubarium_session::view_state::ground_marks(g, flora.tick, flora.config)));
+        let value = cubarium_session::view_state::ground_marks(g, flora.tick, flora.config);
+        if let Some(at) = seed_expiry(g, value, flora) { inc(s).seed_expiries.insert((at, g.site)); }
+        new.push((g.site, value));
     }
     let mut changes: Vec<(Site, [u8; 4], [u8; 4])> = Vec::new();
     // DIG-512: the sites whose mark cell flipped, placed again whatever their state.
@@ -822,28 +922,22 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     let changes = changes.into_iter().map(|(site, was, now)| (site, was, now, false));
     let forced = forced.into_iter().map(|(site, now)| (site, now, now, true));
     for (site, was, now, force) in changes.chain(forced) {
-        let passes: [(usize, u64, StyleId, fn() -> Style, fn(u16) -> Part); 3] = [
-            (0, LOGS, StyleId::Log, log_style, Part::Log),
-            (1, LITTER, StyleId::Litter, litter_style, Part::Litter),
-            (2, CARRION, StyleId::Carrion, carrion_style, Part::Carrion),
-        ];
-        for (k, pass, id, style, part) in passes {
-            if was[k] != now[k] || (force && now[k] != 0) {
-                mark(s, view, pass, site, (now[k] != 0).then(|| (id, style())), part);
-            }
-        }
-        if was[3] != now[3] || (force && now[3] != 0) {
-            let style = now[3]
-                .checked_sub(1)
-                .and_then(|i| Species::ALL.get(usize::from(i)))
-                .map(|&sp| (StyleId::Seed(sp.index() as u8), seed_style(sp)));
-            mark(s, view, SEEDS, site, style, Part::Sprout);
-        }
+        ground_change(s, view, site, was, now, force);
     }
 
     lap!("ground marks");
     // Film: every drawn mark, at its level.
     s.ease_film_marks(flora);
+    let mut moving = std::mem::take(&mut inc(s).film_moving);
+    moving.clear();
+    let mut ground = flora.ground.iter().peekable();
+    for &(site, drawn) in &s.film_drawn {
+        while ground.peek().is_some_and(|g| g.site < site) { ground.next(); }
+        let target = ground.peek().filter(|g| g.site == site && g.film > 0.0)
+            .map(|g| cubarium_session::view_state::film_strength(g.film, flora.config));
+        if Some(drawn) != target { moving.insert(site); }
+    }
+    inc(s).film_moving = moving;
     lap!("film ease");
     let old = std::mem::take(&mut inc(s).film);
     let new: Vec<(Site, u8)> = s.film_drawn.iter().map(|&(site, d)| (site, film_level(d))).collect();
@@ -884,8 +978,7 @@ fn marks(s: &mut Stands, view: &VoxelView<'_>, flora: FloraView<'_>, touch: Opti
     }
     inc(s).film = new;
     for (site, level) in changes {
-        let style = level.map(|l| (StyleId::Film(l), film_style(f32::from(l) / FILM_LEVELS)));
-        mark(s, view, FILM, site, style, Part::Film);
+        film_change(s, view, site, level);
     }
 }
 
