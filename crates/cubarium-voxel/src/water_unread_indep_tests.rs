@@ -58,17 +58,27 @@ const TOP: u32 = 4;
 /// - rock walls (rows 1..=`TOP + 1`) on the lake's rim, so a surface up to `TOP + 2` stays in; the dry **shelf** (`x` from
 ///   `width - 8`: soil rows 1..=3) beyond the east wall.
 fn basin(c: Config, top_fill: f64) -> World {
-    basin_on(c, top_fill, Material::Bedrock)
+    basin_on(c, top_fill, Material::Bedrock, 0)
 }
 
 /// [`basin`] with the main lake floor (row 1) of `floor`: rock infiltrates and drains, so
 /// the lake's bottom rows are written every substep.
-fn basin_on(c: Config, top_fill: f64, floor: Material) -> World {
-    assert!(c.width >= 20 && c.depth >= 4 && c.height > TOP + 2);
+///
+/// `lift` raises everything by that many rows onto a bedrock slab, the void under it dry: a
+/// tall world's lake whose stack crosses a mask word (128 rows).
+fn basin_on(c: Config, top_fill: f64, floor: Material, lift: u32) -> World {
+    assert!(c.width >= 20 && c.depth >= 4 && c.height > TOP + 2 + lift);
     let mut w = World::empty(c.clone());
     let set = |w: &mut World, x: u32, y: u32, z: u32, material: Material| {
-        w.apply(Command::SetMaterial { x: i64::from(x), y, z, material });
+        w.apply(Command::SetMaterial { x: i64::from(x), y: y + lift, z, material });
     };
+    if lift > 0 {
+        for z in 0..c.depth {
+            for x in 0..c.width {
+                set(&mut w, x, 0, z, Material::Bedrock);
+            }
+        }
+    }
     for z in 0..c.depth {
         for x in 0..c.width {
             if in_lake(&c, x, z) {
@@ -90,7 +100,7 @@ fn basin_on(c: Config, top_fill: f64, floor: Material) -> World {
                 continue;
             }
             for y in 1..TOP {
-                let i = c.index(i64::from(x), y, z);
+                let i = c.index(i64::from(x), y + lift, z);
                 if w.material[i] == Material::Soil {
                     w.add_pore_at(i, 1.0);
                 }
@@ -100,12 +110,12 @@ fn basin_on(c: Config, top_fill: f64, floor: Material) -> World {
             }
             // Every row below the surface `TOP + top_fill` full, the surface row partial.
             for y in 1..=TOP + 1 {
-                let i = c.index(i64::from(x), y, z);
+                let i = c.index(i64::from(x), y + lift, z);
                 let fill = (top_fill - (f64::from(y) - f64::from(TOP))).clamp(0.0, 1.0);
                 if w.material[i].is_solid() || fill == 0.0 {
                     continue;
                 }
-                w.apply(Command::AddWater { x: i64::from(x), y, z, volume_m3: if y < TOP { 1.0 } else { fill } });
+                w.apply(Command::AddWater { x: i64::from(x), y: y + lift, z, volume_m3: if y < TOP { 1.0 } else { fill } });
             }
         }
     }
@@ -325,26 +335,44 @@ fn groundwater_springs_drain_and_outlet_match_a_full_read() {
             w.config.lake_drain_m2_per_s = 0.001;
             w.lake_drain = vec![(12, 2, 7)];
         });
+        let before = t.fast.aquifer_m3;
         t.ticks(6);
+        assert!(t.fast.aquifer_m3 > before, "the drain must pull the lake down into the aquifer");
+        // A head of about 5 m: above the lake's 4.5, so the drain pushes up and the table
+        // seeps into the pan's void.
         t.both(|w| { w.apply(Command::ChargeAquifer { volume_m3: 900.0 }); });
+        let (before, lake) = (t.fast.aquifer_m3, t.fast.config.index(12, TOP, 7));
+        let surface = t.fast.free[lake];
         t.ticks(6);
+        assert!(t.fast.aquifer_m3 < before && t.fast.free[lake] > surface, "the drain must push up");
         t.both(|w| {
             w.lake_drain.clear();
             w.set_spring_cell(Some((15, 2, 4)));
+            w.config.reentry_m3_per_s = 0.01;
         });
         t.ticks(6);
         t.both(|w| {
             w.set_spring_cell(None);
+            w.config.reentry_m3_per_s = 0.0;
             w.outlet_cell = Some((20, TOP, 8));
             w.outlet_open = true;
         });
         t.ticks(5);
+        assert!(t.fast.ledger.outlet_out > 0.0, "the outlet must take water");
         t.both(|w| { w.apply(Command::SetOutlet { open: false }); });
         t.ticks(6);
         t.both(|w| {
             for z in 2..6 {
                 w.apply(Command::WithdrawPore { x: 2, y: 3, z, volume_m3: 0.05 });
             }
+        });
+        t.ticks(6);
+        // The plant layer's batched drink (`Flora::withdraw` calls this): roots under the pan.
+        t.both(|w| {
+            let cells: Vec<(usize, f64)> = (6..10).map(|z| (w.config.index(3, 3, z), 0.05)).collect();
+            let mut gave = Vec::new();
+            w.withdraw_pores(&cells, &mut gave);
+            assert!(gave.iter().sum::<f64>() > 0.0);
         });
         t.ticks(6);
         t.assert_exercised(25);
@@ -404,6 +432,12 @@ fn surface_row_crossings_match_a_full_read() {
         ("a write and its exact reversal", 0.5,
             Box::new(move |w, x, z| { add(w, x, TOP, z, 2f64.powi(-24)); remove(w, x, TOP, z, 2f64.powi(-24)); })),
         ("a lower row only", 0.5, Box::new(move |w, x, z| remove(w, x, TOP - 1, z, 2f64.powi(-30)))),
+        // Two rows in one window: the last write is to the cached surface row, but the sum
+        // below it moved too.
+        ("a lower row, then the surface row", 0.5,
+            Box::new(move |w, x, z| { remove(w, x, TOP - 1, z, 2f64.powi(-30)); add(w, x, TOP, z, 2f64.powi(-24)); })),
+        ("the surface row, then a lower row", 0.5,
+            Box::new(move |w, x, z| { add(w, x, TOP, z, 2f64.powi(-24)); remove(w, x, TOP - 1, z, 2f64.powi(-30)); })),
         ("a sub-eps write", 0.5, Box::new(move |w, x, z| add(w, x, TOP, z, 2f64.powi(-24)))),
         ("the column to empty", 0.5, Box::new(move |w, x, z| { for y in 1..=TOP + 1 { remove(w, x, y, z, 1.0); } })),
     ];
@@ -610,14 +644,17 @@ fn the_overlapped_ticks_lend_and_restore_match_a_full_read() {
 fn tori_and_band_boundaries_match_a_full_read() {
     // A torus; a ring exactly one sky band wide (2048 columns); one of 2560 columns, which
     // is not a multiple of the band. Writes at the columns either side of the boundary.
+    // And a tall world whose lake surface sits at row 127, the last of the first mask word.
     let shapes = [
-        ("torus", config(32, 16, 8, Topology::Torus)),
-        ("one band", config(64, 32, 7, Topology::Ring)),
-        ("a band and a part", config(80, 32, 7, Topology::Ring)),
+        ("torus", config(32, 16, 8, Topology::Torus), 0),
+        ("one band", config(64, 32, 7, Topology::Ring), 0),
+        ("a band and a part", config(80, 32, 7, Topology::Ring), 0),
+        ("tall, two mask words", config(32, 16, 132, Topology::Ring), 123),
     ];
-    for (shape, c) in shapes {
+    for (shape, c, lift) in shapes {
+        let top = TOP + lift;
         for threads in THREADS {
-            let mut t = Twin::new(&basin(c.clone(), 0.5), threads, shape);
+            let mut t = Twin::new(&basin_on(c.clone(), 0.5, Material::Bedrock, lift), threads, shape);
             t.ticks(5);
             // Column 2047 is (63, 31) at width 64 or (47, 25) at width 80; 2048 is the next.
             let edge = |w: &World, col: usize| ((col % w.config.width as usize) as u32, (col / w.config.width as usize) as u32);
@@ -626,10 +663,13 @@ fn tori_and_band_boundaries_match_a_full_read() {
                 for c in [2047usize, 2048] {
                     if c < w.config.water_grid().plane() {
                         let (x, z) = edge(w, c);
-                        add(w, x, TOP, z, 2f64.powi(-16));
+                        add(w, x, top, z, 2f64.powi(-16));
                     }
                 }
-                add(w, 12, TOP, 1, 2f64.powi(-16));
+                add(w, 12, top, 1, 2f64.powi(-16));
+                // Across the mask word: the surface row filled and the row above wetted.
+                add(w, 13, top, 5, 0.5);
+                add(w, 13, top + 1, 5, 2f64.powi(-20));
             });
             t.ticks(4);
             t.both(|w| { w.config.rain_m_per_s = 0.0; w.config.evaporation_m_per_s = 0.0005; });
@@ -664,7 +704,7 @@ fn random_writer_schedules_match_a_full_read() {
     for seed in 0..6u64 {
         let threads = THREADS[seed as usize % 3];
         let floor = if seed % 2 == 0 { Material::Bedrock } else { Material::Rock };
-        let base = basin_on(config(32, 16, 8, Topology::Ring), 0.5, floor);
+        let base = basin_on(config(32, 16, 8, Topology::Ring), 0.5, floor, 0);
         let mut t = Twin::new(&base, threads, &format!("seed {seed}"));
         t.ticks(5);
         let mut rng = Rng(seed);
