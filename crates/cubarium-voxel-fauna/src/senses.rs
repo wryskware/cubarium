@@ -354,6 +354,8 @@ mod saved_levels {
 /// the saved fauna tick. Connectivity, diffusion scratch and lighting are derived.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, bevy_ecs::prelude::Resource)]
 pub struct SavedSenses {
+    // Retained in the extension layout. The loaded fauna config supplies the
+    // active settings, including any defaults migrated at load.
     cue: CueConfig,
     detritus: SavedCue,
     fungal: SavedCue,
@@ -899,8 +901,9 @@ impl Senses {
 
     /// Restore each field on its own saved terrain. A stale field samples as
     /// invalid until its phase, when surviving cells carry their old values.
-    pub fn restore(saved: SavedSenses, view: &VoxelView<'_>) -> Self {
-        let mut senses = Self::with_cue(saved.cue);
+    /// The caller supplies the loaded layer's settings for future field updates.
+    pub fn restore(saved: SavedSenses, view: &VoxelView<'_>, cue: CueConfig) -> Self {
+        let mut senses = Self::with_cue(cue);
         senses.chem_trend = saved.trends.into_iter().map(|(id, smoothed)| (id, ChemTrend { smoothed })).collect();
         for (f, old) in [(&mut senses.field, saved.detritus), (&mut senses.fungal, saved.fungal), (&mut senses.film, saved.film)] {
             let current = old.terrain == Some(view.terrain_version);
@@ -2964,6 +2967,53 @@ mod tests {
         let (updates, converged) = senses.settle(&v, &fv);
         assert!(converged, "the field converged after {updates} updates");
         (world, flora, senses)
+    }
+
+    #[test]
+    fn load_equal_cue_fields_keep_values_with_new_config_defaults() {
+        use cubarium_voxel::registry::{Range, Registry, Row};
+        use cubarium_voxel::statecodec::{decode, encode};
+
+        let world = flat_world();
+        let view = world.view();
+        let mut config = crate::FaunaConfig::default();
+        config.cue.half_life_s = 3.0;
+        config.cue.fungal_half_life_s = 7.0;
+        let mut defaults = config.clone();
+        defaults.cue.half_life_s = 6.0;
+        defaults.cue.fungal_half_life_s = 9.0;
+        let table = Registry::new("fauna", vec![
+            Row::new("fauna.cue.half_life_s", "s", Range::positive(), "").retired(&[3.0]),
+            Row::new("fauna.cue.fungal_half_life_s", "s", Range::positive(), "").retired(&[5.0]),
+        ], vec![], vec![]);
+        let mut fauna = crate::Fauna::new(config.clone());
+        let source = |level| SavedCue {
+            terrain: Some(view.terrain_version),
+            levels: vec![(view.config.index(2, 2, 2), level)],
+        };
+        let saved = SavedSenses {
+            cue: config.cue,
+            detritus: source(0.5),
+            fungal: source(0.25),
+            film: source(0.125),
+            trends: [(1, 0.75)].into_iter().collect(),
+        };
+        fauna.set_pending_exts(vec![("ambient_cues".into(), encode(&saved))]);
+
+        let loaded = crate::snapshot::decode_over(&fauna.save(), &defaults, &table).unwrap();
+        let cue = loaded.config().cue;
+        assert_eq!(cue.half_life_s, defaults.cue.half_life_s);
+        assert_eq!(cue.fungal_half_life_s, config.cue.fungal_half_life_s);
+        let extensions = loaded.save_exts();
+        let restored = Senses::restore(decode(&extensions[0].1).unwrap(), &view, cue);
+        assert_eq!(restored.field.cue, cue);
+        assert_eq!(restored.film.cue, cue);
+        assert_eq!(restored.fungal.cue.half_life_s, cue.fungal_half_life_s);
+        let back = restored.snapshot();
+        assert_eq!(encode(&back.detritus), encode(&saved.detritus));
+        assert_eq!(encode(&back.fungal), encode(&saved.fungal));
+        assert_eq!(encode(&back.film), encode(&saved.film));
+        assert_eq!(back.trends, saved.trends);
     }
 
     #[test]
