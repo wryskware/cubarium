@@ -613,6 +613,11 @@ impl PartialEq for Cover {
     }
 }
 
+/// FIRST-TICK-TESTS: a test switch, off: when on, an unindexed layer's face lookups scan
+/// every face as they did before FIRST-TICK (the old path the face map must answer).
+#[doc(hidden)]
+pub static FORCE_FACE_SCAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The side of a cell of [`Cover::wall_covered_in_cell`], in columns (a cache shape, not a knob).
 pub const WALL_CELL: u32 = 8;
 
@@ -718,6 +723,8 @@ impl Cover {
     fn slot_any(&self, face: Face) -> Option<usize> {
         if self.rt.built {
             self.rt.index.get(&face).map(|&s| s as usize)
+        } else if FORCE_FACE_SCAN.load(std::sync::atomic::Ordering::Relaxed) {
+            self.faces.iter().position(|c| c.face == face)
         } else {
             self.unbuilt_lookup().get(&face).map(|&s| s as usize)
         }

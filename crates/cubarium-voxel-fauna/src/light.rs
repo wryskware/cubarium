@@ -842,7 +842,7 @@ impl Beacons {
         self.sources.truncate(ns);
         self.live.truncate(ns);
         let mut members = Vec::new();
-        Beacons::bloom_beacons(view, fv, nectar_full, fv.cover.flower_phase_in_slots(), &mut self.built, &mut self.built_scent, &mut self.sources, &mut members, (crate::par::pool_threads(), BEACON_RANGE_MIN));
+        Beacons::bloom_beacons(view, fv, nectar_full, fv.cover.flower_phase_in_slots(), &mut self.built, &mut self.built_scent, &mut self.sources, &mut members, (crate::par::pool_threads(), beacon_range_min()));
         let added: Vec<u32> = (ns as u32..self.built.len() as u32).collect();
         self.live.resize(self.built.len(), 0);
         self.members = members;
@@ -1326,7 +1326,7 @@ impl Beacons {
         nectar_full: f64,
         flowers: impl Iterator<Item = (usize, &'a cubarium_voxel_flora::CoveredFace)>,
     ) -> (Vec<Beacon>, Vec<f64>, Vec<Source>, Vec<(u32, cubarium_voxel_flora::Face)>) {
-        Self::build_split(view, fv, nectar_full, flowers, (crate::par::pool_threads(), BEACON_RANGE_MIN))
+        Self::build_split(view, fv, nectar_full, flowers, (crate::par::pool_threads(), beacon_range_min()))
     }
 
     /// [`Beacons::build_sourced_with_flowers`] split over `split.0` threads in ranges of at
@@ -1616,6 +1616,23 @@ pub(crate) fn eye_of(config: &FaunaConfig, a: &Animal, v: f64) -> Option<(f64, f
 /// FIRST-TICK: the fewest stands or blooms one job of a full beacon build reads (a cost
 /// shape, not ecology): below it the split does not pay.
 const BEACON_RANGE_MIN: usize = 2048;
+
+/// FIRST-TICK-TESTS: a test's override of [`BEACON_RANGE_MIN`] (0: none), so that a small
+/// world's full builds split (1) or never split (`usize::MAX`). Compiled into tests only.
+#[cfg(test)]
+pub(crate) static BEACON_RANGE_MIN_TEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`BEACON_RANGE_MIN`], or a test's override of it.
+fn beacon_range_min() -> usize {
+    #[cfg(test)]
+    {
+        let n = BEACON_RANGE_MIN_TEST.load(std::sync::atomic::Ordering::Relaxed);
+        if n > 0 {
+            return n;
+        }
+    }
+    BEACON_RANGE_MIN
+}
 
 /// At most this many beacons are tested for a clear line per reading, brightest first (a
 /// cost bound, not ecology).
