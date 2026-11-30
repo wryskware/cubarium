@@ -3,7 +3,7 @@
 //! Built with `--features rtx` (the app's hardware sun where the device has ray queries).
 //!
 //! ```text
-//! shredder_app_capture speeds|film|close|cost|smoke|size OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off]
+//! shredder_app_capture speeds|film|close|cost|smoke|size|poses OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]
 //! ```
 //!
 //! The fixture: the config's world founded at a small size (seed 53, 11:00), the flattest dry
@@ -29,6 +29,10 @@
 //!   group's middle, held 2 s, drawn as before SIZE-TRUE (left: the coarse models in DIR, the
 //!   rigs' chains rounded up) and now (right) (`NAME.mp4`), and `NAME-sheet.png`: four moments
 //!   of it, before above now (`--fine-off`: the coarse figures alone, near and far).
+//! - `poses OUT --name NAME [--models DIR]` (SIZE-OPTIONS 2026-11-30): one adult frondgrazer,
+//!   fine off (the coarse figure, the far level of detail), followed close: 4 s of it walking,
+//!   then hunkered, up, asleep and awake (`poses_film`); `NAME.mkv` for the caller to set side
+//!   by side (`art/gen/runs/size-true-2026-11-30/options-films.sh`).
 //!
 //! Films: x264 yuv444p crf 12, 60 fps, a header band over each side with its label.
 #![forbid(unsafe_code)]
@@ -826,6 +830,84 @@ fn sheet(out: &Path, sides: &[(PathBuf, String)], moments: &[(f64, String, u32)]
     Ok(())
 }
 
+// --- SIZE-OPTIONS: one frondgrazer walking, hunkered and asleep at the far level -------------
+
+/// The poses film's script, film seconds each: walking as the sim moves it, then held where it
+/// stopped: hunkered, standing up again, asleep, awake.
+const POSES: [(&str, f64); 5] = [("walking", 4.0), ("hunkered", 5.0), ("standing", 1.5), ("asleep", 6.0), ("awake", 1.5)];
+/// The poses film's frame, world voxels across at the body.
+const POSES_ACROSS: f32 = 14.0;
+
+/// `poses OUT --name NAME [--models DIR] [--warm S] [--pool S]` (SIZE-OPTIONS): one frondgrazer
+/// on the patch, drawn adult, fine off (the coarse figure: the far level of detail, the model
+/// the cube display, picks and shadows read), the camera following it at `POSES_ACROSS` world
+/// voxels across. After `--warm` (20) s, the 4 s of the `--pool` (60) s in which it walks most,
+/// then [`POSES`]: hunkered (`hunkered` set), up, asleep (`State::Asleep`), awake. Only the drawn
+/// copies of the animal change (its body, state and hunker); the sim runs untouched, so the
+/// sleep and hunker weights ease as the app's do. `--models DIR`: another bake's coarse models
+/// (the BEFORE arm). Writes `NAME.mkv` (lossless, 1280 x 720, 60 fps) for the caller to set side
+/// by side.
+fn poses_film(cfg: &VoxelConfig, run: &mut Run, name: &str, models: Option<&Path>, warm_s: f64, pool_s: f64) -> Result<()> {
+    let mut cfg = cfg.clone();
+    if let Some(m) = models {
+        cfg.models_dir = m.to_path_buf();
+    }
+    cfg.render.fine.enabled = false;
+    let mut f = fixture_of(&cfg, 0, 1, 4.0, 0.06, run)?;
+    record(&mut f, (warm_s * HZ) as usize);
+    let pool = record(&mut f, (pool_s * HZ) as usize);
+    let hero = *f.grazers.first().context("no frondgrazer")?;
+    let walk = (POSES[0].1 * HZ) as usize;
+    ensure!(pool.len() > walk, "--pool shorter than the walk");
+    let walking: Vec<usize> = pool.iter().map(|t| usize::from(t.iter().any(|a| a.id == hero && a.state == State::Walking))).collect();
+    let start = (0..pool.len() - walk).max_by_key(|&s| (walking[s..s + walk].iter().sum::<usize>(), std::cmp::Reverse(s))).unwrap_or(0);
+    let body_max = f.sim.fauna().view().config.founder(Founder::Browser).core.body_max;
+    let grown = |a: &Animal| Animal { body: if a.id == hero { body_max } else { a.body }, ..*a };
+    let mut ticks: Vec<Vec<Animal>> = pool[start..start + walk].iter().map(|t| t.iter().map(grown).collect()).collect();
+    drop(pool);
+    let held = ticks.last().context("no ticks")?.clone();
+    for &(what, s) in &POSES[1..] {
+        let posed: Vec<Animal> = held
+            .iter()
+            .map(|a| if a.id != hero { *a } else {
+                Animal { hunkered: what == "hunkered", state: if what == "asleep" { State::Asleep } else { State::Resting }, eating: false, ..*a }
+            })
+            .collect();
+        ticks.extend(std::iter::repeat_n(posed, (s * HZ) as usize));
+    }
+    run.note(format!(
+        "hero {hero}: walking in {} of the {walk} ticks from {:.1} s into the pool; then {:?}",
+        walking.get(start..start + walk).map_or(0, |w| w.iter().sum::<usize>()), start as f64 / HZ, &POSES[1..]
+    ));
+    let size = (1280u32, 720u32);
+    let film_s: f64 = POSES.iter().map(|p| p.1).sum();
+    let frames = (film_s * f64::from(FPS)).round() as u32;
+    let p0 = body_at(&f, &ticks[0], hero).context("no hero")?;
+    let (yaw, hidden) = clear_yaw(f.sim.world(), p0, &[POSES_ACROSS], size);
+    run.note(format!("yaw {yaw} (sightline samples under the terrain {hidden}); {POSES_ACROSS} across; models {}", cfg.models_dir.display()));
+    let mut sink = new_sink(&cfg, &f)?;
+    stage(&mut sink, &f, &ticks[0], 1000)?;
+    warm(&mut sink, &f, &ticks, run)?;
+    fresh(&mut sink, &f, &ticks, false)?;
+    let path = run.out.join(format!("{name}.mkv"));
+    let mut pipe = Pipe::new(&path, size)?;
+    let film0 = Instant::now();
+    let mut last_k = None;
+    for i in 0..frames {
+        let t = f64::from(i) / f64::from(FPS);
+        let k = ((t * HZ).floor() as usize).min(ticks.len() - 2);
+        let a = body_at(&f, &ticks[k], hero).unwrap_or(p0);
+        let b = body_at(&f, &ticks[k + 1], hero).unwrap_or(a);
+        let w = (t * HZ).fract() as f32;
+        let p: [f32; 3] = std::array::from_fn(|j| a[j] + (b[j] - a[j]) * w);
+        let fr = frame(&mut sink, &f, &ticks, &mut last_k, film0, t, &camera_yaw(p, yaw, POSES_ACROSS, size), size)?;
+        pipe.put(&fr.rgba)?;
+    }
+    pipe.finish()?;
+    run.note(format!("wrote {} ({frames} frames in {:.1} s)", path.display(), film0.elapsed().as_secs_f64()));
+    Ok(())
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
@@ -895,7 +977,7 @@ fn main() -> Result<()> {
     // exits (without it the driver was still compiling at exit: SIGSEGV / double free).
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off]";
+    let usage = "shredder_app_capture speeds|film|close|cost|smoke|size|poses OUT --config TOML [--root DIR] [--size WxHxD] [--shredders N] [--species S --count N --name NAME --warm S --pool S --before-models DIR --fine-off --models DIR]";
     let mode = argv.first().context(usage)?.clone();
     let out = PathBuf::from(argv.get(1).context(usage)?);
     let flag = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
@@ -948,6 +1030,13 @@ fn main() -> Result<()> {
             let before = rooted(Path::new(&flag("--before-models").context("--before-models DIR (the coarse models before SIZE-TRUE)")?));
             let fine_off = argv.iter().any(|a| a == "--fine-off");
             size_film(&cfg, &mut run, species == "frondgrazer", flag("--count").map_or(Ok(8), |s| s.parse())?, &name, warm_s, pool_s, flag("--litter").map_or(Ok(0.06), |s| s.parse())?, &before, fine_off)?
+        }
+        "poses" => {
+            let name = flag("--name").context("--name NAME")?;
+            let models = flag("--models").map(|m| rooted(Path::new(&m)));
+            let warm_s = flag("--warm").map_or(Ok(20.0), |s| s.parse())?;
+            let pool_s = flag("--pool").map_or(Ok(60.0), |s| s.parse())?;
+            poses_film(&cfg, &mut run, &name, models.as_deref(), warm_s, pool_s)?
         }
         "smoke" => {
             films(&cfg, &mut run, n, false, true)?;
