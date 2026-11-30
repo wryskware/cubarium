@@ -238,3 +238,7 @@ fn rf_independent_expiration_is_diff_and_identity_is_whole() {
     p.post(&other.view(), true);
     assert!(p.post(&other.view(), false).is_empty());
 }
+
+/// SIM2RENDER-TESTS: random edits against the same probe.
+#[path = "feed_sim2render_independent.rs"]
+mod sim2render;

@@ -563,3 +563,7 @@ fn live_scene_shares_quiet_glow_and_copies_only_touched_records() {
 /// STEP3-FLORA-TESTS: the independent pass's tests, on these fixtures.
 #[path = "flora_changes_independent_tests.rs"]
 mod independent;
+
+/// SIM2RENDER-TESTS: the independent pass's checks of packing by change, on these fixtures.
+#[path = "sim2render_independent_tests.rs"]
+mod sim2render;
