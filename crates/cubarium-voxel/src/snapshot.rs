@@ -514,9 +514,39 @@ fn head(bytes: &[u8]) -> Option<crate::statecodec::Head> {
     use crate::statecodec::Head;
     match crate::statecodec::head(bytes)? {
         Head::Named(t) => Some(Head::Named(t)),
-        Head::Positional(t) if (1..=v29::SCHEMA).contains(&t) => Some(Head::Positional(t)),
+        Head::Positional(v29::SCHEMA) => Some(Head::Positional(v29::SCHEMA)),
+        Head::Positional(t) if (1..v29::SCHEMA).contains(&t) && old_shape(bytes) => Some(Head::Positional(t)),
         Head::Positional(_) => None,
     }
+}
+
+/// Whether `bytes` (an old tag at the front) has what every positional world of schemas 1 to
+/// 28 held after its tag (REVIEW-SIM-FIX; checked at every schema bump in git): the world,
+/// whose first field was its config, whose first four were `width`, `height`, `depth` (u32
+/// varints) and `voxel_m` (a little-endian f64, positive and finite in any world that ran);
+/// from schema 23 behind the config document as a byte string. Either layout is accepted for
+/// any tag. Schema 29 is read whole by [`v29::read`], which tells damage itself.
+fn old_shape(bytes: &[u8]) -> bool {
+    fn varint(b: &mut &[u8], max_bytes: usize) -> Option<u64> {
+        let mut v = 0u64;
+        for i in 0..max_bytes {
+            let (&x, rest) = b.split_first()?;
+            *b = rest;
+            v |= u64::from(x & 0x7f) << (7 * i);
+            if x < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    }
+    fn config_head(mut b: &[u8]) -> bool {
+        (0..3).all(|_| varint(&mut b, 5).is_some_and(|v| v <= u64::from(u32::MAX)))
+            && b.get(..8).and_then(|f| <[u8; 8]>::try_from(f).ok()).map(f64::from_le_bytes).is_some_and(|v| v.is_finite() && v > 0.0)
+    }
+    let Some(rest) = bytes.get(1..) else { return false };
+    let mut after_doc = rest;
+    config_head(rest)
+        || varint(&mut after_doc, 10).and_then(|n| usize::try_from(n).ok()).and_then(|n| after_doc.get(n..)).is_some_and(config_head)
 }
 
 /// The schema of a saved world (named or positional), if it has one.
@@ -921,3 +951,6 @@ mod tests {
 #[cfg(test)]
 #[path = "world_save_indep_tests.rs"]
 mod world_save_indep_tests;
+#[cfg(test)]
+#[path = "review_sim_fix_tests.rs"]
+mod review_sim_fix_tests;
