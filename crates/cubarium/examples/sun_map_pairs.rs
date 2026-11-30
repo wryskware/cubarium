@@ -59,6 +59,24 @@ fn reads(c: &WorkCounts) -> String {
     )
 }
 
+/// SUN-MAP-SHARE: the asks of each pass the map was unsure of, by why and by what the ray
+/// then found, as shares of the pass's asks.
+fn whys(c: &WorkCounts) -> String {
+    use cubarium_gpu::wgpu_backend::render_core::SunMapReads;
+    let r = c.sun_map_read;
+    let mut s = String::new();
+    for (name, asks, why) in [("terrain first pass", r.shade_asks, r.shade_why), ("terrain second pass", r.extra_asks, r.extra_why), ("plants", r.plant_asks, r.plant_why)] {
+        if asks == 0 {
+            continue;
+        }
+        s.push_str(&format!("  on: {name}: unsure of {} of {asks}:\n", why.iter().sum::<u32>()));
+        for (n, what) in why.iter().zip(SunMapReads::WHY) {
+            s.push_str(&format!("    {n:>9} ({:5.2} %) {what}\n", 100.0 * f64::from(*n) / f64::from(asks)));
+        }
+    }
+    s.trim_end().to_string()
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -191,6 +209,7 @@ fn main() -> Result<()> {
         note(format!("  on: settled after {frames} frames; at rest the map rebuilt {:?}", c.sun_map));
         note(format!("  on: sun rays (asks cast): terrain first pass {}, second pass {}, plants {}", c.shade_suns, c.extra_suns, c.plant_suns));
         note(format!("  on: {}", reads(&c)));
+        note(whys(&c));
         if let Some([all, hits, fade, near]) = core.sun_map_texels(gpu)? {
             note(format!("  on: the map's {all} texels: {hits} lines meet a whole caster, {fade} carry the fade bit, {near} the near bit"));
         }

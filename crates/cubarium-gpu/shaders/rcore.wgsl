@@ -281,6 +281,22 @@ fn smNear(t: vec2<u32>, w: u32) -> bool {
 // The sun asks this invocation put to the map, and those it answered (the passes' counters).
 var<private> RC_SM_ASKS: u32;
 var<private> RC_SM_MAPPED: u32;
+// SUN-MAP-SHARE: why the map was unsure of this invocation's asks, by what the ray then
+// found (the passes' counters, `SunMapReads`): 0..2 the ray lit (0 the point outside the
+// window, not in its cell, under another top, or the nearest texel's tile not valid; 1 the
+// nearest texel not sure of its square; 2 the ray not in front of the plane that texel lands
+// on), 3..6 the ray dark (3 the point outside, or a texel's tile not valid or its line
+// through a part-way cell; 4 the caster the map sees past the ray's reach; 5 the cell the
+// map points at not a whole caster; 6 no cell to read: the caster too near, the witness at
+// a cell's edge, or no depth), 7 part light. `RC_SM_WHY` is the last ask's (the ray lit:
+// bits 0..1; dark: bits 2..3).
+var<private> RC_SM_WHY: u32;
+var<private> RC_SM_WHYS: array<u32, 8>;
+fn smWhy(fine: f32, got: f32) {
+    var slot = 7u;
+    if (got >= fine) { slot = RC_SM_WHY & 3u; } else if (got <= 0.0) { slot = 3u + (RC_SM_WHY >> 2u); }
+    RC_SM_WHYS[slot] += 1u;
+}
 // The depths' rounding is half a unit; past it, this much (voxels) for f32 error.
 const SM_TOL = 0.0078125;
 // The dark answer's witness point lies this far (voxels) past the depth the map gives, and
@@ -292,7 +308,8 @@ const SM_IN = 0.001953125;
 // whole caster there is one the ray would meet: `depth` (a map depth) plus the rounding and a
 // band puts the point inside the caster the map saw; it must be sunward of `p`, within the
 // ray's reach (SUN_MARCH cell crossings, two voxels spare), and well inside its cell, so that
-// the ray (the march's or the hardware's) cannot pass the cell by.
+// the ray (the march's or the hardware's) cannot pass the cell by. (w -1: past the reach,
+// for the counters.)
 fn smWitness(p: vec3<f32>, sun: vec3<f32>, dp: f32, depth: f32, unit: f32) -> vec4<i32> {
     let tau = dp - depth - (0.5 * unit + SM_TOL + SM_BAND);
     let reach = f32(SUN_MARCH) / (abs(sun.x) + abs(sun.y) + abs(sun.z)) - 2.0;
@@ -300,7 +317,7 @@ fn smWitness(p: vec3<f32>, sun: vec3<f32>, dp: f32, depth: f32, unit: f32) -> ve
     let c = vec3<i32>(floor(at));
     let inside = min(at - vec3<f32>(c), vec3<f32>(c) + 1.0 - at);
     let ok = depth >= 0.0 && tau > SM_IN && tau < reach && min(inside.x, min(inside.y, inside.z)) >= SM_IN;
-    return vec4(c, i32(ok));
+    return vec4(c, select(select(0, -1, depth >= 0.0 && tau >= reach), 1, ok));
 }
 
 // What the map says of the sun at world point `p` in (or on a face of) open cell `cell`, the
@@ -333,6 +350,8 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
     let i0 = floor(t);
     let inCell = all(abs(p - (vec3<f32>(cell) + 0.5)) <= vec3(0.5 + 1e-3));
     var res = -1;
+    var whyLit = 0u;
+    var whyDark = 0u;
     if (inCell && smTop() == TOP && all(i0 >= vec2(0.0)) && all(i0 + 1.0 < vec2<f32>(size))) {
         let f = t - i0;
         let dp = -dot(rel, sun);
@@ -340,7 +359,9 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
         let q0 = vec2<u32>(i0);
         let qn = q0 + vec2<u32>(f >= vec2(0.5));
         let rawN = smDepth(qn, size.x);
+        if (smValid(qn, size.x)) { whyLit = 1u; }
         if (smValid(qn, size.x) && !smFade(qn, size.x) && !smNear(qn, size.x)) {
+            whyLit = 2u;
             if (rawN == SM_MISS) {
                 res = 1;
             } else {
@@ -386,6 +407,9 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
                 raws[j] = select(f32(raw) * unit, -1.0, raw == SM_MISS);
             }
             if (sure) {
+                whyDark = 3u;
+                var sawReach = false;
+                var sawOpen = false;
                 var tried: array<vec3<i32>, 6>;
                 var n = 0;
                 for (var j = 0; j < 6; j++) {
@@ -399,20 +423,23 @@ fn rcSunMap(p: vec3<f32>, cell: vec3<i32>) -> i32 {
                         depth = raws[j - 2] + 0.5 / k;
                     }
                     let w = smWitness(p, sun, dp, depth, unit);
-                    var fresh = w.w != 0;
+                    if (w.w < 0) { sawReach = true; }
+                    var fresh = w.w > 0;
                     for (var i = 0; i < n; i++) {
                         if (all(tried[i] == w.xyz)) { fresh = false; }
                     }
                     if (fresh) {
                         tried[n] = w.xyz;
                         n += 1;
-                        if (rcOpacity(w.xyz) >= 1.0) { res = 0; }
+                        if (rcOpacity(w.xyz) >= 1.0) { res = 0; } else { sawOpen = true; }
                     }
                 }
+                if (sawOpen) { whyDark = 2u; } else if (sawReach) { whyDark = 1u; }
             }
         }
     }
     if (res >= 0) { RC_SM_MAPPED += 1u; }
+    RC_SM_WHY = whyLit | (whyDark << 2u);
     return res;
 }
 
@@ -655,10 +682,12 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
     // MODELS-SHADOW: the fine models' share first (`rcFineSun`).
     var through = rcFineSun(p);
     if (through <= 0.0) { return 0.0; }
+    let fine = through;
     // SUN-MAP-READ: the world sun map answers where it is sure; elsewhere the ray below is
     // cast along the map's own sun, so the two never disagree on the direction.
     var L = u.sunK.xyz;
-    if (smOn()) {
+    let mapped = smOn();
+    if (mapped) {
         let m = rcSunMap(p, cell);
         if (m >= 0) { return f32(m) * through; }
         L = smSun();
@@ -713,6 +742,7 @@ fn rcSun(p: vec3<f32>, cell: vec3<i32>) -> f32 {
             cur.t = tMax.z; cur.c.z += st.z; tMax.z += tDelta.z;
         }
     }
+    if (mapped) { smWhy(fine, through); }
     return through;
 }
 

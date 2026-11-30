@@ -95,6 +95,10 @@ fn texel_of(head: &Head, all: &[u32], i: u32) -> model::Texel {
 /// The share of the frame's sun asks the map answered: (asks, answered).
 fn answered(core: &RenderCore, rig: &Rig) -> (u32, u32) {
     let r = core.work_counts(&rig.gpu).unwrap().sun_map_read;
+    // SUN-MAP-SHARE: every ask the map was unsure of is counted once, under one reason.
+    for (pass, asks, mapped, why) in [("shade", r.shade_asks, r.shade_mapped, r.shade_why), ("extra", r.extra_asks, r.extra_mapped, r.extra_why), ("plants", r.plant_asks, r.plant_mapped, r.plant_why)] {
+        assert_eq!(why.iter().sum::<u32>(), asks - mapped, "{pass}: the reasons {why:?} do not add up to the {asks} asks less the {mapped} answered");
+    }
     (r.shade_asks + r.extra_asks + r.plant_asks, r.shade_mapped + r.extra_mapped + r.plant_mapped)
 }
 

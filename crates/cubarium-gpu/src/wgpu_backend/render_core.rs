@@ -487,6 +487,26 @@ pub struct SunMapReads {
     /// SUN-MAP-JOIN: the plant shade's (`rcore_plant.wgsl` `PL_N_MAP_ASKS`, `PL_N_MAPPED`).
     pub plant_asks: u32,
     pub plant_mapped: u32,
+    /// SUN-MAP-SHARE: each pass's asks the map was unsure of, by why and by what the ray then
+    /// found ([`SunMapReads::WHY`], `rcore.wgsl` `RC_SM_WHYS`). The slots of a pass add up to
+    /// its asks less its answered.
+    pub shade_why: [u32; 8],
+    pub extra_why: [u32; 8],
+    pub plant_why: [u32; 8],
+}
+
+impl SunMapReads {
+    /// What each slot of the `*_why` counts is.
+    pub const WHY: [&str; 8] = [
+        "lit: the point is outside the window, not in its cell, or its tile is not built",
+        "lit: the nearest texel is not sure of its square",
+        "lit: the ray is not in front of the plane the nearest texel lands on",
+        "dark: the point is outside the window, or a tile is not built, or a line fades",
+        "dark: the caster the map sees is past the ray's reach",
+        "dark: the cell the map points at is not a whole caster",
+        "dark: no cell to read (the caster too near, a cell's edge, no depth)",
+        "part light",
+    ];
 }
 
 /// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
@@ -2155,7 +2175,17 @@ impl RenderCore {
             glyph_laps: laps.1,
             life: self.life.last_draws,
             hardware_sun: self.hardware_sun_drawn(),
-            sun_map_read: SunMapReads { shade_asks: m[24], shade_mapped: m[25], extra_asks: m[26], extra_mapped: m[27], plant_asks: p[8], plant_mapped: p[9] },
+            sun_map_read: SunMapReads {
+                shade_asks: m[24],
+                shade_mapped: m[25],
+                extra_asks: m[26],
+                extra_mapped: m[27],
+                plant_asks: p[8],
+                plant_mapped: p[9],
+                shade_why: std::array::from_fn(|i| m[28 + i]),
+                extra_why: std::array::from_fn(|i| m[36 + i]),
+                plant_why: std::array::from_fn(|i| p[10 + i]),
+            },
             water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })
     }

@@ -47,6 +47,8 @@ const PL_N_SHOWN = 7u;     // shade: pixels a plant covers
 // (`rcore.wgsl` `rcSunMap`; zero with the map off).
 const PL_N_MAP_ASKS = 8u;
 const PL_N_MAPPED = 9u;
+// SUN-MAP-SHARE: the asks the map was unsure of, by why (`rcore.wgsl` `RC_SM_WHYS`, eight).
+const PL_N_WHY = 10u;
 
 fn plantTally(i: u32, k: u32) {
     if (plantCount.on != 0u && k != 0u) { atomicAdd(&plantCount.n[i], k); }
@@ -380,6 +382,7 @@ fn rcPlantJob(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
         plantTally(PL_N_SUNS, RC_SUNS);
         plantTally(PL_N_MAP_ASKS, RC_SM_ASKS);
         plantTally(PL_N_MAPPED, RC_SM_MAPPED);
+        for (var i = 0u; i < 8u; i++) { plantTally(PL_N_WHY + i, RC_SM_WHYS[i]); }
     }
 }
 
@@ -430,6 +433,7 @@ fn rcPlantShade(@builtin(position) fragCoord: vec4<f32>) -> PlantShadeOut {
         plantTally(PL_N_SHOWN, select(0u, 1u, cover > 0.0));
         plantTally(PL_N_MAP_ASKS, RC_SM_ASKS);
         plantTally(PL_N_MAPPED, RC_SM_MAPPED);
+        for (var i = 0u; i < 8u; i++) { plantTally(PL_N_WHY + i, RC_SM_WHYS[i]); }
     }
     if (cover <= 0.0) { return out; }
     let inv = 1.0 / f32(aa * aa);
