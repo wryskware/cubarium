@@ -750,6 +750,8 @@ pub(crate) fn finish_planned(flora: &mut Flora, step: PlantStep, world: &World, 
 
 /// The fewest stands a worker is handed: under this a split costs more than it saves.
 const MIN_CHUNK: usize = 256;
+/// The fewest of the vines' drink wants a worker shares out (a want is one search of a band).
+const WANT_CHUNK: usize = 2048;
 
 #[cfg(test)]
 thread_local! {
@@ -2506,10 +2508,31 @@ fn drink_settle(
         });
     }
     cubarium_voxel::voxel_seq_next!(sp, "settle.vines");
-    for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
-        let [total, got] = cell[v as usize];
-        let seep = k >= *vine_seep_from;
-        crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total), seep);
+    if serial_reference() {
+        for (k, &(v, vine, want)) in vine_wants.iter().enumerate() {
+            let [total, got] = cell[v as usize];
+            let seep = k >= *vine_seep_from;
+            crate::cover::drink_credit(flora, vine as usize, split_proportional(got, want, total), seep);
+        }
+    } else {
+        // PLANT-THREADS: each want's share is a read of its cell's totals (a search of the
+        // cell's band), found by chunks of the wants; the vines are then credited in the
+        // wants' order on this thread, every vine's sum the one loop's.
+        let (cell, wants) = (&*cell, &*vine_wants);
+        let shares = for_chunks_floor(wants.len(), threads, WANT_CHUNK, &mut Vec::new(), || (), |range, _| {
+            cubarium_voxel::voxel_spot!("settle.vines.workers", {
+                wants[range]
+                    .iter()
+                    .map(|&(v, _, want)| {
+                        let [total, got] = cell[v as usize];
+                        split_proportional(got, want, total)
+                    })
+                    .collect::<Vec<f64>>()
+            })
+        });
+        for (k, (&(_, vine, _), share)) in wants.iter().zip(shares.into_iter().flatten()).enumerate() {
+            crate::cover::drink_credit(flora, vine as usize, share, k >= *vine_seep_from);
+        }
     }
     crate::cover::drink_done(flora);
     field_got.clear();
