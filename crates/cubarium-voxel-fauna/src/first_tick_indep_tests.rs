@@ -223,6 +223,16 @@ const AFTER: u32 = 40;
 /// builds and the face scan forced or not; the saved bytes, and whether the plants' layer was
 /// still unindexed when the animals read it on the first tick.
 fn stepped_load(saved: &Bytes, threads: usize, min: usize, scan: bool) -> (Bytes, bool) {
+    /// Both switches back at their defaults when dropped, a panic included (REVIEW-SIM-FIX:
+    /// they are process globals; nextest runs each test in its own process, `cargo test` not).
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BEACON_RANGE_MIN_TEST.store(0, Ordering::Relaxed);
+            cubarium_voxel_flora::cover::FORCE_FACE_SCAN.store(false, Ordering::Relaxed);
+        }
+    }
+    let _restore = Restore;
     BEACON_RANGE_MIN_TEST.store(min, Ordering::Relaxed);
     cubarium_voxel_flora::cover::FORCE_FACE_SCAN.store(scan, Ordering::Relaxed);
     let (mut world, mut flora, mut fauna) = load(saved);
@@ -233,8 +243,6 @@ fn stepped_load(saved: &Bytes, threads: usize, min: usize, scan: bool) -> (Bytes
     for _ in 1..AFTER {
         tick(&mut world, &mut flora, &mut fauna, threads);
     }
-    BEACON_RANGE_MIN_TEST.store(0, Ordering::Relaxed);
-    cubarium_voxel_flora::cover::FORCE_FACE_SCAN.store(false, Ordering::Relaxed);
     (save(&world, &flora, &fauna), unindexed)
 }
 
