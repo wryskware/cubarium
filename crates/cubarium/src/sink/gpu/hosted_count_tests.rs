@@ -225,3 +225,32 @@ fn a_count_request_is_answered_once_and_counting_stops_after_its_frame() {
     assert_eq!(host.free_take_counts(), None, "counts with nobody asking after the load");
     host.set_free(false);
 }
+
+/// **COUNT-LOAD: counting asked before the free core exists counts the frame that makes it.**
+/// A new world's sink has no core until its first free frame (`free_submit` makes it), and the
+/// presenter asks for counting before that frame (`present_free`): with a request pending
+/// across a load, the new world's first frame is the one asked for. Deterministically, without
+/// the presenter's timing: a fresh sink with the world staged and no core, counting asked, one
+/// frame submitted straight down (all terrain): its counts read back with `main > 0`. Then
+/// counting off and a far frame drawn: the counter still holds the counted frame's numbers.
+/// Rejects an ask dropped for want of a core (the counter then never reads a frame: all zero,
+/// and a presenter waiting on a later frame that a settled world never draws: the request
+/// lost), and counting left on after the ask is withdrawn.
+#[test]
+fn counting_asked_before_the_core_exists_counts_the_frame_that_makes_it() {
+    let _queues = preview_queues();
+    let Some(mut sink) = lit_sink(&world_size()) else { return };
+    stage(&mut sink, &terrain(&world_size()));
+    assert!(sink.free_work_counts().unwrap().is_none(), "the fixture: a core before the first free frame");
+    sink.free_set_counting(true);
+    let mut flight = FreeFlight::<()>::default();
+    assert!(sink.free_submit(&mut flight, &near().view(SIZE), look(), SIZE, true, ()).unwrap().submitted, "the first frame refused");
+    let first = sink.free_work_counts().unwrap().expect("a core after the first frame");
+    assert!(first.main > 0, "the frame that made the core was asked for and not counted: {first:?}");
+
+    sink.free_set_counting(false);
+    sink.free_poll(&mut flight, true, |_, _, _, _| {}).unwrap();
+    assert!(sink.free_submit(&mut flight, &far(20.0).view(SIZE), look(), SIZE, false, ()).unwrap().submitted, "the second frame refused");
+    let after = sink.free_work_counts().unwrap().expect("the core");
+    assert_eq!(gpu_part(&after), gpu_part(&first), "a frame drawn after counting was switched off counted too");
+}

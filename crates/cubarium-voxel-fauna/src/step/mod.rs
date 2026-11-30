@@ -724,3 +724,6 @@ mod sp_loop_tests;
 #[cfg(test)]
 #[path = "../ecs_stage_order_tests.rs"]
 mod ecs_stage_order_tests;
+#[cfg(test)]
+#[path = "../review_sim_fix_knobs_indep_tests.rs"]
+mod review_sim_fix_knobs_indep_tests;

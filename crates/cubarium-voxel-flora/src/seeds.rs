@@ -306,7 +306,7 @@ fn ensure_wheel(flora: &mut Flora) {
     if flora.bank_wheel.len() == period as usize {
         return;
     }
-    let mut wheel = vec![Vec::new(); period as usize];
+    let mut wheel = vec![crate::spread::SeedBucket::default(); period as usize];
     for g in &flora.ground {
         if banked(g) {
             wheel[check_phase(g.site, period) as usize].push(g.site);
@@ -407,13 +407,9 @@ fn seed_bank_at_with(
     // The due sites, as ground indices in site order. A site whose bank has gone leaves
     // the wheel here, and its arm with it: an arm is a seed's, and a seed landing later
     // must win its own draw.
-    let mut due_sites = std::mem::take(&mut bank_wheel[slot]);
-    // Another slice's sites wait in the bucket for their own slice's step.
-    if !act.is_all() {
-        let (mine, theirs): (Vec<Site>, Vec<Site>) = due_sites.into_iter().partition(|s| act.has(*s));
-        due_sites = mine;
-        bank_wheel[slot] = theirs;
-    }
+    let mut due_sites = bank_wheel[slot].take_due(act);
+    #[cfg(feature = "profile")]
+    cubarium_voxel::profile::add(cubarium_voxel::profile::Count::SeedSitesDue, due_sites.len() as u64);
     due_sites.sort_unstable();
     due_sites.dedup();
     let mut due: Vec<usize> = Vec::with_capacity(due_sites.len());
@@ -429,8 +425,8 @@ fn seed_bank_at_with(
     }
 
     if flush {
-        let every: Vec<usize> = act
-            .ground(ground)
+        let every: Vec<usize> = flora.ground_slices
+            .members(act, ground)
             .into_iter()
             .map(|gi| gi as usize)
             .filter(|&gi| !ground[gi].seeds.is_empty())
@@ -2121,7 +2117,7 @@ fn drop_burr(
     ground: &mut Vec<Ground>,
     field: &mut crate::GroundCover,
     ledger: &mut FloraLedger,
-    bank_wheel: &mut [Vec<Site>],
+    bank_wheel: &mut [crate::spread::SeedBucket],
     deliveries: &mut Vec<DeliveryReceipt>,
     burr: &Burr,
     site: Site,
@@ -2195,7 +2191,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
     // 1. Carriers gone since the last pass.
     if !burrs.is_empty() {
         let mut kept = Vec::with_capacity(burrs.len());
-        for b in std::mem::take(burrs) {
+        for b in std::mem::take(&mut **burrs) {
             if present.binary_search_by_key(&b.carrier, |c| c.id).is_ok() {
                 kept.push(b);
                 continue;
@@ -2211,7 +2207,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
             touched.ground(site);
             drop_burr(config, tick, ground, field, ledger, bank_wheel, deliveries, &b, site);
         }
-        *burrs = kept;
+        **burrs = kept;
     }
 
     let mut marks: Vec<CarrierMark> = Vec::with_capacity(present.len());
@@ -2234,7 +2230,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
         let mut carried = 0u32;
         if moved > 0.0 || burrs.iter().any(|b| b.carrier == c.id && b.walked_m >= b.hold_m) {
             let mut kept = Vec::with_capacity(burrs.len());
-            for mut b in std::mem::take(burrs) {
+            for mut b in std::mem::take(&mut **burrs) {
                 if b.carrier != c.id {
                     kept.push(b);
                     continue;
@@ -2250,7 +2246,7 @@ pub(crate) fn carry_burrs(flora: &mut Flora, world: &World, carriers: &[Carrier]
                     kept.push(b);
                 }
             }
-            *burrs = kept;
+            **burrs = kept;
         }
         carried += burrs.iter().filter(|b| b.carrier == c.id).count() as u32;
         // 3. Pickup, on a step onto a new face.
