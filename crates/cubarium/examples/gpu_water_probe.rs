@@ -10,7 +10,11 @@
 //!     [warm_ticks=600] [ticks=2400] [window=300] [max_wall_s=180] [pulse_m3=2621.44]
 //! ```
 //!
-//! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`.
+//! JSONL to stdout: `start`, one `window` per `window` ticks, `summary`. SIM-BENCH: each
+//! `window` and the `summary` carry `tick_ms` (one tick's wall time: p50, p95, p99, max, by
+//! nearest rank over the measured ticks) and the summary `ticks_per_s` and `phase_order` (every
+//! phase in tick order, with whether it is a total that contains others); the bench
+//! (`scripts/sim-bench/`) reads these.
 
 #![recursion_limit = "256"]
 
@@ -57,6 +61,18 @@ fn phase_ms(ticks: u64) -> BTreeMap<String, f64> {
         .filter(|&p| profile::nanos(p) > 0)
         .map(|p| (format!("{p:?}"), profile::nanos(p) as f64 / 1e6 / ticks as f64))
         .collect()
+}
+
+/// One tick's wall time over `ms` (unsorted): p50, p95, p99 and max by nearest rank
+/// (the smallest value with at least that share of the ticks at or below it).
+fn tick_stats(ms: &[f64]) -> Value {
+    if ms.is_empty() {
+        return json!({"n": 0});
+    }
+    let mut sorted = ms.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = |q: f64| sorted[((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len()) - 1];
+    json!({"n": sorted.len(), "p50": rank(0.50), "p95": rank(0.95), "p99": rank(0.99), "max": sorted[sorted.len() - 1]})
 }
 
 /// The GPU leg's numbers summed over a window.
@@ -181,18 +197,23 @@ fn main() -> Result<()> {
     let mut total_ns: BTreeMap<String, f64> = BTreeMap::new();
     let (mut measured, mut wall) = (0u64, 0f64);
     let mut all = Gpu::default();
+    let mut all_tick_ms: Vec<f64> = Vec::with_capacity(ticks as usize);
     let mut index = 0;
     while measured < ticks {
         let n = window.min(ticks - measured);
         profile::reset();
         let mut gpu = Gpu::default();
+        let mut tick_ms = Vec::with_capacity(n as usize);
         let t = Instant::now();
         for _ in 0..n {
+            let t_tick = Instant::now();
             step(&mut sim);
+            tick_ms.push(t_tick.elapsed().as_secs_f64() * 1e3);
             gpu.add(&sim);
             all.add(&sim);
         }
         let w = t.elapsed().as_secs_f64();
+        all_tick_ms.extend_from_slice(&tick_ms);
         let phases = phase_ms(n);
         for (k, v) in &phases {
             *total_ns.entry(k.clone()).or_default() += v * n as f64;
@@ -202,7 +223,7 @@ fn main() -> Result<()> {
         println!(
             "{}",
             json!({"kind": "window", "arm": arm, "window": index, "tick_end": sim.world().tick(), "ticks": n,
-                "wall_s": w, "ms_per_tick": w * 1e3 / n as f64, "rain_mode": format!("{:?}", sim.world().weather().mode()),
+                "wall_s": w, "ms_per_tick": w * 1e3 / n as f64, "tick_ms": tick_stats(&tick_ms), "rain_mode": format!("{:?}", sim.world().weather().mode()),
                 "phases_ms_per_tick": phases, "gpu": gpu.json(), "wet_cells": sim.world().wet_cells()})
         );
         index += 1;
@@ -212,10 +233,12 @@ fn main() -> Result<()> {
     }
     let per: BTreeMap<String, f64> = total_ns.iter().map(|(k, v)| (k.clone(), v / measured as f64)).collect();
     let p = |k: &str| per.get(k).copied().unwrap_or(0.0);
+    let phase_order: Vec<Value> = Phase::ALL.into_iter().map(|ph| json!([format!("{ph:?}"), ph.is_total()])).collect();
     println!(
         "{}",
         json!({"kind": "summary", "arm": arm, "backend": format!("{backend:?}"), "rain": rain,
-            "ms_per_tick": wall * 1e3 / measured.max(1) as f64, "water_leg": p("WaterLeg"), "fauna": p("FaunaStep"),
+            "ms_per_tick": wall * 1e3 / measured.max(1) as f64, "ticks_per_s": measured as f64 / wall.max(1e-9),
+            "tick_ms": tick_stats(&all_tick_ms), "phase_order": phase_order, "threads": threads, "water_leg": p("WaterLeg"), "fauna": p("FaunaStep"),
             "flora": p("FloraStep"), "measured_ticks": measured, "wall_s": wall, "load_s": load_s, "warm_s": warm_s,
             "phases_ms_per_tick": per, "gpu": all.json(), "gpu_off": sim.water_backend().is_off(),
             "device": sim.water_backend().device()})
