@@ -174,7 +174,8 @@ impl Scratch {
 
     /// Bytes of buffer held (capacity).
     fn bytes(&self) -> usize {
-        16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
+        self.previous.bytes() + self.pressure.bytes()
+            + 16 * (self.full.capacity() + self.confined.capacity() + self.touched.capacity())
             + 8 * (self.head.capacity()
                 + self.drive[0].capacity()
                 + self.drive[1].capacity()

@@ -312,7 +312,8 @@ impl PipeScratch {
 
     /// Bytes of buffer held.
     pub fn bytes(&self) -> usize {
-        8 * (self.eta.len() + self.avail.len() + self.lam.len() + self.nx.len() + self.nz.len())
+        self.previous.bytes()
+            + 8 * (self.eta.len() + self.avail.len() + self.lam.len() + self.nx.len() + self.nz.len())
             + 4 * self.top.len()
             + self.mat.len()
             + self.on.len()

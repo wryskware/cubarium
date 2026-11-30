@@ -196,6 +196,8 @@ impl ColumnSet {
         }
     }
 
+    pub(super) fn bytes(&self) -> usize { self.words.capacity() * size_of::<u64>() }
+
     pub(super) fn len(&self) -> u64 {
         self.words.iter().map(|w| u64::from(w.count_ones())).sum()
     }
@@ -485,6 +487,7 @@ impl Sleep {
     /// Every column awake, every quiet window restarted.
     pub fn reset(&mut self) {
         self.active.all(self.plane);
+        self.asleep_cells = 0;
         self.asleep.fill(0);
         self.quiet.fill(0);
         self.pending.clear();
@@ -611,7 +614,9 @@ impl Sleep {
     }
 
     /// A saved face can still carry discharge after its column dries. Discover its owner
-    /// during the same wet-mask walk so the pipes can retire that discharge.
+    /// during the same wet-mask walk so the pipes can retire that discharge. The CPU host
+    /// registers late deliveries with `include_delivery` and unknown spill sites with
+    /// `include_plane` before the next pass.
     pub fn after_fall_with_faces<L: Layout>(
         &mut self, exec: &Exec<'_>, grid: Grid, layout: L, wet: &[u128],
         woken: &[u32], drifted: &[u32], faces: Option<(&[f64], &[f64])>,
@@ -796,7 +801,9 @@ impl Sleep {
         let anchor = AtomicU64::from_mut_slice(bytemuck::cast_slice_mut(&mut self.anchor));
         let selected = (!self.force_plane).then_some(&self.active);
         self.work.visits.update += selected.map_or(plane as u64, ColumnSet::len);
-        let mut skipped = self.asleep_cells;
+        // Untouched sleepers have the same rows as at discovery. Count those once;
+        // the dense reference counts every sleeper from its actual post-exchange mask.
+        let mut skipped = if selected.is_some() { self.asleep_cells } else { 0 };
         let parts = exec.columns(plane, |cols| {
             let mut st = SleepStats::default();
             let mut fresh = Vec::new();
@@ -809,7 +816,7 @@ impl Sleep {
                     drifted[col].store(0, Relaxed);
                 }
                 if asleep[col].load(Relaxed) != 0 {
-                    checked_cells += u64::from(self.wet[col]);
+                    if selected.is_some() { checked_cells += u64::from(self.wet[col]); }
                     st.looked += u64::from(heads[col] != 0);
                     if heads[col] == 0 {
                         st.skipped_cells += u64::from(layout.column(wet, col).iter().map(|m| m.count_ones()).sum::<u32>());
@@ -1631,8 +1638,10 @@ fn take_at(free: &F64s<'_>, own: &mut [u128], plane: usize, col: usize, from: us
 #[cfg(not(target_arch = "nvptx64"))]
 impl Sleep {
     /// Retained and live bytes per buffer, for host diagnostics.
-    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 14] {
+    pub fn heap_usage(&self) -> [(&'static str, usize, usize); 16] {
         [
+            ("active", self.active.bytes(), self.active.words.len() * 8),
+            ("previous_active", self.previous.bytes(), self.previous.words.len() * 8),
             ("asleep", self.asleep.capacity() * core::mem::size_of::<u8>(), self.asleep.len() * core::mem::size_of::<u8>()),
             ("quiet", self.quiet.capacity() * core::mem::size_of::<u16>(), self.quiet.len() * core::mem::size_of::<u16>()),
             ("pool_surface", self.pools.surface.capacity() * 8, self.pools.surface.len() * 8),
