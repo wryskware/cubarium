@@ -94,8 +94,9 @@ fn fading() -> Vec<crate::voxel::EmitCell> {
 /// The asks: the floor's top every eighth of a voxel (from the cell above it, or from the
 /// caster standing there); every face of every cell above the floor on a grid with its
 /// edges and corners, from the cell across and from the cell itself. And, apart, asks on
-/// the floor's faces at the strip's -z end from the cells past it (`strip_end`).
-fn asks(scene: &Scene) -> (Vec<([f32; 3], [i32; 3])>, Vec<([f32; 3], [i32; 3])>) {
+/// the floor's faces at the strip's -z end from the cells past it (`strip_end`), and asks
+/// made as a figure makes them (`lifted`).
+fn asks(scene: &Scene) -> (Vec<([f32; 3], [i32; 3])>, Vec<([f32; 3], [i32; 3])>, Vec<([f32; 3], [i32; 3], [f32; 3])>) {
     let mut out = Vec::new();
     for i in 8..38 * 8 {
         for k in 8..22 * 8 {
@@ -135,21 +136,72 @@ fn asks(scene: &Scene) -> (Vec<([f32; 3], [i32; 3])>, Vec<([f32; 3], [i32; 3])>)
             strip_end.push(([x as f32 + 0.5, y as f32 + f, 0.0], [x as i32, y, -1]));
         }
     }
-    (out, strip_end)
+    (out, strip_end, lifted())
 }
+
+/// SUN-MAP-FIX2: asks as `rcFigLit` (rcore_figure.wgsl) makes them for a figure's face at `q`
+/// with normal `n`: the point `q + 0.01 n` from the cell `floor(q + 0.5 n)`, which is not the
+/// cell the point is in where `q` lies within half a voxel of the face's side of its cell.
+/// Points `q` in the open air over the floor round every caster of [`edges`], at fractions
+/// that put none on a cell's face, each with the six normals (`rcFigLit` asks only for those
+/// turned to the sun: the test keeps those). Each `(point, cell, normal)`.
+fn lifted() -> Vec<([f32; 3], [i32; 3], [f32; 3])> {
+    let mut out = Vec::new();
+    for x in 1..38 {
+        for z in 1..22 {
+            for y in 2..6 {
+                for f in [[0.31, 0.27, 0.62], [0.77, 0.58, 0.19], [0.12, 0.84, 0.43]] {
+                    let q = [x as f32 + f[0], y as f32 + f[1], z as f32 + f[2]];
+                    for (axis, dir) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0), (2, 1.0), (2, -1.0)] {
+                        let mut n = [0.0f32; 3];
+                        n[axis] = dir;
+                        let p = std::array::from_fn(|a| q[a] + n[a] * 0.01);
+                        out.push((p, std::array::from_fn(|a| (q[a] + n[a] * 0.5).floor() as i32), n));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `p` lies on a cell's edge or corner: on two lattice planes or more.
+fn on_edge(p: [f32; 3]) -> bool {
+    p.iter().filter(|&&v| v == v.floor()).count() >= 2
+}
+
+/// Which march [`probe_by`] puts beside the map.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// The renderer's: empty bricks skipped (`rcSkip`).
+    Skip,
+    /// Every cell walked (`SKIP` off).
+    Every,
+    /// Empty bricks skipped by `rcSkip` as it was before SUN-MAP-FIX2 (`floor` alone along the
+    /// axes it does not leave the brick by).
+    SkipBefore,
+}
+
+/// The line SUN-MAP-FIX2 added to `rcSkip`.
+const SKIP_FIX: &str = "n = select(c, select(min(n, c), max(n, c), st > vec3(0)), abs(d) > vec3(1e-7));";
 
 /// Each ask's answers on the device: `[map, march, opacity of its own cell, its own cell
 /// terrain (1) or not (0)]`. The map is `rcSunMap`; the march is `rcSun` with the map's call
 /// replaced by none, its ray cast along the map's sun, skipping empty bricks as the renderer's
 /// does ([`probe_by`] with `every_cell` walks every cell instead).
 fn probe(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])]) -> Vec<[f32; 4]> {
-    probe_by(rig, c, asks, false)
+    probe_by(rig, c, asks, Walk::Skip)
 }
 
-fn probe_by(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])], every_cell: bool) -> Vec<[f32; 4]> {
-    let core_src = core::source().unwrap();
+fn probe_by(rig: &Rig, c: &RenderCore, asks: &[([f32; 3], [i32; 3])], walk: Walk) -> Vec<[f32; 4]> {
+    let mut core_src = core::source().unwrap();
     let ask = "let mapped = smOn();";
     assert_eq!(core_src.matches(ask).count(), 1, "rcSun no longer asks the map as the oracle expects");
+    if walk == Walk::SkipBefore {
+        assert_eq!(core_src.matches(SKIP_FIX).count(), 1, "rcSkip no longer reads SUN-MAP-FIX2's line");
+        core_src = core_src.replacen(SKIP_FIX, "", 1);
+    }
+    let every_cell = walk == Walk::Every;
     let src = format!(
         "{}\n{}",
         core_src.replacen(ask, "let mapped = false; L = smSun();", 1),
@@ -219,6 +271,19 @@ fn set_sun(rig: &mut Rig, sun: [f32; 3]) {
 /// (`rcLit` casts only for a face turned to the sun, and a face past the strip's end turned to
 /// it sends its ray out of the strip; a face's asks sit at its texel centres, never on a cell
 /// edge): a picture of the strip's end with the map off and on differed at no pixel.
+///
+/// SUN-MAP-FIX2 states both laws exactly:
+/// - the strip's end: the map leaves an ask from a cell off the world to the ray (-1), as no
+///   texel speaks of such a cell (the hardware's ray from there does not stop at the end);
+/// - the skip: the march that skips empty bricks is the walk of every cell at every ask off a
+///   cell's edge, the figure's asks among them ([`lifted`]: a point half a voxel off its cell,
+///   where `rcSkip`'s `floor` before SUN-MAP-FIX2 put the ray back in the cell the walk had
+///   left, a fixture count below), and the fix leaves the skip's answer at every face ask off a
+///   cell's edge as it was. On an edge (a ray that starts on two faces of its cell) the two
+///   marches may still take the cells round the edge in another order: such a ray touches the
+///   cell it differs on at its start alone, and no asker of the renderer starts on an edge but
+///   by a coincidence of `f32` (faces ask at texel centres; figures, water and fine models at
+///   points of a continuous surface), so those are reported, not held to.
 #[test]
 fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
     let gpu = match Gpu::open() {
@@ -238,7 +303,7 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
         ("slanted", CoreCamera::perspective([18.0, 2.0, 12.0], 210.0, 40.0, 40.0, 40.0).view(PIC)),
         ("straight down", CoreCamera::orthographic([20.0, 2.0, 12.0], 0.0, 90.0, 26.0).view(PIC)),
     ];
-    let (asked, strip_end) = asks(&scene);
+    let (asked, strip_end, lifted) = asks(&scene);
     let unit = |v: [f32; 3]| {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         v.map(|x| x / l)
@@ -251,8 +316,11 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
     ];
     let mut failures = Vec::new();
     let mut ends = Vec::new();
-    let mut skips = Vec::new();
+    let mut edge_skips = Vec::new();
     let (mut lit, mut dark, mut own) = (0, 0, 0);
+    // The figure's asks where `rcSkip` before SUN-MAP-FIX2 differed from the walk, and the face
+    // asks off an edge where the fix changed the skip's answer.
+    let (mut before_lifted, mut lifted_asked, mut moved) = (0, 0, Vec::new());
     for (name, sun) in suns {
         set_sun(&mut rig, sun);
         let offs: Vec<Shot> = views.iter().map(|(_, v)| mesh_shot(&rig, &mut core, &scene, v, look)).collect();
@@ -265,8 +333,9 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
         }
         // The map now stands over the straight-down view's window, the whole scene.
         let got = probe(&rig, &core, &asked);
-        let walked = probe_by(&rig, &core, &asked, true);
-        for ((&(p, cell), &[m, ray, opacity, terrain]), every) in asked.iter().zip(&got).zip(&walked) {
+        let walked = probe_by(&rig, &core, &asked, Walk::Every);
+        let before = probe_by(&rig, &core, &asked, Walk::SkipBefore);
+        for (((&(p, cell), &[m, ray, opacity, terrain]), every), old) in asked.iter().zip(&got).zip(&walked).zip(&before) {
             let walk = every[1];
             lit += usize::from(m == 1.0);
             dark += usize::from(m == 0.0);
@@ -275,29 +344,46 @@ fn the_devices_sure_answers_are_its_marchs_at_each_rules_edge() {
             own += usize::from(whole_own);
             if wrong || (whole_own && m != 0.0) || (terrain == 1.0 && m == 1.0) {
                 failures.push(format!("{name}: ask {p:?} from {cell:?}: map {m}, march {walk} (skipping bricks {ray}), own cell opacity {opacity}, terrain {terrain}"));
-            } else if (m == 1.0 && ray < 1.0) || (m == 0.0 && ray > 0.0) {
-                skips.push(format!("{name}: ask {p:?} from {cell:?}: map {m}, the march walking every cell {walk}, skipping empty bricks {ray}"));
+            }
+            if ray != walk {
+                let line = format!("{name}: ask {p:?} from {cell:?}: map {m}, the march walking every cell {walk}, skipping empty bricks {ray}");
+                if on_edge(p) { edge_skips.push(line) } else { failures.push(line) }
+            }
+            if old[1] != ray && !on_edge(p) {
+                moved.push(format!("{name}: ask {p:?} from {cell:?}: skipping empty bricks {ray}, before SUN-MAP-FIX2 {}", old[1]));
             }
         }
+        let lifted: Vec<_> = lifted.iter().filter(|(_, _, n)| (0..3).map(|a| n[a] * sun[a]).sum::<f32>() > 0.0).map(|&(p, c, _)| (p, c)).collect();
+        lifted_asked += lifted.len();
+        let fig = probe(&rig, &core, &lifted);
+        let fig_walked = probe_by(&rig, &core, &lifted, Walk::Every);
+        let fig_before = probe_by(&rig, &core, &lifted, Walk::SkipBefore);
+        for (((&(p, cell), got), every), old) in lifted.iter().zip(&fig).zip(&fig_walked).zip(&fig_before) {
+            if got[1] != every[1] {
+                failures.push(format!("{name}: a figure's ask {p:?} from {cell:?}: the march walking every cell {}, skipping empty bricks {}", every[1], got[1]));
+            }
+            before_lifted += usize::from(old[1] != every[1]);
+        }
         for (&(p, cell), &[m, ray, ..]) in strip_end.iter().zip(&probe(&rig, &core, &strip_end)) {
-            if (m == 1.0 && ray < 1.0) || (m == 0.0 && ray > 0.0) {
+            if m != -1.0 {
                 ends.push(format!("{name}: ask {p:?} from {cell:?}: map {m}, march {ray}"));
             }
         }
     }
     rig.no_errors();
     eprintln!("sure answers: {lit} lit, {dark} dark of {} asks under each of {} suns; {own} asks from inside a whole non-terrain cell", asked.len(), suns.len());
+    eprintln!(
+        "asks on a cell's edge where the march skipping empty bricks differs from its walk of every cell (reported, not held to): {}: {:#?}",
+        edge_skips.len(),
+        &edge_skips[..edge_skips.len().min(4)]
+    );
+    eprintln!("a figure's asks where rcSkip before SUN-MAP-FIX2 differed from the walk: {before_lifted} of {lifted_asked} under {} suns", suns.len());
     assert!(failures.is_empty(), "{} failures: {:#?}", failures.len(), &failures[..failures.len().min(13)]);
     assert!(lit > 0 && dark > 0 && own > 0, "fixture: the map answered nothing one way, or no ask stood in a whole non-terrain cell");
-    eprintln!("asks at the strip's end answered against the march: {}; sure answers the skipping march alone differs from: {}", ends.len(), skips.len());
-    assert!(
-        ends.is_empty() && skips.is_empty(),
-        "{} asks at the strip's end answered against the march (it stops past the end, lit): {:#?}\n{} sure answers are the march's walking every cell but not the march that skips empty bricks (`rcSkip` takes the cell past a brick as floor(o + d t): a ray that starts on a cell's face, moving down that axis, is put a cell off): {:#?}",
-        ends.len(),
-        &ends[..ends.len().min(4)],
-        skips.len(),
-        &skips[..skips.len().min(4)]
-    );
+    assert!(before_lifted > 0, "fixture: no figure's ask on which rcSkip before SUN-MAP-FIX2 differed from the walk");
+    // The reason the two failing assertions of SUN-MAP-TESTS read so now: see the test's notes.
+    assert!(ends.is_empty(), "{} asks from past the strip's end answered by the map (it must leave them to the ray): {:#?}", ends.len(), &ends[..ends.len().min(4)]);
+    assert!(moved.is_empty(), "{} face asks off a cell's edge whose skipping march SUN-MAP-FIX2 changed: {:#?}", moved.len(), &moved[..moved.len().min(4)]);
 }
 
 

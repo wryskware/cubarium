@@ -485,7 +485,11 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, reach: &Reach, skip: b
                     let tb: V3 = std::array::from_fn(|a| if d[a].abs() > 1e-7 { ((if st[a] > 0 { hi[a] } else { lo[a] }) as f32 - o[a]) * inv[a] } else { 1e30 });
                     axis = next_axis(tb);
                     t = tb[axis];
-                    let mut n: I3 = std::array::from_fn(|a| ((o[a] + d[a] * t).floor() as i32).clamp(lo[a], hi[a] - 1));
+                    // Never behind `c`, and `c`'s along an axis the line does not move on.
+                    let mut n: I3 = std::array::from_fn(|a| {
+                        let f = ((o[a] + d[a] * t).floor() as i32).clamp(lo[a], hi[a] - 1);
+                        if !moves[a] { c[a] } else if st[a] > 0 { f.max(c[a]) } else { f.min(c[a]) }
+                    });
                     n[axis] = if st[axis] > 0 { hi[axis] } else { lo[axis] - 1 };
                     c = n;
                     b = bounds(o, d, inv, st, c);
