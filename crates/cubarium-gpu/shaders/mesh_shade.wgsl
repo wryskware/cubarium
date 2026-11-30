@@ -205,6 +205,12 @@ const MS_N_JOBS = 15u;          // extra: full shades the split's job pass made 
 fn msTally(i: u32, k: u32) {
     if (msCount.on != 0u && k != 0u) { atomicAdd(&msCount.n[i], k); }
 }
+// SUN-MAP-READ: of each pass's sun asks (`rcSun`: `rcLit`'s and the cap's probes), those put
+// to the world sun map and those it answered (the rest cast the ray); zero with the map off.
+const MS_N_SHADE_MAP_ASKS = 24u;
+const MS_N_SHADE_MAPPED = 25u;
+const MS_N_EXTRA_MAP_ASKS = 26u;
+const MS_N_EXTRA_MAPPED = 27u;
 
 // Each pixel's main texel as the surface output keys it (cell; texel and kind, then its
 // material and bands, and at bit 24 whether the sun reached it: its class, `msClass`), for
@@ -331,6 +337,8 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_MAIN_STAMPED, select(0u, 1u, stamped));
         msTally(MS_N_LISTED, select(0u, 1u, g.known > 1));
         msTally(MS_N_SHADE_SUNS, RC_SUNS);
+        msTally(MS_N_SHADE_MAP_ASKS, RC_SM_ASKS);
+        msTally(MS_N_SHADE_MAPPED, RC_SM_MAPPED);
     }
     if (g.known > 1 && cam.dirY.w < 0.5) {
         let i = atomicAdd(&msList.head.count, 1u);
@@ -443,7 +451,10 @@ fn msSunCast(h: MsHit) -> bool {
 // The sun `rcLit` gives this texel (its own march; -1 unlit, as `RC_SUN` is left).
 fn msSun(h: MsHit, f: RcFace) -> f32 {
     var sun = select(-1.0, 0.0, LIT);
-    if (msSunCast(h)) { sun = rcSun(f.pc, h.c + h.n); }
+    if (msSunCast(h)) {
+        RC_SUN_N = vec3<f32>(h.n);
+        sun = rcSun(f.pc, h.c + h.n);
+    }
     return sun;
 }
 
@@ -606,6 +617,8 @@ fn extra(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_PROBES_LOST, nLost);
         msTally(MS_N_PROBES_REUSED, RC_SUNS_TAKEN);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+        msTally(MS_N_EXTRA_MAP_ASKS, RC_SM_ASKS);
+        msTally(MS_N_EXTRA_MAPPED, RC_SM_MAPPED);
     }
 }
 
@@ -713,6 +726,8 @@ fn extraJob(@builtin(global_invocation_id) gid: vec3<u32>) {
         msTally(MS_N_JOBS, 1u);
         msTally(MS_N_SHADED, 1u);
         msTally(MS_N_EXTRA_SUNS, RC_SUNS);
+        msTally(MS_N_EXTRA_MAP_ASKS, RC_SM_ASKS);
+        msTally(MS_N_EXTRA_MAPPED, RC_SM_MAPPED);
     }
 }
 

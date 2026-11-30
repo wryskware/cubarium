@@ -469,6 +469,17 @@ impl CoreTimes {
     }
 }
 
+/// SUN-MAP-READ: of the mesh passes' sun asks (`rcSun`: each `rcLit`'s and the cap's probes),
+/// those put to the world sun map (all of them while it is on) and those it answered, lit or
+/// shadowed; the rest cast the ray. Zero with the map off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SunMapReads {
+    pub shade_asks: u32,
+    pub shade_mapped: u32,
+    pub extra_asks: u32,
+    pub extra_mapped: u32,
+}
+
 /// FAR-512: one frame's work, counted ([`RenderCore::set_counting`]): the mesh primary's
 /// shade and extra passes (`mesh_shade.wgsl` `MS_N_*`), the plant passes (`rcore_plant.wgsl`
 /// `PL_N_*`) and the laps and instances drawn. Sun queries are the hardware's where
@@ -519,6 +530,8 @@ pub struct WorkCounts {
     pub glyph_laps: u32,
     pub life: life::LifeDraws,
     pub hardware_sun: bool,
+    /// SUN-MAP-READ: the mesh passes' sun asks put to the world sun map and those it answered.
+    pub sun_map_read: SunMapReads,
     /// WATER-FAR: the water layer's shade and extra passes and its draws.
     pub water: super::mesh_core::water::WaterCounts,
 }
@@ -1413,7 +1426,10 @@ impl RenderCore {
         )]);
         let sky_cut = skycut::SkyCut::new(gpu, &sky_cut_pipes, world_size, p.wrap_z, (&l1.view, &l2.view))?;
         let (cells, sky_cut_gen) = sky_cut.cells();
-        let fine_sun = fine_sun::FineSun::new(gpu, [p.width, p.height, p.depth]);
+        #[allow(unused_mut)]
+        let mut fine_sun = fine_sun::FineSun::new(gpu, [p.width, p.height, p.depth]);
+        #[cfg(test)]
+        core_tests::sun_map_read::make_room(gpu, &mut fine_sun);
         let cam_group = Self::cam_group_of(gpu, &cam_layout, &cam_buffer, (&l1.view, &l2.view), &cells, &fine_sun.buffer);
         let head_read = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("core refine count"),
@@ -2117,6 +2133,7 @@ impl RenderCore {
             glyph_laps: laps.1,
             life: self.life.last_draws,
             hardware_sun: self.hardware_sun_drawn(),
+            sun_map_read: SunMapReads { shade_asks: m[24], shade_mapped: m[25], extra_asks: m[26], extra_mapped: m[27] },
             water: if self.drew_water { self.water_layer.work_counts(gpu)? } else { Default::default() },
         })
     }

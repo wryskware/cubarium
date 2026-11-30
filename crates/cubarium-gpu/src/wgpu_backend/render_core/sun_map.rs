@@ -7,8 +7,9 @@ mod feed;
 pub(super) const TILE: u32 = 32;
 const MAX_SIDE: u32 = 4096;
 const BUDGET: usize = 512; // 32 frames for 4096². Dirty tiles share this budget.
-pub(super) const HEADER: usize = 20;
-const BUILD_HEADER: usize = HEADER + 1; // the build also needs the shown top
+/// The header words published at `rcExtra[fine_sun::WORLD_HEADER..]` (the layout is
+/// `fine_sun::WORLD_HEADER`'s; [`Window::words`] writes it, `rcore.wgsl`'s `sm*` read it).
+pub(super) const HEADER: usize = 21;
 const CLEAN: u8 = 0;
 const SWEEP: u8 = 1;
 pub(super) const PLANT: u8 = 2;
@@ -105,11 +106,11 @@ impl Window {
         })
     }
 
-    fn words(self, bank: usize) -> [u32; BUILD_HEADER] {
+    fn words(self, bank: usize) -> [u32; HEADER] {
         let n = self.side * self.side;
         let valid_words = (n / (TILE * TILE)).div_ceil(32);
         let base = fine_sun::BASE_WORDS + bank as u32 * (n / 2 + n / 32 + valid_words);
-        let mut h = [0; BUILD_HEADER];
+        let mut h = [0; HEADER];
         h[..4].copy_from_slice(&[1, self.side, self.side, base]);
         for (dst, a) in h[4..16]
             .chunks_exact_mut(3)
@@ -396,7 +397,7 @@ impl SunMap {
         );
         let params = gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("world sun tile jobs"),
-            size: ((2 * BUILD_HEADER + BUDGET) * 4) as u64,
+            size: ((2 * HEADER + BUDGET) * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -482,7 +483,7 @@ impl SunMap {
         let old_front = self.schedule.front;
         self.counts = self.schedule.advance(target.unwrap(), BUDGET, &mut self.jobs);
         let front = self.schedule.front;
-        let mut desc = [[0; BUILD_HEADER]; 2];
+        let mut desc = [[0; HEADER]; 2];
         for (i, b) in self.schedule.banks.iter().enumerate() {
             if let Some(b) = b {
                 desc[i] = b.window.words(i);
@@ -497,7 +498,7 @@ impl SunMap {
                 .write_buffer(&self.params, 0, bytemuck::cast_slice(desc.as_flattened()));
             gpu.queue.write_buffer(
                 &self.params,
-                (2 * BUILD_HEADER * 4) as u64,
+                (2 * HEADER * 4) as u64,
                 bytemuck::cast_slice(&self.jobs),
             );
             let mut pass = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -512,7 +513,7 @@ impl SunMap {
         if front != old_front {
             self.schedule.banks[old_front] = None;
         }
-        desc[front][..HEADER].try_into().unwrap()
+        desc[front]
     }
 }
 
