@@ -23,7 +23,7 @@ const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/map-9187b
 const STILL: &str = "world.water_sleep.still_head_cells";
 
 fn is_retired(table: &registry::Registry, path: &str, v: f64) -> bool {
-    table.row_for(path).is_some_and(|r| r.retired.contains(&v))
+    table.was_default(path, registry::KnobNumber::Float(v))
 }
 
 /// The value the fixture names, read from its raw JSON (the loaders do not choose it).
