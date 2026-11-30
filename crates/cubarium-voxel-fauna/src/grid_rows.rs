@@ -21,6 +21,15 @@ impl<T> Rows<T> {
         Self { slabs: (0..n).map(|_| Vec::new()).collect(), counts: vec![0; n + 1], len: 0 }
     }
 
+    /// Append empty slabs, carrying existing prefix counts into their new tree nodes.
+    pub fn ensure_width(&mut self, width: usize) {
+        for i in self.slabs.len() + 1..=width {
+            let count = self.base(i - 1) - self.base(i - (i & i.wrapping_neg()));
+            self.counts.push(count);
+            self.slabs.push(Vec::new());
+        }
+    }
+
     pub fn width(&self) -> usize {
         self.slabs.len()
     }

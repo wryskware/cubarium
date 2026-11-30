@@ -385,10 +385,16 @@ pub enum Count {
     GridStandShift,
     GridPoolEdits,
     GridPoolRuns,
+    BeaconStandReads,
+    BeaconStandsChanged,
+    BeaconEntriesKept,
+    BeaconBloomReads,
+    BeaconBloomGroups,
+    BeaconFacesChanged,
 }
 
 impl Count {
-    pub const ALL: [Count; 51] = [
+    pub const ALL: [Count; 57] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -440,6 +446,12 @@ impl Count {
         Count::GridStandShift,
         Count::GridPoolEdits,
         Count::GridPoolRuns,
+        Count::BeaconStandReads,
+        Count::BeaconStandsChanged,
+        Count::BeaconEntriesKept,
+        Count::BeaconBloomReads,
+        Count::BeaconBloomGroups,
+        Count::BeaconFacesChanged,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -500,6 +512,12 @@ impl Count {
             Count::GridStandShift => "grid splice: other stand records shifted",
             Count::GridPoolEdits => "grid splice: pool arrivals and departures",
             Count::GridPoolRuns => "grid splice: old pool runs visited",
+            Count::BeaconStandReads => "beacon splice: replacement stands read",
+            Count::BeaconStandsChanged => "beacon patch: changed stand entries",
+            Count::BeaconEntriesKept => "beacon splice: retained entries copied",
+            Count::BeaconBloomReads => "beacon patch: flower-phase members read",
+            Count::BeaconBloomGroups => "beacon patch: bloom groups evaluated",
+            Count::BeaconFacesChanged => "beacon patch: changed flower-phase slots",
         }
     }
 }

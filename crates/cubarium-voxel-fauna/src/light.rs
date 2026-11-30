@@ -335,6 +335,29 @@ pub fn received(cfg: &LightConfig, contrast: f64, d: f64) -> f64 {
     contrast / (1.0 + (d / half) * (d / half))
 }
 
+#[path = "spread_beacons.rs"]
+mod spread_beacons;
+pub(crate) use spread_beacons::BeaconOrder;
+use spread_beacons::SpreadBeacons;
+
+/// Contiguous snapshot for callers requesting the entire ordered list.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct BeaconList {
+    list: Vec<Beacon>,
+    scent: Vec<f64>,
+}
+
+impl std::ops::Deref for Beacons {
+    type Target = BeaconList;
+    fn deref(&self) -> &BeaconList {
+        match &self.spread {
+            Some(s) => s.packed(self),
+            None => &self.packed,
+        }
+    }
+}
+
 /// **The static beacons** (flowers, glowcaps), rebuilt on the plant clock: derived, not saved.
 ///
 /// REFLEX-FIX: a full build (every stand and vine face read, the tree built) happens only
@@ -355,8 +378,8 @@ pub struct Beacons {
     /// What the full build was made under; `None` for a hand-placed list.
     key: Option<BuildKey>,
     /// The full build's entries (the tree's), each with its source and its share as last
-    /// read (`built_scent`); `live[i]` is its place in `list`, `u32::MAX` when it dropped
-    /// out since the build.
+    /// read (`built_scent`). A dropped slot has `live[i] == u32::MAX`. A whole build
+    /// stores live ranks here. The spread clock resolves ranks in its ordered slabs.
     built: Vec<Beacon>,
     built_scent: Vec<f64>,
     sources: Vec<Source>,
@@ -364,12 +387,8 @@ pub struct Beacons {
     /// [`Source::Bloom`] ranges index them.
     members: Vec<(u32, cubarium_voxel_flora::Face)>,
     live: Vec<u32>,
-    /// The beacons now, in a fresh build's order.
-    list: Vec<Beacon>,
-    /// NECTAR-SCENT: per entry of `list`, the nectar a flower holds over
-    /// `fauna.scent.nectar_full`: the share of a full flower's scent it gives
-    /// off. 0 for a glowcap; 1 for a hand-placed (test) beacon.
-    scent: Vec<f64>,
+    packed: BeaconList,
+    spread: Option<Box<SpreadBeacons>>,
     index: Option<BeaconNode>,
     /// PLANT-SPREAD E: on a spread plant step, the fixed-shape index instead
     /// ([`crate::beacon_grid`]), patched with the slice's splices; the world's
@@ -788,7 +807,7 @@ impl Beacons {
             } else {
             // FAUNA-MAPS-2 oracle `beacons_patch`: today's whole live read on a copy, against
             // the listed one.
-            let whole = crate::maps::clock_oracle_on().then(|| {
+            let whole = (crate::maps::clock_oracle_on() && self.spread.is_none()).then(|| {
                 let mut copy = self.clone();
                 let ok = copy.live_update(view, fv, nectar_full);
                 (ok, copy)
@@ -828,7 +847,7 @@ impl Beacons {
                 return;
             }
             }
-        } else if self.key == Some(key)
+        } else if self.spread.is_none() && self.key == Some(key)
             // BEACON-PATCH: the whole read re-reads the built entries only, so it holds only
             // while no spread plant step re-read, grew, bore or removed a stand since (a
             // stand come into flower would have no entry), and while the cover cut its blooms
@@ -859,6 +878,11 @@ impl Beacons {
             let (list, scent, sources, members) = Beacons::build_sourced(view, fv, nectar_full);
             self.members = members;
             self.set_built(list, scent, sources);
+            if plant_clock && self.grid.is_some() {
+                self.spread = Some(Box::new(SpreadBeacons::build(self, fv)));
+                self.packed = BeaconList::default();
+                self.by_slot.clear();
+            }
         });
         // BEACON-PATCH: the blooms just built are the cover's as it stands, so the next listed
         // read re-reads them only for what the cover does after this.
@@ -867,10 +891,11 @@ impl Beacons {
 
     /// Take a full build: every entry live, `list` the build itself.
     fn set_built(&mut self, list: Vec<Beacon>, scent: Vec<f64>, sources: Vec<Source>) {
+        self.spread = None;
         self.reshapes = None;
         self.live = (0..list.len() as u32).collect();
-        self.list = list.clone();
-        self.scent = scent.clone();
+        self.packed.list = list.clone();
+        self.packed.scent = scent.clone();
         self.built = list;
         self.built_scent = scent;
         self.stand_sources = sources.iter().take_while(|s| matches!(s, Source::Stand { .. })).count();
@@ -925,12 +950,14 @@ impl Beacons {
     /// faces `listed` names (the change list since the last read); every other entry is the
     /// last read's. `false` (the caller builds afresh) as there.
     fn patch_listed(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, listed: &cubarium_voxel_flora::TouchedSince<'_>) -> bool {
-        if let Some(splices) = &listed.splices
-            && !self.patch_spliced(view, fv, nectar_full, splices)
-        {
-            cubarium_voxel::voxel_spot!("beacons.fail.patch_spliced", {});
-            return false;
+        if let Some(mut spread) = self.spread.take() {
+            let ok = spread.patch(self, view, fv, nectar_full, listed);
+            self.spread = Some(spread);
+            return ok;
         }
+        // The clock was enabled over a list built in whole-read mode. Install the
+        // ordered spread index with a full build before accepting its first splice.
+        if listed.splices.is_some() { return false; }
         let at_of = |s: &Source| match *s {
             Source::Stand { at, .. } => at,
             _ => u32::MAX,
@@ -1032,96 +1059,9 @@ impl Beacons {
             // Only shares moved: each one's place in `list` holds it.
             for i in changed {
                 let k = self.live[i] as usize;
-                self.list[k] = self.built[i];
-                self.scent[k] = self.built_scent[i];
+                self.packed.list[k] = self.built[i];
+                self.packed.scent[k] = self.built_scent[i];
             }
-        }
-        true
-    }
-
-    /// **The built entries after the stand list's `splices`** (PLANT-SPREAD C): the stand
-    /// entries of the replaced runs dropped, the new runs' stands read as a full build reads
-    /// them, every other entry moved with its stand (or kept, a vine bloom), and the tree
-    /// built again. A full build of the layer now gives the same `list` and shares, as long
-    /// as nothing moved what the build reads outside the runs but by the takes the list names.
-    /// `false` (the caller builds afresh) for a hand-placed list.
-    fn patch_spliced(&mut self, view: &VoxelView<'_>, fv: &FloraView<'_>, nectar_full: f64, splices: &cubarium_voxel_flora::Splices) -> bool {
-        if self.key.is_none() || self.sources.iter().any(|s| matches!(s, Source::Fixed)) {
-            return false;
-        }
-        let n = self.built.len();
-        let old_stand = self.stand_sources;
-        // PLANT-SPREAD E: each old entry's new place (`u32::MAX` dropped) and the new entries,
-        // for the cells' patch.
-        let grid = self.grid.is_some();
-        let mut remap: Vec<u32> = if grid { vec![u32::MAX; n] } else { Vec::new() };
-        let mut added: Vec<u32> = Vec::new();
-        let mut built = Vec::with_capacity(n + 16);
-        let mut scent = Vec::with_capacity(n + 16);
-        let mut sources = Vec::with_capacity(n + 16);
-        let mut live = Vec::with_capacity(n + 16);
-        let mut k = 0usize;
-        let at = |s: &Source| match *s {
-            Source::Stand { at, .. } => at,
-            _ => unreachable!("stand sources lead"),
-        };
-        let keep = |k: usize, shift: i64, built: &mut Vec<Beacon>, scent: &mut Vec<f64>, sources: &mut Vec<Source>, live: &mut Vec<u32>, remap: &mut Vec<u32>| {
-            if grid {
-                remap[k] = built.len() as u32;
-            }
-            let mut src = self.sources[k];
-            if let Source::Stand { at, .. } = &mut src {
-                *at = (i64::from(*at) + shift) as u32;
-            }
-            built.push(self.built[k]);
-            scent.push(self.built_scent[k]);
-            sources.push(src);
-            live.push(self.live[k]);
-        };
-        let mut shift = 0i64;
-        for sp in splices.list() {
-            while k < old_stand && at(&self.sources[k]) < sp.old {
-                keep(k, shift, &mut built, &mut scent, &mut sources, &mut live, &mut remap);
-                k += 1;
-            }
-            while k < old_stand && (at(&self.sources[k]) as usize) < sp.old_range().end {
-                k += 1;
-            }
-            for i in sp.new_range() {
-                if let Some((b, q, src)) = Beacons::stand_beacon(view, fv, nectar_full, i) {
-                    if grid {
-                        added.push(built.len() as u32);
-                    }
-                    built.push(b);
-                    scent.push(q);
-                    sources.push(src);
-                    live.push(0);
-                }
-            }
-            shift = i64::from(sp.new) + i64::from(sp.new_len) - i64::from(sp.old) - i64::from(sp.old_len);
-        }
-        while k < old_stand {
-            keep(k, shift, &mut built, &mut scent, &mut sources, &mut live, &mut remap);
-            k += 1;
-        }
-        let new_stand = built.len();
-        for k in old_stand..n {
-            keep(k, 0, &mut built, &mut scent, &mut sources, &mut live, &mut remap);
-        }
-        // The vine blooms' entries moved by the change in stand entries.
-        let moved = new_stand as i64 - old_stand as i64;
-        for e in &mut self.by_slot {
-            e.1 = (i64::from(e.1) + moved) as u32;
-        }
-        self.built = built;
-        self.built_scent = scent;
-        self.sources = sources;
-        self.live = live;
-        self.stand_sources = new_stand;
-        self.relist();
-        match self.grid.as_mut() {
-            Some(g) => g.patch_live(&self.built, &self.built_scent, Some(&self.live), Some(&remap), &added, &[]),
-            None => self.reindex(),
         }
         true
     }
@@ -1257,13 +1197,13 @@ impl Beacons {
 
     /// `list` and `scent` again from the live built entries, in built order.
     fn relist(&mut self) {
-        self.list.clear();
-        self.scent.clear();
+        self.packed.list.clear();
+        self.packed.scent.clear();
         for i in 0..self.built.len() {
             if self.live[i] != u32::MAX {
-                self.live[i] = self.list.len() as u32;
-                self.list.push(self.built[i]);
-                self.scent.push(self.built_scent[i]);
+                self.live[i] = self.packed.list.len() as u32;
+                self.packed.list.push(self.built[i]);
+                self.packed.scent.push(self.built_scent[i]);
             }
         }
     }
@@ -1318,14 +1258,15 @@ impl Beacons {
         } else if let Some(g) = &self.grid {
             g.within(p, ring, radius, &mut out);
         }
+        let mut out: Vec<_> = out.into_iter().filter_map(|i| self.live_at(i)).collect();
         out.sort_unstable();
-        out.into_iter().filter_map(|i| self.live_at(i)).collect()
+        out
     }
 
     /// Built entry `i`'s place in `list`, `None` when it dropped out.
     fn live_at(&self, i: usize) -> Option<usize> {
         let k = self.live[i];
-        (k != u32::MAX).then_some(k as usize)
+        (k != u32::MAX).then(|| self.spread.as_ref().map_or(k as usize, |s| s.rank(self.grid.as_ref().unwrap().order[i])))
     }
 
     /// Built entry `i`'s scent share when it is a live flower (the queries' score).
@@ -1397,11 +1338,20 @@ impl Beacons {
     }
 
     pub(crate) fn flower_source(&self, i: usize, rate: f64) -> ((f64, f64, f64), f64) {
-        let b = &self.list[i];
+        let (b, share) = self.ordered_entry(i);
         (
             (b.x, b.y_m, b.z),
-            rate * self.scent.get(i).copied().unwrap_or(1.0),
+            rate * share,
         )
+    }
+
+    fn ordered_entry(&self, rank: usize) -> (&Beacon, f64) {
+        if let Some(s) = &self.spread {
+            let slot = s.slot(rank);
+            (&self.built[slot], self.built_scent[slot])
+        } else {
+            (&self.packed.list[rank], self.packed.scent.get(rank).copied().unwrap_or(1.0))
+        }
     }
 
     /// The flowers as smell sources: each with its scent share ([`Beacons::scent_shares`]).
@@ -1543,6 +1493,12 @@ impl Beacons {
                 blooms.len() - 1
             });
             blooms[k].1.push((slot as u32, f.face, if f.in_flower() { f.nectar } else { 0.0 }));
+        }
+        #[cfg(feature = "profile")]
+        {
+            use cubarium_voxel::profile::{Count, add};
+            add(Count::BeaconBloomReads, blooms.iter().map(|(_, faces)| faces.len() as u64).sum());
+            add(Count::BeaconBloomGroups, blooms.len() as u64);
         }
         let width = f64::from(c.width) * v;
         // One bloom's beacon and the nectar it holds; `None` when it is no beacon.
@@ -1941,7 +1897,7 @@ fn light_reading_among(fauna: &(impl crate::live::AsSee + ?Sized), own: Option<&
         let weight = |k: BeaconKind| if cfg.learn { expectation_of(&cfg, &record, k.class_seen(&cfg, table.nir), tick) } else { 1.0 };
         let mut seen: Vec<(f64, f64, f64, Beacon)> = Vec::new();
         let nearby = fauna.beacons.nearby(eye, ring, table.light_m);
-        for b in nearby.into_iter().map(|i| &fauna.beacons.list[i]).chain(lures.iter()) {
+        for b in nearby.into_iter().map(|i| fauna.beacons.ordered_entry(i).0).chain(lures.iter()) {
             if (b.kind == BeaconKind::Lure && b.body == a.id) || (!table.nir && b.kind == BeaconKind::Flower) {
                 continue;
             }
@@ -2475,9 +2431,11 @@ mod beacon_patch_indep_tests;
 #[path = "fm2_light_tests.rs"]
 pub(crate) mod fm2_tests;
 
-crate::memory::owner!(Beacons { vectors [built, built_scent, sources, live, list, scent] maps [] fields [index] });
+crate::memory::owner!(Beacons { vectors [built, built_scent, sources, live, members, by_slot] maps [] fields [index, packed, spread] });
 crate::memory::owner!(BeaconNode { vectors [entries] maps [] fields [children] });
 
 #[cfg(test)]
 #[path = "reflex_light_tests.rs"]
 pub(crate) mod reflex_independent_tests;
+
+crate::memory::owner!(BeaconList { vectors [list, scent] maps [] fields [] });
