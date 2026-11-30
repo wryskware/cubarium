@@ -59,8 +59,17 @@ fn config(period: u64) -> FaunaConfig {
     config
 }
 
+/// TICK-TAILS: the tests count ticks from a base set so that tick 1 (the prime's read) falls on
+/// the water clock's phase (`cubarium_voxel::cadence::ROUTE_WATER`): the clock turns over a whole
+/// period after it, as it did when the clock counted from the last read.
+fn base(fauna: &Fauna) -> u64 {
+    let every = cubarium_voxel::ticks_at_least_one(fauna.config().teachers.route_water_every_s);
+    (cubarium_voxel::cadence::ROUTE_WATER % every + every - 1) % every
+}
+
 fn graph(fauna: &mut Fauna, world: &World, tick: u64, who: Founder) -> Arc<RouteGraph> {
-    fauna.probe_set_tick(tick);
+    let at = base(fauna) + tick;
+    fauna.probe_set_tick(at);
     fauna.probe_routes(&world.view(), who)
 }
 

@@ -487,8 +487,10 @@ pub struct WorkCounts {
     /// Extra: the listed pixels' other texels (of them stamped cells'); taken from a
     /// neighbour; pixels under the cap; past the cap taken from a texel of its class, or with
     /// none shaded (`fallback`); shaded in full (within the cap and fallbacks); the cap's own
-    /// sun queries, those lost to a full shade after all, and those a full shade took; the sun
-    /// queries inside the full shades.
+    /// sun queries; of the probes that cast a ray and whose texel was then shaded in full, those
+    /// whose full shade did not take that ray (`probes_lost`: cast again, before FIX-R4 or under
+    /// [`RenderCore::set_recast_probes`]) and those it took instead of casting
+    /// (`probes_reused`); the sun rays cast inside the full shades (`extra_suns`).
     pub other: u32,
     pub other_stamped: u32,
     pub reused: u32,
@@ -670,6 +672,8 @@ pub struct RenderCore {
     floor_room_cap: u64,
     /// FAR-512: the mesh primary's extra pass split (its shades a texel a thread; default on).
     split_extra: bool,
+    /// FIX-R4: the debug switch [`RenderCore::set_recast_probes`] (default off).
+    recast_probes: bool,
     /// FAR-512: the plant shade split (its texels lit a texel a thread; default on).
     split_plants: bool,
     /// SKY-CUT: the slicer's sky fan per cell, shared with the mesh primary.
@@ -1480,6 +1484,7 @@ impl RenderCore {
             shade_cap_pinned: false,
             floor_room_cap: 0,
             split_extra: true,
+            recast_probes: false,
             split_plants: true,
             sky_cut,
             fine_sun,
@@ -2125,6 +2130,13 @@ impl RenderCore {
         self.split_extra = on;
     }
 
+    /// FIX-R4: a debug switch for A/B counts and timing. On, the mesh primary's capped extra
+    /// pass casts a probed texel's sun again in its full shade, as before FIX-R4; off (the
+    /// default), the full shade takes the probe's answer. The same picture.
+    pub fn set_recast_probes(&mut self, on: bool) {
+        self.recast_probes = on;
+    }
+
     /// FAR-512: draw each animal tile only on the laps where it can be in view (on by
     /// default: the same picture), or on every lap the view sees, as before.
     pub fn set_cull_figure_laps(&mut self, on: bool) {
@@ -2731,6 +2743,7 @@ impl RenderCore {
             mesh.set_shade_cap(eff_cap);
             mesh.set_floor_room_cap(self.floor_room_cap);
             mesh.set_split_extra(self.split_extra);
+            mesh.set_recast_probes(self.recast_probes);
             let glyphs = look.stamped.then_some(passed);
             mesh.record_into(gpu, encoder, world, &self.cam_group, view, samples, size, out, glyphs, &inner)?;
         } else {

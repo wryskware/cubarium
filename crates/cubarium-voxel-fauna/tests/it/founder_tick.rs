@@ -158,52 +158,60 @@ fn a_full_founder_pays_and_moves_on_the_held_actions() {
 }
 
 /// The static schedule's due tick pays maintenance, updates the field, then samples the
-/// controller. A litter source is absent from the age-five observation because no field update
-/// has run yet, but it must be visible at age ten: swapping the field and controller stages
-/// would leave that second observation at zero.
+/// controller: a field update due on a sampling tick must be in that sample.
+///
+/// The field has its own phase of the 10-tick period (TICK-TAILS), so the test does not name
+/// its tick. A founder is introduced beside fresh litter after 0..10 earlier steps and sampled
+/// five and ten steps later. Across the ten offsets the first field update after the litter
+/// falls 1, 2, ... 10 steps in, once each. Field before controller: the first sample sees the
+/// litter when the update was at most five steps in (five offsets) and the second always.
+/// Swapped stages would lose the offset where they meet: four and nine.
 #[test]
 fn a_due_field_update_reaches_the_controller_before_it_drives() {
-    let world = flat_world();
-    let mut flora = Flora::new(FloraConfig::default());
-    flora.deposit(
-        site(2, 2),
-        Deposit {
-            kind: DepositKind::Litter,
-            organic: 0.2,
-            mineral: 0.2 * 0.02,
-            energy: 0.2 * 2.0,
-        },
-    );
-    let mut fauna = Fauna::new(FaunaConfig::placeholder());
-    assert!(fauna.apply(
-        &world,
-        FaunaCommand::IntroduceFounder {
-            x: 2,
-            z: 2,
-            founder: Founder::Blind,
-            stores: StartingStores::FULL,
-            heading_rad: 0.0,
-        },
-    ));
-    let id = fauna.view().ledger.births - 1;
-    let (recorder, log) = Record::new(Actions::REST);
-    assert!(fauna.set_controller(id, Box::new(recorder)));
-    let mut senses = Senses::new();
-
-    for _ in 0..10 {
-        fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
+    let (mut first, mut second) = (0, 0);
+    for offset in 0..10 {
+        let world = flat_world();
+        let mut flora = Flora::new(FloraConfig::default());
+        let mut fauna = Fauna::new(FaunaConfig::placeholder());
+        let mut senses = Senses::new();
+        for _ in 0..offset {
+            fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
+        }
+        flora.deposit(
+            site(2, 2),
+            Deposit {
+                kind: DepositKind::Litter,
+                organic: 0.2,
+                mineral: 0.2 * 0.02,
+                energy: 0.2 * 2.0,
+            },
+        );
+        assert!(fauna.apply(
+            &world,
+            FaunaCommand::IntroduceFounder {
+                x: 2,
+                z: 2,
+                founder: Founder::Blind,
+                stores: StartingStores::FULL,
+                heading_rad: 0.0,
+            },
+        ));
+        let id = fauna.view().ledger.births - 1;
+        let (recorder, log) = Record::new(Actions::REST);
+        assert!(fauna.set_controller(id, Box::new(recorder)));
+        for _ in 0..10 {
+            fauna.step_with_senses(&world, &mut flora, 1, &mut senses);
+        }
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 2, "offset {offset}: samplings at ages five and ten");
+        first += usize::from(log[0][18] > 0.0);
+        second += usize::from(log[1][18] > 0.0);
+        if log[1][18] > 0.0 {
+            assert_eq!(log[1][20], 1.0, "offset {offset}: the update built a valid field");
+        }
     }
-
-    let log = log.lock().unwrap();
-    assert_eq!(log.len(), 2, "samplings at ages five and ten");
-    assert_eq!(log[0][18], 0.0, "the pre-update sample has no cue");
-    assert_eq!(log[0][20], 0.0, "the pre-update field is not yet valid");
-    assert!(
-        log[1][18] > 0.0,
-        "the due update must be available to the controller: {:?}",
-        log[1]
-    );
-    assert_eq!(log[1][20], 1.0, "the due update built a valid field");
+    assert_eq!(second, 10, "an update within ten steps is in the second sample at every offset");
+    assert_eq!(first, 5, "an update due on the sampling tick is in that sample");
 }
 
 /// A bite debits the real litter stock once, books the same transfer on the fauna

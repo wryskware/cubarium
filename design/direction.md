@@ -581,7 +581,10 @@ ambient piece stays a mode.
   rear view so we might need to like make new art for it first, maybe flux 3". Seen 2026-11-29, after
   new reference sets from local models (`art/gen/runs/capgnawer-art-2026-11-27/`): "littershredder walk B,
   cropping A. the capgnawer stuff didnt realyl work. lets just move on and wait for an artist on it" (the
-  capgnawer keeps today's coarse model; no generated capgnawer art is accepted).
+  capgnawer keeps today's coarse model; no generated capgnawer art is accepted). Asked the same day whether
+  the fine littershredder should stay three quarters the length of the coarse one: "idk i mean the small
+  ones look fine but if the sizing should be consistent across LoD" (a leaning: one size at every level
+  of detail).
 - **Colonist models** (2026-10-25): bare bodies from multi-angle references, outfits as separate
   attached models; "as for voxelization, im not sure what the best strategy will be" — open.
 - **Colonist look** (2026-10-22): "something a bit like minecraft or stardew valley ... veloren is a
