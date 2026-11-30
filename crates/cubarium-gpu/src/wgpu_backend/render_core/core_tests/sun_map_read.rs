@@ -24,7 +24,7 @@ use super::hw_sun::stoppers;
 use super::mesh_glyphs::{mesh_shot, stamp};
 use super::*;
 use crate::wgpu_backend::life_feed::read_words;
-use crate::wgpu_backend::render_core::{MESH_4X, SunPath, TerrainChange, WorkCounts, fine_sun, sun_map};
+use crate::wgpu_backend::render_core::{MESH_4X, SunMapReads, SunPath, TerrainChange, WorkCounts, fine_sun, sun_map};
 
 /// The world sun map's header as the core published it in `rcExtra`.
 #[derive(Clone, Copy, Debug)]
@@ -168,8 +168,9 @@ fn with_the_map_on_the_march_draws_its_picture_and_the_map_answers_most_asks() {
 /// casts today's ray along the map's sun, the renderer's): every tile invalid; built under
 /// another shown top. Neither answers an ask, yet each ask is put to it. **One whose every
 /// texel knows nothing clear** (SUN-MAP-SHARE: code 3, as a part-way cell on its line makes
-/// it) draws that picture too and answers fewer asks than the map it was: none lit, and a
-/// shadow only by a cell read from the world. And **one that says lit everywhere loses the
+/// it) draws that picture too and answers no ask lit, while the shadows it answers are those
+/// of the map as built, ask for ask (a shadow is a cell read from the world; the code is not
+/// read for it). And **one that says lit everywhere loses the
 /// shadows**: the reader takes what the map says. On the mesh primary (counted) and the ray
 /// primary.
 #[test]
@@ -185,7 +186,12 @@ fn an_unsure_map_draws_the_switch_off_picture_and_a_lit_one_loses_the_shadows() 
         let shot = |rig: &Rig, core: &mut RenderCore, look: CoreLook| if counted { mesh_shot(rig, core, &scene, view, look) } else { rig.shot(core, view, look) };
         let off = shot(&rig, &mut core, look);
         settled(&rig, &mut core, &|rig, core| shot(rig, core, on(look)));
-        let whole = if counted { check_asks(&core.work_counts(&rig.gpu).unwrap(), "the map whole", false).1 } else { 0 };
+        let built = core.work_counts(&rig.gpu).unwrap();
+        let whole = if counted { check_asks(&built, "the map whole", false).1 } else { 0 };
+        // Each slot of the unanswered asks (`SunMapReads::WHY`), over the three passes.
+        let whys = |r: &SunMapReads| -> [u32; 8] { std::array::from_fn(|i| r.shade_why[i] + r.extra_why[i] + r.plant_why[i]) };
+        // The asks and their slots with no tile valid: every ask the ray's, by what it found.
+        let mut unanswered: Option<(u32, [u32; 8])> = None;
         let (head, saved) = Head::read(&rig, &core);
         let region = |at: u32, n: u32| saved[at as usize..(at + n) as usize].to_vec();
         let n = head.texels();
@@ -207,9 +213,23 @@ fn an_unsure_map_draws_the_switch_off_picture_and_a_lit_one_loses_the_shadows() 
                 let c = core.work_counts(&rig.gpu).unwrap();
                 let (asks, mapped) = check_asks(&c, case, false);
                 if case == "nothing known clear" {
-                    assert!(asks > 0 && mapped < whole, "{primary}, {case}: {mapped} of {asks} asks answered, {whole} by the map as built");
+                    // No ask answered lit: every ask the ray found lit is unanswered, as with
+                    // no tile valid, and none for want of being in front of a landing plane
+                    // (no texel is sure of its square). The shadows answered are the map's as
+                    // built (a dark answer is a cell read from the world, the code unread):
+                    // the same asks the ray found dark unanswered, slot by slot.
+                    let (none_asks, none) = unanswered.expect("the case with no tile valid runs first");
+                    let (now, was) = (whys(&c.sun_map_read), whys(&built.sun_map_read));
+                    assert_eq!(asks, none_asks, "{primary}, {case}: fixture: the asks differ from those with no tile valid");
+                    assert_eq!(now[2], 0, "{primary}, {case}: asks found not in front of a landing plane, so some texel was taken as sure of its square: {now:?}");
+                    assert_eq!(now[..3].iter().sum::<u32>(), none[..3].iter().sum::<u32>(), "{primary}, {case}: asks the ray found lit answered by the map: {now:?} against {none:?} with no tile valid");
+                    assert_eq!(now[3..], was[3..], "{primary}, {case}: the shadows and part lights the map answers are not those of the map as built");
+                    assert!(mapped > 0 && mapped < whole, "{primary}, {case}: fixture: {mapped} of {asks} asks answered, {whole} by the map as built (the map as built answers both shadows and light)");
                 } else {
                     assert!(asks > 0 && mapped == 0, "{primary}, {case}: {mapped} of {asks} asks answered");
+                    if case == "no tile valid" {
+                        unanswered = Some((asks, whys(&c.sun_map_read)));
+                    }
                 }
             }
             for (at, words) in &writes {
