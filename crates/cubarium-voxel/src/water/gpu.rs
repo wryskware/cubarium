@@ -249,8 +249,7 @@ pub fn rooms(w: &World, t: &Infiltration, out: &mut Vec<u32>) {
 pub fn rooms_on(w: &World, t: &Infiltration, out: &mut Vec<u32>, threads: usize) {
     let _ = threads;
     let unit = unit_m3(w);
-    let mats = &w.config.materials;
-    let room = |r: u32| (w.soil.room(mats, r as usize, 0) / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32;
+    let room = |r| room_units(w, r, unit);
     out.clear();
     // On the water pool when it pays (GPU-WATER-FIX: a quarter of a million runs on World 5).
     #[cfg(feature = "parallel")]
@@ -269,6 +268,71 @@ pub fn rooms_on(w: &World, t: &Infiltration, out: &mut Vec<u32>, threads: usize)
         }
     }
     out.extend(t.runs.iter().map(|&r| room(r)));
+}
+
+/// Capacity depends on soil buckets, including withdrawals by biology. A new table,
+/// changed materials, or a dense/expired soil journal needs a complete room calculation.
+#[derive(Default)]
+pub struct RoomCache {
+    values: Vec<u32>,
+    previous: Option<RoomVersion>,
+}
+
+struct RoomVersion {
+    soil: (u64, u64),
+    materials: crate::Materials,
+    unit: u64,
+    table: (u64, usize, u64),
+}
+
+impl RoomCache {
+    pub fn values(&self) -> &[u32] { &self.values }
+
+    /// Number of infiltration entries whose capacity was calculated.
+    pub fn refresh(&mut self, w: &World, table: &Infiltration, threads: usize) -> usize {
+        if table.is_empty() {
+            self.values.clear();
+            self.previous = None;
+            return 0;
+        }
+        let journal = w.soil.journal();
+        let mats = w.config.materials;
+        let unit = unit_m3(w);
+        let changes = self.previous.as_ref()
+            .filter(|v| v.materials == mats && v.unit == unit.to_bits() && v.table == table.key)
+            .and_then(|v| journal.changes_since(v.soil));
+        let soil = changes.as_ref().map_or_else(|| journal.key(), |c| c.key());
+        self.previous = Some(RoomVersion { soil, materials: mats, unit: unit.to_bits(), table: table.key });
+        if let Some(changed) = changes.filter(|c| !c.is_dense()) {
+            if changed.is_empty() { return 0; }
+            let brick = crate::water_journal::BRICK;
+            let (width, depth) = (w.config.width, w.config.depth);
+            let mut tiles: Vec<_> = changed.iter().map(|(x, _, z)| (z, x)).collect();
+            tiles.sort_unstable();
+            tiles.dedup();
+            // Once most brick columns are dirty, the water pool's linear pass is cheaper.
+            if tiles.len() * 2 < (width.div_ceil(brick) * depth.div_ceil(brick)) as usize {
+                let mut entries = 0;
+                for (bz, bx) in tiles {
+                    for z in bz * brick..((bz + 1) * brick).min(depth) {
+                        let first = (z * width + bx * brick) as usize;
+                        let end = (z * width + ((bx + 1) * brick).min(width)) as usize;
+                        for e in table.offsets[first] as usize..table.offsets[end] as usize {
+                            self.values[e] = room_units(w, table.runs[e], unit);
+                            entries += 1;
+                        }
+                    }
+                }
+                return entries;
+            }
+        }
+        rooms_on(w, table, &mut self.values, threads);
+        self.values.len()
+    }
+}
+
+fn room_units(w: &World, run: u32, unit: f64) -> u32 {
+    (w.soil.room(&w.config.materials, run as usize, 0) / unit).floor().clamp(0.0, f64::from(u32::MAX)) as u32
 }
 
 /// The tick's sky and springs for the GPU.
@@ -933,6 +997,26 @@ mod tests {
             assert!(w.wet.contains(130 * plane + c));
             assert!(marks.contains_cell((c % 65) as u32, 130, (c / 65) as u32));
         }
+    }
+
+    #[test]
+    fn water_room_cache_refreshes_a_changed_soil_bucket() {
+        let mut w = World::empty(Config { width: 80, depth: 8, height: 8, initial_aquifer_head_m: 0.0, ..Config::default() });
+        for x in [3, 67] {
+            w.apply(crate::Command::SetMaterial { x, y: 1, z: 2, material: Material::Soil });
+        }
+        let table = infiltration(&mut w);
+        let mut cache = RoomCache::default();
+        assert_eq!(cache.refresh(&w, &table, 1), 2);
+        assert_eq!(cache.refresh(&w, &table, 1), 0);
+        let soil = table.runs[0] as usize;
+        let m = w.config.materials;
+        let room = w.soil.room(&m, soil, 0);
+        assert!(w.soil.add(&m, soil, 0, room / 2.0) > 0.0);
+        assert_eq!(cache.refresh(&w, &table, 1), 1);
+        let mut dense = Vec::new();
+        rooms_on(&w, &table, &mut dense, 1);
+        assert_eq!(cache.values(), dense);
     }
 
     #[test]

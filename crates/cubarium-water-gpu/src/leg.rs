@@ -28,7 +28,7 @@ pub struct GpuLeg {
     terrain: u64,
     infil: bridge::Infiltration,
     key: Option<(u64, u64)>,
-    rooms: Vec<u32>,
+    rooms: bridge::RoomCache,
     /// Options for a new state (sized from the world when `None`).
     opts: Option<Options>,
     /// The open budget's rain a sky cell, the fraction of a unit `rain_open_units` floored away,
@@ -78,7 +78,7 @@ impl GpuLeg {
             terrain: 0,
             infil: bridge::Infiltration::default(),
             key: None,
-            rooms: Vec::new(),
+            rooms: bridge::RoomCache::default(),
             opts: None,
             rain_carry: 0.5,
             ticks: 0,
@@ -219,7 +219,7 @@ impl GpuLeg {
         let world = self.water.as_ref().is_some_and(|g| g.options().audit).then(|| {
             w.view().free.iter().map(|&f| u64::from(bridge::units(f))).sum::<u64>()
         });
-        bridge::rooms_on(w, &self.infil, &mut self.rooms, threads);
+        let room_entries = self.rooms.refresh(w, &self.infil, threads);
         let (mut plan, pending) = bridge::begin(w);
         if plan.rain_open_exact > 0.0 {
             let exact = plan.rain_open_exact + self.rain_carry;
@@ -231,6 +231,7 @@ impl GpuLeg {
         match self.run(&plan, &groups, &pairs, || frozen.run(w)) {
             Ok((crate::Readback { mut tick, fills, checkpoint }, placed)) => {
                 tick.overlapped_read = saved_fills.is_some();
+                tick.room_entries = room_entries;
                 tick.saved_fills = saved_fills.unwrap_or(0);
                 let start = std::time::Instant::now();
                 let plane = w.config().water_grid().plane();
@@ -297,7 +298,7 @@ impl GpuLeg {
             evap_units: plan.evap_units,
             sources: &sources,
             n_sources: kept,
-            rooms: &self.rooms,
+            rooms: self.rooms.values(),
             groups,
             pairs,
         };

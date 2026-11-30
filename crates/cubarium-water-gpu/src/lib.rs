@@ -445,6 +445,8 @@ pub struct Tick {
     pub overlapped_read: bool,
     /// Columns visited to settle infiltration into the CPU soil.
     pub infiltration_columns: usize,
+    /// Soil capacities recalculated for the room upload.
+    pub room_entries: usize,
     /// Bytes explicitly copied from the pipes into tick staging.
     pub discharge_readback_bytes: u64,
     /// GPU time from the first pass's start to the last pass's end, ms (timestamps).
