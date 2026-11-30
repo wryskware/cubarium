@@ -554,3 +554,7 @@ pub struct PileRow {
 pub fn rows(state: &ColonyState, voxel_m: f64, width: u32) -> Vec<PileRow> {
     state.piles.list.iter().map(|p| PileRow { id: p.id, building: p.building, at: p.centre(voxel_m, width), origin: p.origin, cols: p.cols, piled: piled(state, p) as u32, capacity: p.capacity() }).collect()
 }
+
+#[cfg(test)]
+#[path = "pile_surface_indep_tests.rs"]
+mod pile_surface_indep_tests;

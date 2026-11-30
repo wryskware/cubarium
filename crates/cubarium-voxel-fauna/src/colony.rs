@@ -2020,3 +2020,11 @@ mod tick_tail_world_indep_tests;
 #[cfg(test)]
 #[path = "review_sim_fix_forage_indep_tests.rs"]
 mod review_sim_fix_forage_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_2_reads_indep_tests.rs"]
+mod tick_tail_2_reads_indep_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_2_world_indep_tests.rs"]
+mod tick_tail_2_world_indep_tests;

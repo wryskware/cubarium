@@ -1552,3 +1552,7 @@ mod lazy_route_tests;
 #[cfg(test)]
 #[path = "path_s6_hunt_tests.rs"]
 mod path_s6_hunt_tests;
+
+#[cfg(test)]
+#[path = "tick_tail_2_breadth_indep_tests.rs"]
+mod tick_tail_2_breadth_indep_tests;
