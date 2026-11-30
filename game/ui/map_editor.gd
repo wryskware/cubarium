@@ -329,7 +329,7 @@ func unsaved() -> bool:
 	var read = session.map_state_try() if session.has_method("map_state_try") else session.map_state()
 	if read is Dictionary and not read.is_empty():
 		state = read
-	if state.get("dirty", false) or brush.in_flight():
+	if state.get("dirty", false) or brush.working():
 		return true
 	if edit_tickets.values().any(func(op): return op != "checks_run"):
 		return true
