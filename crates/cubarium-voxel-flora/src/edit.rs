@@ -448,6 +448,7 @@ impl Flora {
         }
         if let Ok(i) = self.ground.binary_search_by_key(&site, |g| g.site) {
             let g = self.ground.remove(i);
+            self.ground_slices.removed(g.site);
             parcel.litter.add(Taken {
                 organic: g.litter,
                 mineral: g.litter_mineral,

@@ -515,8 +515,7 @@ fn real_steps_keep_the_reach_index_the_ground_pass_and_the_published_splices_exa
     let mut world = plain(24, 10);
     let mut flora = grove(&world, 0x5EED);
     assert!(flora.stands.len() > 120, "fixture: a crowded plain ({})", flora.stands.len());
-    let wrap = world.config().wrap();
-    let map = SliceMap::new(SLICES, TILE, wrap);
+    let initial_map = SliceMap::new(SLICES, TILE, world.config().wrap());
     let mut rng = Rng(77);
     let (mut deaths, mut births, mut out_of_order, mut spliced, mut ground_new) = (0, 0, 0, 0, 0);
     for t in 0..5 * u64::from(E) {
@@ -535,10 +534,11 @@ fn real_steps_keep_the_reach_index_the_ground_pass_and_the_published_splices_exa
 
         check_index(&flora, &world, &what);
         assert!(flora.ground.windows(2).all(|p| p[0].site < p[1].site), "{what}: the ground list is out of site order");
+        let map = flora.spread_map.as_ref().unwrap_or(&initial_map);
         for k in 0..SLICES {
             let act = Active::slice(map.clone(), k);
             let want: Vec<u32> = (0..flora.ground.len()).filter(|&i| act.has(flora.ground[i].site)).map(|i| i as u32).collect();
-            assert_eq!(act.ground(&flora.ground), want, "{what}: slice {k}'s ground");
+            assert_eq!(flora.ground_slices.members(&act, &flora.ground), want, "{what}: slice {k}'s ground");
         }
         if let Some(since) = flora.view().touched_since(cursor)
             && let Some(splices) = since.splices

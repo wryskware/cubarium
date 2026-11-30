@@ -386,6 +386,10 @@ struct Shared {
     /// TICK-TAILS: whether the hub's watch book holds a watch ([`crate::watch::WatchBook::wanted`]):
     /// a publication walks the plants for their sites only then.
     plants_wanted: Arc<AtomicBool>,
+    /// Plant fetches in flight ([`Shared::fetching_plants`]): a publication walks the plants
+    /// while one is, so none made between the fetch's answer and its watch's registration
+    /// leaves the new watch without sites (REVIEW-SIM-FIX).
+    plants_fetching: AtomicUsize,
     /// Publications that walked the plants (tests: the walk is skipped while nothing watches).
     #[cfg(test)]
     plant_walks: AtomicU64,
@@ -421,7 +425,23 @@ struct Shared {
     home: Mutex<Option<(u64, PathBuf)>>,
 }
 
+/// A plant fetch in flight ([`Shared::plants_fetching`]), until dropped.
+struct PlantsFetch<'a>(&'a AtomicUsize);
+
+impl Drop for PlantsFetch<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Shared {
+    /// Count a plant fetch in flight from before it is asked until its watch is registered
+    /// (the guard's drop), so that every publication in between walks the plants.
+    fn fetching_plants(&self) -> PlantsFetch<'_> {
+        self.plants_fetching.fetch_add(1, Ordering::SeqCst);
+        PlantsFetch(&self.plants_fetching)
+    }
+
     fn status(&self) -> Status {
         let (label, last_error) = self.text.lock().map(|t| t.clone()).unwrap_or_default();
         let steps = self.steps.load(Ordering::Relaxed).max(1);
@@ -615,6 +635,7 @@ impl Session {
         let shared = Arc::new(Shared {
             editor: editor.clone(),
             plants_wanted: hub.watches.wanted(),
+            plants_fetching: AtomicUsize::new(0),
             #[cfg(test)]
             plant_walks: AtomicU64::new(0),
             hub: Mutex::new(hub),
@@ -1386,6 +1407,7 @@ impl Session {
                 return h.watches.register(format!("store:{key}"), bounds, label.into(), true, &snap);
             }
         }
+        let _fetch = self.shared.fetching_plants();
         let fresh = self.fresh_plants()?;
         let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
         if h.generation != fresh.generation {
@@ -1460,6 +1482,7 @@ impl Session {
                         return h.watches.patch(args, &snap);
                     }
                 }
+                let _fetch = self.shared.fetching_plants();
                 let fresh = self.fresh_plants()?;
                 let mut h = self.shared.hub.lock().map_err(|_| "the session hub is poisoned")?;
                 if h.generation != fresh.generation {
@@ -2113,7 +2136,8 @@ impl Loop {
         // into the life book; what a publication still carries (the bodies standing
         // when the record began) goes the same way, with the next feed.
         r.events.extend(p.events);
-        let plants = (keep || self.shared.plants_wanted.load(Ordering::SeqCst))
+        let wanted = self.shared.plants_wanted.load(Ordering::SeqCst) || self.shared.plants_fetching.load(Ordering::SeqCst) > 0;
+        let plants = (keep || wanted)
             .then(|| crate::watch::plant_sites(flora, world.config().voxel_m));
         #[cfg(test)]
         if plants.is_some() {
@@ -4120,3 +4144,11 @@ mod tick_tails_tests;
 #[cfg(test)]
 #[path = "tick_tails_indep_tests.rs"]
 mod tick_tails_indep_tests;
+
+#[cfg(test)]
+#[path = "review_sim_fix_tests.rs"]
+mod review_sim_fix_tests;
+
+#[cfg(test)]
+#[path = "review_sim_fix_indep_tests.rs"]
+mod review_sim_fix_indep_tests;
