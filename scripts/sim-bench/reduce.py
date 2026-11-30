@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""SIM-BENCH reducer: OUT/arms/*.jsonl (gpu_water_probe) -> OUT/table.txt, table.tsv, phases.tsv.
+
+    reduce.py OUT
+
+table.txt: the header (host, threads, water route, fixture, windows), one row per arm (ticks a
+second, the mean tick, its p50 / p95 / p99 / max, the main phase totals), then per condition each
+tip against the mean of its two base runs, with the base-to-base spread beside it as the noise.
+phases.tsv: every phase's mean ms/tick per arm, in tick order; `total` marks a phase that contains
+others (its parts must not be added to it). Phases are timed across threads; the water leg runs
+beside the plants and animals, so phase sums are not the tick.
+"""
+
+import json
+from pathlib import Path
+import sys
+
+MAIN = ["WaterLeg", "FloraStep", "FaunaStep", "Colony", "FaunaSync", "Settle", "Crowns", "Propagate", "Drink"]
+
+
+def summary(path):
+    lines = [json.loads(l) for l in path.read_text().splitlines() if l.startswith("{")]
+    start = next((l for l in lines if l.get("kind") == "start"), {})
+    warm = next((l for l in lines if l.get("kind") == "warmed"), {})
+    end = next((l for l in lines if l.get("kind") == "summary"), None)
+    windows = [l for l in lines if l.get("kind") == "window"]
+    return start, warm, end, windows
+
+
+def main():
+    out = Path(sys.argv[1])
+    manifest = json.loads((out / "manifest.json").read_text())
+    host = json.loads((out / "host.json").read_text())
+    rows, order = [], []
+    for arm in manifest["arms"]:
+        start, warm, end, windows = summary(out / "arms" / f"{arm['name']}.jsonl")
+        if end is None:
+            raise SystemExit(f"{arm['name']}: no summary line")
+        order = order or [name for name, _ in end.get("phase_order", [])]
+        rows.append(dict(arm=arm, start=start, warm=warm, end=end, windows=windows))
+    totals = {name for r in rows for name, total in r["end"].get("phase_order", []) if total}
+
+    p = manifest["probe"]
+    head = [
+        f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "
+        f"{host['nproc']} logical CPUs; L3 groups: {host['groups']!s}".replace("\n", "; "),
+        f"each arm alone on run-study slot 0 (one L3 group), sim threads {p['threads']} (the app's: an L3 "
+        f"group's 12 less the app's WORKER_RESERVE 4); load avg start {host.get('loadavg_start')} end "
+        f"{host.get('loadavg_end')}",
+        "WATER ON THE CPU in every arm (probe backend=cpu, CUBARIUM_WATER_GPU=off; labd sets it off on every "
+        "task off a GPU lane, and the execution host has no GPU lane). The app on the desktop steps water "
+        "on the 5090: its WaterLeg is not this one.",
+        f"fixture {manifest['save_label']} (tick {rows[0]['start'].get('tick')}, schema 29 save), identical "
+        f"bytes for every arm (sha256 checked before and after); warm {p['warm_ticks']} ticks, then "
+        f"{p['ticks']} measured ticks in windows of {p['window']}",
+        "dry = rain held off; steady = a downpour forced on from the first warm tick (a transient: the "
+        "water keeps rising through the window)",
+        "probe overlaid from the bench (the commit's own probe lacked tick_ms; the sim is the commit's): "
+        + ", ".join(f"{c[:12]}={'yes' if v else 'no'}" for c, v in manifest["overlay"].items()),
+        "",
+    ]
+    cols = ["cond", "arm", "commit", "ticks/s", "mean", "p50", "p95", "p99", "max", "n", "first_ms", "warm_ms", "load_s",
+            "wet_cells"] + MAIN
+    table = []
+    for r in rows:
+        e, a, tk = r["end"], r["arm"], r["end"].get("tick_ms", {})
+        ph = e.get("phases_ms_per_tick", {})
+        wet = r["windows"][-1].get("wet_cells") if r["windows"] else None
+        table.append([a["rain"], a["name"], a["commit"][:9], f"{e.get('ticks_per_s', 0):.2f}",
+                      f"{e['ms_per_tick']:.2f}"] + [f"{tk.get(k, float('nan')):.2f}" for k in ("p50", "p95", "p99", "max")]
+                     + [str(e.get("measured_ticks")), f"{(r['warm'].get('first_ticks_ms') or [float('nan')])[0]:.0f}",
+                        f"{r['warm'].get('warm_ms_per_tick', float('nan')):.1f}",
+                        f"{e.get('load_s', float('nan')):.2f}", str(wet)]
+                     + [f"{ph.get(k, 0.0):.2f}" for k in MAIN])
+    widths = [max(len(c), *(len(t[i]) for t in table)) for i, c in enumerate(cols)]
+    fmt = lambda cells: "  ".join(c.rjust(w) for c, w in zip(cells, widths))
+    text = head + ["ms per tick (wall); first_ms = the first tick after the load (not in the measured ticks); warm_ms = the warm ticks' mean; phase columns are mean ms/tick of that phase:", fmt(cols)] + [fmt(t) for t in table]
+
+    # Tip against the mean of the bases, per condition, with the base spread as the noise.
+    text += ["", "== tip vs base (base = mean of the two base runs; spread = |base1 - base2|) =="]
+    keys = ["mean", "p50", "p95", "p99", "max", "first_ms"] + MAIN
+
+    def value(r, k):
+        if k == "mean":
+            return r["end"]["ms_per_tick"]
+        if k == "first_ms":
+            return (r["warm"].get("first_ticks_ms") or [float("nan")])[0]
+        if k in ("p50", "p95", "p99", "max"):
+            return r["end"].get("tick_ms", {}).get(k, float("nan"))
+        return r["end"].get("phases_ms_per_tick", {}).get(k, 0.0)
+
+    for cond in dict.fromkeys(r["arm"]["rain"] for r in rows):
+        bases = [r for r in rows if r["arm"]["rain"] == cond and r["arm"]["role"] == "base"]
+        tips = [r for r in rows if r["arm"]["rain"] == cond and r["arm"]["role"] == "tip"]
+        if not bases:
+            continue
+        for tip in tips:
+            text.append(f"-- {cond}: {tip['arm']['name']} ({tip['arm']['commit'][:9]}) vs base "
+                        f"({bases[0]['arm']['commit'][:9]}, {len(bases)} runs)")
+            for k in keys:
+                bv = [value(b, k) for b in bases]
+                b = sum(bv) / len(bv)
+                spread = max(bv) - min(bv)
+                t = value(tip, k)
+                pct = (t - b) / b * 100 if b else float("nan")
+                text.append(f"  {k:>10}  base {b:9.2f}  spread {spread:7.2f}  tip {t:9.2f}  delta {t - b:+8.2f}  {pct:+6.1f}%")
+    (out / "table.txt").write_text("\n".join(text) + "\n")
+    (out / "table.tsv").write_text("\n".join("\t".join(r) for r in [cols] + table) + "\n")
+
+    names = [r["arm"]["name"] for r in rows]
+    lines = ["\t".join(["phase", "total"] + names)]
+    seen = set()
+    for name in order + sorted({k for r in rows for k in r["end"].get("phases_ms_per_tick", {})}):
+        if name in seen:
+            continue
+        seen.add(name)
+        vals = [r["end"].get("phases_ms_per_tick", {}).get(name, 0.0) for r in rows]
+        if any(vals):
+            lines.append("\t".join([name, "total" if name in totals else ""] + [f"{v:.4f}" for v in vals]))
+    (out / "phases.tsv").write_text("\n".join(lines) + "\n")
+    print("\n".join(text))
+
+
+if __name__ == "__main__":
+    main()

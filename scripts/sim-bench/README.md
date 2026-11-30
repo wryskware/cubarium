@@ -1,0 +1,53 @@
+# sim-bench: a World 5 tick, phase by phase, for a base and its tips
+
+One labd job that builds each commit from `git archive` in release, runs the same saved World 5
+on each, and writes one table: per commit and condition (dry; a downpour), ticks a second, the
+tick's p50 / p95 / p99 / max, the first tick after the load, and the mean time of every phase.
+
+```sh
+scripts/sim-bench/submit.py --base 9af48acad --tip 70c4f9b7d          # prepares and submits
+scripts/sim-bench/submit.py --base A --tip B --tip C --no-submit       # spec.json only
+```
+
+Outputs: `<main checkout>/runs/sim-bench/<stamp>-<base8>-<tip8>/run/`: `table.txt` (read this),
+`table.tsv`, `phases.tsv` (every phase in tick order, per arm), `arms/<arm>.jsonl` (the probe's
+windows), `build-<sha>.log`, `host.json`, `manifest.json`, `arms.json`; marker `SIM_BENCH_DONE` or
+`SIM_BENCH_FAILED` (with the reason). `prep/` holds what was staged; `spec.json` the job.
+
+## What it runs
+
+- **Probe:** `crates/cubarium/examples/gpu_water_probe.rs` (GPU-WATER-D's, extended here with
+  per-tick percentiles, the first ticks after the load and the phase order). It loads the save the
+  way the app does (`prepare_loaded`, `ready_sim`), and times phases with `cubarium_voxel::profile`
+  (always on in the `cubarium` crate). A commit whose own probe lacks `tick_ms` (any commit before
+  SIM-BENCH) builds with this tree's probe file dropped in; the sim is the commit's. `manifest.json`
+  says which.
+- **Arms**, one at a time: per condition base, each tip, base again (the two base runs show the
+  noise; `table.txt` sets every tip against their mean with their spread beside it). Each arm runs
+  through `scripts/run-study.py --slot 0` (one L3 group), warm 400 ticks, then 1200 measured ticks in
+  windows of 200: 30 turns of the 40-tick plant clock and 6 of the 200-tick clocks.
+- **Threads:** 8, the app's on a 12-thread L3 group (`available_parallelism` less
+  `WORKER_RESERVE` = 4, `crates/cubarium/src/sink/gpu/voxel.rs`, `SimParams::sim_config_with_reserve`).
+- **Water on the CPU:** probe `backend=cpu` and `CUBARIUM_WATER_GPU=off`; labd sets it off anyway on
+  every task off a GPU lane (`scripts/lab/labkit/daemon.py`), and eidolon has none. The app on the
+  desktop steps water on the 5090, so this WaterLeg is the CPU route every machine can run.
+- **Conditions:** `dry` holds rain off; `steady` forces a downpour from the first warm tick (keeping
+  the atmosphere stocked under a closed water budget). The downpour is a transient: wet cells grow
+  through the window; compare windows in the JSONL when it matters.
+- **Fixture:** `runs/sim-bench/fixtures/world5-162129/`, a copy of the app's `World 5 (autosave)`
+  (2026-11-20, tick 162129, schema world 29 / flora 46 / fauna 98) with `SHA256SUMS`; run.py checks
+  it before the builds and after the last arm. Loading takes about 2 s. A later save format still
+  loads schema 29 (converters), so the fixture keeps working across format changes. `--save DIR`
+  takes any other save dir with a `SHA256SUMS`.
+
+## Where it runs, and why there
+
+labd places by needs, and it has no CPU "quiet host" need: `timing` in a command spec is the
+5090's exclusive GPU phase (`labkit/kinds/command.py`), `same_host` only keeps a job's tasks
+together. The desktop is Wrysk's loaded machine, so the spec names `hosts = ["eidolon"]` (the rare
+explicit pin) and charges all 24 threads, so labd places nothing beside it there; labd also counts
+load it does not own, so the job starts only when eidolon is otherwise idle. It runs under labd's
+toolchain there (`needs = ["rust"]`: the desktop's rustc, never the host's own) and builds at
+`-j 12` into a target under the job dir, deleted at the end (so every job builds cold: about 10 min
+a commit). Tasks run at SCHED_IDLE / nice 19 as every labd task; with the host otherwise idle that
+costs nothing, but any outside process would win the CPU, so read `host.json`'s load averages.
