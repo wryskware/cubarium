@@ -13,7 +13,9 @@ step 4 needs (STEP4-SCOPE section 5, "What could not be measured"). Arms on the 
 Each arm prints one `LIGHT_FRAME` line (`hosted_vram --light-frame`): the free passes' mean GPU
 ms over the run (the plant pass split into visibility, cull, plan, jobs and shade), and one
 counted frame after the timed ones (texels, listed pixels, sun queries by pass, probes and
-probes lost, plant fragments run and written, samples and those behind terrain, texels).
+probes lost, plant fragments run and written, samples and those behind terrain, texels), and
+whether a counted frame just before the timed window traced its sun in hardware
+(`hardware_sun_before`): a sun arm must trace in both, so none of its timed frames marched.
 
     python3 step4-light-world5.py build OUT   # CPU: the example from HEAD, into OUT
     python3 step4-light-world5.py ready OUT   # the save and the binary are there
@@ -132,6 +134,11 @@ def reduce(out):
             raise RuntimeError(f"{log}: the counted frame shaded no texel (a frame before the core?)")
         if arm in TRACED and not data["counts"]["hardware_sun"]:
             raise RuntimeError(f"{log}: the counted frame marched its sun: the hardware sun was not ready")
+        # The counted frame after the run alone would accept an arm whose hardware sun came
+        # up mid-run (its means part march, part trace); the one before the window opens
+        # proves the whole window traced (once up, the hardware sun stays).
+        if arm in TRACED and not data.get("hardware_sun_before"):
+            raise RuntimeError(f"{log}: the sun marched as the timed run began: the hardware sun came up mid-run")
         memory = out / f"{arm}.json"
         if memory.is_file():
             m = json.loads(memory.read_text())
