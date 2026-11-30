@@ -7,8 +7,16 @@
 //! ```text
 //! cargo run --release -p cubarium --features rtx --example hosted_vram -- \
 //!     --save DIR [--width 3840 --height 2160] [--resize 2560x1440,3840x2160] [--settle 20] \
-//!     [--hold 10] [--out report.json] [--top 40]
+//!     [--hold 10] [--out report.json] [--top 40] [--run 30 --light-frame] [--sun terrain]
 //! ```
+//!
+//! STEP4-MEASURE: with `--run` and `--light-frame` it also prints one `LIGHT_FRAME {json}`
+//! line after the run: the passes' mean GPU ms over the run's free frames (the plant pass
+//! split into visibility and shade), then one counted frame (`Hosted::free_count_next`:
+//! texels, listed pixels, sun queries by pass, probes, plant fragments, samples and
+//! texels), taken after the timed frames so counting never weighs on their times.
+//! `--sun terrain` draws with the timing-only terrain sun (`SunPath::HardwareTerrain`:
+//! plants, logs and interim animals cast no shade) to price the plant march.
 //!
 //! Prints, per phase, the allocator's live and reserved bytes and its allocations by label
 //! (count, bytes), largest first; then the peak and the labels held at it. `--out` writes the
@@ -62,6 +70,29 @@ struct Args {
     /// The fine models on, as the app's Settings default has them (`FINE_DEFAULT`).
     #[arg(long)]
     fine: bool,
+    /// STEP4-MEASURE: print the run's `LIGHT_FRAME` line (pass means and one counted frame).
+    #[arg(long)]
+    light_frame: bool,
+    /// STEP4-MEASURE: `app` (the app's sun) or `terrain` (the terrain alone in hardware:
+    /// timing only, a different picture).
+    #[arg(long, default_value = "app")]
+    sun: String,
+}
+
+/// One counted frame as JSON (`WorkCounts`' fields by name).
+fn counts_json(c: &cubarium_gpu::wgpu_backend::render_core::WorkCounts) -> serde_json::Value {
+    json!({
+        "main": c.main, "main_stamped": c.main_stamped, "listed": c.listed, "shade_suns": c.shade_suns,
+        "other": c.other, "other_stamped": c.other_stamped, "reused": c.reused, "capped_px": c.capped_px,
+        "borrowed": c.borrowed, "fallback": c.fallback, "shaded": c.shaded, "probes": c.probes,
+        "probes_lost": c.probes_lost, "probes_reused": c.probes_reused, "jobs": c.jobs, "extra_suns": c.extra_suns,
+        "plant_frags": c.plant_frags, "plant_written": c.plant_written, "plant_pixels": c.plant_pixels,
+        "plant_samples": c.plant_samples, "plant_hidden": c.plant_hidden, "plant_texels": c.plant_texels,
+        "plant_suns": c.plant_suns, "plant_shown": c.plant_shown, "mesh_laps": c.mesh_laps, "glyph_laps": c.glyph_laps,
+        "plant_cells": c.life.plant_cells, "plant_instances": c.life.plant_instances,
+        "figure_draws": c.life.figure_draws, "figure_instances": c.life.figure_instances,
+        "hardware_sun": c.hardware_sun, "water_pixels": c.water.pixels, "water_traces": c.water.traces,
+    })
 }
 
 fn load(dir: &Path) -> Result<(World, Flora, Fauna)> {
@@ -118,6 +149,44 @@ struct Peak {
     reserved: u64,
 }
 
+/// STEP4-MEASURE: the run's pass means since `before`, then one counted frame drawn as the
+/// run goes on (the camera still orbiting), as one `LIGHT_FRAME` line on stdout.
+fn light_frame(live: &mut Live, before: &cubarium::sink::gpu::voxel::hosted::HostedStats) -> Result<()> {
+    use cubarium::sink::gpu::voxel::hosted::{PASS_NAMES, PLANT_PASS_NAMES};
+    let after = live.host.stats();
+    let frames = after.pass_free_n - before.pass_free_n;
+    anyhow::ensure!(frames > 0, "no timed free frames in the run");
+    let mean = |name: &str| -> f64 {
+        let i = PASS_NAMES.iter().position(|n| *n == name).expect("a pass name");
+        (after.passes[i] - before.passes[i]) / frames as f64
+    };
+    let mut passes: serde_json::Map<String, serde_json::Value> =
+        PASS_NAMES.iter().filter(|n| n.starts_with("free_")).map(|n| (n.to_string(), json!(mean(n)))).collect();
+    for (i, name) in PLANT_PASS_NAMES.iter().enumerate() {
+        passes.insert(name.to_string(), json!((after.plant_passes[i] - before.plant_passes[i]) / frames as f64));
+    }
+    live.host.free_count_next();
+    let (start, mut last) = (Instant::now(), Instant::now());
+    let counts = loop {
+        if let Some(c) = live.host.free_take_counts() {
+            break c;
+        }
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(30), "the counted frame never came");
+        live.drain();
+        let dt = last.elapsed().as_secs_f32();
+        last = Instant::now();
+        live.host.free_orbit(12.0 * dt, 0.0);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let metric = json!({
+        "frames": frames, "frame_gpu_ms": (after.free_gpu_ms - before.free_gpu_ms) / frames as f64,
+        "terrain_shade_ms": mean("free_shade") + mean("free_extra"), "plant_pass_ms": mean("free_plants"),
+        "figure_pass_ms": mean("free_figures"), "passes": passes, "counts": counts_json(&counts),
+    });
+    println!("LIGHT_FRAME {metric}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _gpu_shutdown = cubarium::sink::gpu::GpuShutdownGuard;
     let args = Args::parse();
@@ -167,6 +236,11 @@ fn main() -> Result<()> {
     if args.fine {
         live.host.set_fine_enabled(true);
     }
+    match args.sun.as_str() {
+        "app" => {}
+        "terrain" => live.host.free_edit_look(|l| l.sun = cubarium_gpu::wgpu_backend::render_core::SunPath::HardwareTerrain),
+        other => anyhow::bail!("--sun takes app or terrain, not {other}"),
+    }
     let at = live.pause_at(None, Duration::from_secs(240))?;
     eprintln!("hosted_vram: paused at tick {at} after {:.1} s", t0.elapsed().as_secs_f64());
     set_phase("first frame");
@@ -187,6 +261,10 @@ fn main() -> Result<()> {
     }
     if args.run > 0.0 {
         set_phase("running");
+        let before = live.host.stats();
+        if args.light_frame {
+            eprintln!("LIGHT_BEGIN");
+        }
         let base = read(&gpu.device).unwrap_or_default();
         let mut most: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         let mut most_live = 0u64;
@@ -211,6 +289,9 @@ fn main() -> Result<()> {
                 }
             }
             std::thread::sleep(Duration::from_millis(2));
+        }
+        if args.light_frame {
+            light_frame(&mut live, &before)?;
         }
         live.session.console("p on");
         eprintln!("hosted_vram: {n} frames running");

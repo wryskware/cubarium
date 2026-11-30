@@ -1576,6 +1576,8 @@ mod astra_tests;
 // FAR-512's split passes, the plants' hardware sun, animal lap culling, the counters
 // (FAR-512-TESTS).
 mod far_split;
+// FIX-R4-TESTS: a handed-in sun taken only by the ray it answers; the counters' meanings.
+mod fix_r4_independent;
 
 // MESH-EXTRA-2D's list-fed dispatches past 65,535 workgroups at 4K (MESH-EXTRA-2D-TESTS).
 mod mesh_list_2d;

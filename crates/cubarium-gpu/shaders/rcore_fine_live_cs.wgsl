@@ -106,6 +106,8 @@ fn liveTriBox(v0: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>, h: f32) -> bool {
     let e2 = v0 - v2;
     let n = cross(e0, e1);
     if (abs(dot(n, v0)) > h * (abs(n.x) + abs(n.y) + abs(n.z))) { return false; }
+    // SHADER-3070: no return inside the loops (`rtx3070_rules.rs`): a separating axis ends both.
+    var overlaps = true;
     for (var i = 0u; i < 3u; i++) {
         var e = e0;
         if (i == 1u) { e = e1; }
@@ -116,10 +118,11 @@ fn liveTriBox(v0: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>, h: f32) -> bool {
             let a = cross(axis, e);
             let p = vec3(dot(a, v0), dot(a, v1), dot(a, v2));
             let r = h * (abs(a.x) + abs(a.y) + abs(a.z));
-            if (min(min(p.x, p.y), p.z) > r || max(max(p.x, p.y), p.z) < -r) { return false; }
+            if (min(min(p.x, p.y), p.z) > r || max(max(p.x, p.y), p.z) < -r) { overlaps = false; break; }
         }
+        if (!overlaps) { break; }
     }
-    return true;
+    return overlaps;
 }
 
 fn liveWord(job: LiveJob, p: vec3<u32>) -> u32 {

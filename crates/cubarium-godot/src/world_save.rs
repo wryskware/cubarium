@@ -19,8 +19,10 @@
 //! The handlers only queue the signal; a thread of this library takes it and saves, and
 //! never calls Godot. One line per signal goes to stderr.
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 #[cfg(unix)]
 use std::sync::Arc;
@@ -55,8 +57,40 @@ static ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// One save at a time from this module's threads.
 static SAVING: Mutex<()> = Mutex::new(());
 
-/// The app's explicit initial/quit save, joined during teardown.
-static REQUEST: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// The app's explicit saves (initial, switch, load, quit): one worker thread takes them in
+/// order from its queue; teardown closes the queue and joins it once it has done them.
+static REQUEST: Mutex<Option<Worker>> = Mutex::new(None);
+
+/// Worker threads started for [`request`]: one for the process (another only if one ended).
+static WORKERS_STARTED: AtomicUsize = AtomicUsize::new(0);
+
+struct Worker {
+    queue: Sender<SessionStop>,
+    thread: JoinHandle<()>,
+}
+
+impl Worker {
+    fn start() -> std::io::Result<Worker> {
+        let (queue, asked) = std::sync::mpsc::channel::<SessionStop>();
+        let thread = std::thread::Builder::new().name("cubarium-save-request".into()).spawn(move || {
+            for session in asked {
+                // A save that panics reports as failed, and the worker goes on to the next
+                // request: every request reports exactly once.
+                let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| save_running(&[session], SAVE_TIMEOUT)))
+                    .unwrap_or_else(|_| Outcome::Nothing("the save stopped on an internal error".into()));
+                report(&outcome, true);
+            }
+        })?;
+        WORKERS_STARTED.fetch_add(1, Ordering::SeqCst);
+        Ok(Worker { queue, thread })
+    }
+
+    /// Close the queue and join the thread once it has done every request in it.
+    fn finish(self) {
+        drop(self.queue);
+        let _ = self.thread.join();
+    }
+}
 static NOTICES: Mutex<Vec<SaveNotice>> = Mutex::new(Vec::new());
 
 #[derive(serde::Serialize)]
@@ -75,27 +109,26 @@ pub(crate) fn take_notices() -> Vec<SaveNotice> {
 ///
 /// A request made while an earlier one is still writing (or has reported but not yet
 /// exited) is queued behind it, never refused: each request reports exactly once, in order.
+/// Refused only once the library is being torn down (nothing would join a new worker) or
+/// when no worker thread can be started.
 pub(crate) fn request(session: SessionStop) -> Result<(), String> {
-    let mut request = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
-    let previous = request.take();
-    let spawned = std::thread::Builder::new()
-        .name("cubarium-save-request".into())
-        .spawn(move || {
-            if let Some(previous) = previous {
-                let _ = previous.join();
-            }
-            let outcome = save_running(&[session], SAVE_TIMEOUT);
-            report(&outcome, true);
-        });
-    match spawned {
-        Ok(handle) => {
-            *request = Some(handle);
-            Ok(())
-        }
-        // The closure (and the earlier handle in it) is gone; that thread still runs and
-        // reports on its own, it is just no longer joined at teardown.
-        Err(e) => Err(format!("starting the autosave: {e}")),
+    let mut worker = REQUEST.lock().unwrap_or_else(|e| e.into_inner());
+    if STOPPING.load(Ordering::SeqCst) {
+        return Err("the app is closing".into());
     }
+    if worker.is_none() {
+        *worker = Some(Worker::start().map_err(|e| format!("starting the autosave: {e}"))?);
+    }
+    let sent = worker.as_ref().map(|w| w.queue.send(session).is_ok());
+    if sent == Some(true) {
+        return Ok(());
+    }
+    // The worker ended (it does not, short of a panic outside a save): joined, and the next
+    // request starts another.
+    if let Some(ended) = worker.take() {
+        ended.finish();
+    }
+    Err("the autosave worker ended".into())
 }
 
 pub(crate) fn report(outcome: &Outcome, requested: bool) {
@@ -235,6 +268,8 @@ pub(crate) fn save_running(sessions: &[SessionStop], timeout: Duration) -> Outco
         }
     }
     let home = session.home();
+    #[cfg(test)]
+    tests::panic_if_asked(home.as_deref());
     let slot = autosave_slot_of(home.clone(), ROOT.get().map(PathBuf::as_path));
     let Some(slot) = slot else {
         return Outcome::Nothing("the slots' root is unknown".into());
@@ -379,8 +414,9 @@ pub(crate) fn stopping() {
 /// a `SIGTERM`, `SIGINT` or `SIGUSR1` has its default action.
 pub(crate) fn stop() {
     stopping();
-    if let Some(request) = REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = request.join();
+    let worker = REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(worker) = worker {
+        worker.finish();
     }
     #[cfg(unix)]
     {
@@ -499,6 +535,12 @@ mod tests {
 
     /// A paused tiny world in a fresh scratch directory.
     fn tiny_world(tag: &str) -> (Scratch, cubarium_session::Session) {
+        tiny_world_seeded(tag, 5)
+    }
+
+    /// [`tiny_world`] with the founding seed given (it is in the save's meta, so a slot
+    /// shows which world wrote it).
+    fn tiny_world_seeded(tag: &str, seed: u64) -> (Scratch, cubarium_session::Session) {
         use cubarium_session::{Session, SessionOptions, SimParams, WorldSpec, prepare_new};
         let scratch = Scratch(std::env::temp_dir().join(format!(
             "cubarium-{tag}-{}-{}",
@@ -516,7 +558,7 @@ mod tests {
              [world.climate]\nopening_min_s = 1.0\n\
              [world.founding]\nwater_preroll = \"simulate\"\n"
         ).unwrap();
-        let spec = WorldSpec { config: Some(config), seed: Some(5), ..WorldSpec::default() };
+        let spec = WorldSpec { config: Some(config), seed: Some(seed), ..WorldSpec::default() };
         let session = Session::new(SessionOptions { exec: SimParams { threads: 2, ..SimParams::default() }, ..SessionOptions::default() });
         session.install(prepare_new(&spec.sim_params().unwrap(), &spec).unwrap());
         session.command(cubarium_observatory::Command::Pause);
@@ -548,9 +590,38 @@ mod tests {
             assert_eq!((n.kind, n.requested), ("autosaved", true), "{}", n.text);
         }
         assert!(cubarium_session::store::read_meta(&home).unwrap().loadable());
-        if let Some(h) = REQUEST.lock().unwrap().take() {
-            h.join().unwrap();
+        if let Some(w) = REQUEST.lock().unwrap().take() {
+            w.finish();
         }
+        stop.shutdown();
+    }
+
+    /// APP-QUIT: requests share one worker thread, and teardown's `stop` returns only once
+    /// every queued request has reported (a quit's save is done first), the first one saved;
+    /// after it a request is refused, since nothing would join a new worker. Relies on
+    /// nextest's process per test (the statics are the process's).
+    #[test]
+    fn requests_share_one_worker_and_stop_finishes_the_queue_first() {
+        let (scratch, session) = tiny_world("request-worker");
+        let root = scratch.0.join("saves");
+        std::fs::create_dir_all(&root).unwrap();
+        let home = root.join("World 1 (autosave)");
+        session.attach_home(&home);
+        let stop = session.stopper();
+        let started = WORKERS_STARTED.load(Ordering::SeqCst);
+        for _ in 0..3 {
+            assert_eq!(request(stop.clone()), Ok(()));
+        }
+        assert_eq!(WORKERS_STARTED.load(Ordering::SeqCst) - started, 1, "three requests, one thread");
+        super::stop();
+        let notices = take_notices();
+        assert_eq!(notices.len(), 3, "each queued request reported before stop returned");
+        assert!(notices.iter().all(|n| n.requested));
+        assert_eq!(notices[0].kind, "autosaved", "{}", notices[0].text);
+        assert_eq!(notices[0].path.as_deref(), Some(home.display().to_string().as_str()));
+        assert!(cubarium_session::store::read_meta(&home).unwrap().loadable());
+        assert!(request(stop.clone()).is_err(), "no request is taken once the library is torn down");
+        assert!(REQUEST.lock().unwrap().is_none(), "the refused request started no worker");
         stop.shutdown();
     }
 
@@ -597,6 +668,177 @@ mod tests {
         }
         assert!(!root.join("World 2 (autosave) (autosave)").exists());
         stop.shutdown();
+    }
+
+    // --- APP-QUIT-TESTS: the save worker, checked independently of its implementation. ---
+    // Each test relies on nextest's process per test: the statics are the process's.
+
+    /// The seam for "a save that panics": a save whose world's home is this path panics,
+    /// once. It fires inside `save_running` with the one-save lock held, where a real panic
+    /// in a save would be.
+    static PANIC_HOME: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    pub(super) fn panic_if_asked(home: Option<&Path>) {
+        let mut asked = PANIC_HOME.lock().unwrap_or_else(|e| e.into_inner());
+        if home.is_some() && asked.as_deref() == home {
+            *asked = None;
+            drop(asked);
+            panic!("test: a save that panics");
+        }
+    }
+
+    /// `stop()` on its own thread; the receiver hears when it has returned.
+    fn stop_on_a_thread() -> (JoinHandle<()>, std::sync::mpsc::Receiver<()>) {
+        let (done, returned) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            super::stop();
+            let _ = done.send(());
+        });
+        (thread, returned)
+    }
+
+    /// Until `stop()` has begun (it raises `STOPPING` first), bounded.
+    fn until_stopping() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !STOPPING.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "stop() did not begin within 10 s");
+            std::thread::yield_now();
+        }
+    }
+
+    fn names(dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+        files(dir).into_keys().collect()
+    }
+
+    /// Three saves queued behind the one-save lock (held here, as a signal's save would hold
+    /// it) when the library stops: `stop` does not return while they wait, then returns with
+    /// each reported once, in the order asked, every one saved. Two worlds share one slot,
+    /// so the slot shows the order on disk too (the later world's seed) and that it holds one
+    /// whole save: the same files a direct snapshot of that world writes, no staging left.
+    #[test]
+    fn stop_mid_queue_returns_after_every_queued_save_reported_in_order() {
+        let (scratch, first) = tiny_world_seeded("quit-order-a", 5);
+        let (_b, second) = tiny_world_seeded("quit-order-b", 6);
+        let (_c, third) = tiny_world_seeded("quit-order-c", 7);
+        let root = scratch.0.join("saves");
+        std::fs::create_dir_all(&root).unwrap();
+        let shared = root.join("Shared (autosave)");
+        let other = root.join("Other (autosave)");
+        first.attach_home(&shared);
+        second.attach_home(&shared);
+        third.attach_home(&other);
+        let stops = [first.stopper(), second.stopper(), third.stopper()];
+
+        let held = SAVING.lock().unwrap();
+        for s in &stops {
+            assert_eq!(request(s.clone()), Ok(()));
+        }
+        let (thread, returned) = stop_on_a_thread();
+        until_stopping();
+        // stop() cannot be done: the first save waits on the lock held here. A stop that did
+        // not wait for the queue returns at once, well inside this window.
+        assert!(returned.recv_timeout(Duration::from_millis(300)).is_err(), "stop() returned with saves still queued");
+        assert!(take_notices().is_empty(), "nothing reported while every save waits");
+        drop(held);
+        returned.recv_timeout(Duration::from_secs(120)).expect("stop() returns once the queued saves are done");
+        thread.join().unwrap();
+
+        let notices = take_notices();
+        let paths: Vec<Option<String>> = notices.iter().map(|n| n.path.clone()).collect();
+        let text = |p: &Path| Some(p.display().to_string());
+        assert_eq!(paths, vec![text(&shared), text(&shared), text(&other)], "one report per request, in order");
+        for n in &notices {
+            assert_eq!((n.kind, n.requested), ("autosaved", true), "{}", n.text);
+        }
+        assert!(take_notices().is_empty(), "nothing more reports after stop() returned");
+        let meta = |dir: &Path| cubarium_session::store::read_meta(dir).unwrap();
+        assert_eq!(meta(&shared).seed, 6, "the shared slot holds the later request's world");
+        assert_eq!(meta(&other).seed, 7);
+        assert!(meta(&shared).loadable() && meta(&other).loadable());
+        let reference = scratch.0.join("reference");
+        stops[1].save_snapshot_blocking(&reference, Duration::from_secs(30)).unwrap();
+        assert_eq!(names(&shared), names(&reference), "the shared slot holds one whole save");
+        let staging_root = staging_of(&shared).unwrap().parent().unwrap().to_path_buf();
+        let left: Vec<_> = std::fs::read_dir(&staging_root).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+        assert!(left.is_empty(), "no staging or previous save is left behind: {left:?}");
+        for s in &stops {
+            s.shutdown();
+        }
+    }
+
+    /// A request made once `stop` has begun (while it waits for a queued save) is refused,
+    /// without blocking, and is never saved or reported later; the queued save still is.
+    #[test]
+    fn a_request_after_stop_began_is_refused_and_never_saved() {
+        let (scratch, queued) = tiny_world_seeded("quit-refuse-a", 5);
+        let (_l, late) = tiny_world_seeded("quit-refuse-b", 6);
+        let root = scratch.0.join("saves");
+        std::fs::create_dir_all(&root).unwrap();
+        let queued_home = root.join("Queued (autosave)");
+        let late_home = root.join("Late (autosave)");
+        queued.attach_home(&queued_home);
+        late.attach_home(&late_home);
+
+        let held = SAVING.lock().unwrap();
+        assert_eq!(request(queued.stopper()), Ok(()));
+        let (thread, returned) = stop_on_a_thread();
+        until_stopping();
+        let (answer, answered) = std::sync::mpsc::channel();
+        let late_stop = late.stopper();
+        std::thread::spawn(move || {
+            let _ = answer.send(request(late_stop));
+        });
+        let refused = answered.recv_timeout(Duration::from_secs(10)).expect("a request during stop() answers without waiting for it");
+        let stop_was_waiting = returned.try_recv().is_err();
+        drop(held);
+        if stop_was_waiting {
+            returned.recv_timeout(Duration::from_secs(120)).expect("stop() returns once the queued save is done");
+        }
+        thread.join().unwrap();
+
+        assert!(stop_was_waiting, "the late request was made while stop() still waited");
+        assert!(refused.is_err(), "a request after stop() began is refused: {refused:?}");
+        let notices = take_notices();
+        assert_eq!(notices.len(), 1, "only the queued save reports");
+        assert_eq!((notices[0].kind, notices[0].requested), ("autosaved", true), "{}", notices[0].text);
+        assert_eq!(notices[0].path, Some(queued_home.display().to_string()));
+        assert!(!late_home.exists(), "the refused request saved nothing");
+        assert!(REQUEST.lock().unwrap().is_none(), "no worker is left behind");
+        queued.stopper().shutdown();
+        late.stopper().shutdown();
+    }
+
+    /// A save that panics reports failed, once, and the worker goes on: the request after it
+    /// saves and reports, in order.
+    #[test]
+    fn a_panicking_save_reports_failed_and_later_saves_still_run() {
+        let (scratch, panics) = tiny_world_seeded("quit-panic-a", 5);
+        let (_n, next) = tiny_world_seeded("quit-panic-b", 6);
+        let root = scratch.0.join("saves");
+        std::fs::create_dir_all(&root).unwrap();
+        let panics_home = root.join("Panics (autosave)");
+        let next_home = root.join("Next (autosave)");
+        panics.attach_home(&panics_home);
+        next.attach_home(&next_home);
+        *PANIC_HOME.lock().unwrap() = Some(panics_home.clone());
+
+        assert_eq!(request(panics.stopper()), Ok(()));
+        assert_eq!(request(next.stopper()), Ok(()));
+        let (thread, returned) = stop_on_a_thread();
+        returned.recv_timeout(Duration::from_secs(120)).expect("stop() returns once both requests are done");
+        thread.join().unwrap();
+
+        assert!(PANIC_HOME.lock().unwrap().is_none(), "the first save did panic");
+        let notices = take_notices();
+        assert_eq!(notices.len(), 2, "each request reports exactly once");
+        assert_eq!((notices[0].kind, notices[0].requested), ("autosave_failed", true));
+        assert_ne!(notices[0].path, Some(next_home.display().to_string()), "the failure is the first request's");
+        assert_eq!((notices[1].kind, notices[1].requested), ("autosaved", true), "{}", notices[1].text);
+        assert_eq!(notices[1].path, Some(next_home.display().to_string()));
+        assert_eq!(cubarium_session::store::read_meta(&next_home).unwrap().seed, 6);
+        assert!(!panics_home.exists(), "the panicking save left no slot");
+        panics.stopper().shutdown();
+        next.stopper().shutdown();
     }
 
 }

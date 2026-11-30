@@ -78,6 +78,8 @@ macro_rules! voxel_reader {
 }
 
 pub mod config;
+/// The phases of the periodic work (TICK-TAILS): which tick of its period each piece takes.
+pub mod cadence;
 /// The machine's CPU and cache topology from sysfs: the trainer's worker pinning and the
 /// live loop's chiplet. Execution only.
 pub mod cpus;

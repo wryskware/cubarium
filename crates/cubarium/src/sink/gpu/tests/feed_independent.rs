@@ -130,9 +130,9 @@ fn rf_independent_unfitted_withdrawal_and_untrusted_water() {
     assert!(p.post(&copy.view(), false).is_empty());
 
     // Decode without the loader's cache rebuild, forcing a view with no trusted wet set.
-    // World config is stored separately in saves; give this view the fixture's config.
-    let bytes = serde_json::to_vec(&w).unwrap();
-    let loaded: World = serde_json::from_slice(&bytes).unwrap();
+    // (`World` has no serde form since WORLD-SAVE; the cold copy is the decode without the
+    // rebuild.) Give this view the fixture's config.
+    let loaded: World = cubarium_voxel::snapshot::cold_copy(&w);
     let mut v = loaded.view();
     v.config = w.config();
     assert!(!v.wet_cells(&mut Vec::new()), "fixture: no trusted wet set");

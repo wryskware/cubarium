@@ -261,6 +261,11 @@ fn visits(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>) {
 /// remote tick. Cache hits encode bearings from the body's *current* frame.
 pub(crate) fn refresh(fauna: &mut crate::live::Cx<'_>, view: &VoxelView<'_>, fv: &FloraView<'_>, sky: &Sky) {
     visits(fauna, view);
+    // SIM-SMALL: no tap and no controller that reads the tail (brains parked: every live
+    // heuristic answers no) queries no body below; skip the walk.
+    if fauna.tap.is_none() && !fauna.controllers.any_reads_tail() {
+        return;
+    }
     // The memories and caches of the dead go at the barrier, with their entities (ECS-S7b).
     let period = fauna.config.perception.stagger_ticks();
     let mut queries = std::mem::take(&mut fauna.place_queries);
