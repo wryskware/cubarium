@@ -1294,9 +1294,9 @@ func _sync_marks() -> void:
 		l.reset_size()
 
 
-## Each mark where its order or colonist is now. An order's mark sits at a fixed place in the world: it moves only when the shown camera,
-## the HUD's place on screen or the colony read (its orders, their marks) does. A colonist's
-## moves with the colonist, so it is placed every frame.
+## Each mark where its order or colonist is now. An order's mark sits at a fixed place in the
+## world: it moves only when the shown camera, the HUD's place on screen or the colony read
+## (its orders, their marks) does. A colonist's moves with the colonist: placed every frame.
 func _place_marks() -> void:
 	var key := [_frame_camera, get_global_transform_with_canvas(), voxel_m]
 	var orders_moved: bool = _frame_camera == null or key != _marks_key or not is_same(reply, _marks_reply)
