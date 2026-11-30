@@ -61,8 +61,69 @@ pub const RECOVERY_FRACTION: f64 = 0.5;
 /// window's probes, so the measure is a foraging range and not a lifespan.
 pub const SPATIAL_COVERAGE: f64 = 0.9;
 
-/// The build that produced a row, stamped by `build.rs`.
-pub const BUILD_ID: &str = env!("CUBARIUM_SEARCH_BUILD");
+/// The build that produced a row: stamped by `build.rs` into release builds (or taken from
+/// `CUBARIUM_SEARCH_BUILD`); dev and test builds, which stamp nothing, ask git once at run
+/// time, in the checkout the crate was built from (BUILD-QUICK, 2026-11-29: the stamp's
+/// watch on git rebuilt this crate and every crate after it on each commit). It reads as
+/// the ID's string: `{BUILD_ID}`, `BUILD_ID.to_string()`, `&BUILD_ID` for a `&str`.
+pub static BUILD_ID: BuildId = BuildId;
+
+/// [`BUILD_ID`]'s type, which dereferences to the ID.
+#[derive(Clone, Copy, Debug)]
+pub struct BuildId;
+
+impl std::ops::Deref for BuildId {
+    type Target = str;
+    fn deref(&self) -> &str {
+        const STAMPED: &str = env!("CUBARIUM_SEARCH_BUILD");
+        if !STAMPED.is_empty() {
+            return STAMPED;
+        }
+        static ASKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        ASKED.get_or_init(|| {
+            let git = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(env!("CARGO_MANIFEST_DIR"))
+                    .args(args)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| o.stdout)
+            };
+            let rev = git(&["rev-parse", "--short=12", "HEAD"])
+                .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+                .filter(|rev| !rev.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty());
+            if dirty { format!("{rev}-dirty") } else { rev }
+        })
+    }
+}
+
+impl std::fmt::Display for BuildId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl Serialize for BuildId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self)
+    }
+}
+
+impl From<BuildId> for String {
+    fn from(id: BuildId) -> String {
+        id.to_string()
+    }
+}
+
+impl PartialEq<BuildId> for String {
+    fn eq(&self, id: &BuildId) -> bool {
+        self.as_str() == &**id
+    }
+}
 
 /// How often the world's own invariants are checked while it is being preconditioned. Ten
 /// simulated minutes: the same order as a run's own `sample_every`, and cheap against 180,000

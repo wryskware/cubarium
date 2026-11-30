@@ -667,7 +667,7 @@ pub fn train(
                 let _ = fs::remove_file(&log_path);
                 let _ = fs::remove_dir_all(out.join("centers"));
             }
-            Checkpoint::fresh(protocol.clone(), train_seed, BUILD_ID)
+            Checkpoint::fresh(protocol.clone(), train_seed, &BUILD_ID)
         }
     };
 

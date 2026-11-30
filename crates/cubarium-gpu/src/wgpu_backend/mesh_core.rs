@@ -603,9 +603,9 @@ impl ShadeCap {
     }
 
     /// The extra pass's `msCap`: `w` holds the class bit (1) and FIX-R4's `recast` bit (2,
-    /// [`MeshCore::set_recast_probes`]).
-    fn immediates(self, recast: bool) -> [f32; 4] {
-        let w = u8::from(self.classes) | (u8::from(recast) << 1);
+    /// [`MeshCore::set_recast_probes`]) and the reference grouping bit (4).
+    fn immediates(self, recast: bool, regroup: bool) -> [f32; 4] {
+        let w = u8::from(self.classes) | (u8::from(recast) << 1) | (u8::from(regroup) << 2);
         [self.texels as f32, self.under_px, f32::from(u8::from(self.any_face)), f32::from(w)]
     }
 }
@@ -746,6 +746,8 @@ pub struct MeshCore {
     /// FIX-R4: a debug switch, the capped extra pass casting a probed texel's sun again in
     /// its full shade, as before (off by default: the shade takes the probe's).
     recast_probes: bool,
+    /// Compare the saved group word with grouping by key again in the extra passes.
+    pub(super) regroup_samples: bool,
     timing: super::timing::Timing,
     prev_view_proj: Option<Mat4>,
     /// The whole build: read back, mesh, upload (CPU ms), and the meshing alone.
@@ -1551,6 +1553,7 @@ impl MeshPipelines {
             .constants
             .iter()
             .map(|(k, v)| (k.as_str(), if k == "1" && !shadows { 0.0 } else { *v }))
+            .chain(cfg!(test).then_some(("MS_GROUP_ORACLE", 1.0)))
             .collect();
         let (module, constants) = self.shade_modules[usize::from(ms)].for_pipeline(gpu, &[SHADE_ENTRIES[kind]], &constants);
         crate::pipeline_cache::compute_pipeline(&gpu.device, &wgpu::ComputePipelineDescriptor {
@@ -1912,6 +1915,7 @@ impl MeshCore {
             job_floor: job_room::FLOOR_JOBS,
             split_extra: true,
             recast_probes: false,
+            regroup_samples: false,
             timing: super::timing::Timing::default(),
             prev_view_proj: None,
             build_ms: 0.0,
@@ -3134,7 +3138,7 @@ impl MeshCore {
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(pipe);
-                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes)));
+                pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples)));
                 pass.set_bind_group(0, world, &[0]);
                 pass.set_bind_group(1, cam_group, &[]);
                 pass.set_bind_group(2, g.extra_group, &[]);
@@ -3158,7 +3162,7 @@ impl MeshCore {
                 timestamp_writes: None,
             });
             pass.set_pipeline(extra);
-            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes)));
+            pass.set_immediates(0, bytemuck::cast_slice(&self.shade_cap.immediates(self.recast_probes, self.regroup_samples)));
             pass.set_bind_group(0, world, &[0]);
             pass.set_bind_group(1, cam_group, &[]);
             pass.set_bind_group(2, g.extra_group, &[]);
@@ -3704,6 +3708,10 @@ mod dig_path_tests;
 // WRAP-RENDER: the 2D laps, their tables and the ≥ 1 px rule.
 #[cfg(test)]
 mod laps_tests;
+
+// TERRAIN-GROUPS-TESTS: the sample-group word kept from `shade` (CPU model, the shader's bits).
+#[cfg(test)]
+mod group_word_tests;
 
 impl MeshCore {
     /// Visit retained CPU containers; GPU/driver allocations are excluded.
