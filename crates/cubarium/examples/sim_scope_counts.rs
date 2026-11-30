@@ -9,8 +9,12 @@
 //!
 //! ```text
 //! sim_scope_counts save=DIR [threads=8] [warm=40] [ticks=80] [serial=0] [rain=dry|steady] [save_out=DIR] [slice_work=1]
-//!     [oracle=1] [force_written=1] [set=KNOB=VALUE ...]
+//!     [oracle=1] [force_written=1] [set=KNOB=VALUE ...] [slices=N] [schedule=1]
 //! ```
+//! `slices=N` sets the loaded plant layer's `plant_slices` (a save keeps the count its config
+//! names). `schedule=1` prints, per counted tick, the periodic work it carried: the stands of
+//! the plant slice it stepped, the water map's faces re-read and distances searched again, and
+//! the cue fields updated.
 //! `oracle=1` turns the patch oracles on for the whole run (each patched structure checked
 //! against its rebuild where it is patched; slow) and prints their checks and disagreements at
 //! the end.
@@ -265,7 +269,7 @@ fn animal_counts(sim: &Sim, due_sum: &mut BTreeMap<String, u64>, print: bool) ->
     due_all
 }
 
-fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: bool) {
+fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: bool, schedule: bool) {
     profile::reset();
     let mut act = cubarium_voxel_fauna::act_profile::Window::default();
     let s0 = sim.world().water_sleep_stats();
@@ -304,8 +308,16 @@ fn window(sim: &mut Sim, ticks: u64, raining: bool, label: &str, slice_work: boo
         let membership = || [Count::ActGroundProbes, Count::ActGroundRuns, Count::ActGroundEntries,
             Count::SeedSitesDue, Count::SeedSitesRefiled].map(profile::count);
         let previous = slice_work.then(membership);
+        let carried = || [Count::SliceStands, Count::WaterMapFaces, Count::WaterMapSearched, Count::CueFieldUpdates].map(profile::count);
+        let carried0 = carried();
+        let at = sim.world().tick();
         let (t, c) = (Instant::now(), cpu_ms());
         sim.step();
+        if schedule {
+            let now = carried();
+            let [stands, faces, searched, fields] = std::array::from_fn(|i| now[i] - carried0[i]);
+            println!("schedule at tick {at} (mod 40: {}): slice stands {stands}, water map faces read {faces}, distances searched {searched}, cue fields updated {fields}", at % 40);
+        }
         for (max, reads) in max_reads.iter_mut().zip(sim.world().water_sleep_work().fill_reads) {
             *max = (*max).max(reads);
         }
@@ -468,6 +480,7 @@ fn main() -> Result<()> {
     let threads = get("threads", 8) as usize;
     let (warm, ticks, serial) = (get("warm", 40), get("ticks", 80), get("serial", 0));
     let slice_work = get("slice_work", 0) != 0;
+    let schedule = get("schedule", 0) != 0;
     let raining = arg(&args, "rain").as_deref() == Some("steady");
     let oracle = get("oracle", 0) != 0;
     profile::oracle::set(oracle);
@@ -476,6 +489,11 @@ fn main() -> Result<()> {
     cubarium_voxel_sim::prepare_compute_pool(threads);
     let exec = SimParams { threads, ..SimParams::default() };
     let mut prepared = prepare_loaded(&exec, &save).map_err(anyhow::Error::msg)?;
+    if let Some(n) = arg(&args, "slices") {
+        let mut c = prepared.flora.config().clone();
+        c.plant_slices = n.parse().expect("slices");
+        prepared.flora.replace_config(c).map_err(anyhow::Error::msg)?;
+    }
     {
         let mut s = prepared.world.config().water_sleep;
         s.enabled = true;
@@ -509,7 +527,7 @@ fn main() -> Result<()> {
     water_counts(&sim);
     plant_counts(&sim);
     animal_counts(&sim, &mut BTreeMap::new(), true);
-    window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" }, slice_work);
+    window(&mut sim, ticks, raining, if raining { "downpour" } else { "dry" }, slice_work, schedule);
     if let Some(dir) = arg(&args, "save_out") {
         cubarium_session::store::save_whole(std::path::Path::new(&dir), sim.world(), sim.flora(), sim.fauna())?;
         println!("saved the world at tick {} to {dir}", sim.world().tick());
@@ -522,15 +540,15 @@ fn main() -> Result<()> {
     let bio = get("bio", 0);
     if bio > 0 {
         sim.set_mode(cubarium_voxel_sim::ScheduleMode::FrozenWater);
-        window(&mut sim, bio, raining, "plants and animals alone, every thread", slice_work);
+        window(&mut sim, bio, raining, "plants and animals alone, every thread", slice_work, false);
         sim.set_threads(1);
-        window(&mut sim, bio, raining, "plants and animals alone, one thread", slice_work);
+        window(&mut sim, bio, raining, "plants and animals alone, one thread", slice_work, false);
         sim.set_mode(cubarium_voxel_sim::ScheduleMode::Live);
         sim.set_threads(threads);
     }
     if serial > 0 {
         sim.set_threads(1);
-        window(&mut sim, serial, raining, "one thread", slice_work);
+        window(&mut sim, serial, raining, "one thread", slice_work, false);
     }
     if oracle {
         for &c in profile::oracle::Check::ALL {
