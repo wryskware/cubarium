@@ -3467,12 +3467,14 @@ mod tests {
             serve: None,
         };
         // A snapshot of a schema this build does not speak: postcard's varint for the tag, then
-        // what every old positional world began with (its config's width, height and depth, then
-        // the cell size as an f64). Bytes without that shape behind an old tag are damage.
+        // what schemas 1..=22 wrote after it (the config inline: width, height, depth as
+        // varints and voxel_m as an f64), so it has an old world's shape (REVIEW-SIM-FIX4:
+        // bare zeros after the tag are damage since REVIEW-SIM-FIX).
         let stale = |n: u8| {
-            let mut bytes = vec![n, 16, 12, 2];
-            bytes.extend_from_slice(&0.125f64.to_le_bytes());
-            bytes
+            let mut b = vec![n, 16, 12, 2];
+            b.extend_from_slice(&0.125f64.to_le_bytes());
+            b.extend_from_slice(&[0; 16]);
+            b
         };
 
         let state = dir.join("stale");

@@ -366,6 +366,15 @@ pub enum Count {
     SleepMarkedByPipes,
     /// SIM-SCOPE: columns marked as moving after the local exchange too.
     SleepMarkedAll,
+    /// WATER-COPY: planes holding a free-water row the read copy's restore copies.
+    ReadCopyPlanes,
+    /// WATER-COPY: column masks the restore tested for those rows.
+    ReadCopyColumnTests,
+    /// WATER-COPY: free-water cells the restore copied.
+    ReadCopyCells,
+    /// WATER-COPY: wet-mask words the lend wrote (the read copy's wet set and the lend's own
+    /// record of it).
+    ReadCopyMaskWords,
     ActGroundProbes,
     ActGroundRuns,
     ActGroundEntries,
@@ -374,7 +383,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 42] = [
+    pub const ALL: [Count; 46] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -412,6 +421,10 @@ impl Count {
         Count::GridStandsRelaid,
         Count::SleepMarkedByPipes,
         Count::SleepMarkedAll,
+        Count::ReadCopyPlanes,
+        Count::ReadCopyColumnTests,
+        Count::ReadCopyCells,
+        Count::ReadCopyMaskWords,
         Count::ActGroundProbes,
         Count::ActGroundRuns,
         Count::ActGroundEntries,
@@ -463,6 +476,10 @@ impl Count {
             Count::GridStandsRelaid => "occupancy grid: stands read for the re-lay",
             Count::SleepMarkedByPipes => "sleep: columns the pipes marked moving",
             Count::SleepMarkedAll => "sleep: columns marked moving, pipes and exchange",
+            Count::ReadCopyPlanes => "read copy: planes holding a row to copy",
+            Count::ReadCopyColumnTests => "read copy: column masks tested",
+            Count::ReadCopyCells => "read copy: free-water cells copied",
+            Count::ReadCopyMaskWords => "read copy: wet-mask words written",
             Count::ActGroundProbes => "plant.act_ground: ground entries probed",
             Count::ActGroundRuns => "plant.act_ground: nonempty runs",
             Count::ActGroundEntries => "plant.act_ground: entries selected",
@@ -556,10 +573,12 @@ pub mod spot {
     }
 
     fn book(name: &'static str, ns: u64) {
-        book_n(name, ns, 1);
+        book_many(name, ns, 1);
     }
 
-    fn book_n(name: &'static str, ns: u64, calls: u64) {
+    /// Book `calls` timings of spot `name` that took `ns` between them at once: work timed
+    /// across a pool's tasks and booked once (`water.rs`'s sky bands).
+    pub fn book_many(name: &'static str, ns: u64, calls: u64) {
         let mut spots = SPOTS.lock().unwrap_or_else(|e| e.into_inner());
         match spots.iter_mut().find(|s| s.0 == name) {
             Some(s) => {
@@ -572,7 +591,7 @@ pub mod spot {
 
     /// Book `n` items at the spot `name` untimed: its calls count them, its time stays zero.
     pub fn count(name: &'static str, n: u64) {
-        book_n(name, 0, n);
+        book_many(name, 0, n);
     }
 
     /// Consecutive spots with one clock read between them ([`crate::voxel_seq!`]).

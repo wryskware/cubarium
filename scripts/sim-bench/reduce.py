@@ -13,6 +13,7 @@ beside the plants and animals, so phase sums are not the tick.
 
 import json
 from pathlib import Path
+import shlex
 import sys
 
 MAIN = ["WaterLeg", "FloraStep", "FaunaStep", "Colony", "FaunaSync", "Settle", "Crowns", "Propagate", "Drink"]
@@ -41,6 +42,15 @@ def main():
     totals = {name for r in rows for name, total in r["end"].get("phase_order", []) if total}
 
     p = manifest["probe"]
+    overrides = []
+    for row in rows:
+        arm = row["arm"]
+        sets = arm.get("sets", [])
+        expected = [assignment.split("=", 1)[0].strip() for assignment in sets]
+        applied = [edit["knob"] for edit in row["end"].get("overrides", [])]
+        if applied != expected:
+            raise SystemExit(f"{arm['name']}: expected override names {expected!r}, got {applied!r}")
+        overrides.append(f"{arm['name']} overrides: " + (shlex.join(sets) if sets else "saved values"))
     head = [
         f"SIM-BENCH {manifest['label']}  host {host['host']} ({host['cpu'].split(':')[-1].strip()}), "
         f"{host['nproc']} logical CPUs; L3 groups: {host['groups']!s}".replace("\n", "; "),
@@ -57,6 +67,7 @@ def main():
         "water keeps rising through the window)",
         "probe overlaid from the bench (the commit's own probe lacked tick_ms; the sim is the commit's): "
         + ", ".join(f"{c[:12]}={'yes' if v else 'no'}" for c, v in manifest["overlay"].items()),
+        *overrides,
         "",
     ]
     cols = ["cond", "arm", "commit", "ticks/s", "mean", "p50", "p95", "p99", "max", "n", "first_ms", "warm_ms", "load_s",
@@ -104,7 +115,9 @@ def main():
                 t = value(tip, k)
                 pct = (t - b) / b * 100 if b else float("nan")
                 text.append(f"  {k:>10}  base {b:9.2f}  spread {spread:7.2f}  tip {t:9.2f}  delta {t - b:+8.2f}  {pct:+6.1f}%")
-    (out / "table.txt").write_text("\n".join(text) + "\n")
+    report = "\n".join(text) + "\n"
+    (out / "table.txt").write_text(report)
+    (out / "summary.txt").write_text(report)
     (out / "table.tsv").write_text("\n".join("\t".join(r) for r in [cols] + table) + "\n")
 
     names = [r["arm"]["name"] for r in rows]

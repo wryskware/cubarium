@@ -449,7 +449,9 @@ fn clock_resets() {
         let duration = cubarium_voxel::ticks_at_least_one(tac(&f).desperate_s);
         f.tick += duration - 1;
         if stomach {
-            meal_in(&mut f, h, 0.01);
+            // VH-CLOCK: a meal that builds reserve.
+            let built = 2.0 * tac(&f).clock_reset_reserve * cap(&f, h);
+            animal_mut(&mut f, h).reserve += built;
         } else {
             animal_mut(&mut f, h).emergency = false;
         }
@@ -487,7 +489,8 @@ fn clock_resets() {
     starve(&mut f, h);
     sample(&mut f, &w, h, &[]);
     animal_mut(&mut f, g).reserve = cap(&f, g);
-    let amount = cap(&f, h) * 1e-6;
+    // VH-CLOCK: a transfer that builds the reserve past `clock_reset_reserve`.
+    let amount = 2.0 * tac(&f).clock_reset_reserve * cap(&f, h);
     ration(&mut f, g, amount);
     provision_once(&mut f, &w);
     assert!(animal(&f, h).reserve > 0.0);
@@ -561,7 +564,9 @@ fn fallback_feed_resets_clock_while_stomach_drains() {
     f.tick += duration - 1;
     meal_in(&mut f, h, 0.02);
     animal_mut(&mut f, giver).reserve = cap(&f, giver);
-    ration(&mut f, giver, 0.02);
+    // VH-CLOCK: enough to build the reserve past `clock_reset_reserve`.
+    let amount = 0.02 + 2.0 * tac(&f).clock_reset_reserve * cap(&f, h);
+    ration(&mut f, giver, amount);
     provision_once(&mut f, &w);
     let after = animal(&f, h);
     assert!(after.stomach.organic() < before.stomach.organic());
@@ -597,7 +602,7 @@ fn intake_rounding_does_not_reset_clock() {
 }
 
 #[test]
-fn regurgitated_feed_resets_clock() {
+fn regurgitated_feed_resets_clock_once_it_builds_reserve() {
     let (w, mut f, ids, _) = scene(2, 0);
     let (giver, h) = (ids[0], ids[1]);
     wounded(&mut f, h);
@@ -618,11 +623,18 @@ fn regurgitated_feed_resets_clock() {
         animal(&f, h).emergency,
         "fixture: emergency latch remains on"
     );
+    let start = f.side().hounds[&h].starving_tick;
+    sample(&mut f, &w, h, &[]);
+    // VH-CLOCK: in the stomach it is no meal yet; digested into the reserve it is.
+    assert_eq!(f.side().hounds[&h].starving_tick, start, "undigested: the clock runs on");
+    let built = 2.0 * tac(&f).clock_reset_reserve * cap(&f, h);
+    animal_mut(&mut f, h).reserve += built;
+    f.tick += 1;
     sample(&mut f, &w, h, &[]);
     assert_eq!(
         f.side().hounds[&h].starving_tick,
         0,
-        "regurgitation resets clock"
+        "regurgitation resets clock once it builds reserve"
     );
     f.tick += 1;
     sample(&mut f, &w, h, &[]);
@@ -649,8 +661,8 @@ fn saved_clock() {
         "save retains running clock"
     );
     assert_eq!(
-        loaded.side().hounds[&h].starving_sample,
-        f.side().hounds[&h].starving_sample
+        loaded.side().hounds[&h].starving_floor,
+        f.side().hounds[&h].starving_floor
     );
     sample(&mut loaded, &w, h, &[prey]);
     assert_eq!(
@@ -697,17 +709,17 @@ fn saved_clock() {
     assert!(!without_desperation.side().hounds[&h].desperate);
     assert_eq!(without_desperation.side().hounds[&h].starving_tick, start);
     assert!(
-        remove_field(&mut old, "starving_sample") > 0,
-        "fixture removes sample"
+        remove_field(&mut old, "starving_floor") > 0,
+        "fixture removes the floor"
     );
     let mut no_sample = Fauna::load(&cubarium_voxel::statecodec::encode(&old))
-        .expect("save without intake sample loads");
-    assert_eq!(no_sample.side().hounds[&h].starving_sample, None);
+        .expect("save without the reserve floor loads");
+    assert_eq!(no_sample.side().hounds[&h].starving_floor, None);
     sample(&mut no_sample, &w, h, &[prey]);
     assert_eq!(
         no_sample.side().hounds[&h].starving_tick,
         start,
-        "missing sample preserves elapsed clock"
+        "missing floor preserves elapsed clock"
     );
     assert!(
         remove_field(&mut old, "starving_tick") > 0,
