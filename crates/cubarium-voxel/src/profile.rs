@@ -380,10 +380,15 @@ pub enum Count {
     ActGroundEntries,
     SeedSitesDue,
     SeedSitesRefiled,
+    GridStandRows,
+    GridStandChanged,
+    GridStandShift,
+    GridPoolEdits,
+    GridPoolRuns,
 }
 
 impl Count {
-    pub const ALL: [Count; 46] = [
+    pub const ALL: [Count; 51] = [
         Count::FallCells,
         Count::InfiltrateCells,
         Count::ExchangeWet,
@@ -430,6 +435,11 @@ impl Count {
         Count::ActGroundEntries,
         Count::SeedSitesDue,
         Count::SeedSitesRefiled,
+        Count::GridStandRows,
+        Count::GridStandChanged,
+        Count::GridStandShift,
+        Count::GridPoolEdits,
+        Count::GridPoolRuns,
     ];
     pub const COUNT: usize = Count::ALL.len();
 
@@ -485,6 +495,11 @@ impl Count {
             Count::ActGroundEntries => "plant.act_ground: entries selected",
             Count::SeedSitesDue => "seed bank: scheduled sites taken before deduplication",
             Count::SeedSitesRefiled => "seed bank: scheduled sites filed under a new slice map",
+            Count::GridStandRows => "grid splice: replacement stand records read",
+            Count::GridStandChanged => "grid splice: changed stand keys or stocks",
+            Count::GridStandShift => "grid splice: other stand records shifted",
+            Count::GridPoolEdits => "grid splice: pool arrivals and departures",
+            Count::GridPoolRuns => "grid splice: old pool runs visited",
         }
     }
 }
