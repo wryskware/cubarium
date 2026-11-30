@@ -6,6 +6,9 @@
 //! - a layer at the crown her search (the shun included) sends her to lays there; a host she is
 //!   at that is her best before the shun is laid on, shunned or not; a crown she is at that is
 //!   neither is not;
+//! - laying is a claim on the crown, resolved in body order: layers who reach one unused crown
+//!   on one tick lay one clutch there and the others go on to the unused crowns in reach; with
+//!   no other crown in reach they all lay where they are;
 //!
 //! A child of `larva_tests`, sharing its fixtures. The search, the hold and the loads are set
 //! here, so no shipped value decides a case.
@@ -174,5 +177,75 @@ fn here_is_the_crown_she_goes_for_or_her_best_before_the_shun_and_no_other() {
             (true, false) => assert!(here_on(g, a), "in A, C loaded more, B shunned: she lays on A: {g:?}"),
             (_, true) => assert!(here_on(g, b), "in B, her best, shunned: she lays on B: {g:?}"),
         }
+    }
+}
+
+// ------------------------------------------------------------------ B: one crown, one tick
+
+/// Two fed layers put in crown X's disc on the same tick, X and Y unused (Y 5 m off in their
+/// 6 m search; `with_y` false: no Y), stepped on their own heuristic until both have laid or
+/// 1200 ticks pass. The larvae on X and Y, the tick of each laying, the field.
+fn two_at_one_crown(threads: usize, with_y: bool) -> (f64, f64, Vec<u32>, crate::larva::LarvaField) {
+    let world = world(64, 64, 16);
+    let mut flora = Flora::new(flora_config());
+    let x = vaulttree(&mut flora, &world, 8, ROW);
+    let y = with_y.then(|| vaulttree(&mut flora, &world, 28, ROW));
+    let mut fauna = Fauna::new(layer_config(6.0));
+    fauna.set_pool_threads(threads);
+    let h = low(&flora, x) + 0.05;
+    for dz in [-0.05, 0.05] {
+        let _ = flyer(&mut fauna, &world, col_m(8), row_m(ROW) + dz, h);
+    }
+    let mut laid = Vec::new();
+    for t in 0..1200u32 {
+        let before = clutches(&fauna);
+        fauna.step(&world, &mut flora);
+        for _ in before..clutches(&fauna) {
+            laid.push(t);
+        }
+        if laid.len() >= 2 {
+            break;
+        }
+    }
+    (on(&fauna, x), y.map_or(0.0, |y| on(&fauna, y)), laid, fauna.view().larvae.clone())
+}
+
+/// **Two layers at one unused crown on one tick: the first lays, the other lays on the unused
+/// crown in reach** (the decision's "spread clutches to unused leafy crowns", the arrival case:
+/// layers that set out together arrive together). Both read X as unused from the same frozen
+/// field; laying is a claim on X resolved in body order, so one clutch goes on X and the other
+/// layer, seeing X loaded and Y unused, flies to Y and lays there, later. The same at 1, 2 and
+/// 8 threads.
+///
+/// Catches: both clutches on X (the frozen read trusted at laying); the second layer held off
+/// X for good (no clutch at all).
+#[test]
+fn two_layers_at_one_unused_crown_on_one_tick_spread_to_the_unused_one_in_reach() {
+    let (x, y, laid, field) = two_at_one_crown(1, true);
+    eprintln!("two at X, Y in reach: X {x}, Y {y}, laid at ticks {laid:?}");
+    assert_eq!(laid.len(), 2, "both laid within 1200 ticks: {laid:?}");
+    assert!(x > 0.0 && y > 0.0, "one clutch on each crown: X {x}, Y {y}");
+    assert!(laid[1] > laid[0], "the second laid later, after her flight to Y: {laid:?}");
+    for threads in [2, 8] {
+        let (x2, y2, l2, f2) = two_at_one_crown(threads, true);
+        assert_eq!((x2, y2, &l2), (x, y, &laid), "the same at {threads} threads");
+        assert!(f2 == field, "the larva field at {threads} threads");
+    }
+}
+
+/// **With no other crown in reach, both lay on the one they are at, on the same tick** (no cap:
+/// the claim only sends a layer on when a less loaded crown is in her search).
+///
+/// Catches: a claim that holds the second layer off a crown she has no alternative to.
+#[test]
+fn two_layers_at_the_only_crown_in_reach_both_lay_there_on_the_same_tick() {
+    let (x, _, laid, field) = two_at_one_crown(1, false);
+    assert_eq!(laid.len(), 2, "both laid: {laid:?}");
+    assert_eq!(laid[0], laid[1], "on the same tick: {laid:?}");
+    assert!(x > 0.0);
+    for threads in [2, 8] {
+        let (x2, _, l2, f2) = two_at_one_crown(threads, false);
+        assert_eq!((x2, &l2), (x, &laid), "the same at {threads} threads");
+        assert!(f2 == field, "the larva field at {threads} threads");
     }
 }

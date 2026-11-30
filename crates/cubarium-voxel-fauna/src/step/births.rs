@@ -95,6 +95,8 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
     // LIFE-HISTORY: the Cubarium year, for the lineages with a breeding season.
     let year = view.year();
     debug_assert_eq!(fauna.animals.len(), parents, "the lane's bodies are the frozen roster's");
+    // ECO-BW-2: the crown hosts laid on so far this tick, in body order ([`lay`]).
+    let mut laid_on: Vec<crate::larva::LarvaHost> = Vec::new();
     for i in 0..parents {
         let sc = body::effective_config(&fauna.config, &fauna.animals[i]);
         let rule = sc.reproduction;
@@ -106,7 +108,7 @@ fn apply_births(fauna: &mut Cx<'_>, view: &VoxelView<'_>, flora: &mut Flora, dus
                 #[cfg(feature = "profile")]
                 cubarium_voxel::profile::rules::book(cubarium_voxel::profile::rules::Rule::BirthGestate, at, newborns.len() > before);
             }
-            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule, pre[i])),
+            crate::BirthMode::Eggs => timed!(BirthLay, lay(fauna, i, view, flora, &sc, &rule, pre[i], &mut laid_on)),
         }
     }
     fauna.nest.close();
@@ -946,6 +948,7 @@ pub(super) fn lay(
     sc: &SpeciesConfig,
     rule: &crate::Reproduction,
     pre: Option<LaySite>,
+    laid_on: &mut Vec<crate::larva::LarvaHost>,
 ) {
     let seed = view.config.seed;
     end_nest_trip(fauna, i, view, flora, rule);
@@ -998,6 +1001,19 @@ pub(super) fn lay(
         let goal = match pre {
             Some(LaySite::Larva(g)) => g,
             _ => larva_goal_aimed(fauna, i, view, flora, &shunned).map(|(g, _)| g),
+        };
+        // ECO-BW-2: **a laying is a claim on its crown**, resolved here in body order (this
+        // lane). The site query read the frozen field, so layers who reached one unused crown
+        // together each read it as hers and all laid there, two unused crowns in reach left
+        // empty. On a crown an earlier layer laid on this tick she chooses again on the live
+        // field, which holds that clutch: the first lays; the others take the next best crown
+        // in their search, flying to it from the next tick's frozen view. With every crown in
+        // reach as loaded she still lays where she is (no cap).
+        let goal = match goal {
+            Some(LarvaGoal::Here(at)) if matches!(at.key, crate::larva::LarvaHost::Stand(_)) && laid_on.contains(&at.key) => {
+                larva_goal_aimed(fauna, i, view, flora, &shunned).map(|(g, _)| g)
+            }
+            g => g,
         };
         match goal {
             Some(LarvaGoal::Here(at)) => Some(at),
@@ -1151,6 +1167,7 @@ pub(super) fn lay(
             }
         }
         crate::larva::lay_eggs(fauna, flora, lineage, at.key, at.site, at.anchor, eggs, Taken { organic: paid, mineral, energy }, dials);
+        laid_on.push(at.key);
         fauna.ledger_mut().eggs_laid += u64::from(eggs);
     } else if rule.dormant {
         // One clutch per egg, each with its own dormancy; the last egg takes the
