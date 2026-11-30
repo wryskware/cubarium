@@ -1,5 +1,5 @@
 //! WATER-U32: **the kernels' 64-bit arithmetic on u32 halves is Rust's u64.** No water kernel
-//! uses a native u64 (`tests/no_native_u64.rs`): every 64-bit quantity is a `W64` (lo, hi) and
+//! uses a native u64 (`tests/it/no_native_u64.rs`): every 64-bit quantity is a `W64` (lo, hi) and
 //! goes through `int64.wgsl`. This holds every helper the kernels use against Rust's u64 on the
 //! device, exactly, over the rain's own operands (W5's reservation over its 262,144 sky cells,
 //! the downpour fixture's 2^33 over 1,536, the brim world's 3,323 over 32, wardian's World 2's
