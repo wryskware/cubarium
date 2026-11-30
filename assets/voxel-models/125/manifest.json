@@ -4914,7 +4914,7 @@
    ]
   },
   "frondgrazer": {
-   "bytes": 825,
+   "bytes": 693,
    "bins": [
     {
      "length_m": 0.3481,
@@ -4922,19 +4922,19 @@
     },
     {
      "length_m": 0.4486,
-     "cells": 15
+     "cells": 13
     },
     {
      "length_m": 0.5491,
-     "cells": 16
+     "cells": 14
     },
     {
      "length_m": 0.6495,
-     "cells": 43
+     "cells": 34
     },
     {
      "length_m": 0.75,
-     "cells": 54
+     "cells": 42
     }
    ]
   },
