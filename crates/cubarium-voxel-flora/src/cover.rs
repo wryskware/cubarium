@@ -501,6 +501,11 @@ impl FaceExtra {
 /// A slot filed in no slice's list.
 const NO_SLICE: u16 = u16::MAX;
 
+/// PLANT-THREADS: the fewest vines, and the fewest faces, a worker is handed (a vine's root
+/// box read costs a few microseconds, a face's wall read or step a tenth of one).
+const VINE_CHUNK: usize = 64;
+const FACE_CHUNK: usize = 512;
+
 /// **The faces by the slice that steps them** (PLANT-SPREAD F, vines by root): a vine and
 /// every face it owns step with the slice its root's column falls in
 /// ([`crate::spread::SliceMap::slice_of`]). Per slice, the slots its vines own, in no fixed
@@ -1966,6 +1971,7 @@ pub(crate) fn drink_wants(
     drinkable: &mut Vec<f64>,
     wants: &mut Vec<(u32, u32, f64)>,
     dt: f64,
+    threads: usize,
 ) -> usize {
     wants.clear();
     let Flora { config, cover, .. } = flora;
@@ -1974,7 +1980,7 @@ pub(crate) fn drink_wants(
     // this cut demand met, so humid air is no drought.
     let air = config.transpiration_scale_of(view);
     if vc.seep_drinker {
-        return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt);
+        return seep_wants(cover, vc, view, box_, drinkable, wants, air, dt, threads);
     }
     // PLANT-SPREAD F: on a spread step, the slice's vines ([`prep_slice`]).
     for vi in cover.stepping_vines() {
@@ -2028,7 +2034,189 @@ pub(crate) fn drink_wants(
 ///   a vine on a wet cliff stays awake on a dry foot, one on a dry wall over a dry foot
 ///   goes dormant, and a saturated face counts as field capacity so a few seeping faces do
 ///   not outvote a dry cover. A vine with no faces reads its root.
+///
+/// PLANT-THREADS: the root boxes are read by chunks of vines and the faces' walls by chunks
+/// of faces, each a read of the world and of its own vine or face alone; what a face adds to
+/// its vine's sums is then added in face order on one thread, as the one loop added it.
+#[allow(clippy::too_many_arguments)]
 fn seep_wants(
+    cover: &mut Cover,
+    vc: &VineConfig,
+    view: &VoxelView<'_>,
+    box_: &mut Vec<usize>,
+    drinkable: &mut Vec<f64>,
+    wants: &mut Vec<(u32, u32, f64)>,
+    air: f64,
+    dt: f64,
+    threads: usize,
+) -> usize {
+    #[cfg(test)]
+    if step::serial_reference() {
+        return seep_wants_serial(cover, vc, view, box_, drinkable, wants, air, dt);
+    }
+    let _ = (box_, drinkable);
+    #[derive(Clone, Copy, Default)]
+    struct Acc {
+        avail: f64,
+        mu: f64,
+        root_demand: f64,
+        wall_demand: f64,
+        water: f64,
+        faces: u32,
+        light_eff: f64,
+        leaf_eff: f64,
+    }
+    /// What one face adds to its vine's sums: read off the world and the face alone.
+    #[derive(Clone, Copy)]
+    struct FaceRead {
+        /// The owner's index, `u32::MAX` when it is gone.
+        vi: u32,
+        water: f64,
+        light_eff: f64,
+        leaf_eff: f64,
+        /// Whether the face asks for water at all, and of that what its root box is asked.
+        asks: bool,
+        root: f64,
+        /// The wall voxel asked and how much, `u32::MAX` for none.
+        wall: u32,
+        to_wall: f64,
+    }
+    cubarium_voxel::voxel_seq!(spots, "vine_wants.lists");
+    let n = cover.vines.len();
+    let mut acc = vec![Acc::default(); n];
+    // Every root box, read once and kept (concatenated) for its share below.
+    let mut cells: Vec<usize> = Vec::new();
+    let mut stock: Vec<f64> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = vec![(0, 0); n];
+    // PLANT-SPREAD F: on a spread step, the slice's vines and their faces ([`prep_slice`]).
+    let vines = cover.stepping_vines();
+    let slots: Vec<usize> = match &cover.rt.stepping {
+        Some((k, _)) => cover.slice_slots(*k).into_iter().map(|s| s as usize).collect(),
+        None => (0..cover.faces.len()).collect(),
+    };
+    cubarium_voxel::voxel_seq_next!(spots, "vine_wants.boxes");
+    {
+        let all = &cover.vines;
+        let boxes = step::for_chunks_floor(vines.len(), threads, VINE_CHUNK, &mut Vec::new(), || (Vec::new(), Vec::new()), |range, scratch: &mut (Vec<usize>, Vec<f64>)| {
+            cubarium_voxel::voxel_spot!("vine_wants.boxes.workers", {
+                let mut read: Vec<(f64, usize)> = Vec::with_capacity(range.len());
+                let (mut cells, mut stock) = (Vec::new(), Vec::new());
+                for &vi in &vines[range] {
+                    let (water, band, _) =
+                        step::read_root_box(view, all[vi].root, vc.rooting_depth, vc.rooting_radius, f64::INFINITY, &mut scratch.0, &mut scratch.1);
+                    read.push((if band > 0.0 { water / band } else { 0.0 }, scratch.0.len()));
+                    cells.extend_from_slice(&scratch.0);
+                    stock.extend_from_slice(&scratch.1);
+                }
+                (read, cells, stock)
+            })
+        });
+        // In vine order: each box's place in the kept lists is the one loop's.
+        let mut next = vines.iter();
+        for (read, c, s) in boxes {
+            let mut at = cells.len();
+            cells.extend_from_slice(&c);
+            stock.extend_from_slice(&s);
+            for (avail, len) in read {
+                let vi = *next.next().expect("a read per stepping vine");
+                acc[vi].avail = avail;
+                acc[vi].mu = step::ramp(avail, vc.wilt_water, vc.full_water);
+                spans[vi] = (at, at + len);
+                at += len;
+            }
+        }
+    }
+    // The faces: each one's wall read, demand and split.
+    cubarium_voxel::voxel_seq_next!(spots, "vine_wants.faces");
+    let mats = &view.config.materials;
+    let mut face_wants: Vec<(u32, u32, f64)> = Vec::new();
+    {
+        let (all, faces, extra, acc_read) = (&cover.vines, &cover.faces, &cover.rt.extra, &acc);
+        let reads = step::for_chunks_floor(slots.len(), threads, FACE_CHUNK, &mut Vec::new(), || (), |range, _| {
+            cubarium_voxel::voxel_spot!("vine_wants.faces.workers", {
+                slots[range]
+                    .iter()
+                    .map(|&s| {
+                        let cf = &faces[s];
+                        let gone = FaceRead { vi: u32::MAX, water: 0.0, light_eff: 0.0, leaf_eff: 0.0, asks: false, root: 0.0, wall: u32::MAX, to_wall: 0.0 };
+                        let Some(vi) = vine_at(all, cf.owner) else {
+                            return gone;
+                        };
+                        let x = &extra[s];
+                        let a = &acc_read[vi];
+                        let wall = (x.voxel < UNRESOLVED - 1).then_some(x.voxel as usize);
+                        let avail_wall = wall.map_or(0.0, |i| step::available_water(mats, view.material[i], view.pore(i)));
+                        let mu_wall = step::ramp(avail_wall, vc.wilt_water, vc.full_water);
+                        let eff = a.mu.max(mu_wall);
+                        let leaf = cf.leafiness;
+                        let light = if x.light.is_finite() { x.light } else { 0.0 };
+                        let mut read = FaceRead { vi: vi as u32, water: a.avail.max(avail_wall.min(1.0)), light_eff: light * leaf * eff, leaf_eff: leaf * eff, ..gone };
+                        let demand = (vc.transpiration_m3_per_s * leaf * eff * air * dt).max(0.0);
+                        if demand <= 0.0 {
+                            return read;
+                        }
+                        let both = a.mu + mu_wall;
+                        let to_wall = if both > 0.0 { demand * mu_wall / both } else { 0.0 };
+                        read.asks = true;
+                        read.root = demand - to_wall;
+                        if let Some(i) = wall.filter(|_| to_wall > 0.0) {
+                            read.wall = i as u32;
+                            read.to_wall = to_wall;
+                        }
+                        read
+                    })
+                    .collect::<Vec<FaceRead>>()
+            })
+        });
+        // In face order, every sum the one loop's: a vine's faces lie in many chunks.
+        for r in reads.iter().flatten() {
+            if r.vi == u32::MAX {
+                continue;
+            }
+            let a = &mut acc[r.vi as usize];
+            a.water += r.water;
+            a.faces += 1;
+            a.light_eff += r.light_eff;
+            a.leaf_eff += r.leaf_eff;
+            if !r.asks {
+                continue;
+            }
+            a.root_demand += r.root;
+            if r.wall != u32::MAX {
+                a.wall_demand += r.to_wall;
+                face_wants.push((r.wall, r.vi, r.to_wall));
+            }
+        }
+    }
+    cubarium_voxel::voxel_seq_next!(spots, "vine_wants.share");
+    for &vi in &vines {
+        let a = &acc[vi];
+        let aux = &mut cover.rt.aux[vi];
+        aux.mu = if aux.light_leaf > 0.0 {
+            a.light_eff / aux.light_leaf
+        } else if aux.leaf > 0.0 {
+            a.leaf_eff / aux.leaf
+        } else {
+            a.mu
+        };
+        aux.demand = a.root_demand + a.wall_demand;
+        aux.drank = 0.0;
+        cover.vines[vi].water = if a.faces > 0 { a.water / f64::from(a.faces) } else { a.avail };
+        let (lo, hi) = spans[vi];
+        step::share_over_box(a.root_demand, &cells[lo..hi], &stock[lo..hi], |v, share| {
+            wants.push((v as u32, vi as u32, share));
+        });
+    }
+    let seep_from = wants.len();
+    wants.extend_from_slice(&face_wants);
+    seep_from
+}
+
+/// [`seep_wants`] as one loop over the vines and one over the faces: what the threaded one
+/// must give, to the bit (`plant_threads_tests.rs`).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn seep_wants_serial(
     cover: &mut Cover,
     vc: &VineConfig,
     view: &VoxelView<'_>,

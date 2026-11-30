@@ -452,7 +452,7 @@ fn prep(flora: &mut Flora, world: &World, threads: usize, span: u64, act: Active
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt) });
+        *vine_seep_from = cubarium_voxel::voxel_spot!("drink.vine_wants", { crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads) });
     });
     let (field_reads, field_receivers) = cubarium_voxel::voxel_phase!(Drink, {
         let view = world.view();
@@ -2566,7 +2566,7 @@ fn drink(flora: &mut Flora, target: &mut Target<'_>, threads: usize, dt: f64) ->
             vine_seep_from,
             ..
         } = &mut scratch;
-        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt);
+        *vine_seep_from = crate::cover::drink_wants(flora, &view, vine_box, vine_drinkable, vine_wants, dt, threads);
     }
     {
         let view = target.world().view();
