@@ -1764,6 +1764,9 @@ mod fine_style;
 mod fine_shadow;
 // MODELS-SHADOW-TESTS: an independent pass over the fine sun shadow and the hidden cells.
 mod fine_shadow_independent;
+// SUN-MAP-READ: every sun ask reads the world sun map first (a fabricated map; its room in
+// `rcExtra` is `RenderCore::new`'s test hook, hence `pub(super)`).
+pub(super) mod sun_map_read;
 // STEP3-LIGHT-TESTS: the plant light pages against the stamped volume.
 mod plant_light_independent;
 

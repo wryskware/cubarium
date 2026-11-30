@@ -83,10 +83,43 @@ const TIP_HELPERS: &[(&str, &str, Option<&str>)] = &[
     ("lightWord", shader!("world"), None),
     ("rxF", shader!("rcore"), None),
     ("rxHeight", shader!("rcore"), None),
+    // SUN-MAP (2026-11-29): rcSun asks its cell rule of rcCaster (SUN-MAP-BUILD) and, with
+    // the world sun map's header on (`rcExtra[24]`, zero in every fixture case), the map
+    // (SUN-MAP-READ's rcSunMap and its header accessors).
+    ("rcCaster", shader!("rcore"), None),
+    ("rcSunMap", shader!("rcore"), None),
+    ("smOn", shader!("rcore"), None),
+    ("smSize", shader!("rcore"), None),
+    ("smVec", shader!("rcore"), None),
+    ("smSun", shader!("rcore"), None),
+    ("smU", shader!("rcore"), None),
+    ("smV", shader!("rcore"), None),
+    ("smOrigin", shader!("rcore"), None),
+    ("smPitch", shader!("rcore"), None),
+    ("smUnit", shader!("rcore"), None),
+    ("smTop", shader!("rcore"), None),
+    ("smDepth", shader!("rcore"), None),
+    ("smFade", shader!("rcore"), None),
+    ("smValid", shader!("rcore"), None),
 ];
 /// Private globals only the rewrite's helpers use, declared verbatim from their shader in the
 /// tip arm when its assembled module names them.
-const TIP_GLOBALS: &[(&str, &str)] = &[("RC_FINE_SHIFT", shader!("rcore"))];
+const TIP_GLOBALS: &[(&str, &str)] = &[
+    ("RC_FINE_SHIFT", shader!("rcore")),
+    ("RC_SUN_N", shader!("rcore")),
+    ("RC_SM_ASKS", shader!("rcore")),
+    ("RC_SM_MAPPED", shader!("rcore")),
+];
+/// Module constants only the rewrite's helpers use, declared verbatim in the tip arm the same
+/// way (SUN-MAP-READ's map read).
+const TIP_CONSTS: &[(&str, &str)] = &[
+    ("SM_AT", shader!("rcore")),
+    ("SM_MISS", shader!("rcore")),
+    ("SM_TILE", shader!("rcore")),
+    ("SM_GRAZE", shader!("rcore")),
+    ("SM_TOL", shader!("rcore")),
+    ("SM_BAND", shader!("rcore")),
+];
 /// WATER-RQ: structs the rewrite changed. types.wgsl holds main's; the tip arm swaps in the
 /// rewrite's verbatim. Every other types.wgsl struct must equal the rewrite's (checked).
 const TIP_TYPES: &[(&str, &str)] = &[("MwMirror", shader!("rcore_water_pass"))];
@@ -272,8 +305,9 @@ fn source(group: &Group, main: bool) -> String {
             }
         }
     }
-    for (name, text) in TIP_GLOBALS {
-        let decl = format!("var<private> {name}:");
+    let globals = TIP_GLOBALS.iter().map(|(n, t)| (format!("var<private> {n}:"), *n, *t));
+    let consts = TIP_CONSTS.iter().map(|(n, t)| (format!("const {n} ="), *n, *t));
+    for (decl, name, text) in globals.chain(consts) {
         if !main && s.contains(name) && !s.contains(&decl) {
             let start = text.find(&decl).unwrap_or_else(|| panic!("global {name}"));
             let end = start + text[start..].find('\n').expect("declaration end");

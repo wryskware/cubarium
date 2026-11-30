@@ -303,7 +303,11 @@ fn mwsShade(gid: vec2<u32>) {
         // The light at the surface (today's terms' rule), one sun query.
         let sunOn = select(0.0, 1.0, u.sunK.y > 0.0);
         var sun = 0.0;
-        if (sunOn > 0.0) { sun = rcSun(pe, open); }
+        // SUN-MAP-READ: the map reads the surface as level (its lines meet no water).
+        if (sunOn > 0.0) {
+            RC_SUN_N = vec3(0.0, 1.0, 0.0);
+            sun = rcSun(pe, open);
+        }
         let glow = glowAt(pe + vec3(0.0, 0.5, 0.0));
         let sky = rcSky(open);   // WATER-RQ: once (it is the rings' test too)
         let ratio = ladderLight(sky * canopyAt(c.x, c.z, c.y), sun, glow) / max(ladderRef(sunOn), vec3(1e-4));

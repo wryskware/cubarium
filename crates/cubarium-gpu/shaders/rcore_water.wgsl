@@ -534,6 +534,8 @@ fn rcWaterTerms(o: vec3<f32>, d: vec3<f32>, w: RcWalk) -> RcTerms {
     }
     var sun = 0.0;
     if (wantSun) {
+        // SUN-MAP-READ: the smooth entry's field normal, the lit one's face.
+        RC_SUN_N = select(vec3<f32>(en), w.n, w.mode == WM_SMOOTH);
         sun = rcSun(sunP, sunCell);
         RC_WSUNS += 1u;
     }
