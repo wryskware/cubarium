@@ -214,9 +214,11 @@ fn smRay(o: vec3<f32>, d: vec3<f32>, top: i32, unit: f32, rw: vec3<f32>) -> u32 
         // Past the first whole caster nothing more is asked of the line once it has gone its
         // reach beyond the plane it landed on.
         if (depth != 65535u && next >= tStop) { break; }
-        let stepped = vec3(exit) == vec3(0, 1, 2);
-        c += select(vec3(0), st, stepped);
-        bounds += select(vec3(0.0), abs(inv), stepped);
+        c += select(vec3(0), st, vec3(exit) == vec3(0, 1, 2));
+        // Each cell's bounds afresh from its own planes: a bound stepped by adding the same
+        // number drifts the same way every step (up to half a unit in the last place of a `t`
+        // that starts thousands of voxels up the sun), and with it the line the walk follows.
+        bounds = rcBounds(o, d, inv, st, c);
         t = next;
         axis = exit;
     }

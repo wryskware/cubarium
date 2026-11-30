@@ -438,7 +438,10 @@ pub fn line(world: &World, o: V3, d: V3, depth_unit: f32, rw: V3, skip: bool) ->
             break;
         }
         c[exit] += st[exit];
-        b[exit] += inv[exit].abs();
+        // Each cell's bounds afresh from its own planes: a bound stepped by adding the same
+        // number drifts the same way every step (up to half a unit in the last place of a `t`
+        // that starts thousands of voxels up the sun), and with it the line the walk follows.
+        b = bounds(o, d, inv, st, c);
         t = next;
         axis = exit;
     }
