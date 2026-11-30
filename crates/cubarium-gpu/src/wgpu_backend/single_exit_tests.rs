@@ -116,7 +116,7 @@ const SITES: &[(&str, usize, &str)] = &[
 ];
 
 /// WGSL whose modules only the `rtx` feature builds (and [`sources`] lists).
-const RTX_ONLY: &[&str] = &["shaders/mesh_rtx.wgsl"];
+const RTX_ONLY: &[&str] = &["shaders/mesh_rtx.wgsl", "shaders/rcore_water_rtx.wgsl"];
 
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -181,14 +181,75 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The function names a WGSL text defines.
-fn wgsl_functions(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| l.trim_start().strip_prefix("fn "))
-        .filter_map(|rest| rest.split(['(', '<', ' ']).next())
-        .filter(|n| !n.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// The functions a WGSL text defines, each as (its name, its whole text from `fn` to its
+/// closing brace). A definition's `fn` starts its line, after nothing or after attributes (an
+/// entry point's `@compute @workgroup_size(64) fn main(...)`); a `fn` in a comment is not one.
+fn wgsl_functions(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(k) = text[at..].find("fn ") {
+        let i = at + k;
+        at = i + 3;
+        let line = &text[text[..i].rfind('\n').map_or(0, |n| n + 1)..i];
+        let lead = line.trim();
+        let word_start = text[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || c == ')');
+        if !word_start || !(lead.is_empty() || lead.starts_with('@')) {
+            continue;
+        }
+        let name = text[i + 3..].split(['(', '<', ' ']).next().unwrap_or("");
+        let Some(open) = text[i..].find('{').map(|o| i + o) else { break };
+        let mut depth = 0usize;
+        let mut end = text.len();
+        for (k, c) in text[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + k + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !name.is_empty() {
+            out.push((name.to_owned(), text[i..end].to_owned()));
+        }
+        at = end;
+    }
+    out
+}
+
+/// The functions of `included` (path, text) that no listed source (`all`, joined) holds.
+/// REVIEW-RENDER-FIX (the wave review's finding 9): judged by text, not by name alone, so a
+/// new module whose function names all occur in other shaders is still seen, and an entry
+/// point with its attributes on its `fn` line counts. A listed function of the same name holds
+/// it when it is the same text, or when more than half of its lines (trimmed, longer than
+/// two characters) are among that function's: some modules are built from their file with a
+/// line or two replaced (`plant_shader::canopy`, `LifeBins::compose_source`).
+fn unlisted(included: &[(String, String)], all: &str) -> Vec<String> {
+    let lines = |f: &str| -> Vec<String> { f.lines().map(str::trim).filter(|l| l.len() > 2).map(str::to_owned).collect() };
+    let mut listed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, body) in wgsl_functions(all) {
+        listed.entry(name).or_default().push(body);
+    }
+    let mut missing = Vec::new();
+    for (file, text) in included {
+        for (name, body) in wgsl_functions(text) {
+            let mine = lines(&body);
+            let held = listed.get(&name).is_some_and(|candidates| {
+                candidates.iter().any(|c| {
+                    let theirs: std::collections::BTreeSet<String> = lines(c).into_iter().collect();
+                    *c == body || 2 * mine.iter().filter(|l| theirs.contains(*l)).count() > mine.len()
+                })
+            });
+            if !held {
+                missing.push(format!("{file}: fn {name}"));
+            }
+        }
+    }
+    missing
 }
 
 #[test]
@@ -225,21 +286,38 @@ fn every_module_the_crate_builds_is_listed() {
     );
 
     let all: String = sources().into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n");
-    let mut missing = Vec::new();
-    for (file, by) in &included {
+    let texts: Vec<(String, String)> = included
+        .iter()
         // Built only with the `rtx` feature, where sources() lists its modules.
-        if !cfg!(feature = "rtx") && RTX_ONLY.iter().any(|f| file.ends_with(f)) {
-            continue;
-        }
-        let text = std::fs::read_to_string(file).unwrap();
-        for f in wgsl_functions(&text) {
-            if !all.contains(&format!("fn {f}(")) && !all.contains(&format!("fn {f}<")) {
-                missing.push(format!("{} (included by {by}): fn {f}", file.display()));
-            }
-        }
-    }
+        .filter(|(file, _)| cfg!(feature = "rtx") || !RTX_ONLY.iter().any(|f| file.ends_with(f)))
+        .map(|(file, by)| (format!("{} (included by {by})", file.display()), std::fs::read_to_string(file).unwrap()))
+        .collect();
+    let defined: usize = texts.iter().map(|(_, t)| wgsl_functions(t).len()).sum();
+    assert!(defined > 100, "fixture: the included WGSL defines {defined} functions (the scan is broken)");
+    let missing = unlisted(&texts, &all);
     eprintln!("{} WGSL files included by the crate's code, {} module sites", included.len(), found.values().sum::<usize>());
     assert!(missing.is_empty(), "functions of WGSL the crate includes that no listed source holds (list the module in sources()):\n{}", missing.join("\n"));
+}
+
+/// **The listing guard sees a module whose functions are named as other shaders' are, and an
+/// entry point with its attributes on its `fn` line** (REVIEW-RENDER-FIX, the wave review's
+/// finding 9). Hand-made texts: the listed sources hold `fn main` and `fn shade` with other
+/// bodies; a new file defining `@compute @workgroup_size(1) fn main()` and `fn shade` must
+/// report both; a file listed verbatim, nothing; a file listed with one line of five replaced
+/// (a module built from it), nothing; a `fn` named in a comment is no definition.
+#[test]
+fn the_listing_guard_sees_a_new_module_by_its_text_not_its_names() {
+    let listed = "fn shade(x: f32) -> f32 { return x * 2.0; }\n@compute @workgroup_size(64)\nfn main() { let a = shade(1.0); }\n";
+    let new = "// fn listed_nowhere() is only a comment\nfn shade(x: f32) -> f32 { return x + 1.0; }\n@compute @workgroup_size(1) fn main() { let b = shade(2.0); }\n";
+    let found = wgsl_functions(new);
+    assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["shade", "main"], "{found:?}");
+    assert!(found[1].1.starts_with("fn main() {") && found[1].1.ends_with('}'), "{found:?}");
+    let missing = unlisted(&[("new.wgsl".to_owned(), new.to_owned())], listed);
+    assert_eq!(missing, ["new.wgsl: fn shade", "new.wgsl: fn main"]);
+    assert!(unlisted(&[("old.wgsl".to_owned(), listed.to_owned())], &format!("x\n{listed}y")).is_empty());
+    let file = "fn walk(n: u32) -> u32 {\n    var s = 0u;\n    let o0 = offsets[n];\n    s = s + o0;\n    s = s * 3u;\n    return s;\n}\n";
+    let built = file.replace("let o0 = offsets[n];", "let o0 = offsets[directory(n)];");
+    assert!(unlisted(&[("walk.wgsl".to_owned(), file.to_owned())], &built).is_empty(), "a module built from its file with one line replaced");
 }
 
 /// The voxel renderer's walk (`shader::ALL`, world.wgsl and voxel.wgsl) returns from inside
