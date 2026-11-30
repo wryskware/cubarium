@@ -240,6 +240,24 @@ impl ColumnSet {
         list.sort_unstable();
         list
     }
+
+    /// A fading frame needs the sorted union. The changed columns already have a
+    /// bitset, as do the held and owed columns; enumerate their union just once.
+    fn take_union(&mut self, held: &[u64], owed: &[u64]) -> Vec<u32> {
+        let mut columns = Vec::new();
+        let words = self.bits.len().max(held.len()).max(owed.len());
+        for word in 0..words {
+            let mut bits = self.bits.get(word).copied().unwrap_or(0)
+                | held.get(word).copied().unwrap_or(0) | owed.get(word).copied().unwrap_or(0);
+            while bits != 0 {
+                columns.push(word as u32 * 64 + bits.trailing_zeros());
+                bits &= bits - 1;
+            }
+        }
+        self.list.clear();
+        self.bits.fill(0);
+        columns
+    }
 }
 
 /// APP-STALL-2: **the columns under fading shade**, kept as stands change. While a
@@ -259,6 +277,7 @@ pub(super) struct FadeIndex {
     columns: super::emit_index::Counts,
     /// A bit per column held by a counted slot.
     held: Vec<u64>,
+    held_columns: usize,
     /// Slots not counted since they changed.
     dirty: std::collections::BTreeSet<u32>,
     /// Everything is counted again (made, or a new fade length).
@@ -271,6 +290,63 @@ pub(super) struct FadeIndex {
     /// while it staged. Their shade in the back's plane is the fork's until then.
     owed: Option<Vec<u64>>,
 }
+
+/// Emit maximal contiguous runs in the flat crown-count plane. Columns are sorted
+/// brick IDs. A partial brick at the right or bottom stops at the plane boundary.
+fn crown_clear_ranges(width: u32, depth: u32, columns: &[u32], mut clear: impl FnMut(u64, u64)) {
+    let bw = width.div_ceil(8);
+    if columns.len() as u64 == u64::from(bw) * u64::from(depth.div_ceil(8)) {
+        clear(0, u64::from(width) * u64::from(depth));
+        return;
+    }
+    let mut pending = 0..0;
+    for band in columns.chunk_by(|a, b| a / bw == b / bw) {
+        let z = band[0] / bw * 8;
+        for row in z..(z + 8).min(depth) {
+            let base = u64::from(row) * u64::from(width);
+            for run in band.chunk_by(|a, b| *b == *a + 1) {
+                let start = base + u64::from(run[0] % bw * 8);
+                let end = base + u64::from(((run[run.len() - 1] % bw + 1) * 8).min(width));
+                if pending.end != start {
+                    if !pending.is_empty() { clear(pending.start, pending.end - pending.start); }
+                    pending.start = start;
+                }
+                pending.end = end;
+            }
+        }
+    }
+    if !pending.is_empty() { clear(pending.start, pending.end - pending.start); }
+}
+
+#[cfg(test)]
+mod crown_clear_tests {
+    use super::{ColumnSet, crown_clear_ranges};
+
+    #[test]
+    fn held_owed_and_changed_columns_are_resolved_once_in_order() {
+        let mut changes = ColumnSet::default();
+        changes.insert(2);
+        changes.insert(129);
+        assert_eq!(changes.take_union(&[5, 0, 2], &[4, 8]), [0, 2, 67, 129]);
+        changes.insert(2);
+        assert_eq!(changes.take_union(&[], &[]), [2]);
+    }
+
+    #[test]
+    fn clear_runs_preserve_clean_counts_and_join_across_rows() {
+        // Two full brick rows, then just the partial right edge of the bottom row.
+        let mut runs = Vec::new();
+        crown_clear_ranges(19, 18, &[0,1,2,3,4,5,8], |at,n| runs.push((at,n)));
+        assert_eq!(runs, [(0, 19 * 16), (19 * 16 + 16, 3), (19 * 17 + 16, 3)]);
+        runs.clear();
+        crown_clear_ranges(19, 18, &[0,1,2,3,4,5,6,7,8], |at,n| runs.push((at,n)));
+        assert_eq!(runs, [(0, 19 * 18)]);
+    }
+}
+
+#[cfg(test)]
+#[path = "render_core/presenter_cpu_clears_independent.rs"]
+mod presenter_cpu_clears;
 
 /// A frame clock as a key that sorts as the clock does (`f32::total_cmp`).
 fn clock_key(t: f32) -> u32 {
@@ -285,6 +361,7 @@ impl FadeIndex {
 
     fn hold(&mut self, col: u32) {
         if self.columns.add(col) {
+            self.held_columns += 1;
             let w = col as usize / 64;
             if self.held.len() <= w { self.held.resize(w + 1, 0); }
             self.held[w] |= 1 << (col % 64);
@@ -293,6 +370,7 @@ impl FadeIndex {
 
     fn release(&mut self, col: u32) {
         if self.columns.remove(col) {
+            self.held_columns -= 1;
             self.held[col as usize / 64] &= !(1 << (col % 64));
         }
     }
@@ -580,27 +658,24 @@ impl LifeFeed {
     /// do not carry (animals, figures, vines, marks), each a voxel and its emissive colour
     /// in linear light, already at its own brightness. Kept until replaced.
     pub fn mark_emitters(&mut self, emitters: &[([u32; 3], [f32; 3])]) {
-        self.planes.marks = emitters
-            .iter()
-            .map(|&([x, y, z], rgb)| {
-                [
-                    (x & 4095) | (y & 1023) << 12 | (z & 1023) << 22,
-                    rgb[0].to_bits(),
-                    rgb[1].to_bits(),
-                    rgb[2].to_bits(),
-                ]
-            })
-            .collect();
+        self.planes.marks.clear();
+        self.planes.marks.extend(emitters.iter().map(|&([x, y, z], rgb)| {
+            [
+                (x & 4095) | (y & 1023) << 12 | (z & 1023) << 22,
+                rgb[0].to_bits(),
+                rgb[1].to_bits(),
+                rgb[2].to_bits(),
+            ]
+        }));
     }
 
     /// **The host's emitter table entries** (the plan's `vine_fades`): vine cells part way
     /// through a tile swap and eased mark emitters, one per cell, as `voxel::EmitCell`s.
     /// Kept until replaced.
     pub fn vine_fades(&mut self, cells: &[EmitCell]) {
-        let mut table = Vec::new();
-        emit_table(cells, &mut table);
         let pl = &mut self.planes;
-        pl.extras = table.into_iter().filter(|e| e[0] != 0).collect();
+        emit_table(cells, &mut pl.extras);
+        pl.extras.retain(|e| e[0] != 0);
         pl.extras_vines = pl.extras.iter().any(|e| e[3] & 0xFF_0000 != 0);
     }
 
@@ -736,14 +811,16 @@ impl LifeFeed {
         // APP-STALL-2: the fading columns are kept as stands change (`FadeIndex`); a staging
         // back copy leaves them to the front (`fade_defer`), and owes them at its publish.
         let deferred = self.planes.fade.deferred;
-        if !deferred && (clock != built || self.planes.fade.owed.is_some()) {
+        let fx = &self.planes.fade;
+        if !deferred && (clock != built || fx.owed.is_some()) &&
+            (fx.whole || !fx.dirty.is_empty() || fx.by_end.first().is_some_and(|&(end, _)| end < clock_key(built))) {
             let _f = super::plant_meter::part("canopy_fading");
             self.fade_settle(built);
         }
         let fading = clock != built && !deferred && {
             #[cfg(debug_assertions)]
             self.fade_check_whole(built, fade);
-            self.planes.fade.held.iter().any(|&w| w != 0)
+            self.planes.fade.held_columns != 0
         };
         let owed = if deferred { None } else { self.planes.fade.owed.take() };
         let pl = &mut self.planes;
@@ -764,36 +841,12 @@ impl LifeFeed {
         let mut layers = Vec::new();
         // Each job's brick column (x and z in bricks), gathered once each.
         let mut brick_columns = Vec::new();
-        let mut changed = pl.changed_columns.take();
-        if fading || owed.is_some() {
-            // The held (and owed) columns with the changed ones, ascending and once each.
-            let mut bits = if fading { pl.fade.held.clone() } else { Vec::new() };
-            if let Some(owed) = &owed {
-                if bits.len() < owed.len() { bits.resize(owed.len(), 0); }
-                for (b, o) in bits.iter_mut().zip(owed) { *b |= o; }
-            }
-            let mut held = Vec::new();
-            for (w, &bits) in bits.iter().enumerate() {
-                let mut b = bits;
-                while b != 0 {
-                    held.push(w as u32 * 64 + b.trailing_zeros());
-                    b &= b - 1;
-                }
-            }
-            let mut union = Vec::with_capacity(held.len() + changed.len());
-            let (mut i, mut j) = (0, 0);
-            while i < held.len() || j < changed.len() {
-                let next = match (held.get(i), changed.get(j)) {
-                    (Some(&a), Some(&b)) if a == b => { i += 1; j += 1; a }
-                    (Some(&a), Some(&b)) if a < b => { i += 1; a }
-                    (Some(&a), None) => { i += 1; a }
-                    (_, Some(&b)) => { j += 1; b }
-                    (None, None) => unreachable!(),
-                };
-                union.push(next);
-            }
-            changed = union;
-        }
+        let changed = if fading || owed.is_some() {
+            let held = if fading { pl.fade.held.as_slice() } else { &[] };
+            pl.changed_columns.take_union(held, owed.as_deref().unwrap_or_default())
+        } else {
+            pl.changed_columns.take()
+        };
         for col in changed {
             let begin = layers.len() as u32;
             if let Some(refs) = pl.layers.get(col) { layers.extend_from_slice(refs); }
@@ -829,12 +882,13 @@ impl LifeFeed {
             _pad: 0,
         };
         staging.put(bytemuck::bytes_of(&params), &pl.canopy_params);
+        let layer_buf = self.job_buffers.stage(gpu, &mut staging, "canopy disc layers", bytemuck::cast_slice(&layers));
+        let bytes = bytemuck::cast_slice(&jobs);
+        let columns = self.job_buffers.stage(gpu, &mut staging, "canopy changed columns", bytes);
         staging.record(gpu, encoder)?;
-        let layer_buf = filled(gpu,"canopy disc layers",bytemuck::cast_slice(&layers),wgpu::BufferUsages::STORAGE)?;
-        let columns = filled(gpu,"canopy changed columns",bytemuck::cast_slice(&jobs),wgpu::BufferUsages::STORAGE)?;
         let pipe = &pl.pipes.canopy_resolve;
-        let group = bind(gpu,pipe,"local canopy",&[(0,&pl.canopy_params),(1,&self.instances),
-            (4,&pl.canopy),(5,dirty.unwrap_or(&pl.no_dirty)),(27,&columns),(28,&layer_buf)]);
+        let group = self.pass_groups.group(gpu, pipe, "local canopy", &[(0,&pl.canopy_params),(1,&self.instances),
+            (4,&pl.canopy),(5,dirty.unwrap_or(&pl.no_dirty)),(27,&columns),(28,&layer_buf)], Some((27, bytes.len() as u64)), None);
         let mut cp = pass(encoder,"canopy changed columns");
         cp.set_pipeline(pipe);
         cp.set_bind_group(0,&group,&[]);
@@ -919,30 +973,26 @@ impl LifeFeed {
             None => CrownMask::default(),
         };
         staging.put(bytemuck::bytes_of(&mask), &pl.crown_mask);
+        let byte_jobs = bytemuck::cast_slice(&jobs);
+        let job_buf = (!jobs.is_empty()).then(|| self.job_buffers.stage(gpu, &mut staging, "plant byte jobs", byte_jobs));
+        let page_list = (!pages.is_empty()).then(|| self.job_buffers.stage(gpu, &mut staging, "crown page list", bytemuck::cast_slice(&pages)));
         staging.record(gpu, encoder)?;
         let meter = super::plant_meter::Sample::begin(gpu,encoder,"bytes");
         // Each affected column may receive crowns from every vertical page.
         // Clear only its eight-cell row segments, including partial edge bricks.
-        if columns.len() == (bw * self.brick_grid.2) as usize {
-            encoder.clear_buffer(&pl.canopy, 8 * cols * 4, Some(cols * 4));
-        } else {
-            for &col in &columns {
-                let x = (col % bw) * 8;
-                let z = (col / bw) * 8;
-                for dz in z..(z + 8).min(self.dims.2) {
-                    let at = 8 * cols + u64::from(x + self.dims.0 * dz);
-                    encoder.clear_buffer(&pl.canopy, 4 * at, Some(u64::from((self.dims.0 - x).min(8)) * 4));
-                }
-            }
-        }
-        if jobs.is_empty() {
+        let mut clears = 0;
+        crown_clear_ranges(self.dims.0, self.dims.2, &columns, |start, count| {
+            clears += 1;
+            encoder.clear_buffer(&pl.canopy, (8 * cols + start) * 4, Some(count * 4));
+        });
+        super::plant_meter::count("#crown_clears", clears);
+        let Some(job_buf) = job_buf else {
             if let Some(m) = meter { m.finish(gpu, encoder, 0); }
             return Ok(());
-        }
-        let job_buf = filled(gpu,"plant byte jobs",bytemuck::cast_slice(&jobs),wgpu::BufferUsages::STORAGE)?;
+        };
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let p = &pl.pipes;
-        let crowns = bind(
+        let crowns = self.pass_groups.group(
             gpu,
             &p.canopy_crowns,
             "canopy crowns",
@@ -955,9 +1005,9 @@ impl LifeFeed {
                 (26, &self.bins),
                 (9, &pl.crown_mask),
                 (10, lane),
-            ],
+            ], Some((25, byte_jobs.len() as u64)), None,
         );
-        let bytes = bind(
+        let bytes = self.pass_groups.group(
             gpu,
             &p.canopy_bytes,
             "plant bytes",
@@ -969,9 +1019,9 @@ impl LifeFeed {
                 (7, &self.cells),
                 (25, &job_buf),
                 (26, &self.bins),
-            ],
+            ], Some((25, byte_jobs.len() as u64)), None,
         );
-        let emissive = bind(
+        let emissive = self.pass_groups.group(
             gpu,
             &p.emissive,
             "life emissive",
@@ -986,12 +1036,15 @@ impl LifeFeed {
                 (9, &self.bin_cells),
                 (25, &job_buf),
                 (26, &self.bins),
-            ],
+            ], Some((25, byte_jobs.len() as u64)), None,
         );
         // RF-OUTLINE: the crown edges over the claimed world, before the bytes and the
         // emissive bit write the same bin words.
         let _c = super::plant_meter::part("bytes_crowns");
-        self.crown_pages(gpu, encoder, &pages)?;
+        // Hand the cache to the same read-only kernels used by the standalone bench.
+        let mut groups = std::mem::take(&mut self.pass_groups);
+        self.crown_pages(gpu, encoder, page_list.as_ref().expect("byte jobs have pages"), pages.len(), &mut groups);
+        self.pass_groups = groups;
         drop(_c);
         let mut cp = pass(encoder, "plant bytes");
         for (pipe, group) in [(&p.canopy_crowns, &crowns), (&p.canopy_bytes, &bytes), (&p.emissive, &emissive)] {
@@ -1012,16 +1065,18 @@ impl LifeFeed {
     /// for the timing bench.
     pub fn record_crown_edges(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
         let pages: Vec<_> = self.ranges.pages.keys().copied().collect();
-        self.crown_pages(gpu,encoder,&pages).expect("crown page list");
+        if pages.is_empty() { return; }
+        let list = filled(gpu, "crown page list", bytemuck::cast_slice(&pages), wgpu::BufferUsages::STORAGE).expect("crown page list");
+        self.crown_pages(gpu, encoder, &list, pages.len(), &mut Default::default());
     }
 
-    fn crown_pages(&self,gpu: &Gpu,encoder: &mut wgpu::CommandEncoder,pages: &[u32]) -> Result<()> {
-        if pages.is_empty() { return Ok(()); }
-        let list = filled(gpu,"crown page list",bytemuck::cast_slice(pages),wgpu::BufferUsages::STORAGE)?;
+    fn crown_pages(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, list: &wgpu::Buffer,
+        count: usize, groups: &mut super::dispatch::PlantGroups) {
+        let size = Some((9, count as u64 * 4));
         let pl = &self.planes;
         let lane = pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0);
         let lp = &self.pipelines;
-        let crown_edges = bind(
+        let crown_edges = groups.group(
             gpu,
             &lp.crown_edges,
             "life crown edges",
@@ -1031,13 +1086,13 @@ impl LifeFeed {
                 (6, &self.cell_keys),
                 (7, &self.bins),
                 (8, &self.bin_cells),
-                (9, &list),
+                (9, list),
                 (20, &self.cell_edges),
                 (21, &pl.crown_mask),
                 (22, lane),
-            ],
+            ], size, None,
         );
-        let crown_glyphs = bind(
+        let crown_glyphs = groups.group(
             gpu,
             &lp.crown_glyphs,
             "life crown glyphs",
@@ -1045,19 +1100,18 @@ impl LifeFeed {
                 (5, &self.cells),
                 (7, &self.bins),
                 (8, &self.bin_cells),
-                (9, &list),
+                (9, list),
                 (20, &self.cell_edges),
-            ],
+            ], size, None,
         );
         let mut cp = pass(encoder, "crown edges");
-        let (bx, by) = grid(pages.len() as u32, 1);
+        let (bx, by) = grid(count as u32, 1);
         cp.set_pipeline(&lp.crown_edges);
         cp.set_bind_group(0, &crown_edges, &[]);
         cp.dispatch_workgroups(bx, by, 1);
         cp.set_pipeline(&lp.crown_glyphs);
         cp.set_bind_group(0, &crown_glyphs, &[]);
         cp.dispatch_workgroups(bx,by,1);
-        Ok(())
     }
 
     /// `life_colour.wgsl`'s parameters at clock `now`.
@@ -1134,12 +1188,8 @@ impl LifeFeed {
             let words = t.len().min(n as usize);
             staging.put(bytemuck::cast_slice(&t[..words]), &pl.glow_terrain);
         }
+        let marks = self.job_buffers.stage(gpu, &mut staging, "glow marks", bytemuck::cast_slice(&pl.marks));
         staging.record(gpu, encoder)?;
-        let marks = if pl.marks.is_empty() {
-            storage(gpu, "glow marks", 16, wgpu::BufferUsages::empty())
-        } else {
-            filled(gpu, "glow marks", bytemuck::cast_slice(&pl.marks), wgpu::BufferUsages::STORAGE)?
-        };
         encoder.clear_buffer(&pl.glow_work, 0, None);
         let p = &pl.pipes;
         let buffers = [
@@ -1157,32 +1207,27 @@ impl LifeFeed {
                 (14, pl.lane.as_ref().map_or(&pl.no_dirty, |l| &l.0)),
                 (15, &self.bins),
         ];
-        let mut entries: Vec<_> = buffers.iter().map(|&(binding,b)| wgpu::BindGroupEntry {
-            binding, resource: b.as_entire_binding(),
-        }).collect();
-        entries.push(wgpu::BindGroupEntry { binding: 29,
-            resource: wgpu::BindingResource::TextureView(&pl.glow_occupancy) });
-        let sources = gpu.bind_group(&wgpu::BindGroupDescriptor { label: Some("glow sources"),
-            layout: &p.glow_sources.get_bind_group_layout(0), entries: &entries });
-        let glow_marks = bind(
+        let sources = self.pass_groups.group(gpu, &p.glow_sources, "glow sources", &buffers,
+            None, Some((29, &pl.glow_occupancy)));
+        let glow_marks = self.pass_groups.bind(
             gpu,
             &p.glow_marks,
             "glow marks",
             &[(0, &pl.glow_uniform), (1, &pl.glow_work), (3, &marks)],
         );
-        let args = bind(
+        let args = self.pass_groups.bind(
             gpu,
             &p.glow_args,
             "glow args",
             &[(0, &pl.glow_uniform), (1, &pl.glow_work), (5, &pl.glow_args)],
         );
-        let spread = bind(
+        let spread = self.pass_groups.bind(
             gpu,
             &p.glow_spread,
             "glow spread",
             &[(0, &pl.glow_uniform), (1, &pl.glow_work), (2, &pl.glow_terrain)],
         );
-        let write = bind(
+        let write = self.pass_groups.bind(
             gpu,
             &p.glow_write,
             "glow write",
@@ -1265,21 +1310,14 @@ impl LifeFeed {
         };
         let mut staging = Staging::default();
         staging.put(bytemuck::bytes_of(&params), &pl.emit_params);
+        let extras = self.job_buffers.stage(gpu, &mut staging, "emit extras", bytemuck::cast_slice(&pl.extras));
         staging.record(gpu, encoder)?;
-        let list = |label: &str, bytes: &[u8]| {
-            if bytes.is_empty() {
-                Ok(storage(gpu, label, 16, wgpu::BufferUsages::empty()))
-            } else {
-                filled(gpu, label, bytes, wgpu::BufferUsages::STORAGE)
-            }
-        };
-        let empty = || storage(gpu, "emit no jobs", 16, wgpu::BufferUsages::empty());
-        let job_buf = lists.job_buf.clone().unwrap_or_else(empty);
-        let extras = list("emit extras", bytemuck::cast_slice(&pl.extras))?;
+        let job_buf = lists.job_buf.as_ref().unwrap_or(&extras);
+        let edge_jobs = lists.edge_buf.as_ref().unwrap_or(&extras);
         encoder.clear_buffer(&pl.table, 0, Some(bytes));
         encoder.clear_buffer(&pl.side, 0, Some(bytes));
         let p = &pl.pipes;
-        let plants = bind(
+        let plants = self.pass_groups.bind(
             gpu,
             &p.emit_plants,
             "emit plants",
@@ -1288,20 +1326,19 @@ impl LifeFeed {
                 (5, &self.cells),
                 (4, &self.offsets),
                 (12, &pl.emit_params),
-                (13, &job_buf),
+                (13, job_buf),
                 (15, &pl.table),
                 (16, &pl.side),
                 (23, &self.original),
             ],
         );
-        let edge_jobs = lists.edge_buf.clone().unwrap_or_else(empty);
-        let edges = bind(
+        let edges = self.pass_groups.bind(
             gpu,
             &p.emit_edges,
             "emit edges",
             &[
                 (0, &self.params),
-                (24, &edge_jobs),
+                (24, edge_jobs),
                 (5, &self.cells),
                 (7, &self.bins),
                 (8, &self.bin_cells),
@@ -1311,7 +1348,7 @@ impl LifeFeed {
                 (20, &self.cell_edges),
             ],
         );
-        let host = bind(
+        let host = self.pass_groups.bind(
             gpu,
             &p.emit_extras,
             "emit extras",
@@ -1323,7 +1360,7 @@ impl LifeFeed {
                 (17, &extras),
             ],
         );
-        let finish = bind(
+        let finish = self.pass_groups.bind(
             gpu,
             &p.emit_finish,
             "emit finish",

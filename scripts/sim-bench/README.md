@@ -51,3 +51,9 @@ toolchain there (`needs = ["rust"]`: the desktop's rustc, never the host's own) 
 `-j 12` into a target under the job dir, deleted at the end (so every job builds cold: about 10 min
 a commit). Tasks run at SCHED_IDLE / nice 19 as every labd task; with the host otherwise idle that
 costs nothing, but any outside process would win the CPU, so read `host.json`'s load averages.
+
+## Older commits
+A commit whose own `gpu_water_probe.rs` does not report `tick_ms` (anything before SIM-BENCH, 0d49a9a31)
+gets `scripts/sim-bench/probe-before-water-cpu.rs` put in its place for the build. That copy is written
+against the water API from before WATER-CPU (dc2fce4a0); the one commit that has the new API and no
+`tick_ms` is dc2fce4a0 itself, which therefore cannot be a base or a tip.

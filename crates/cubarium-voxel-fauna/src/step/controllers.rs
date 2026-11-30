@@ -329,8 +329,11 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }
     // PATH-EXPORT: in one batch, so the lineages a terrain change carries carry side by side.
     let walking: Vec<Founder> = Founder::ALL.into_iter().filter(|f| seen[f.index()] && fauna.config.founder(*f).flight.is_none()).collect();
+    cubarium_voxel::voxel_seq!(spots, "warm.routes");
     fauna.warm_routes(view, &walking);
+    cubarium_voxel::voxel_seq_next!(spots, "warm.beacons");
     crate::light::warm_beacons(fauna, view, fv, &seen);
+    cubarium_voxel::voxel_seq_next!(spots, "warm.body_lights");
     // FAUNA-MAPS M2: a frozen nectar smell reads this stage's lures too (`light::smell_nectar_own`).
     if Founder::ALL.iter().any(|&f| {
         let t = fauna.config.founder(f).senses;
@@ -338,6 +341,7 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }) {
         fauna.light_bodies = crate::light::BodyLights::new(&fauna.config, animals, view, fauna.tick);
     }
+    cubarium_voxel::voxel_seq_next!(spots, "warm.carcass");
     // FAUNA-MAPS stage 1: the carcass faces a catching body's meal step reads (`hunt::catch_step`),
     // the list its first live reader would have made this tick.
     if Founder::ALL.iter().any(|&f| {
@@ -346,6 +350,7 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
     }) {
         let _ = fauna.carcass_sites(fv);
     }
+    cubarium_voxel::voxel_seq_next!(spots, "warm.open_air_ledges");
     for f in Founder::ALL {
         if !seen[f.index()] {
             continue;
@@ -359,6 +364,7 @@ pub(super) fn warm(fauna: &mut FaunaCore, animals: &[Animal], view: &VoxelView<'
         }
     }
     // FAUNA-MAPS: the forage index over the plants and ledges just warmed.
+    cubarium_voxel::voxel_seq_next!(spots, "warm.maps");
     crate::maps::warm(fauna, view, fv, &seen);
 }
 

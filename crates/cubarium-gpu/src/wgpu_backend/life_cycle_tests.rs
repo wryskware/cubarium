@@ -111,6 +111,66 @@ fn expand(gpu: &Gpu, feed: &mut LifeFeed) -> LifeRead {
     out
 }
 
+/// One settled stand moves within the same brick, repeatedly. Once each kernel has
+/// seen those bindings and the uploads have retired, the same-sized edit reuses them.
+#[test]
+fn plant_expansion_reuses_a_warm_step_and_retires_its_dirty_pages_on_idle() {
+    let Some(gpu) = open() else { return };
+    let mut lib = ShapeLib::new(keys());
+    let shape = lib.push(&tree(0)[..1], 0, None).unwrap();
+    let mut life = feed(&gpu, &lib, timing());
+    let mut stand = record(shape, [1.0, 1.0], 0);
+    stand.bits |= BIT_SETTLED;
+    for (i, x) in [18, 19, 18, 19].into_iter().enumerate() {
+        stand.anchor = pack_anchor(x, 2, 18);
+        life.upsert(&[stand]);
+        let mut encoder = gpu.encoder("moving stand");
+        let start = gpu.creation_counts();
+        life.advance_expansion(&gpu, &mut encoder, None).unwrap();
+        if i >= 2 {
+            assert_eq!(gpu.creation_counts(), start, "warm revision recording created resources");
+        }
+        assert_eq!(life.last_plant_update().geometry_slots, 1);
+        let sent = gpu.queue.submit([encoder.finish()]);
+        gpu.wait(Some(sent), std::time::Duration::from_secs(5)).unwrap();
+    }
+    let revision = life.out().revision;
+    let mut encoder = gpu.encoder("settled stand");
+    let start = gpu.creation_counts();
+    let waits = gpu.waits();
+    life.expire(100.0);
+    life.advance_expansion(&gpu, &mut encoder, None).unwrap();
+    assert_eq!(gpu.creation_counts(), start);
+    assert_eq!(gpu.waits(), waits);
+    assert_eq!(life.out().revision, revision);
+    assert!(life.last_plant_update().dirty_pages.is_empty());
+    assert!(life.last_plant_update().dirty_columns.is_empty());
+    let live = life.read(&gpu).unwrap();
+    assert_eq!(cells(&live, SLOT).keys().copied().collect::<Vec<_>>(), [(19, 2, 18)]);
+    assert!(gpu.take_errors().is_empty());
+}
+
+#[test]
+fn plant_upload_sources_belong_to_the_encoder_that_recorded_them() {
+    let Some(gpu) = open() else { return };
+    let word = storage(&gpu, "plant upload target", 4, wgpu::BufferUsages::empty());
+    let result = storage(&gpu, "plant upload observations", 8, wgpu::BufferUsages::empty());
+    let write = |value: u32, at| {
+        let mut enc = gpu.encoder("plant upload");
+        let mut stage = Staging::default();
+        stage.put(bytemuck::bytes_of(&value), &word);
+        stage.record(&gpu, &mut enc).unwrap();
+        enc.copy_buffer_to_buffer(&word, 0, &result, at, 4);
+        enc.finish()
+    };
+    let a = write(17, 4);
+    let b = write(29, 0);
+    drop(write(71, 0));
+    gpu.queue.submit([b, a]);
+    assert_eq!(read_words(&gpu, &result, 8).unwrap(), [29, 17]);
+    assert!(gpu.take_errors().is_empty());
+}
+
 /// One drawn cell: whether it leaves, its time, its glyph, and its bin entry's priority and
 /// leaving bit.
 #[derive(Clone, Copy, Debug)]

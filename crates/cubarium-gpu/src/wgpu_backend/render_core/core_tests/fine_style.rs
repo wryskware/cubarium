@@ -231,3 +231,46 @@ fn layer_a_rect_matches_full_screen_for_skin_live_and_their_style_fade() {
     }
     rig.no_errors();
 }
+
+/// **PRESENTER-QUIET: new models draw as a cold fine pass of them draws.** The fine pass keeps
+/// its "core fine data" group while the buffers it binds are the same; `set_fine_models`
+/// replaces the faces, palette and skin buffers. A core drawn with one red cube, then given a
+/// green 2 × 2 × 2 block in its place, must draw what a core made with the block from the start
+/// draws (same instance, level and clock); a group kept over the old buffers would draw the red
+/// cube's faces and colours.
+#[test]
+fn new_fine_models_draw_as_a_cold_pass_of_them_does() {
+    let Some(mut rig) = rig() else { return };
+    rig.load(&Scene::empty().floor());
+    let v = view();
+    let model = |name: &str, cells: Vec<[i32; 3]>, base: [f32; 3]| {
+        Model::build(
+            &ModelSpec { name: name.into(), finest: 1.0, anchor: [0.0; 3], levels: 1, fill: Fill::Ball, rigged: false },
+            Grid::from_cells(cells.into_iter().map(|c| (c, 0, 0))),
+            vec![Colour { base, emit: None }],
+        )
+        .unwrap()
+    };
+    let red = || model("red cube", vec![[0, 0, 0]], [1.0, 0.0, 0.0]);
+    let block: Vec<[i32; 3]> = (0..8).map(|i| [i & 1, i >> 1 & 1, i >> 2 & 1]).collect();
+    let green = || model("green block", block.clone(), [0.0, 1.0, 0.0]);
+    let free = FineInstance { key: 7, model: 0, place: FinePlace::Free { pos: [11.0, 5.0, 6.0], heading: 0.0 } };
+    let start = |models: Vec<Model>| {
+        let mut core = rig.core();
+        core.set_fine(&rig.gpu, &rig.r, Some(FineScene { models, ..Default::default() })).unwrap();
+        core.set_fine_instances(vec![free.clone()], at_once(), Some(0));
+        core
+    };
+    let mut warm = start(vec![red()]);
+    let (before, st) = shot_at(&rig, &mut warm, &v, 1.0);
+    assert_eq!(st.instances, 1, "fixture: the cube is in view: {st:?}");
+    let _ = shot_at(&rig, &mut warm, &v, 1.0);
+    warm.set_fine_models(&rig.gpu, vec![green()]).unwrap();
+    let (after, _) = shot_at(&rig, &mut warm, &v, 1.0);
+    let mut cold = start(vec![green()]);
+    let (want, _) = shot_at(&rig, &mut cold, &v, 1.0);
+    let d0 = far(&before, &want);
+    assert!(d0 >= 20, "fixture: the red cube and the green block differ in only {d0} pixels");
+    assert_eq!(far(&after, &want), 0, "after set_fine_models the picture differs from a cold pass of the new models in {} pixels (the old models' in {d0})", far(&after, &want));
+    rig.no_errors();
+}
