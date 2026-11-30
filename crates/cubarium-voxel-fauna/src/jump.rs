@@ -403,8 +403,49 @@ pub(crate) struct Wade {
     pub way: Option<WadeWay>,
     /// Its last pocket reading: the tick, whether it was a pocket, and the faces it walked
     /// (all of them for a pocket; those found before it reached the window's edge otherwise).
-    /// Reused while it stands on one of them, until `teachers.route_refresh_s`.
+    /// Reused while it stands on one of them, until `teachers.route_refresh_s`. Saved with its
+    /// faces in order (LOAD-EQUAL: a hash set's own order is its history's, so a set read
+    /// back would write other bytes than the set it was; only its membership is read).
+    #[serde(default, with = "sorted_read")]
     pub read: Option<(u64, bool, FxHashSet<Site>)>,
+}
+
+/// [`Wade::read`] in a save: its faces sorted.
+mod sorted_read {
+    use cubarium_voxel_flora::Site;
+    use rustc_hash::FxHashSet;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    type Read = Option<(u64, bool, FxHashSet<Site>)>;
+
+    pub(super) fn serialize<S: Serializer>(r: &Read, s: S) -> Result<S::Ok, S::Error> {
+        r.as_ref()
+            .map(|(t, closed, faces)| {
+                let mut v: Vec<Site> = faces.iter().copied().collect();
+                v.sort_unstable();
+                (*t, *closed, v)
+            })
+            .serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Read, D::Error> {
+        Ok(Option::<(u64, bool, Vec<Site>)>::deserialize(d)?.map(|(t, closed, v)| (t, closed, v.into_iter().collect())))
+    }
+
+    /// Two equal readings write the same bytes, whatever order their faces went in, and a
+    /// reading read back writes the bytes it was read from.
+    #[test]
+    fn a_reading_writes_its_faces_in_one_order() {
+        let sites: Vec<Site> = (0..200u32).map(|k| Site { x: (k * 37) % 61, y: k % 7, z: (k * 11) % 53 }).collect();
+        let wade = |order: &mut dyn Iterator<Item = Site>| super::Wade { since: Some(3), searched: None, way: None, read: Some((9, true, order.collect())) };
+        let a = wade(&mut sites.iter().copied());
+        let b = wade(&mut sites.iter().rev().copied());
+        let (ea, eb) = (cubarium_voxel::statecodec::encode(&a), cubarium_voxel::statecodec::encode(&b));
+        assert_eq!(ea, eb, "equal readings, one set of bytes");
+        let back: super::Wade = cubarium_voxel::statecodec::decode(&ea).expect("reads back");
+        assert_eq!(back, a);
+        assert_eq!(cubarium_voxel::statecodec::encode(&back), ea, "read back, the same bytes");
+    }
 }
 
 /// A held body's way out ([`Wade`]): the faces from where it set out to the goal, the deepest
